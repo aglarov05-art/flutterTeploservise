@@ -9288,6 +9288,17 @@ class $IncidentsTable extends Incidents
         type: DriftSqlType.string,
         requiredDuringInsert: false,
       );
+  static const VerificationMeta _equipmentUnitImpactsJsonMeta =
+      const VerificationMeta('equipmentUnitImpactsJson');
+  @override
+  late final GeneratedColumn<String> equipmentUnitImpactsJson =
+      GeneratedColumn<String>(
+        'equipment_unit_impacts_json',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _equipmentDefectsJsonMeta =
       const VerificationMeta('equipmentDefectsJson');
   @override
@@ -9376,6 +9387,7 @@ class $IncidentsTable extends Incidents
     boilerOperatingMode,
     rootCauseSummary,
     equipmentUnitJson,
+    equipmentUnitImpactsJson,
     equipmentDefectsJson,
     boilerHouseId,
   ];
@@ -9904,6 +9916,15 @@ class $IncidentsTable extends Incidents
         ),
       );
     }
+    if (data.containsKey('equipment_unit_impacts_json')) {
+      context.handle(
+        _equipmentUnitImpactsJsonMeta,
+        equipmentUnitImpactsJson.isAcceptableOrUnknown(
+          data['equipment_unit_impacts_json']!,
+          _equipmentUnitImpactsJsonMeta,
+        ),
+      );
+    }
     if (data.containsKey('equipment_defects_json')) {
       context.handle(
         _equipmentDefectsJsonMeta,
@@ -10175,6 +10196,10 @@ class $IncidentsTable extends Incidents
         DriftSqlType.string,
         data['${effectivePrefix}equipment_unit_json'],
       ),
+      equipmentUnitImpactsJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}equipment_unit_impacts_json'],
+      ),
       equipmentDefectsJson: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}equipment_defects_json'],
@@ -10254,6 +10279,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final String? boilerOperatingMode;
   final String? rootCauseSummary;
   final String? equipmentUnitJson;
+  final String? equipmentUnitImpactsJson;
   final String? equipmentDefectsJson;
   final int? boilerHouseId;
   const IncidentDb({
@@ -10318,6 +10344,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.boilerOperatingMode,
     this.rootCauseSummary,
     this.equipmentUnitJson,
+    this.equipmentUnitImpactsJson,
     this.equipmentDefectsJson,
     this.boilerHouseId,
   });
@@ -10513,6 +10540,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     if (!nullToAbsent || equipmentUnitJson != null) {
       map['equipment_unit_json'] = Variable<String>(equipmentUnitJson);
     }
+    if (!nullToAbsent || equipmentUnitImpactsJson != null) {
+      map['equipment_unit_impacts_json'] = Variable<String>(
+        equipmentUnitImpactsJson,
+      );
+    }
     if (!nullToAbsent || equipmentDefectsJson != null) {
       map['equipment_defects_json'] = Variable<String>(equipmentDefectsJson);
     }
@@ -10702,6 +10734,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       equipmentUnitJson: equipmentUnitJson == null && nullToAbsent
           ? const Value.absent()
           : Value(equipmentUnitJson),
+      equipmentUnitImpactsJson: equipmentUnitImpactsJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(equipmentUnitImpactsJson),
       equipmentDefectsJson: equipmentDefectsJson == null && nullToAbsent
           ? const Value.absent()
           : Value(equipmentDefectsJson),
@@ -10820,6 +10855,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       equipmentUnitJson: serializer.fromJson<String?>(
         json['equipmentUnitJson'],
       ),
+      equipmentUnitImpactsJson: serializer.fromJson<String?>(
+        json['equipmentUnitImpactsJson'],
+      ),
       equipmentDefectsJson: serializer.fromJson<String?>(
         json['equipmentDefectsJson'],
       ),
@@ -10913,6 +10951,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       'boilerOperatingMode': serializer.toJson<String?>(boilerOperatingMode),
       'rootCauseSummary': serializer.toJson<String?>(rootCauseSummary),
       'equipmentUnitJson': serializer.toJson<String?>(equipmentUnitJson),
+      'equipmentUnitImpactsJson': serializer.toJson<String?>(
+        equipmentUnitImpactsJson,
+      ),
       'equipmentDefectsJson': serializer.toJson<String?>(equipmentDefectsJson),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
     };
@@ -10980,6 +11021,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<String?> boilerOperatingMode = const Value.absent(),
     Value<String?> rootCauseSummary = const Value.absent(),
     Value<String?> equipmentUnitJson = const Value.absent(),
+    Value<String?> equipmentUnitImpactsJson = const Value.absent(),
     Value<String?> equipmentDefectsJson = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
   }) => IncidentDb(
@@ -11124,6 +11166,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     equipmentUnitJson: equipmentUnitJson.present
         ? equipmentUnitJson.value
         : this.equipmentUnitJson,
+    equipmentUnitImpactsJson: equipmentUnitImpactsJson.present
+        ? equipmentUnitImpactsJson.value
+        : this.equipmentUnitImpactsJson,
     equipmentDefectsJson: equipmentDefectsJson.present
         ? equipmentDefectsJson.value
         : this.equipmentDefectsJson,
@@ -11300,6 +11345,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       equipmentUnitJson: data.equipmentUnitJson.present
           ? data.equipmentUnitJson.value
           : this.equipmentUnitJson,
+      equipmentUnitImpactsJson: data.equipmentUnitImpactsJson.present
+          ? data.equipmentUnitImpactsJson.value
+          : this.equipmentUnitImpactsJson,
       equipmentDefectsJson: data.equipmentDefectsJson.present
           ? data.equipmentDefectsJson.value
           : this.equipmentDefectsJson,
@@ -11373,6 +11421,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('boilerOperatingMode: $boilerOperatingMode, ')
           ..write('rootCauseSummary: $rootCauseSummary, ')
           ..write('equipmentUnitJson: $equipmentUnitJson, ')
+          ..write('equipmentUnitImpactsJson: $equipmentUnitImpactsJson, ')
           ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
@@ -11442,6 +11491,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     boilerOperatingMode,
     rootCauseSummary,
     equipmentUnitJson,
+    equipmentUnitImpactsJson,
     equipmentDefectsJson,
     boilerHouseId,
   ]);
@@ -11510,6 +11560,7 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.boilerOperatingMode == this.boilerOperatingMode &&
           other.rootCauseSummary == this.rootCauseSummary &&
           other.equipmentUnitJson == this.equipmentUnitJson &&
+          other.equipmentUnitImpactsJson == this.equipmentUnitImpactsJson &&
           other.equipmentDefectsJson == this.equipmentDefectsJson &&
           other.boilerHouseId == this.boilerHouseId);
 }
@@ -11576,6 +11627,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<String?> boilerOperatingMode;
   final Value<String?> rootCauseSummary;
   final Value<String?> equipmentUnitJson;
+  final Value<String?> equipmentUnitImpactsJson;
   final Value<String?> equipmentDefectsJson;
   final Value<int?> boilerHouseId;
   const IncidentsCompanion({
@@ -11640,6 +11692,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.boilerOperatingMode = const Value.absent(),
     this.rootCauseSummary = const Value.absent(),
     this.equipmentUnitJson = const Value.absent(),
+    this.equipmentUnitImpactsJson = const Value.absent(),
     this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
@@ -11705,6 +11758,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.boilerOperatingMode = const Value.absent(),
     this.rootCauseSummary = const Value.absent(),
     this.equipmentUnitJson = const Value.absent(),
+    this.equipmentUnitImpactsJson = const Value.absent(),
     this.equipmentDefectsJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
   });
@@ -11770,6 +11824,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<String>? boilerOperatingMode,
     Expression<String>? rootCauseSummary,
     Expression<String>? equipmentUnitJson,
+    Expression<String>? equipmentUnitImpactsJson,
     Expression<String>? equipmentDefectsJson,
     Expression<int>? boilerHouseId,
   }) {
@@ -11852,6 +11907,8 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
         'boiler_operating_mode': boilerOperatingMode,
       if (rootCauseSummary != null) 'root_cause_summary': rootCauseSummary,
       if (equipmentUnitJson != null) 'equipment_unit_json': equipmentUnitJson,
+      if (equipmentUnitImpactsJson != null)
+        'equipment_unit_impacts_json': equipmentUnitImpactsJson,
       if (equipmentDefectsJson != null)
         'equipment_defects_json': equipmentDefectsJson,
       if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
@@ -11920,6 +11977,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<String?>? boilerOperatingMode,
     Value<String?>? rootCauseSummary,
     Value<String?>? equipmentUnitJson,
+    Value<String?>? equipmentUnitImpactsJson,
     Value<String?>? equipmentDefectsJson,
     Value<int?>? boilerHouseId,
   }) {
@@ -11996,6 +12054,8 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       boilerOperatingMode: boilerOperatingMode ?? this.boilerOperatingMode,
       rootCauseSummary: rootCauseSummary ?? this.rootCauseSummary,
       equipmentUnitJson: equipmentUnitJson ?? this.equipmentUnitJson,
+      equipmentUnitImpactsJson:
+          equipmentUnitImpactsJson ?? this.equipmentUnitImpactsJson,
       equipmentDefectsJson: equipmentDefectsJson ?? this.equipmentDefectsJson,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
     );
@@ -12217,6 +12277,11 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     if (equipmentUnitJson.present) {
       map['equipment_unit_json'] = Variable<String>(equipmentUnitJson.value);
     }
+    if (equipmentUnitImpactsJson.present) {
+      map['equipment_unit_impacts_json'] = Variable<String>(
+        equipmentUnitImpactsJson.value,
+      );
+    }
     if (equipmentDefectsJson.present) {
       map['equipment_defects_json'] = Variable<String>(
         equipmentDefectsJson.value,
@@ -12292,6 +12357,7 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('boilerOperatingMode: $boilerOperatingMode, ')
           ..write('rootCauseSummary: $rootCauseSummary, ')
           ..write('equipmentUnitJson: $equipmentUnitJson, ')
+          ..write('equipmentUnitImpactsJson: $equipmentUnitImpactsJson, ')
           ..write('equipmentDefectsJson: $equipmentDefectsJson, ')
           ..write('boilerHouseId: $boilerHouseId')
           ..write(')'))
@@ -38767,6 +38833,7 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<String?> boilerOperatingMode,
       Value<String?> rootCauseSummary,
       Value<String?> equipmentUnitJson,
+      Value<String?> equipmentUnitImpactsJson,
       Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
     });
@@ -38833,6 +38900,7 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<String?> boilerOperatingMode,
       Value<String?> rootCauseSummary,
       Value<String?> equipmentUnitJson,
+      Value<String?> equipmentUnitImpactsJson,
       Value<String?> equipmentDefectsJson,
       Value<int?> boilerHouseId,
     });
@@ -39246,6 +39314,11 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<String> get equipmentUnitJson => $composableBuilder(
     column: $table.equipmentUnitJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get equipmentUnitImpactsJson => $composableBuilder(
+    column: $table.equipmentUnitImpactsJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -39667,6 +39740,11 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get equipmentUnitImpactsJson => $composableBuilder(
+    column: $table.equipmentUnitImpactsJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get equipmentDefectsJson => $composableBuilder(
     column: $table.equipmentDefectsJson,
     builder: (column) => ColumnOrderings(column),
@@ -39994,6 +40072,11 @@ class $$IncidentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get equipmentUnitImpactsJson => $composableBuilder(
+    column: $table.equipmentUnitImpactsJson,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get equipmentDefectsJson => $composableBuilder(
     column: $table.equipmentDefectsJson,
     builder: (column) => column,
@@ -40192,6 +40275,7 @@ class $$IncidentsTableTableManager
                 Value<String?> boilerOperatingMode = const Value.absent(),
                 Value<String?> rootCauseSummary = const Value.absent(),
                 Value<String?> equipmentUnitJson = const Value.absent(),
+                Value<String?> equipmentUnitImpactsJson = const Value.absent(),
                 Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion(
@@ -40256,6 +40340,7 @@ class $$IncidentsTableTableManager
                 boilerOperatingMode: boilerOperatingMode,
                 rootCauseSummary: rootCauseSummary,
                 equipmentUnitJson: equipmentUnitJson,
+                equipmentUnitImpactsJson: equipmentUnitImpactsJson,
                 equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,
               ),
@@ -40322,6 +40407,7 @@ class $$IncidentsTableTableManager
                 Value<String?> boilerOperatingMode = const Value.absent(),
                 Value<String?> rootCauseSummary = const Value.absent(),
                 Value<String?> equipmentUnitJson = const Value.absent(),
+                Value<String?> equipmentUnitImpactsJson = const Value.absent(),
                 Value<String?> equipmentDefectsJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
               }) => IncidentsCompanion.insert(
@@ -40386,6 +40472,7 @@ class $$IncidentsTableTableManager
                 boilerOperatingMode: boilerOperatingMode,
                 rootCauseSummary: rootCauseSummary,
                 equipmentUnitJson: equipmentUnitJson,
+                equipmentUnitImpactsJson: equipmentUnitImpactsJson,
                 equipmentDefectsJson: equipmentDefectsJson,
                 boilerHouseId: boilerHouseId,
               ),

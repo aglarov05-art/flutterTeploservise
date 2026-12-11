@@ -818,6 +818,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         ),
                       ],
                       if (incident.equipmentUnit != null ||
+                          incident.equipmentUnitImpacts.isNotEmpty ||
                           incident.equipmentDefects.isNotEmpty ||
                           (incident.powerLossPercent != null &&
                               incident.powerLossPercent! > 0) ||

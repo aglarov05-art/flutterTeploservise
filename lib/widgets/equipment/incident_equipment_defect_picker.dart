@@ -1,14 +1,19 @@
-/// Инженерный блок детализации по котлу, запчастям, причинам, замене и снижению мощности
-/// внутри форм создания и редактирования инцидента (`IncidentFormScreen`, `HouseIncidentFormDialog`).
+/// Единый инженерный блок выбора котлов / общекотельных групп и детализации
+/// их состояния, снижения мощности, сломанных запчастей, причин и заявок на замену
+/// внутри `IncidentFormScreen` и `HouseIncidentFormDialog`.
 ///
-/// Всё внутри опционально и НЕ блокирует быстрое сохранение инцидента в 3 часа ночи:
-/// - 1-тап выбор котла/группы с превью свойств и быстрым переходом в паспорт;
-/// - выбор режима котла (останов / снижение мощности / резерв / работа с дефектом);
-/// - интерактивный ввод снижения мощности (`%`, `МВт`, `Гкал/ч`) с живым расчётом баланса котельной;
-/// - 1-тап выбор поломанных деталей из паспорта котла ИЛИ быстрые категории (с сохранением в паспорт);
-/// - структурированная карточка каждой поломки: пострадавшее свойство + «Было → Стало»,
-///   причина, требуемое действие, срочность и заявка «что привезти/заменить» с кол-вом;
-/// - быстрые чипы корневой причины по котельной.
+/// Ключевые принципы UX:
+/// - **Нет дублирования котлов:** один ряд чипов `Котёл 1..N` (+ опциональные
+///   общекотельные группы).
+/// - **1-тап старт:** при первом нажатии на `Котёл 1` он сразу отмечается
+///   (красный «Аварийный останов») и прямо под чипами раскрывается его карточка
+///   свойств — режим, потеря мощности (%, МВт, Гкал/ч), детали из паспорта / быстрые
+///   категории, «Было → Стало», причина и заявка «что заменить».
+/// - **Несколько котлов независимо:** можно выбрать `Котёл 2`, `Котёл 3` или
+///   насосную группу — для каждого открывается отдельная карточка со своим режимом,
+///   своим падением мощности, своими запчастями и своей причиной, а внизу
+///   считается общий баланс мощности всей котельной.
+/// - Всё опционально и НЕ блокирует быстрое сохранение в 3 часа ночи.
 ///
 /// Кроссплатформенный (Web/Mobile).
 library;
@@ -24,26 +29,34 @@ import 'equipment_unit_detail_sheet.dart';
 
 class IncidentEquipmentDefectPicker extends ConsumerStatefulWidget {
   final int boilerHouseId;
-  final int? selectedUnitId;
-  final String? selectedUnitLocalUuid;
-  final bool boilerStopped;
-  final String? boilerOperatingMode;
-  final double? powerLossPercent;
-  final double? powerLossMw;
-  final double? powerLossGcalH;
+  final int totalBoilers;
+  final Set<int> inactiveBoilers;
+  final bool supplyFullyStopped;
+  final List<IncidentEquipmentUnitImpact> unitImpacts;
   final String? rootCauseSummary;
   final List<IncidentEquipmentDefectDraft> defects;
-  final void Function(int? unitId, {String? localUuid}) onUnitChanged;
-  final void Function(bool stopped, {int? boilerNumber}) onBoilerStoppedChanged;
-  final void Function(String? mode, {int? boilerNumber, double? unitPowerMw})?
-      onOperatingModeChanged;
+
   final void Function({
+    int? unitId,
+    String? unitLocalUuid,
+    int? boilerNumber,
+    String? unitName,
+    String unitType,
+    double? unitPowerMw,
+  }) onToggleUnitImpact;
+  final ValueChanged<String> onRemoveUnitImpact;
+  final void Function(String unitKey, String? mode, {double? unitPowerMw})
+      onUnitModeChanged;
+  final void Function(
+    String unitKey, {
     double? percent,
     double? mw,
     double? gcalH,
     double? unitPowerMw,
     bool clear,
-  })? onPowerLossChanged;
+  }) onUnitPowerLossChanged;
+  final void Function(String unitKey, String? cause) onUnitRootCauseChanged;
+  final ValueChanged<List<BoilerEquipmentUnitModel>>? onPassportUnitsLoaded;
   final ValueChanged<String?>? onRootCauseChanged;
   final void Function(IncidentEquipmentDefectDraft defect) onAddDefect;
   final void Function(int index, IncidentEquipmentDefectDraft defect) onUpdateDefect;
@@ -52,19 +65,18 @@ class IncidentEquipmentDefectPicker extends ConsumerStatefulWidget {
   const IncidentEquipmentDefectPicker({
     super.key,
     required this.boilerHouseId,
-    required this.selectedUnitId,
-    this.selectedUnitLocalUuid,
-    required this.boilerStopped,
-    this.boilerOperatingMode,
-    this.powerLossPercent,
-    this.powerLossMw,
-    this.powerLossGcalH,
+    required this.totalBoilers,
+    required this.inactiveBoilers,
+    required this.supplyFullyStopped,
+    required this.unitImpacts,
     this.rootCauseSummary,
     required this.defects,
-    required this.onUnitChanged,
-    required this.onBoilerStoppedChanged,
-    this.onOperatingModeChanged,
-    this.onPowerLossChanged,
+    required this.onToggleUnitImpact,
+    required this.onRemoveUnitImpact,
+    required this.onUnitModeChanged,
+    required this.onUnitPowerLossChanged,
+    required this.onUnitRootCauseChanged,
+    this.onPassportUnitsLoaded,
     this.onRootCauseChanged,
     required this.onAddDefect,
     required this.onUpdateDefect,
@@ -79,151 +91,84 @@ class IncidentEquipmentDefectPicker extends ConsumerStatefulWidget {
 class _IncidentEquipmentDefectPickerState
     extends ConsumerState<IncidentEquipmentDefectPicker> {
   static const _uuid = Uuid();
-  List<EquipmentComponentModel> _unitComponents = const [];
-  int? _loadedUnitId;
-  bool _loadingComponents = false;
-  late final TextEditingController _rootCauseCtrl;
-  late final TextEditingController _lossMwCtrl;
-  late final TextEditingController _lossGcalCtrl;
+  final Map<int, List<EquipmentComponentModel>> _componentsByUnitId = {};
+  final Set<int> _loadingUnitIds = {};
+  final Set<String> _collapsedKeys = {};
+  bool _showGeneralBlock = false;
+  late final TextEditingController _generalCauseCtrl;
+  String? _lastBoundUnitsSignature;
 
   @override
   void initState() {
     super.initState();
-    _rootCauseCtrl = TextEditingController(text: widget.rootCauseSummary ?? '');
-    _lossMwCtrl = TextEditingController(
-      text: widget.powerLossMw != null ? _fmtNum(widget.powerLossMw!) : '',
-    );
-    _lossGcalCtrl = TextEditingController(
-      text: widget.powerLossGcalH != null ? _fmtNum(widget.powerLossGcalH!) : '',
-    );
-    if (widget.selectedUnitId != null) {
-      _loadComponentsForUnit(widget.selectedUnitId!);
-    }
+    _generalCauseCtrl =
+        TextEditingController(text: widget.rootCauseSummary ?? '');
+    _ensureComponentsLoadedForImpacts(widget.unitImpacts);
   }
 
   @override
   void dispose() {
-    _rootCauseCtrl.dispose();
-    _lossMwCtrl.dispose();
-    _lossGcalCtrl.dispose();
+    _generalCauseCtrl.dispose();
     super.dispose();
-  }
-
-  static String _fmtNum(double v) {
-    final s = v.toStringAsFixed(2);
-    return s.endsWith('.00') ? s.substring(0, s.length - 3) : s;
   }
 
   @override
   void didUpdateWidget(covariant IncidentEquipmentDefectPicker oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.selectedUnitId != _loadedUnitId) {
-      if (widget.selectedUnitId != null) {
-        _loadComponentsForUnit(widget.selectedUnitId!);
-      } else {
-        setState(() {
-          _loadedUnitId = null;
-          _unitComponents = const [];
-        });
+    if (widget.boilerHouseId != oldWidget.boilerHouseId) {
+      _componentsByUnitId.clear();
+      _loadingUnitIds.clear();
+      _collapsedKeys.clear();
+      _lastBoundUnitsSignature = null;
+    }
+    _ensureComponentsLoadedForImpacts(widget.unitImpacts);
+
+    // Новые добавленные котлы всегда раскрываем сразу
+    final oldKeys = oldWidget.unitImpacts.map((u) => u.stableKey).toSet();
+    for (final imp in widget.unitImpacts) {
+      if (!oldKeys.contains(imp.stableKey)) {
+        _collapsedKeys.remove(imp.stableKey);
       }
     }
-    if (widget.powerLossMw != oldWidget.powerLossMw) {
-      final expected =
-          widget.powerLossMw != null ? _fmtNum(widget.powerLossMw!) : '';
-      if (_lossMwCtrl.text != expected &&
-          double.tryParse(_lossMwCtrl.text.replaceAll(',', '.')) !=
-              widget.powerLossMw) {
-        _lossMwCtrl.text = expected;
-      }
-    }
-    if (widget.powerLossGcalH != oldWidget.powerLossGcalH) {
-      final expected =
-          widget.powerLossGcalH != null ? _fmtNum(widget.powerLossGcalH!) : '';
-      if (_lossGcalCtrl.text != expected &&
-          double.tryParse(_lossGcalCtrl.text.replaceAll(',', '.')) !=
-              widget.powerLossGcalH) {
-        _lossGcalCtrl.text = expected;
-      }
-    }
+
     if (widget.rootCauseSummary != oldWidget.rootCauseSummary &&
-        _rootCauseCtrl.text != (widget.rootCauseSummary ?? '')) {
-      _rootCauseCtrl.text = widget.rootCauseSummary ?? '';
+        _generalCauseCtrl.text != (widget.rootCauseSummary ?? '')) {
+      _generalCauseCtrl.text = widget.rootCauseSummary ?? '';
+    }
+  }
+
+  void _ensureComponentsLoadedForImpacts(
+    List<IncidentEquipmentUnitImpact> impacts,
+  ) {
+    for (final imp in impacts) {
+      final uid = imp.equipmentUnitId;
+      if (uid != null &&
+          uid > 0 &&
+          !_componentsByUnitId.containsKey(uid) &&
+          !_loadingUnitIds.contains(uid)) {
+        _loadComponentsForUnit(uid);
+      }
     }
   }
 
   Future<void> _loadComponentsForUnit(int unitId) async {
-    _loadedUnitId = unitId;
-    setState(() => _loadingComponents = true);
+    _loadingUnitIds.add(unitId);
+    if (mounted) setState(() {});
     try {
-      final detail = await ref.read(equipmentServiceProvider).getUnitDetail(unitId);
-      if (mounted && _loadedUnitId == unitId) {
+      final detail =
+          await ref.read(equipmentServiceProvider).getUnitDetail(unitId);
+      if (mounted) {
         setState(() {
-          _unitComponents = detail.components.where((c) => !c.isArchived).toList();
-          _loadingComponents = false;
+          _componentsByUnitId[unitId] =
+              detail.components.where((c) => !c.isArchived).toList();
+          _loadingUnitIds.remove(unitId);
         });
       }
     } catch (_) {
-      if (mounted && _loadedUnitId == unitId) {
-        setState(() => _loadingComponents = false);
+      if (mounted) {
+        setState(() => _loadingUnitIds.remove(unitId));
       }
     }
-  }
-
-  void _addDefectFromPassportComponent(EquipmentComponentModel c) {
-    final defaultSpec = [
-      if ((c.manufacturer ?? '').trim().isNotEmpty) c.manufacturer!.trim(),
-      if ((c.model ?? '').trim().isNotEmpty) c.model!.trim(),
-      if ((c.articleSku ?? '').trim().isNotEmpty) 'SKU: ${c.articleSku!.trim()}',
-    ].join(' • ');
-    final defaultProp = _defaultAffectedPropertyForCategory(c.category);
-    final defaultBefore = c.thermalPowerKw != null && c.thermalPowerKw! > 0
-        ? '${c.thermalPowerKw!.toStringAsFixed(0)} кВт'
-        : (c.electricPowerKw != null && c.electricPowerKw! > 0
-            ? '${c.electricPowerKw!.toStringAsFixed(1)} кВт'
-            : (c.flowRateM3H != null && c.flowRateM3H! > 0
-                ? '${c.flowRateM3H!.toStringAsFixed(1)} м³/ч'
-                : (c.pressureMpa != null && c.pressureMpa! > 0
-                    ? '${c.pressureMpa!.toStringAsFixed(2)} МПа'
-                    : null)));
-
-    widget.onAddDefect(
-      IncidentEquipmentDefectDraft(
-        localUuid: _uuid.v4(),
-        equipmentUnitId: widget.selectedUnitId ?? c.equipmentUnitId,
-        equipmentUnitLocalUuid: widget.selectedUnitLocalUuid,
-        componentId: c.id,
-        componentLocalUuid: c.localUuid,
-        componentCategory: c.category,
-        failureMode: _defaultFailureModeForCategory(c.category),
-        requiredAction: 'repair',
-        affectedProperty: defaultProp,
-        propertyBefore: defaultBefore,
-        urgency: widget.boilerStopped ? 'emergency' : 'urgent',
-        replacementNeededSpec: defaultSpec.isNotEmpty ? defaultSpec : c.slotName,
-        replacementQuantity: 1,
-        displaySlotName: c.slotName,
-        modelHint: c.model,
-        articleSkuHint: c.articleSku,
-      ),
-    );
-  }
-
-  void _addQuickCategoryDefect(String category, String defaultName) {
-    widget.onAddDefect(
-      IncidentEquipmentDefectDraft(
-        localUuid: _uuid.v4(),
-        equipmentUnitId: widget.selectedUnitId,
-        equipmentUnitLocalUuid: widget.selectedUnitLocalUuid,
-        componentCategory: category,
-        customPartName: defaultName,
-        addToPassport: true,
-        failureMode: _defaultFailureModeForCategory(category),
-        requiredAction: 'repair',
-        affectedProperty: _defaultAffectedPropertyForCategory(category),
-        urgency: widget.boilerStopped ? 'emergency' : 'urgent',
-        replacementQuantity: 1,
-      ),
-    );
   }
 
   static String _defaultAffectedPropertyForCategory(String category) {
@@ -252,42 +197,75 @@ class _IncidentEquipmentDefectPickerState
     };
   }
 
-  Future<void> _pickPassportComponent() async {
-    if (_unitComponents.isEmpty) return;
-    final picked = await showDialog<EquipmentComponentModel>(
-      context: context,
-      builder: (ctx) => SimpleDialog(
-        title: const Text('Выбрать деталь из паспорта'),
-        children: _unitComponents.map((c) {
-          return SimpleDialogOption(
-            onPressed: () => Navigator.of(ctx).pop(c),
-            child: ListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                EquipmentCatalogs.componentCategoryIcon(c.category),
-                color: EquipmentCatalogs.componentStatusColor(c.status),
-              ),
-              title: Text(c.slotName, style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text(
-                [
-                  EquipmentCatalogs.componentCategoryLabels[c.category] ?? c.category,
-                  if (c.model != null && c.model!.isNotEmpty) c.model!,
-                  if (c.articleSku != null && c.articleSku!.isNotEmpty)
-                    'SKU: ${c.articleSku}',
-                ].join(' • '),
-                style: const TextStyle(fontSize: 11.5),
-              ),
-            ),
-          );
-        }).toList(),
+  void _addDefectFromPassportComponent(
+    EquipmentComponentModel c, {
+    required IncidentEquipmentUnitImpact? impact,
+  }) {
+    final defaultSpec = [
+      if ((c.manufacturer ?? '').trim().isNotEmpty) c.manufacturer!.trim(),
+      if ((c.model ?? '').trim().isNotEmpty) c.model!.trim(),
+      if ((c.articleSku ?? '').trim().isNotEmpty) 'SKU: ${c.articleSku!.trim()}',
+    ].join(' • ');
+    final defaultProp = _defaultAffectedPropertyForCategory(c.category);
+    final defaultBefore = c.thermalPowerKw != null && c.thermalPowerKw! > 0
+        ? '${c.thermalPowerKw!.toStringAsFixed(0)} кВт'
+        : (c.electricPowerKw != null && c.electricPowerKw! > 0
+            ? '${c.electricPowerKw!.toStringAsFixed(1)} кВт'
+            : (c.flowRateM3H != null && c.flowRateM3H! > 0
+                ? '${c.flowRateM3H!.toStringAsFixed(1)} м³/ч'
+                : (c.pressureMpa != null && c.pressureMpa! > 0
+                    ? '${c.pressureMpa!.toStringAsFixed(2)} МПа'
+                    : null)));
+
+    widget.onAddDefect(
+      IncidentEquipmentDefectDraft(
+        localUuid: _uuid.v4(),
+        equipmentUnitId: impact?.equipmentUnitId ?? c.equipmentUnitId,
+        equipmentUnitLocalUuid: impact?.equipmentUnitLocalUuid,
+        componentId: c.id,
+        componentLocalUuid: c.localUuid,
+        componentCategory: c.category,
+        failureMode: _defaultFailureModeForCategory(c.category),
+        requiredAction: 'repair',
+        affectedProperty: defaultProp,
+        propertyBefore: defaultBefore,
+        urgency: (impact?.isStopped ?? false) ? 'emergency' : 'urgent',
+        replacementNeededSpec: defaultSpec.isNotEmpty ? defaultSpec : c.slotName,
+        replacementQuantity: 1,
+        displaySlotName: c.slotName,
+        modelHint: c.model,
+        articleSkuHint: c.articleSku,
+        unitKeyHint: impact?.stableKey,
       ),
     );
-    if (picked == null) return;
-    _addDefectFromPassportComponent(picked);
   }
 
-  Future<void> _addCustomPartDialog() async {
+  void _addQuickCategoryDefect(
+    String category,
+    String defaultName, {
+    required IncidentEquipmentUnitImpact? impact,
+  }) {
+    widget.onAddDefect(
+      IncidentEquipmentDefectDraft(
+        localUuid: _uuid.v4(),
+        equipmentUnitId: impact?.equipmentUnitId,
+        equipmentUnitLocalUuid: impact?.equipmentUnitLocalUuid,
+        componentCategory: category,
+        customPartName: defaultName,
+        addToPassport: true,
+        failureMode: _defaultFailureModeForCategory(category),
+        requiredAction: 'repair',
+        affectedProperty: _defaultAffectedPropertyForCategory(category),
+        urgency: (impact?.isStopped ?? false) ? 'emergency' : 'urgent',
+        replacementQuantity: 1,
+        unitKeyHint: impact?.stableKey,
+      ),
+    );
+  }
+
+  Future<void> _addCustomPartDialog({
+    required IncidentEquipmentUnitImpact? impact,
+  }) async {
     String category = 'other';
     String customName = '';
     bool addToPassport = true;
@@ -296,7 +274,11 @@ class _IncidentEquipmentDefectPickerState
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Вписать деталь вручную'),
+          title: Text(
+            impact != null
+                ? 'Деталь для ${impact.displayName}'
+                : 'Вписать деталь вручную',
+          ),
           content: SizedBox(
             width: 380,
             child: Column(
@@ -310,7 +292,8 @@ class _IncidentEquipmentDefectPickerState
                     border: OutlineInputBorder(),
                   ),
                   items: EquipmentCatalogs.componentCategoryLabels.entries
-                      .map((e) => DropdownMenuItem(value: e.key, child: Text(e.value)))
+                      .map((e) =>
+                          DropdownMenuItem(value: e.key, child: Text(e.value)))
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setDlg(() => category = v);
@@ -355,16 +338,19 @@ class _IncidentEquipmentDefectPickerState
                 Navigator.of(ctx).pop(
                   IncidentEquipmentDefectDraft(
                     localUuid: _uuid.v4(),
-                    equipmentUnitId: widget.selectedUnitId,
-                    equipmentUnitLocalUuid: widget.selectedUnitLocalUuid,
+                    equipmentUnitId: impact?.equipmentUnitId,
+                    equipmentUnitLocalUuid: impact?.equipmentUnitLocalUuid,
                     componentCategory: category,
                     customPartName: customName.trim(),
                     addToPassport: addToPassport,
                     failureMode: _defaultFailureModeForCategory(category),
                     requiredAction: 'repair',
-                    affectedProperty: _defaultAffectedPropertyForCategory(category),
-                    urgency: widget.boilerStopped ? 'emergency' : 'urgent',
+                    affectedProperty:
+                        _defaultAffectedPropertyForCategory(category),
+                    urgency:
+                        (impact?.isStopped ?? false) ? 'emergency' : 'urgent',
                     replacementQuantity: 1,
+                    unitKeyHint: impact?.stableKey,
                   ),
                 );
               },
@@ -379,176 +365,238 @@ class _IncidentEquipmentDefectPickerState
     }
   }
 
+  static (Color, IconData, String?) _impactVisualStyle(
+    BuildContext context,
+    IncidentEquipmentUnitImpact? impact, {
+    required bool forceStopped,
+  }) {
+    final red = AppTheme.red(context);
+    final green = AppTheme.green(context);
+    if (impact == null) {
+      if (forceStopped) {
+        return (red, Icons.power_off_rounded, null);
+      }
+      return (green, Icons.local_fire_department_rounded, null);
+    }
+    return switch (impact.operatingMode) {
+      'stopped' => (red, Icons.power_off_rounded, 'останов'),
+      'reduced_power' => (
+          const Color(0xFFD97706),
+          Icons.trending_down_rounded,
+          impact.powerLossPercent != null
+              ? '−${impact.powerLossPercent!.round()}%'
+              : 'снижена',
+        ),
+      'standby_switched' => (
+          const Color(0xFF0D9488),
+          Icons.swap_horiz_rounded,
+          'резерв',
+        ),
+      'running_with_defect' => (
+          const Color(0xFFEA580C),
+          Icons.warning_amber_rounded,
+          'дефект',
+        ),
+      _ => impact.isStopped
+          ? (red, Icons.power_off_rounded, 'останов')
+          : (const Color(0xFFEA580C), Icons.build_rounded, 'выбран'),
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final summaryAsync =
         ref.watch(boilerHouseEquipmentSummaryProvider(widget.boilerHouseId));
     final summary = summaryAsync.asData?.value;
-    final units = summary?.units ?? const <BoilerEquipmentUnitModel>[];
-    final selectedUnit = units
-        .where((u) =>
-            (widget.selectedUnitId != null && u.id == widget.selectedUnitId) ||
-            (widget.selectedUnitLocalUuid != null &&
-                u.localUuid == widget.selectedUnitLocalUuid))
-        .firstOrNull;
-    final unitPowerMw = selectedUnit != null && selectedUnit.effectivePowerMw > 0
-        ? selectedUnit.effectivePowerMw
-        : null;
+    final allUnits = summary?.units ?? const <BoilerEquipmentUnitModel>[];
+    final passportBoilers = allUnits.where((u) => u.isBoiler).toList();
+    final passportGroups = allUnits.where((u) => !u.isBoiler).toList();
+
+    // Подвязываем passport unitId/мощность для котлов, выбранных до загрузки сводки
+    if (allUnits.isNotEmpty && widget.onPassportUnitsLoaded != null) {
+      final sig = allUnits.map((u) => '${u.id}:${u.effectivePowerMw}').join(',');
+      if (sig != _lastBoundUnitsSignature &&
+          widget.unitImpacts.any(
+            (imp) =>
+                imp.equipmentUnitId == null ||
+                (imp.powerLossMw == null && imp.powerLossPercent != null),
+          )) {
+        _lastBoundUnitsSignature = sig;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.onPassportUnitsLoaded!(allUnits);
+        });
+      }
+    }
+
+    // Определяем единый список котлов 1..N (без дублей!)
+    int maxBoilerNum = widget.totalBoilers;
+    for (final u in passportBoilers) {
+      if (u.boilerNumber != null && u.boilerNumber! > maxBoilerNum) {
+        maxBoilerNum = u.boilerNumber!;
+      }
+    }
+    for (final imp in widget.unitImpacts) {
+      if (imp.unitType == 'boiler' &&
+          imp.boilerNumber != null &&
+          imp.boilerNumber! > maxBoilerNum) {
+        maxBoilerNum = imp.boilerNumber!;
+      }
+    }
+
     final cs = Theme.of(context).colorScheme;
-    final effectiveMode =
-        widget.boilerOperatingMode ?? (widget.boilerStopped ? 'stopped' : null);
-    final showPowerLossControls = effectiveMode == 'reduced_power' ||
-        effectiveMode == 'stopped' ||
-        widget.powerLossPercent != null ||
-        widget.powerLossMw != null;
-    final addedCompIds = widget.defects
-        .map((d) => d.componentId)
-        .whereType<int>()
-        .toSet();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    // Распределяем дефекты по индексам для безопасного onUpdateDefect/onRemoveDefect
+    final matchedDefectIndices = <int>{};
+    final defectsByImpactKey = <String, List<(int, IncidentEquipmentDefectDraft)>>{};
+    for (final imp in widget.unitImpacts) {
+      final bucket = <(int, IncidentEquipmentDefectDraft)>[];
+      for (int i = 0; i < widget.defects.length; i++) {
+        if (!matchedDefectIndices.contains(i) && imp.matchesDefect(widget.defects[i])) {
+          bucket.add((i, widget.defects[i]));
+          matchedDefectIndices.add(i);
+        }
+      }
+      defectsByImpactKey[imp.stableKey] = bucket;
+    }
+    final unmatchedDefects = <(int, IncidentEquipmentDefectDraft)>[
+      for (int i = 0; i < widget.defects.length; i++)
+        if (!matchedDefectIndices.contains(i)) (i, widget.defects[i]),
+    ];
 
     return Column(
       key: const ValueKey('incident_equipment_defect_picker'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Divider(height: 22, color: AppTheme.glassBorder(context)),
-        Row(
-          children: [
-            const Icon(
-              Icons.precision_manufacturing_rounded,
-              size: 17,
-              color: Color(0xFF0D9488),
+        if (maxBoilerNum > 0) ...[
+          Text(
+            'Нажмите на котёл, чтобы отметить останов, снижение мощности или сломанные узлы:',
+            style: TextStyle(
+              color: cs.onSurface.withAlpha(155),
+              fontSize: 12,
             ),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                'Оборудование, мощность и сломанные узлы',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                  color: cs.onSurface,
-                ),
-              ),
-            ),
-            if (widget.defects.isNotEmpty)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDC2626).withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'Узлов: ${widget.defects.length}',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFDC2626),
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        Text(
-          'Опционально — укажите конкретный котёл, потерю мощности, причину и что нужно заменить.',
-          style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-        ),
-        const SizedBox(height: 10),
-
-        // 1. Быстрый выбор котла / общекотельной группы (визуальные чипы + dropdown)
-        if (units.isNotEmpty) ...[
+          ),
+          const SizedBox(height: 8),
           Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final u in units)
-                ChoiceChip(
-                  key: ValueKey('incident_unit_chip_${u.id ?? u.localUuid}'),
-                  avatar: Icon(
-                    EquipmentCatalogs.unitTypeIcon(u.unitType),
-                    size: 15,
-                    color: (widget.selectedUnitId == u.id)
-                        ? Colors.white
-                        : EquipmentCatalogs.unitStatusColor(u.status),
-                  ),
-                  label: Text(
-                    u.effectivePowerMw > 0
-                        ? '${u.name} · ${u.effectivePowerMw.toStringAsFixed(1)} МВт'
-                        : u.name,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: (widget.selectedUnitId == u.id)
-                          ? Colors.white
-                          : cs.onSurface,
+            spacing: 8,
+            runSpacing: 8,
+            children: List.generate(maxBoilerNum, (index) {
+              final boilerNum = index + 1;
+              final passportUnit = passportBoilers
+                  .where((u) => u.boilerNumber == boilerNum)
+                  .firstOrNull;
+              final impact = widget.unitImpacts
+                  .where(
+                    (imp) =>
+                        (passportUnit != null && imp.matchesUnit(passportUnit)) ||
+                        (imp.unitType == 'boiler' && imp.boilerNumber == boilerNum),
+                  )
+                  .firstOrNull;
+              final defectCount = impact != null
+                  ? (defectsByImpactKey[impact.stableKey]?.length ?? 0)
+                  : 0;
+              final isLegacyInactive = widget.supplyFullyStopped ||
+                  widget.inactiveBoilers.contains(boilerNum);
+              final (chipColor, chipIcon, modeBadge) = _impactVisualStyle(
+                context,
+                impact,
+                forceStopped: isLegacyInactive,
+              );
+              final isSelected = impact != null || isLegacyInactive;
+              final unitPowMw =
+                  passportUnit != null && passportUnit.effectivePowerMw > 0
+                      ? passportUnit.effectivePowerMw
+                      : null;
+
+              return Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  key: ValueKey('incident_boiler_chip_$boilerNum'),
+                  borderRadius: BorderRadius.circular(18),
+                  onTap: () {
+                    widget.onToggleUnitImpact(
+                      unitId: passportUnit?.id,
+                      unitLocalUuid: passportUnit?.localUuid,
+                      boilerNumber: boilerNum,
+                      unitName: passportUnit?.name ?? 'Котёл №$boilerNum',
+                      unitType: 'boiler',
+                      unitPowerMw: unitPowMw,
+                    );
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: chipColor.withAlpha(
+                        isSelected ? (isDark ? 55 : 32) : (isDark ? 32 : 18),
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: chipColor.withAlpha(isSelected ? 210 : 125),
+                        width: isSelected ? 1.4 : 1.0,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(chipIcon, size: 15, color: chipColor),
+                        const SizedBox(width: 5),
+                        Text(
+                          unitPowMw != null
+                              ? 'Котёл $boilerNum · ${unitPowMw.toStringAsFixed(1)} МВт'
+                              : 'Котёл $boilerNum',
+                          style: TextStyle(
+                            color: chipColor,
+                            fontSize: 13,
+                            fontWeight:
+                                isSelected ? FontWeight.w700 : FontWeight.w600,
+                          ),
+                        ),
+                        if (modeBadge != null) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: chipColor.withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              defectCount > 0
+                                  ? '$modeBadge · $defectCount'
+                                  : modeBadge,
+                              style: TextStyle(
+                                color: chipColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  selected: widget.selectedUnitId != null &&
-                      widget.selectedUnitId == u.id,
-                  selectedColor: const Color(0xFF0D9488),
-                  onSelected: (selected) {
-                    if (selected) {
-                      widget.onUnitChanged(u.id, localUuid: u.localUuid);
-                    } else {
-                      widget.onUnitChanged(null, localUuid: null);
-                    }
-                  },
                 ),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
-
-        DropdownButtonFormField<int?>(
-          key: const ValueKey('incident_equipment_unit_dropdown'),
-          initialValue: units.any((u) => u.id == widget.selectedUnitId)
-              ? widget.selectedUnitId
-              : null,
-          decoration: const InputDecoration(
-            labelText: 'Аварийный котёл / группа (опционально)',
-            isDense: true,
-            border: OutlineInputBorder(),
-          ),
-          items: [
-            const DropdownMenuItem<int?>(
-              value: null,
-              child: Text('Не привязан к конкретному агрегату'),
-            ),
-            ...units.map(
-              (u) => DropdownMenuItem<int?>(
-                value: u.id,
-                child: Text(
-                  '${u.name} (${EquipmentCatalogs.unitStatusLabels[u.status] ?? u.status})',
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ),
-          ],
-          onChanged: (unitId) {
-            final chosen = units.where((u) => u.id == unitId).firstOrNull;
-            widget.onUnitChanged(unitId, localUuid: chosen?.localUuid);
-          },
-        ),
-
-        // 1b. Превью свойств выбранного котла прямо в форме инцидента
-        if (selectedUnit != null) ...[
-          const SizedBox(height: 8),
-          _SelectedBoilerSpecsPreview(
-            unit: selectedUnit,
-            boilerHouseId: widget.boilerHouseId,
+              );
+            }),
           ),
         ],
 
-        // 2. Режим работы котла и снижение мощности
-        if (widget.selectedUnitId != null ||
-            (widget.selectedUnitLocalUuid?.isNotEmpty ?? false) ||
-            showPowerLossControls) ...[
+        // Опциональный ряд общекотельных групп (Насосная, ХВО, ГРУ, Автоматика)
+        if (passportGroups.isNotEmpty) ...[
           const SizedBox(height: 10),
           Text(
-            'Режим котла и влияние на мощность',
+            'Общекотельное оборудование (опционально):',
             style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: cs.onSurface,
+              color: cs.onSurface.withAlpha(140),
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
             ),
           ),
           const SizedBox(height: 6),
@@ -556,514 +604,960 @@ class _IncidentEquipmentDefectPickerState
             spacing: 6,
             runSpacing: 6,
             children: [
-              for (final entry in const [
-                ('stopped', 'Аварийный останов', Icons.power_off_rounded, Color(0xFFDC2626)),
-                ('reduced_power', 'Снижена мощность', Icons.trending_down_rounded, Color(0xFFD97706)),
-                ('standby_switched', 'Перевод на резерв', Icons.swap_horiz_rounded, Color(0xFF0D9488)),
-                ('running_with_defect', 'В работе с дефектом', Icons.warning_amber_rounded, Color(0xFFEA580C)),
-              ])
-                ChoiceChip(
-                  key: ValueKey('incident_boiler_mode_${entry.$1}'),
-                  avatar: Icon(
-                    entry.$3,
-                    size: 15,
-                    color: effectiveMode == entry.$1 ? Colors.white : entry.$4,
-                  ),
-                  label: Text(
-                    entry.$2,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: effectiveMode == entry.$1 ? Colors.white : cs.onSurface,
+              for (final g in passportGroups) ...[
+                () {
+                  final impact = widget.unitImpacts
+                      .where((imp) => imp.matchesUnit(g))
+                      .firstOrNull;
+                  final selected = impact != null;
+                  final defectCount = impact != null
+                      ? (defectsByImpactKey[impact.stableKey]?.length ?? 0)
+                      : 0;
+                  const tone = Color(0xFF0D9488);
+                  return FilterChip(
+                    key: ValueKey('incident_group_chip_${g.id ?? g.localUuid}'),
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(
+                      EquipmentCatalogs.unitTypeIcon(g.unitType),
+                      size: 15,
+                      color: selected ? Colors.white : tone,
                     ),
-                  ),
-                  selected: effectiveMode == entry.$1,
-                  selectedColor: entry.$4,
-                  onSelected: (sel) {
-                    final nextMode = sel ? entry.$1 : null;
-                    if (widget.onOperatingModeChanged != null) {
-                      widget.onOperatingModeChanged!(
-                        nextMode,
-                        boilerNumber: selectedUnit?.boilerNumber,
-                        unitPowerMw: unitPowerMw,
+                    label: Text(
+                      defectCount > 0 ? '${g.name} · $defectCount' : g.name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: selected ? Colors.white : cs.onSurface,
+                      ),
+                    ),
+                    selected: selected,
+                    selectedColor: tone,
+                    showCheckmark: false,
+                    onSelected: (_) {
+                      widget.onToggleUnitImpact(
+                        unitId: g.id,
+                        unitLocalUuid: g.localUuid,
+                        unitName: g.name,
+                        unitType: g.unitType,
+                        unitPowerMw: g.effectivePowerMw > 0
+                            ? g.effectivePowerMw
+                            : null,
                       );
-                    } else {
-                      widget.onBoilerStoppedChanged(
-                        nextMode == 'stopped',
-                        boilerNumber: selectedUnit?.boilerNumber,
-                      );
-                    }
-                  },
-                ),
+                    },
+                  );
+                }(),
+              ],
             ],
-          ),
-          const SizedBox(height: 4),
-          SwitchListTile.adaptive(
-            key: const ValueKey('incident_boiler_stopped_switch'),
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            title: const Text(
-              'Котёл остановлен (аварийный останов)',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(
-              widget.boilerStopped
-                  ? 'Котёл перейдёт в «Аварийный останов», располагаемая мощность снизится'
-                  : 'Котёл продолжает работу / в резерве',
-              style: TextStyle(
-                fontSize: 11.5,
-                color: widget.boilerStopped
-                    ? const Color(0xFFDC2626)
-                    : cs.onSurfaceVariant,
-              ),
-            ),
-            value: widget.boilerStopped,
-            onChanged: (v) {
-              if (widget.onOperatingModeChanged != null) {
-                widget.onOperatingModeChanged!(
-                  v ? 'stopped' : null,
-                  boilerNumber: selectedUnit?.boilerNumber,
-                  unitPowerMw: unitPowerMw,
-                );
-              } else {
-                widget.onBoilerStoppedChanged(
-                  v,
-                  boilerNumber: selectedUnit?.boilerNumber,
-                );
-              }
-            },
-          ),
-        ] else if (widget.onPowerLossChanged != null) ...[
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: ActionChip(
-              key: const ValueKey('incident_specify_power_loss_btn'),
-              avatar: const Icon(
-                Icons.trending_down_rounded,
-                size: 16,
-                color: Color(0xFFD97706),
-              ),
-              label: const Text(
-                'Указать снижение мощности котельной',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-              ),
-              onPressed: () {
-                if (widget.onOperatingModeChanged != null) {
-                  widget.onOperatingModeChanged!('reduced_power');
-                } else {
-                  widget.onPowerLossChanged!(percent: 25);
-                }
-              },
-            ),
           ),
         ],
 
-        // 2b. Блок точного снижения мощности (%, МВт, Гкал/ч + баланс котельной)
-        if (showPowerLossControls && widget.onPowerLossChanged != null) ...[
-          const SizedBox(height: 6),
-          _buildPowerLossCard(
+        // Индивидуальные карточки свойств для КАЖДОГО выбранного котла / группы
+        if (widget.unitImpacts.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          for (final imp in widget.unitImpacts) ...[
+            () {
+              final passportUnit = allUnits
+                  .where((u) => imp.matchesUnit(u))
+                  .firstOrNull;
+              final unitDefects =
+                  defectsByImpactKey[imp.stableKey] ?? const [];
+              final unitComps = imp.equipmentUnitId != null
+                  ? (_componentsByUnitId[imp.equipmentUnitId!] ?? const [])
+                  : const <EquipmentComponentModel>[];
+              final isLoadingComps = imp.equipmentUnitId != null &&
+                  _loadingUnitIds.contains(imp.equipmentUnitId!);
+              final isExpanded = !_collapsedKeys.contains(imp.stableKey);
+
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _PerUnitIncidentCard(
+                  key: ValueKey('incident_unit_impact_card_${imp.stableKey}'),
+                  boilerHouseId: widget.boilerHouseId,
+                  impact: imp,
+                  passportUnit: passportUnit,
+                  passportComponents: unitComps,
+                  loadingComponents: isLoadingComps,
+                  unitDefects: unitDefects,
+                  isExpanded: isExpanded,
+                  onToggleExpanded: () {
+                    setState(() {
+                      if (isExpanded) {
+                        _collapsedKeys.add(imp.stableKey);
+                      } else {
+                        _collapsedKeys.remove(imp.stableKey);
+                      }
+                    });
+                  },
+                  onRemove: () => widget.onRemoveUnitImpact(imp.stableKey),
+                  onModeChanged: (mode) => widget.onUnitModeChanged(
+                    imp.stableKey,
+                    mode,
+                    unitPowerMw: passportUnit != null &&
+                            passportUnit.effectivePowerMw > 0
+                        ? passportUnit.effectivePowerMw
+                        : null,
+                  ),
+                  onPowerLossChanged: ({percent, mw, gcalH, clear = false}) =>
+                      widget.onUnitPowerLossChanged(
+                    imp.stableKey,
+                    percent: percent,
+                    mw: mw,
+                    gcalH: gcalH,
+                    unitPowerMw: passportUnit != null &&
+                            passportUnit.effectivePowerMw > 0
+                        ? passportUnit.effectivePowerMw
+                        : null,
+                    clear: clear,
+                  ),
+                  onRootCauseChanged: (cause) =>
+                      widget.onUnitRootCauseChanged(imp.stableKey, cause),
+                  onAddPassportComponent: (c) =>
+                      _addDefectFromPassportComponent(c, impact: imp),
+                  onAddQuickCategory: (cat, label) =>
+                      _addQuickCategoryDefect(cat, label, impact: imp),
+                  onAddCustomPart: () => _addCustomPartDialog(impact: imp),
+                  onUpdateDefect: widget.onUpdateDefect,
+                  onRemoveDefect: widget.onRemoveDefect,
+                ),
+              );
+            }(),
+          ],
+        ],
+
+        // Общий живой баланс мощности по всей котельной (суммарно по всем выбранным котлам)
+        if (widget.unitImpacts.isNotEmpty)
+          _buildTotalPowerBalanceBanner(
             context,
             summary: summary,
-            selectedUnit: selectedUnit,
-            unitPowerMw: unitPowerMw,
-          ),
-        ],
-
-        // 3. Что именно сломалось: запчасти из паспорта (1 тап) + быстрые категории
-        const SizedBox(height: 10),
-        Text(
-          'Что именно вышло из строя / требует замены',
-          style: TextStyle(
-            fontSize: 12.5,
-            fontWeight: FontWeight.w700,
-            color: cs.onSurface,
-          ),
-        ),
-        const SizedBox(height: 6),
-
-        if (_loadingComponents)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 6),
-            child: LinearProgressIndicator(minHeight: 2),
+            allUnits: allUnits,
           ),
 
-        // 3a. Прямые 1-тап чипы деталей из паспорта выбранного котла
-        if (_unitComponents.isNotEmpty) ...[
-          Text(
-            'Узлы из паспорта (${selectedUnit?.name ?? "котла"}) — нажмите, чтобы добавить поломку:',
-            style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 5),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final c in _unitComponents)
-                ActionChip(
-                  key: ValueKey('incident_passport_part_chip_${c.id ?? c.localUuid}'),
-                  avatar: Icon(
-                    addedCompIds.contains(c.id)
-                        ? Icons.check_circle_rounded
-                        : EquipmentCatalogs.componentCategoryIcon(c.category),
-                    size: 15,
-                    color: addedCompIds.contains(c.id)
-                        ? const Color(0xFFDC2626)
-                        : EquipmentCatalogs.componentStatusColor(c.status),
-                  ),
-                  label: Text(
-                    (c.model != null && c.model!.isNotEmpty)
-                        ? '${c.slotName} (${c.model})'
-                        : c.slotName,
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                  ),
-                  backgroundColor: addedCompIds.contains(c.id)
-                      ? const Color(0xFFDC2626).withValues(alpha: 0.10)
-                      : null,
-                  onPressed: () => _addDefectFromPassportComponent(c),
-                ),
-            ],
-          ),
+        // Непривязанные (общекотельные) дефекты, если были
+        if (unmatchedDefects.isNotEmpty) ...[
           const SizedBox(height: 8),
-        ],
-
-        // 3b. Быстрые 1-тап категории (работают всегда, даже если паспорт котла ещё пуст!)
-        Text(
-          'Быстро добавить по типу узла:',
-          style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
-        ),
-        const SizedBox(height: 5),
-        Wrap(
-          spacing: 6,
-          runSpacing: 5,
-          children: [
-            for (final quick in const [
-              ('burner', 'Горелка'),
-              ('pump', 'Насос'),
-              ('heat_exchanger_sections', 'Теплообменник / секции'),
-              ('gas_ramp_valves', 'Газовая рампа / клапан'),
-              ('safety_armature', 'Арматура / задвижка'),
-              ('automation', 'Автоматика / датчик'),
-              ('fan_exhauster', 'Дымосос / вентилятор'),
-              ('electric_motor', 'Электродвигатель / ПЧ'),
-            ])
-              ActionChip(
-                key: ValueKey('incident_quick_cat_${quick.$1}'),
-                visualDensity: VisualDensity.compact,
-                avatar: Icon(
-                  EquipmentCatalogs.componentCategoryIcon(quick.$1),
-                  size: 14,
-                  color: const Color(0xFF2563EB),
-                ),
-                label: Text(
-                  '+ ${quick.$2}',
-                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                ),
-                onPressed: () => _addQuickCategoryDefect(quick.$1, quick.$2),
-              ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: [
-            if (widget.selectedUnitId != null)
-              FilledButton.tonalIcon(
-                key: const ValueKey('incident_pick_passport_part_btn'),
-                onPressed: _loadingComponents || _unitComponents.isEmpty
-                    ? null
-                    : _pickPassportComponent,
-                icon: _loadingComponents
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.list_alt_rounded, size: 16),
-                label: Text(
-                  _unitComponents.isEmpty
-                      ? 'В паспорте нет деталей'
-                      : 'Из паспорта (${_unitComponents.length})',
-                ),
-              ),
-            OutlinedButton.icon(
-              key: const ValueKey('incident_add_custom_part_btn'),
-              onPressed: _addCustomPartDialog,
-              icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('Вписать деталь вручную'),
-            ),
-          ],
-        ),
-
-        // 4. Список выбранных дефектов с пострадавшими свойствами, Было→Стало, причиной и заменой
-        for (int i = 0; i < widget.defects.length; i++) ...[
-          const SizedBox(height: 10),
-          _DefectDraftCard(
-            index: i,
-            draft: widget.defects[i],
-            unitPowerMw: unitPowerMw,
-            onChanged: (updated) => widget.onUpdateDefect(i, updated),
-            onRemove: () => widget.onRemoveDefect(i),
-          ),
-        ],
-
-        // 5. Краткая причина по котельной / котлу (быстрые чипы + поле ввода)
-        if (widget.onRootCauseChanged != null) ...[
-          const SizedBox(height: 12),
           Text(
-            'Краткая причина неисправности (опционально)',
+            'Общекотельные дефекты и узлы',
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
               color: cs.onSurface,
             ),
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 5,
-            children: [
-              for (final preset in EquipmentCatalogs.rootCauseQuickPresets)
-                ActionChip(
-                  visualDensity: VisualDensity.compact,
-                  label: Text(preset, style: const TextStyle(fontSize: 11.5)),
-                  onPressed: () {
-                    final cur = _rootCauseCtrl.text.trim();
-                    final next = cur.isEmpty
-                        ? preset
-                        : (cur.contains(preset) ? cur : '$cur; $preset');
-                    _rootCauseCtrl.text = next;
-                    widget.onRootCauseChanged!(next);
-                  },
-                ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          TextField(
-            key: const ValueKey('incident_root_cause_field'),
-            controller: _rootCauseCtrl,
-            maxLines: 2,
-            decoration: InputDecoration(
-              labelText: 'Причина по котлу / котельной',
-              hintText: 'Например: прогар жаровой трубы, падение давления газа до 0.2 МПа...',
-              isDense: true,
-              border: const OutlineInputBorder(),
-              suffixIcon: _rootCauseCtrl.text.isNotEmpty
-                  ? IconButton(
-                      icon: const Icon(Icons.close_rounded, size: 17),
-                      onPressed: () {
-                        _rootCauseCtrl.clear();
-                        widget.onRootCauseChanged!(null);
-                      },
-                    )
-                  : null,
+          for (final entry in unmatchedDefects) ...[
+            const SizedBox(height: 8),
+            _DefectDraftCard(
+              index: entry.$1,
+              draft: entry.$2,
+              onChanged: (updated) => widget.onUpdateDefect(entry.$1, updated),
+              onRemove: () => widget.onRemoveDefect(entry.$1),
             ),
-            onChanged: (v) => widget.onRootCauseChanged!(v),
-          ),
+          ],
+        ],
+
+        // Компактная кнопка «Общекотельная причина / деталь», если котёл не выбран
+        if (widget.unitImpacts.isEmpty && widget.onRootCauseChanged != null) ...[
+          const SizedBox(height: 6),
+          if (!_showGeneralBlock &&
+              (widget.rootCauseSummary ?? '').trim().isEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('incident_toggle_general_equipment_btn'),
+                style: TextButton.styleFrom(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  minimumSize: const Size(0, 30),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                onPressed: () => setState(() => _showGeneralBlock = true),
+                icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
+                label: const Text(
+                  'Указать общекотельную причину или деталь без выбора котла',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            )
+          else ...[
+            const SizedBox(height: 6),
+            TextField(
+              key: const ValueKey('incident_root_cause_field'),
+              controller: _generalCauseCtrl,
+              maxLines: 2,
+              decoration: InputDecoration(
+                labelText: 'Общая причина по котельной (опционально)',
+                hintText: 'Например: отключение электроэнергии, падение давления газа...',
+                isDense: true,
+                border: const OutlineInputBorder(),
+                suffixIcon: _generalCauseCtrl.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 17),
+                        onPressed: () {
+                          _generalCauseCtrl.clear();
+                          widget.onRootCauseChanged!(null);
+                        },
+                      )
+                    : null,
+              ),
+              onChanged: (v) => widget.onRootCauseChanged!(v),
+            ),
+            const SizedBox(height: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const ValueKey('incident_add_custom_part_btn'),
+                onPressed: () => _addCustomPartDialog(impact: null),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('Вписать общекотельную деталь'),
+              ),
+            ),
+          ],
         ],
       ],
     );
   }
 
-  Widget _buildPowerLossCard(
+  Widget _buildTotalPowerBalanceBanner(
     BuildContext context, {
     required BoilerHouseEquipmentSummaryModel? summary,
-    required BoilerEquipmentUnitModel? selectedUnit,
-    required double? unitPowerMw,
+    required List<BoilerEquipmentUnitModel> allUnits,
   }) {
-    final cs = Theme.of(context).colorScheme;
-    final pct = (widget.powerLossPercent ?? 0).clamp(0.0, 100.0);
-    final lossMw = widget.powerLossMw ??
-        (unitPowerMw != null && pct > 0 ? unitPowerMw * pct / 100.0 : 0.0);
-    final lossGcal = widget.powerLossGcalH ?? mwToGcalH(lossMw);
+    double totalLossMw = 0.0;
+    double newDeltaGcal = 0.0;
+    for (final imp in widget.unitImpacts) {
+      final matched = allUnits.where((u) => imp.matchesUnit(u)).firstOrNull;
+      final lossMw = imp.powerLossMw ??
+          ((matched != null &&
+                  matched.effectivePowerMw > 0 &&
+                  imp.powerLossPercent != null)
+              ? matched.effectivePowerMw * imp.powerLossPercent! / 100.0
+              : 0.0);
+      final lossGcal = imp.powerLossGcalH ?? mwToGcalH(lossMw);
+      if (lossMw > 0) totalLossMw += lossMw;
+      final alreadyDeducted = matched != null && matched.status == 'faulty';
+      if (!alreadyDeducted && lossGcal > 0) {
+        newDeltaGcal += lossGcal;
+      }
+    }
+    final totalLossGcal = mwToGcalH(totalLossMw);
+    if (totalLossMw <= 0 && (summary == null || summary.housesTotalHeatLoadGcalH <= 0)) {
+      return const SizedBox.shrink();
+    }
 
-    // Прогноз баланса котельной после снижения мощности
     double? projectedAvailGcal;
     double? housesLoadGcal;
     if (summary != null && summary.housesTotalHeatLoadGcalH > 0) {
       housesLoadGcal = summary.housesTotalHeatLoadGcalH;
-      final alreadyDeducted =
-          selectedUnit != null && selectedUnit.status == 'faulty';
-      final delta = alreadyDeducted ? 0.0 : lossGcal;
       projectedAvailGcal =
-          (summary.availableThermalPowerGcalH - delta).clamp(0.0, 1e9);
+          (summary.availableThermalPowerGcalH - newDeltaGcal).clamp(0.0, 1e9);
     }
     final isDeficit = projectedAvailGcal != null &&
         housesLoadGcal != null &&
         projectedAvailGcal < housesLoadGcal - 1e-4;
+    final tone = isDeficit ? const Color(0xFFDC2626) : const Color(0xFF0F766E);
 
     return Container(
-      key: const ValueKey('incident_power_loss_card'),
-      padding: const EdgeInsets.all(11),
+      key: const ValueKey('incident_total_power_balance_card'),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: const Color(0xFFD97706).withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
+        color: tone.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: tone.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (totalLossMw > 0)
+            Text(
+              'Суммарная потеря по котельной: −${totalLossMw.toStringAsFixed(2)} МВт '
+              '(−${totalLossGcal.toStringAsFixed(2)} Гкал/ч)',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: isDeficit
+                    ? const Color(0xFFDC2626)
+                    : const Color(0xFFB45309),
+              ),
+            ),
+          if (projectedAvailGcal != null && housesLoadGcal != null) ...[
+            if (totalLossMw > 0) const SizedBox(height: 3),
+            Text(
+              isDeficit
+                  ? 'ДЕФИЦИТ: останется ${projectedAvailGcal.toStringAsFixed(2)} Гкал/ч при нагрузке домов ${housesLoadGcal.toStringAsFixed(2)} Гкал/ч — нужен запуск резерва!'
+                  : 'Баланс котельной: останется ${projectedAvailGcal.toStringAsFixed(2)} Гкал/ч при нагрузке домов ${housesLoadGcal.toStringAsFixed(2)} Гкал/ч',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: tone,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Независимая карточка состояния, потери мощности, запчастей и причины
+/// для ОДНОГО выбранного котла или общекотельной группы.
+class _PerUnitIncidentCard extends StatefulWidget {
+  final int boilerHouseId;
+  final IncidentEquipmentUnitImpact impact;
+  final BoilerEquipmentUnitModel? passportUnit;
+  final List<EquipmentComponentModel> passportComponents;
+  final bool loadingComponents;
+  final List<(int, IncidentEquipmentDefectDraft)> unitDefects;
+  final bool isExpanded;
+  final VoidCallback onToggleExpanded;
+  final VoidCallback onRemove;
+  final ValueChanged<String?> onModeChanged;
+  final void Function({double? percent, double? mw, double? gcalH, bool clear})
+      onPowerLossChanged;
+  final ValueChanged<String?> onRootCauseChanged;
+  final ValueChanged<EquipmentComponentModel> onAddPassportComponent;
+  final void Function(String category, String defaultName) onAddQuickCategory;
+  final VoidCallback onAddCustomPart;
+  final void Function(int index, IncidentEquipmentDefectDraft updated)
+      onUpdateDefect;
+  final ValueChanged<int> onRemoveDefect;
+
+  const _PerUnitIncidentCard({
+    super.key,
+    required this.boilerHouseId,
+    required this.impact,
+    required this.passportUnit,
+    required this.passportComponents,
+    required this.loadingComponents,
+    required this.unitDefects,
+    required this.isExpanded,
+    required this.onToggleExpanded,
+    required this.onRemove,
+    required this.onModeChanged,
+    required this.onPowerLossChanged,
+    required this.onRootCauseChanged,
+    required this.onAddPassportComponent,
+    required this.onAddQuickCategory,
+    required this.onAddCustomPart,
+    required this.onUpdateDefect,
+    required this.onRemoveDefect,
+  });
+
+  @override
+  State<_PerUnitIncidentCard> createState() => _PerUnitIncidentCardState();
+}
+
+class _PerUnitIncidentCardState extends State<_PerUnitIncidentCard> {
+  late final TextEditingController _mwCtrl;
+  late final TextEditingController _gcalCtrl;
+  late final TextEditingController _causeCtrl;
+
+  static String _fmtNum(double v) {
+    final s = v.toStringAsFixed(2);
+    return s.endsWith('.00') ? s.substring(0, s.length - 3) : s;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _mwCtrl = TextEditingController(
+      text: widget.impact.powerLossMw != null
+          ? _fmtNum(widget.impact.powerLossMw!)
+          : '',
+    );
+    _gcalCtrl = TextEditingController(
+      text: widget.impact.powerLossGcalH != null
+          ? _fmtNum(widget.impact.powerLossGcalH!)
+          : '',
+    );
+    _causeCtrl = TextEditingController(text: widget.impact.rootCause ?? '');
+  }
+
+  @override
+  void dispose() {
+    _mwCtrl.dispose();
+    _gcalCtrl.dispose();
+    _causeCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PerUnitIncidentCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.impact.powerLossMw != oldWidget.impact.powerLossMw) {
+      final expected = widget.impact.powerLossMw != null
+          ? _fmtNum(widget.impact.powerLossMw!)
+          : '';
+      if (_mwCtrl.text != expected &&
+          double.tryParse(_mwCtrl.text.replaceAll(',', '.')) !=
+              widget.impact.powerLossMw) {
+        _mwCtrl.text = expected;
+      }
+    }
+    if (widget.impact.powerLossGcalH != oldWidget.impact.powerLossGcalH) {
+      final expected = widget.impact.powerLossGcalH != null
+          ? _fmtNum(widget.impact.powerLossGcalH!)
+          : '';
+      if (_gcalCtrl.text != expected &&
+          double.tryParse(_gcalCtrl.text.replaceAll(',', '.')) !=
+              widget.impact.powerLossGcalH) {
+        _gcalCtrl.text = expected;
+      }
+    }
+    if (widget.impact.rootCause != oldWidget.impact.rootCause &&
+        _causeCtrl.text != (widget.impact.rootCause ?? '')) {
+      _causeCtrl.text = widget.impact.rootCause ?? '';
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final imp = widget.impact;
+    final unit = widget.passportUnit;
+    final isBoiler = imp.unitType == 'boiler';
+    final unitPowerMw =
+        unit != null && unit.effectivePowerMw > 0 ? unit.effectivePowerMw : null;
+    final effectiveMode = imp.operatingMode ?? (imp.isStopped ? 'stopped' : null);
+
+    final Color accentTone = switch (effectiveMode) {
+      'stopped' => const Color(0xFFDC2626),
+      'reduced_power' => const Color(0xFFD97706),
+      'standby_switched' => const Color(0xFF0D9488),
+      'running_with_defect' => const Color(0xFFEA580C),
+      _ => const Color(0xFF0D9488),
+    };
+    final IconData headerIcon = switch (effectiveMode) {
+      'stopped' => Icons.power_off_rounded,
+      'reduced_power' => Icons.trending_down_rounded,
+      'standby_switched' => Icons.swap_horiz_rounded,
+      'running_with_defect' => Icons.warning_amber_rounded,
+      _ => EquipmentCatalogs.unitTypeIcon(imp.unitType),
+    };
+    final modeLabel = effectiveMode != null
+        ? (EquipmentCatalogs.boilerOperatingModeLabels[effectiveMode] ??
+            effectiveMode)
+        : 'Выбран';
+
+    final showPowerControls = isBoiler &&
+        (effectiveMode == 'reduced_power' ||
+            effectiveMode == 'stopped' ||
+            imp.powerLossPercent != null ||
+            imp.powerLossMw != null);
+
+    final pct = (imp.powerLossPercent ?? 0).clamp(0.0, 100.0);
+    final lossMw = imp.powerLossMw ??
+        (unitPowerMw != null && pct > 0 ? unitPowerMw * pct / 100.0 : 0.0);
+    final lossGcal = imp.powerLossGcalH ?? mwToGcalH(lossMw);
+
+    final addedCompIds = widget.unitDefects
+        .map((e) => e.$2.componentId)
+        .whereType<int>()
+        .toSet();
+
+    final summaryBits = <String>[
+      modeLabel,
+      if (isBoiler && imp.powerLossPercent != null && imp.powerLossPercent! > 0)
+        '−${imp.powerLossPercent!.round()}%'
+            '${lossMw > 0 ? ' (−${lossMw.toStringAsFixed(2)} МВт)' : ''}',
+      if (widget.unitDefects.isNotEmpty) 'Узлов: ${widget.unitDefects.length}',
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surface,
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: const Color(0xFFD97706).withValues(alpha: 0.35),
+          color: accentTone.withValues(alpha: 0.45),
+          width: 1.2,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.speed_rounded,
-                size: 16,
-                color: Color(0xFFD97706),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Снижение мощности: −${pct.round()}%'
-                  '${lossMw > 0 ? ' (−${lossMw.toStringAsFixed(2)} МВт / −${lossGcal.toStringAsFixed(2)} Гкал/ч)' : ''}',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFFB45309),
-                  ),
-                ),
-              ),
-              InkWell(
-                onTap: () => widget.onPowerLossChanged!(clear: true),
-                child: Icon(
-                  Icons.close_rounded,
-                  size: 16,
-                  color: cs.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: [
-              for (final preset in const [15, 25, 50, 75, 100])
-                ChoiceChip(
-                  key: ValueKey('incident_power_loss_pct_$preset'),
-                  visualDensity: VisualDensity.compact,
-                  label: Text(
-                    preset == 100 ? '−100% (останов)' : '−$preset%',
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                  ),
-                  selected: (pct - preset).abs() < 0.5,
-                  selectedColor: preset == 100
-                      ? const Color(0xFFDC2626)
-                      : const Color(0xFFD97706),
-                  labelStyle: TextStyle(
-                    color: (pct - preset).abs() < 0.5 ? Colors.white : cs.onSurface,
-                  ),
-                  onSelected: (_) {
-                    widget.onPowerLossChanged!(
-                      percent: preset.toDouble(),
-                      unitPowerMw: unitPowerMw,
-                    );
-                  },
-                ),
-            ],
-          ),
-          Slider(
-            value: pct,
-            min: 0,
-            max: 100,
-            divisions: 20,
-            activeColor: pct >= 99
-                ? const Color(0xFFDC2626)
-                : const Color(0xFFD97706),
-            label: '−${pct.round()}%',
-            onChanged: (v) {
-              widget.onPowerLossChanged!(
-                percent: v.roundToDouble(),
-                unitPowerMw: unitPowerMw,
-              );
-            },
-          ),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('incident_power_loss_mw_field'),
-                  controller: _lossMwCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Потеря, МВт',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (v) {
-                    final parsed = double.tryParse(v.trim().replaceAll(',', '.'));
-                    if (parsed != null) {
-                      widget.onPowerLossChanged!(
-                        mw: parsed,
-                        unitPowerMw: unitPowerMw,
-                      );
-                    }
-                  },
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('incident_power_loss_gcal_field'),
-                  controller: _lossGcalCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(
-                    labelText: 'Потеря, Гкал/ч',
-                    isDense: true,
-                    border: OutlineInputBorder(),
-                  ),
-                  onChanged: (v) {
-                    final parsed = double.tryParse(v.trim().replaceAll(',', '.'));
-                    if (parsed != null) {
-                      widget.onPowerLossChanged!(
-                        gcalH: parsed,
-                        unitPowerMw: unitPowerMw,
-                      );
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-          if (unitPowerMw != null && lossMw > 0) ...[
-            const SizedBox(height: 6),
-            Text(
-              '${selectedUnit!.name}: ${unitPowerMw.toStringAsFixed(2)} → '
-              '${(unitPowerMw - lossMw).clamp(0.0, unitPowerMw).toStringAsFixed(2)} МВт',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: cs.onSurface,
-              ),
+          // ── Шапка карточки конкретного котла / группы ──
+          InkWell(
+            key: ValueKey('incident_unit_header_${imp.stableKey}'),
+            borderRadius: BorderRadius.vertical(
+              top: const Radius.circular(13),
+              bottom: Radius.circular(widget.isExpanded ? 0 : 13),
             ),
-          ],
-          if (projectedAvailGcal != null && housesLoadGcal != null) ...[
-            const SizedBox(height: 5),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            onTap: widget.onToggleExpanded,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 9, 6, 9),
               decoration: BoxDecoration(
-                color: (isDeficit
-                        ? const Color(0xFFDC2626)
-                        : const Color(0xFF0D9488))
-                    .withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                isDeficit
-                    ? 'ДЕФИЦИТ: останется ${projectedAvailGcal.toStringAsFixed(2)} Гкал/ч при нагрузке домов ${housesLoadGcal.toStringAsFixed(2)} Гкал/ч — нужен запуск резерва!'
-                    : 'Баланс котельной: останется ${projectedAvailGcal.toStringAsFixed(2)} Гкал/ч при нагрузке домов ${housesLoadGcal.toStringAsFixed(2)} Гкал/ч',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: isDeficit
-                      ? const Color(0xFFDC2626)
-                      : const Color(0xFF0F766E),
+                color: accentTone.withValues(alpha: 0.09),
+                borderRadius: BorderRadius.vertical(
+                  top: const Radius.circular(13),
+                  bottom: Radius.circular(widget.isExpanded ? 0 : 13),
                 ),
               ),
+              child: Row(
+                children: [
+                  Icon(headerIcon, size: 18, color: accentTone),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          imp.displayName,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: cs.onSurface,
+                          ),
+                        ),
+                        Text(
+                          summaryBits.join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: accentTone,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    widget.isExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  IconButton(
+                    key: ValueKey('incident_unit_remove_btn_${imp.stableKey}'),
+                    tooltip: 'Убрать ${imp.displayName} из инцидента',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onRemove,
+                    icon: const Icon(Icons.close_rounded, size: 17),
+                  ),
+                ],
+              ),
             ),
-          ],
+          ),
+
+          if (widget.isExpanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // 1. Паспортные свойства именно этого котла
+                  if (unit != null) ...[
+                    _SelectedBoilerSpecsPreview(
+                      unit: unit,
+                      boilerHouseId: widget.boilerHouseId,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // 2. Режим работы и влияние на мощность (только для котлов)
+                  if (isBoiler) ...[
+                    Text(
+                      'Режим и влияние (${imp.displayName})',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final entry in const [
+                          (
+                            'stopped',
+                            'Аварийный останов',
+                            Icons.power_off_rounded,
+                            Color(0xFFDC2626),
+                          ),
+                          (
+                            'reduced_power',
+                            'Снижена мощность',
+                            Icons.trending_down_rounded,
+                            Color(0xFFD97706),
+                          ),
+                          (
+                            'standby_switched',
+                            'Перевод на резерв',
+                            Icons.swap_horiz_rounded,
+                            Color(0xFF0D9488),
+                          ),
+                          (
+                            'running_with_defect',
+                            'В работе с дефектом',
+                            Icons.warning_amber_rounded,
+                            Color(0xFFEA580C),
+                          ),
+                        ])
+                          ChoiceChip(
+                            key: ValueKey(
+                              'incident_unit_mode_${imp.stableKey}_${entry.$1}',
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(
+                              entry.$3,
+                              size: 14,
+                              color: effectiveMode == entry.$1
+                                  ? Colors.white
+                                  : entry.$4,
+                            ),
+                            label: Text(
+                              entry.$2,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: effectiveMode == entry.$1
+                                    ? Colors.white
+                                    : cs.onSurface,
+                              ),
+                            ),
+                            selected: effectiveMode == entry.$1,
+                            selectedColor: entry.$4,
+                            onSelected: (sel) {
+                              if (sel) widget.onModeChanged(entry.$1);
+                            },
+                          ),
+                      ],
+                    ),
+                    if (showPowerControls) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: ValueKey(
+                          'incident_unit_power_loss_card_${imp.stableKey}',
+                        ),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: accentTone.withValues(alpha: 0.07),
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: accentTone.withValues(alpha: 0.30),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.speed_rounded,
+                                  size: 15,
+                                  color: accentTone,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    'Снижение мощности: −${pct.round()}%'
+                                    '${lossMw > 0 ? ' (−${lossMw.toStringAsFixed(2)} МВт / −${lossGcal.toStringAsFixed(2)} Гкал/ч)' : ''}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: accentTone,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                for (final preset in const [15, 25, 50, 75, 100])
+                                  ChoiceChip(
+                                    key: ValueKey(
+                                      'incident_unit_power_loss_pct_${imp.stableKey}_$preset',
+                                    ),
+                                    visualDensity: VisualDensity.compact,
+                                    label: Text(
+                                      preset == 100 ? '−100% (останов)' : '−$preset%',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: (pct - preset).abs() < 0.5
+                                            ? Colors.white
+                                            : cs.onSurface,
+                                      ),
+                                    ),
+                                    selected: (pct - preset).abs() < 0.5,
+                                    selectedColor: preset == 100
+                                        ? const Color(0xFFDC2626)
+                                        : const Color(0xFFD97706),
+                                    onSelected: (_) => widget.onPowerLossChanged(
+                                      percent: preset.toDouble(),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            Slider(
+                              value: pct,
+                              min: 0,
+                              max: 100,
+                              divisions: 20,
+                              activeColor: pct >= 99
+                                  ? const Color(0xFFDC2626)
+                                  : const Color(0xFFD97706),
+                              label: '−${pct.round()}%',
+                              onChanged: (v) => widget.onPowerLossChanged(
+                                percent: v.roundToDouble(),
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _mwCtrl,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Потеря, МВт',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    onChanged: (v) {
+                                      final parsed = double.tryParse(
+                                        v.trim().replaceAll(',', '.'),
+                                      );
+                                      if (parsed != null) {
+                                        widget.onPowerLossChanged(mw: parsed);
+                                      }
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _gcalCtrl,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      labelText: 'Потеря, Гкал/ч',
+                                      isDense: true,
+                                      border: OutlineInputBorder(),
+                                    ),
+                                    onChanged: (v) {
+                                      final parsed = double.tryParse(
+                                        v.trim().replaceAll(',', '.'),
+                                      );
+                                      if (parsed != null) {
+                                        widget.onPowerLossChanged(gcalH: parsed);
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (unitPowerMw != null && lossMw > 0) ...[
+                              const SizedBox(height: 5),
+                              Text(
+                                '${imp.displayName}: ${unitPowerMw.toStringAsFixed(2)} → '
+                                '${(unitPowerMw - lossMw).clamp(0.0, unitPowerMw).toStringAsFixed(2)} МВт',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.onSurface,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                  ],
+
+                  // 3. Что именно вышло из строя / требует замены на ЭТОМ котле
+                  Text(
+                    'Сломанные узлы и запчасти (${imp.displayName})',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+
+                  if (widget.loadingComponents)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 4),
+                      child: LinearProgressIndicator(minHeight: 2),
+                    ),
+
+                  if (widget.passportComponents.isNotEmpty) ...[
+                    Text(
+                      'Из паспорта ${imp.displayName} (1 тап — добавить поломку):',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 5,
+                      children: [
+                        for (final c in widget.passportComponents)
+                          ActionChip(
+                            key: ValueKey(
+                              'incident_passport_part_${imp.stableKey}_${c.id ?? c.localUuid}',
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(
+                              addedCompIds.contains(c.id)
+                                  ? Icons.check_circle_rounded
+                                  : EquipmentCatalogs.componentCategoryIcon(
+                                      c.category,
+                                    ),
+                              size: 14,
+                              color: addedCompIds.contains(c.id)
+                                  ? const Color(0xFFDC2626)
+                                  : EquipmentCatalogs.componentStatusColor(
+                                      c.status,
+                                    ),
+                            ),
+                            label: Text(
+                              (c.model != null && c.model!.isNotEmpty)
+                                  ? '${c.slotName} (${c.model})'
+                                  : c.slotName,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            backgroundColor: addedCompIds.contains(c.id)
+                                ? const Color(0xFFDC2626).withValues(alpha: 0.10)
+                                : null,
+                            onPressed: () => widget.onAddPassportComponent(c),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      for (final quick in const [
+                        ('burner', 'Горелка'),
+                        ('pump', 'Насос'),
+                        ('heat_exchanger_sections', 'Теплообменник / секции'),
+                        ('gas_ramp_valves', 'Газовая рампа / клапан'),
+                        ('safety_armature', 'Арматура / задвижка'),
+                        ('automation', 'Автоматика / датчик'),
+                        ('fan_exhauster', 'Дымосос / вентилятор'),
+                        ('electric_motor', 'Электродвигатель / ПЧ'),
+                      ])
+                        ActionChip(
+                          key: ValueKey(
+                            'incident_unit_quick_cat_${imp.stableKey}_${quick.$1}',
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            EquipmentCatalogs.componentCategoryIcon(quick.$1),
+                            size: 13,
+                            color: const Color(0xFF2563EB),
+                          ),
+                          label: Text(
+                            '+ ${quick.$2}',
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          onPressed: () =>
+                              widget.onAddQuickCategory(quick.$1, quick.$2),
+                        ),
+                      ActionChip(
+                        key: ValueKey(
+                          'incident_unit_custom_part_${imp.stableKey}',
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        avatar: const Icon(Icons.edit_outlined, size: 13),
+                        label: const Text(
+                          '+ Другая деталь',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        onPressed: widget.onAddCustomPart,
+                      ),
+                    ],
+                  ),
+
+                  // Карточки добавленных дефектов именно ЭТОГО котла
+                  for (final entry in widget.unitDefects) ...[
+                    const SizedBox(height: 8),
+                    _DefectDraftCard(
+                      index: entry.$1,
+                      draft: entry.$2,
+                      unitPowerMw: unitPowerMw,
+                      onChanged: (updated) =>
+                          widget.onUpdateDefect(entry.$1, updated),
+                      onRemove: () => widget.onRemoveDefect(entry.$1),
+                    ),
+                  ],
+
+                  // 4. Краткая причина именно по этому котлу
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 4,
+                    children: [
+                      for (final preset
+                          in EquipmentCatalogs.rootCauseQuickPresets)
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            preset,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onPressed: () {
+                            final cur = _causeCtrl.text.trim();
+                            final next = cur.isEmpty
+                                ? preset
+                                : (cur.contains(preset) ? cur : '$cur; $preset');
+                            _causeCtrl.text = next;
+                            widget.onRootCauseChanged(next);
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    key: ValueKey('incident_unit_cause_${imp.stableKey}'),
+                    controller: _causeCtrl,
+                    maxLines: 2,
+                    decoration: InputDecoration(
+                      labelText: 'Причина по ${imp.displayName} (опционально)',
+                      hintText: 'Прогар секции, срыв пламени, течь уплотнения...',
+                      isDense: true,
+                      border: const OutlineInputBorder(),
+                      suffixIcon: _causeCtrl.text.isNotEmpty
+                          ? IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 17),
+                              onPressed: () {
+                                _causeCtrl.clear();
+                                widget.onRootCauseChanged(null);
+                              },
+                            )
+                          : null,
+                    ),
+                    onChanged: (v) => widget.onRootCauseChanged(v),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -1100,11 +1594,11 @@ class _SelectedBoilerSpecsPreview extends StatelessWidget {
     ];
 
     return Container(
-      key: const ValueKey('incident_form_boiler_specs_card'),
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      key: ValueKey('incident_form_boiler_specs_card_${unit.id ?? unit.localUuid}'),
+      padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
       decoration: BoxDecoration(
         color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.glassBorder(context)),
       ),
       child: Column(
@@ -1114,24 +1608,23 @@ class _SelectedBoilerSpecsPreview extends StatelessWidget {
             children: [
               Icon(
                 EquipmentCatalogs.unitTypeIcon(unit.unitType),
-                size: 15,
+                size: 14,
                 color: statusColor,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  'Свойства: ${unit.name}',
+                  'Паспорт: ${unit.name}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
               ),
               if (unit.id != null && unit.id! > 0)
                 TextButton.icon(
-                  key: const ValueKey('incident_form_open_boiler_props_btn'),
                   style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    minimumSize: const Size(0, 28),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    minimumSize: const Size(0, 26),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   onPressed: () {
@@ -1141,26 +1634,29 @@ class _SelectedBoilerSpecsPreview extends StatelessWidget {
                       boilerHouseId: boilerHouseId,
                     );
                   },
-                  icon: const Icon(Icons.open_in_new_rounded, size: 14),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 13),
                   label: const Text(
                     'Паспорт',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                   ),
                 ),
             ],
           ),
           if (chips.isNotEmpty) ...[
-            const SizedBox(height: 5),
+            const SizedBox(height: 4),
             Wrap(
-              spacing: 6,
+              spacing: 5,
               runSpacing: 4,
               children: chips
                   .map(
                     (c) => Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: cs.surface.withValues(alpha: 0.85),
-                        borderRadius: BorderRadius.circular(7),
+                        borderRadius: BorderRadius.circular(6),
                         border: Border.all(
                           color: AppTheme.glassBorder(context),
                           width: 0.7,
@@ -1169,7 +1665,7 @@ class _SelectedBoilerSpecsPreview extends StatelessWidget {
                       child: Text(
                         c,
                         style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 10.5,
                           fontWeight: FontWeight.w600,
                           color: cs.onSurfaceVariant,
                         ),
@@ -1212,10 +1708,10 @@ class _DefectDraftCard extends StatelessWidget {
 
     return Container(
       key: ValueKey('incident_defect_draft_card_$index'),
-      padding: const EdgeInsets.all(11),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(
           color: isReplace
               ? const Color(0xFFDC2626).withValues(alpha: 0.45)
@@ -1225,24 +1721,27 @@ class _DefectDraftCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Заголовок детали
           Row(
             children: [
               Icon(
                 EquipmentCatalogs.componentCategoryIcon(draft.componentCategory),
-                size: 16,
+                size: 15,
                 color: const Color(0xFFDC2626),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
                 ),
               ),
               if (draft.addToPassport && isCustomPart)
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: const Color(0xFF0D9488).withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(8),
@@ -1250,7 +1749,7 @@ class _DefectDraftCard extends StatelessWidget {
                   child: const Text(
                     '+ В паспорт',
                     style: TextStyle(
-                      fontSize: 10.5,
+                      fontSize: 10,
                       fontWeight: FontWeight.w700,
                       color: Color(0xFF0D9488),
                     ),
@@ -1260,18 +1759,20 @@ class _DefectDraftCard extends StatelessWidget {
                 tooltip: 'Удалить',
                 visualDensity: VisualDensity.compact,
                 onPressed: onRemove,
-                icon: const Icon(Icons.close_rounded, size: 17),
+                icon: const Icon(Icons.close_rounded, size: 16),
               ),
             ],
           ),
 
           if ((draft.modelHint != null && draft.modelHint!.isNotEmpty) ||
-              (draft.articleSkuHint != null && draft.articleSkuHint!.isNotEmpty)) ...[
+              (draft.articleSkuHint != null &&
+                  draft.articleSkuHint!.isNotEmpty)) ...[
             Text(
               [
                 if (draft.modelHint != null && draft.modelHint!.isNotEmpty)
                   draft.modelHint!,
-                if (draft.articleSkuHint != null && draft.articleSkuHint!.isNotEmpty)
+                if (draft.articleSkuHint != null &&
+                    draft.articleSkuHint!.isNotEmpty)
                   'SKU: ${draft.articleSkuHint}',
               ].join(' • '),
               style: const TextStyle(
@@ -1283,14 +1784,13 @@ class _DefectDraftCard extends StatelessWidget {
             const SizedBox(height: 6),
           ],
 
-          // Для детали без привязки к паспорту — уточнение названия прямо в карточке
           if (isCustomPart) ...[
             TextFormField(
               key: ValueKey('defect_custom_name_${draft.localUuid}'),
               initialValue: draft.customPartName ?? '',
               decoration: const InputDecoration(
                 labelText: 'Уточнить название узла / детали',
-                hintText: 'Напр. Насос сетевой №2, Клапан ПЗК-50, Датчик давления',
+                hintText: 'Напр. Насос котловой №2, Клапан ПЗК-50',
                 isDense: true,
                 border: OutlineInputBorder(),
               ),
@@ -1299,9 +1799,10 @@ class _DefectDraftCard extends StatelessWidget {
             const SizedBox(height: 8),
           ],
 
-          // 1. Какое свойство / параметр пострадало
           DropdownButtonFormField<String?>(
-            key: ValueKey('defect_affected_prop_${draft.localUuid}_${draft.affectedProperty}'),
+            key: ValueKey(
+              'defect_affected_prop_${draft.localUuid}_${draft.affectedProperty}',
+            ),
             initialValue: EquipmentCatalogs.affectedPropertyLabels
                     .containsKey(draft.affectedProperty)
                 ? draft.affectedProperty
@@ -1327,7 +1828,6 @@ class _DefectDraftCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
 
-          // 2. Было (норма) → Стало (факт)
           Row(
             children: [
               Expanded(
@@ -1347,7 +1847,7 @@ class _DefectDraftCard extends StatelessWidget {
               ),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 6),
-                child: Icon(Icons.arrow_forward_rounded, size: 16),
+                child: Icon(Icons.arrow_forward_rounded, size: 15),
               ),
               Expanded(
                 child: TextFormField(
@@ -1368,9 +1868,10 @@ class _DefectDraftCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
 
-          // 3. Что случилось (характер неисправности)
           DropdownButtonFormField<String>(
-            key: ValueKey('defect_failure_${draft.localUuid}_${draft.failureMode}'),
+            key: ValueKey(
+              'defect_failure_${draft.localUuid}_${draft.failureMode}',
+            ),
             initialValue: EquipmentCatalogs.failureModeLabels
                     .containsKey(draft.failureMode)
                 ? draft.failureMode
@@ -1394,7 +1895,6 @@ class _DefectDraftCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
 
-          // 4. Что требуется сделать (4 понятных чипа)
           Text(
             'Что требуется:',
             style: TextStyle(
@@ -1429,13 +1929,13 @@ class _DefectDraftCard extends StatelessWidget {
                   ),
                   selected: draft.requiredAction == act.$1,
                   selectedColor: act.$3,
-                  onSelected: (_) => onChanged(draft.copyWith(requiredAction: act.$1)),
+                  onSelected: (_) =>
+                      onChanged(draft.copyWith(requiredAction: act.$1)),
                 ),
             ],
           ),
           const SizedBox(height: 8),
 
-          // 5. Срочность и заявка «Что привезти / заменить»
           Row(
             children: [
               Text(
@@ -1491,7 +1991,7 @@ class _DefectDraftCard extends StatelessWidget {
                   initialValue: draft.replacementNeededSpec ?? '',
                   decoration: InputDecoration(
                     labelText: isReplace
-                        ? 'Что нужно привезти / заменить (модель, размер, SKU)'
+                        ? 'Что привезти / заменить (модель, размер, SKU)'
                         : 'Материалы / запчасти для ремонта (опционально)',
                     hintText: 'Напр. Уплотнение Ø32 мм, Клапан ПЗК-50',
                     isDense: true,
@@ -1506,7 +2006,7 @@ class _DefectDraftCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               SizedBox(
-                width: 78,
+                width: 74,
                 child: TextFormField(
                   key: ValueKey('defect_replace_qty_${draft.localUuid}'),
                   initialValue: draft.replacementQuantity != null
@@ -1515,7 +2015,8 @@ class _DefectDraftCard extends StatelessWidget {
                           ? '${draft.replacementQuantity!.round()}'
                           : '${draft.replacementQuantity}')
                       : '1',
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
                     labelText: 'Кол-во',
                     isDense: true,
@@ -1531,7 +2032,6 @@ class _DefectDraftCard extends StatelessWidget {
           ),
           const SizedBox(height: 8),
 
-          // 6. Комментарий бригаде
           TextFormField(
             key: ValueKey('defect_notes_${draft.localUuid}'),
             initialValue: draft.defectNotes ?? '',

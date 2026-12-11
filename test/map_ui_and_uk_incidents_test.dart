@@ -19,6 +19,7 @@ import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/equipment_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/utils/incident_types.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defect_picker.dart';
 import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defects_card.dart';
@@ -415,8 +416,8 @@ void main() {
       expect(saved.rootCauseSummary, 'Падение давления газа');
     });
 
-    testWidgets('IncidentEquipmentDefectPicker allows choosing mode, power loss, quick part & replacement spec', (tester) async {
-      const unit = BoilerEquipmentUnitModel(
+    testWidgets('Unified IncidentEquipmentDefectPicker avoids duplicate boilers and supports independent per-boiler properties', (tester) async {
+      const unit1 = BoilerEquipmentUnitModel(
         id: 101,
         localUuid: 'u-101',
         boilerHouseId: 42,
@@ -429,55 +430,108 @@ void main() {
         actualThermalPowerMw: 2.0,
         actualThermalPowerGcalH: 1.72,
       );
+      const unit2 = BoilerEquipmentUnitModel(
+        id: 102,
+        localUuid: 'u-102',
+        boilerHouseId: 42,
+        unitType: 'boiler',
+        boilerNumber: 2,
+        name: 'Котёл №2',
+        manufacturer: 'Viessmann',
+        model: 'Vitoplex',
+        status: 'active',
+        actualThermalPowerMw: 2.0,
+        actualThermalPowerGcalH: 1.72,
+      );
       final summary = BoilerHouseEquipmentSummaryModel(
         boilerHouseId: 42,
-        boilersTotal: 1,
-        installedThermalPowerMw: 2.0,
-        installedThermalPowerGcalH: 1.72,
-        availableThermalPowerMw: 2.0,
-        availableThermalPowerGcalH: 1.72,
-        housesTotalHeatLoadGcalH: 1.5,
-        units: const [unit],
+        boilersTotal: 2,
+        installedThermalPowerMw: 4.0,
+        installedThermalPowerGcalH: 3.44,
+        availableThermalPowerMw: 4.0,
+        availableThermalPowerGcalH: 3.44,
+        housesTotalHeatLoadGcalH: 2.5,
+        units: const [unit1, unit2],
       );
 
-      String? mode;
-      double? lossPct;
-      final defects = <IncidentEquipmentDefectDraft>[];
+      final container = ProviderContainer(
+        overrides: [
+          boilerHouseEquipmentSummaryProvider(42).overrideWith((ref) async => summary),
+        ],
+      );
+      addTearDown(container.dispose);
 
       await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            boilerHouseEquipmentSummaryProvider(42).overrideWith((ref) async => summary),
-          ],
+        UncontrolledProviderScope(
+          container: container,
           child: MaterialApp(
             home: Scaffold(
-              body: StatefulBuilder(
-                builder: (ctx, setState) => SingleChildScrollView(
-                  child: IncidentEquipmentDefectPicker(
-                    boilerHouseId: 42,
-                    selectedUnitId: 101,
-                    boilerStopped: false,
-                    boilerOperatingMode: mode,
-                    powerLossPercent: lossPct,
-                    powerLossMw: lossPct != null ? 2.0 * lossPct! / 100.0 : null,
-                    defects: defects,
-                    onUnitChanged: (id, {localUuid}) {},
-                    onBoilerStoppedChanged: (s, {boilerNumber}) {},
-                    onOperatingModeChanged: (m, {boilerNumber, unitPowerMw}) {
-                      setState(() {
-                        mode = m;
-                        if (m == 'reduced_power') lossPct = 25;
-                      });
-                    },
-                    onPowerLossChanged: ({percent, mw, gcalH, unitPowerMw, clear = false}) {
-                      setState(() => lossPct = clear ? null : percent);
-                    },
-                    onRootCauseChanged: (_) {},
-                    onAddDefect: (d) => setState(() => defects.add(d)),
-                    onUpdateDefect: (i, d) => setState(() => defects[i] = d),
-                    onRemoveDefect: (i) => setState(() => defects.removeAt(i)),
-                  ),
-                ),
+              body: Consumer(
+                builder: (ctx, ref, _) {
+                  final state = ref.watch(incidentFormControllerProvider(null));
+                  final ctrl =
+                      ref.read(incidentFormControllerProvider(null).notifier);
+                  return SingleChildScrollView(
+                    child: IncidentEquipmentDefectPicker(
+                      boilerHouseId: 42,
+                      totalBoilers: 2,
+                      inactiveBoilers: state.inactiveBoilers,
+                      supplyFullyStopped: state.supplyFullyStopped,
+                      unitImpacts: state.unitImpacts,
+                      rootCauseSummary: state.rootCauseSummary,
+                      defects: state.equipmentDefects,
+                      onToggleUnitImpact: ({
+                        unitId,
+                        unitLocalUuid,
+                        boilerNumber,
+                        unitName,
+                        unitType = 'boiler',
+                        unitPowerMw,
+                      }) =>
+                          ctrl.toggleUnitImpact(
+                        unitId: unitId,
+                        unitLocalUuid: unitLocalUuid,
+                        boilerNumber: boilerNumber,
+                        unitName: unitName,
+                        unitType: unitType,
+                        unitPowerMw: unitPowerMw,
+                        totalBoilers: 2,
+                      ),
+                      onRemoveUnitImpact: (k) =>
+                          ctrl.removeUnitImpact(k, totalBoilers: 2),
+                      onUnitModeChanged: (k, m, {unitPowerMw}) =>
+                          ctrl.updateUnitImpactMode(
+                        k,
+                        m,
+                        unitPowerMw: unitPowerMw,
+                        totalBoilers: 2,
+                      ),
+                      onUnitPowerLossChanged: (
+                        k, {
+                        percent,
+                        mw,
+                        gcalH,
+                        unitPowerMw,
+                        clear = false,
+                      }) =>
+                          ctrl.updateUnitImpactPowerLoss(
+                        k,
+                        percent: percent,
+                        mw: mw,
+                        gcalH: gcalH,
+                        unitPowerMw: unitPowerMw,
+                        clear: clear,
+                        totalBoilers: 2,
+                      ),
+                      onUnitRootCauseChanged: ctrl.updateUnitImpactRootCause,
+                      onPassportUnitsLoaded: ctrl.rebindUnitImpactsFromPassport,
+                      onRootCauseChanged: ctrl.updateRootCauseSummary,
+                      onAddDefect: ctrl.addEquipmentDefect,
+                      onUpdateDefect: ctrl.updateEquipmentDefect,
+                      onRemoveDefect: ctrl.removeEquipmentDefect,
+                    ),
+                  );
+                },
               ),
             ),
           ),
@@ -485,21 +539,65 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Переключаем в режим сниженной мощности и жмём −50%
-      await tester.tap(find.byKey(const ValueKey('incident_boiler_mode_reduced_power')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('incident_power_loss_card')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('incident_power_loss_pct_50')));
-      await tester.pumpAndSettle();
-      expect(lossPct, 50.0);
+      // Каждый котёл отображается ровно ОДИН раз (без дублирующего ряда и dropdown!)
+      expect(find.byKey(const ValueKey('incident_boiler_chip_1')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_boiler_chip_2')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_equipment_unit_dropdown')), findsNothing);
 
-      // Быстрое добавление горелки в 1 клик
-      await tester.ensureVisible(find.byKey(const ValueKey('incident_quick_cat_burner')));
-      await tester.tap(find.byKey(const ValueKey('incident_quick_cat_burner')));
+      // 1-й клик по Котёл 1 -> сразу открывается карточка свойств именно для Котла №1 (останов −100%)
+      await tester.tap(find.byKey(const ValueKey('incident_boiler_chip_1')));
       await tester.pumpAndSettle();
-      expect(defects.length, 1);
-      expect(defects.first.componentCategory, 'burner');
-      expect(find.byKey(const ValueKey('incident_defect_draft_card_0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_unit_impact_card_id:101')), findsOneWidget);
+      expect(container.read(incidentFormControllerProvider(null)).inactiveBoilers, {1});
+
+      // Добавляем поломку горелки именно на Котёл №1
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_unit_quick_cat_id:101_burner')));
+      await tester.tap(find.byKey(const ValueKey('incident_unit_quick_cat_id:101_burner')));
+      await tester.pumpAndSettle();
+
+      // Выбираем 2-й котёл -> открывается ОТДЕЛЬНАЯ карточка Котёл №2
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_boiler_chip_2')));
+      await tester.tap(find.byKey(const ValueKey('incident_boiler_chip_2')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('incident_unit_impact_card_id:102')), findsOneWidget);
+
+      // Для Котла №2 переключаем режим на «Снижена мощность» и −50% (Котёл №1 остаётся остановлен!)
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_unit_mode_id:102_reduced_power')));
+      await tester.tap(find.byKey(const ValueKey('incident_unit_mode_id:102_reduced_power')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_unit_power_loss_pct_id:102_50')));
+      await tester.tap(find.byKey(const ValueKey('incident_unit_power_loss_pct_id:102_50')));
+      await tester.pumpAndSettle();
+
+      // Добавляем насос именно на Котёл №2
+      await tester.ensureVisible(find.byKey(const ValueKey('incident_unit_quick_cat_id:102_pump')));
+      await tester.tap(find.byKey(const ValueKey('incident_unit_quick_cat_id:102_pump')));
+      await tester.pumpAndSettle();
+
+      final st = container.read(incidentFormControllerProvider(null));
+      expect(st.unitImpacts.length, 2);
+      expect(st.inactiveBoilers, {1}); // Котёл 1 остановлен, Котёл 2 работает со сниженной мощностью
+      expect(st.unitImpacts[0].operatingMode, 'stopped');
+      expect(st.unitImpacts[0].powerLossMw, closeTo(2.0, 0.01));
+      expect(st.unitImpacts[1].operatingMode, 'reduced_power');
+      expect(st.unitImpacts[1].powerLossPercent, 50.0);
+      expect(st.unitImpacts[1].powerLossMw, closeTo(1.0, 0.01));
+      expect(st.powerLossMw, closeTo(3.0, 0.01)); // 2.0 + 1.0 суммарно
+      expect(st.equipmentDefects.length, 2);
+      expect(st.equipmentDefects[0].equipmentUnitId, 101);
+      expect(st.equipmentDefects[1].equipmentUnitId, 102);
+      expect(find.byKey(const ValueKey('incident_total_power_balance_card')), findsOneWidget);
+    });
+
+    test('IncidentTypeCatalog.isManagementType accurately separates UK vs RSO types', () {
+      expect(IncidentTypeCatalog.isManagementType('Проблемы с уборкой подъезда'), isTrue);
+      expect(IncidentTypeCatalog.isManagementType('Неисправность лифта'), isTrue);
+      expect(IncidentTypeCatalog.isManagementType('Протечка кровли'), isTrue);
+      expect(IncidentTypeCatalog.isManagementType('Авария котла'), isFalse);
+      expect(IncidentTypeCatalog.isManagementType('Авария на теплотрассе'), isFalse);
+      expect(IncidentTypeCatalog.isManagementType('Прорыв трубопровода'), isFalse);
+      expect(IncidentTypeCatalog.isManagementType(null), isFalse);
+      expect(IncidentTypeCatalog.isManagementType(''), isFalse);
     });
 
     testWidgets('IncidentEquipmentDefectsCard displays power loss banner, root cause, property before/after and replacement spec', (tester) async {
@@ -553,6 +651,85 @@ void main() {
       expect(find.textContaining('−50%'), findsWidgets);
       expect(find.textContaining('1.8 МВт → 0.9 МВт'), findsOneWidget);
       expect(find.textContaining('Горелка Riello RS 190'), findsOneWidget);
+    });
+
+    testWidgets('IncidentEquipmentDefectsCard renders separate per-boiler blocks for multi-boiler incidents', (tester) async {
+      final incident = IncidentResponse(
+        id: 502,
+        boilerHouseId: 42,
+        title: 'Авария котла',
+        boilerStopped: true,
+        boilerOperatingMode: 'stopped',
+        powerLossMw: 2.5,
+        equipmentUnitImpacts: const [
+          IncidentEquipmentUnitImpact(
+            equipmentUnitId: 101,
+            boilerNumber: 1,
+            unitName: 'Котёл №1',
+            operatingMode: 'stopped',
+            boilerStopped: true,
+            powerLossPercent: 100.0,
+            powerLossMw: 2.0,
+            rootCause: 'Прогар горелки',
+          ),
+          IncidentEquipmentUnitImpact(
+            equipmentUnitId: 102,
+            boilerNumber: 2,
+            unitName: 'Котёл №2',
+            operatingMode: 'reduced_power',
+            boilerStopped: false,
+            powerLossPercent: 25.0,
+            powerLossMw: 0.5,
+            rootCause: 'Слабый напор насоса',
+          ),
+        ],
+        equipmentDefects: const [
+          IncidentEquipmentDefectModel(
+            id: 11,
+            localUuid: 'd-11',
+            incidentId: 502,
+            equipmentUnitId: 101,
+            componentCategory: 'burner',
+            customPartName: 'Горелка №1',
+            failureMode: 'ignition_flame_failure',
+            requiredAction: 'replace',
+          ),
+          IncidentEquipmentDefectModel(
+            id: 12,
+            localUuid: 'd-12',
+            incidentId: 502,
+            equipmentUnitId: 102,
+            componentCategory: 'pump',
+            customPartName: 'Насос №2',
+            failureMode: 'mechanical_jam',
+            requiredAction: 'repair',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentEquipmentDefectsCard(
+                  incident: incident,
+                  canAct: false,
+                  onUpdated: () async {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('incident_detail_unit_impact_id:101')), findsOneWidget);
+      expect(find.byKey(const ValueKey('incident_detail_unit_impact_id:102')), findsOneWidget);
+      expect(find.textContaining('Прогар горелки'), findsOneWidget);
+      expect(find.textContaining('Слабый напор насоса'), findsOneWidget);
+      expect(find.text('Горелка №1'), findsOneWidget);
+      expect(find.text('Насос №2'), findsOneWidget);
     });
   });
 }

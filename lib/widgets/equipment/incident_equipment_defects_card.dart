@@ -202,20 +202,26 @@ class _IncidentEquipmentDefectsCardState
   Widget build(BuildContext context) {
     final inc = widget.incident;
     final unit = inc.equipmentUnit;
+    final impacts = inc.equipmentUnitImpacts;
     final defects = inc.equipmentDefects;
     final hasPowerLoss = (inc.powerLossPercent != null && inc.powerLossPercent! > 0) ||
         (inc.powerLossMw != null && inc.powerLossMw! > 0) ||
         (inc.powerLossGcalH != null && inc.powerLossGcalH! > 0);
     final hasMode = (inc.boilerOperatingMode ?? '').trim().isNotEmpty;
     final hasRootCause = (inc.rootCauseSummary ?? '').trim().isNotEmpty;
-    if (unit == null && defects.isEmpty && !hasPowerLoss && !hasMode && !hasRootCause) {
+    if (unit == null &&
+        impacts.isEmpty &&
+        defects.isEmpty &&
+        !hasPowerLoss &&
+        !hasMode &&
+        !hasRootCause) {
       return const SizedBox.shrink();
     }
     final cs = Theme.of(context).colorScheme;
     final unitStatusColor = unit != null
         ? EquipmentCatalogs.unitStatusColor(unit.status)
         : const Color(0xFFD97706);
-    final summary = (unit != null && inc.boilerHouseId != null)
+    final summary = ((unit != null || impacts.isNotEmpty) && inc.boilerHouseId != null)
         ? ref.watch(boilerHouseEquipmentSummaryProvider(inc.boilerHouseId!)).asData?.value
         : null;
     final fullUnit = unit != null
@@ -457,7 +463,153 @@ class _IncidentEquipmentDefectsCardState
             ),
           ],
 
-          if (defects.isNotEmpty) ...[
+          if (impacts.length > 1) ...[
+            Divider(height: 16, color: AppTheme.glassBorder(context)),
+            Text(
+              'Затронутые котлы и агрегаты (${impacts.length})',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: cs.onSurface,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...() {
+              final shownDefectIds = <int>{};
+              final widgets = <Widget>[];
+              for (final imp in impacts) {
+                final full = summary?.units
+                    .where((u) => imp.matchesUnit(u))
+                    .firstOrNull;
+                final unitDefects = defects.where((d) {
+                  if (shownDefectIds.contains(d.id)) return false;
+                  if (imp.equipmentUnitId != null &&
+                      d.equipmentUnitId == imp.equipmentUnitId) {
+                    return true;
+                  }
+                  if (full?.id != null && d.equipmentUnitId == full!.id) {
+                    return true;
+                  }
+                  return false;
+                }).toList();
+                for (final d in unitDefects) {
+                  shownDefectIds.add(d.id);
+                }
+                final modeTone = switch (imp.operatingMode) {
+                  'stopped' => const Color(0xFFDC2626),
+                  'reduced_power' => const Color(0xFFD97706),
+                  'standby_switched' => const Color(0xFF0D9488),
+                  _ => const Color(0xFFEA580C),
+                };
+                widgets.add(
+                  Container(
+                    key: ValueKey('incident_detail_unit_impact_${imp.stableKey}'),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: modeTone.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: modeTone.withValues(alpha: 0.32)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              EquipmentCatalogs.unitTypeIcon(imp.unitType),
+                              size: 16,
+                              color: modeTone,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                imp.displayName,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                            if ((imp.operatingMode ?? '').isNotEmpty)
+                              IosStatusPill(
+                                label: EquipmentCatalogs
+                                        .boilerOperatingModeLabels[imp.operatingMode] ??
+                                    imp.operatingMode!,
+                                color: modeTone,
+                              ),
+                          ],
+                        ),
+                        if ((imp.powerLossPercent != null && imp.powerLossPercent! > 0) ||
+                            (imp.powerLossMw != null && imp.powerLossMw! > 0)) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            [
+                              if (imp.powerLossPercent != null && imp.powerLossPercent! > 0)
+                                'Снижение: −${imp.powerLossPercent!.round()}%',
+                              if (imp.powerLossMw != null && imp.powerLossMw! > 0)
+                                '−${imp.powerLossMw!.toStringAsFixed(2)} МВт',
+                              if (imp.powerLossGcalH != null && imp.powerLossGcalH! > 0)
+                                '−${imp.powerLossGcalH!.toStringAsFixed(2)} Гкал/ч',
+                            ].join(' • '),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: modeTone,
+                            ),
+                          ),
+                        ],
+                        if ((imp.rootCause ?? '').trim().isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Причина: ${imp.rootCause!}',
+                            style: TextStyle(fontSize: 12, color: cs.onSurface),
+                          ),
+                        ],
+                        if ((full?.id ?? imp.equipmentUnitId) != null &&
+                            inc.boilerHouseId != null) ...[
+                          const SizedBox(height: 2),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 2,
+                              ),
+                              minimumSize: const Size(0, 26),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () {
+                              showEquipmentUnitDetailSheet(
+                                context,
+                                unitId: (full?.id ?? imp.equipmentUnitId)!,
+                                boilerHouseId: inc.boilerHouseId!,
+                                onChanged: () => widget.onUpdated(),
+                              );
+                            },
+                            icon: const Icon(Icons.open_in_new_rounded, size: 13),
+                            label: Text(
+                              'Паспорт ${imp.displayName}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                        ],
+                        if (unitDefects.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          for (final d in unitDefects) _buildDefectTile(context, d),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              }
+              final remaining =
+                  defects.where((d) => !shownDefectIds.contains(d.id)).toList();
+              for (final d in remaining) {
+                widgets.add(_buildDefectTile(context, d));
+              }
+              return widgets;
+            }(),
+          ] else if (defects.isNotEmpty) ...[
             Divider(height: 16, color: AppTheme.glassBorder(context)),
             for (final d in defects) _buildDefectTile(context, d),
           ],

@@ -69,6 +69,8 @@ abstract class IncidentFormState with _$IncidentFormState {
     double? powerLossGcalH,
     String? boilerOperatingMode,
     String? rootCauseSummary,
+    /// Индивидуальные состояния, режимы и потери мощности по каждому выбранному котлу/группе
+    @Default([]) List<IncidentEquipmentUnitImpact> unitImpacts,
     @Default([]) List<IncidentEquipmentDefectDraft> equipmentDefects,
   }) = _IncidentFormState;
 }

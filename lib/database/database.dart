@@ -221,6 +221,7 @@ class Incidents extends Table {
   TextColumn get boilerOperatingMode => text().nullable()();
   TextColumn get rootCauseSummary => text().nullable()();
   TextColumn get equipmentUnitJson => text().nullable()();
+  TextColumn get equipmentUnitImpactsJson => text().nullable()();
   TextColumn get equipmentDefectsJson => text().nullable()();
 
   // Relationship
@@ -953,16 +954,17 @@ class AppDatabase extends _$AppDatabase {
   // 29: BOILER EQUIPMENT & DEFECTS: таблицы boiler_equipment_units_local, equipment_components_local,
   //     equipment_change_logs_local, equipment_documents_local + поля дефектов котла в incidents.
   // 30: INCIDENT POWER LOSS & BOILER MODE: поля power_loss_percent/mw/gcal_h, boiler_operating_mode, root_cause_summary в incidents.
-  int get schemaVersion => 30;
+  // 31: INCIDENT MULTI-BOILER UNIT IMPACTS: поле equipment_unit_impacts_json в incidents.
+  int get schemaVersion => 31;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24..v29 -> v30:
+      // Инкрементальная неразрушающая миграция v24..v30 -> v31:
       // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
       // теплосети, оборудование, лицевые счета и очереди).
-      if (from >= 24 && from < 30) {
+      if (from >= 24 && from < 31) {
         if (from < 25) {
           await m.createTable(networkNodes);
           await m.createTable(pipeSegments);

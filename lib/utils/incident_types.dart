@@ -116,6 +116,19 @@ class IncidentTypeCatalog {
   static bool isKnown(String? value) =>
       value != null && value.isNotEmpty && allTypes.contains(value);
 
+  /// Принадлежит ли тип зоне ответственности управляющей компании (УК).
+  /// Для типов УК котельные и котлы не относятся к инциденту.
+  static bool isManagementType(String? value) {
+    if (value == null || value.isEmpty) return false;
+    return managementGroups.any((g) => g.types.contains(value));
+  }
+
+  /// Принадлежит ли тип зоне ресурсоснабжающей организации (РСО).
+  static bool isResourceType(String? value) {
+    if (value == null || value.isEmpty) return false;
+    return resourceGroups.any((g) => g.types.contains(value));
+  }
+
   /// Подсказка по серьёзности. Диспетчер часто ставит её наугад, а от
   /// неё зависит и цвет в журнале, и приоритет в работе.
   static String? suggestedSeverity(String type) {

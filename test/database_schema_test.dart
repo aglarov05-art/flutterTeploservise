@@ -165,6 +165,7 @@ void main() {
           'boiler_operating_mode',
           'root_cause_summary',
           'equipment_unit_json',
+          'equipment_unit_impacts_json',
           'equipment_defects_json',
         ]),
       );

@@ -992,6 +992,175 @@ class IncidentEquipmentDefectModel {
       };
 }
 
+/// Индивидуальное состояние, режим и снижение мощности конкретного котла / общекотельной группы в инциденте.
+class IncidentEquipmentUnitImpact {
+  final int? equipmentUnitId;
+  final String? equipmentUnitLocalUuid;
+  final int? boilerNumber;
+  final String? unitName;
+  final String unitType;
+  final String? operatingMode;
+  final bool boilerStopped;
+  final double? powerLossPercent;
+  final double? powerLossMw;
+  final double? powerLossGcalH;
+  final String? rootCause;
+
+  const IncidentEquipmentUnitImpact({
+    this.equipmentUnitId,
+    this.equipmentUnitLocalUuid,
+    this.boilerNumber,
+    this.unitName,
+    this.unitType = 'boiler',
+    this.operatingMode,
+    this.boilerStopped = false,
+    this.powerLossPercent,
+    this.powerLossMw,
+    this.powerLossGcalH,
+    this.rootCause,
+  });
+
+  /// Стабильный ключ агрегата для сопоставления в форме (работает и до загрузки паспорта).
+  String get stableKey {
+    if (equipmentUnitId != null && equipmentUnitId! > 0) {
+      return 'id:$equipmentUnitId';
+    }
+    if (equipmentUnitLocalUuid != null && equipmentUnitLocalUuid!.isNotEmpty) {
+      return 'uuid:$equipmentUnitLocalUuid';
+    }
+    if (boilerNumber != null && boilerNumber! > 0) {
+      return 'boiler:$boilerNumber';
+    }
+    return 'name:${unitName ?? unitType}';
+  }
+
+  bool get isStopped => boilerStopped || operatingMode == 'stopped';
+
+  String get displayName {
+    if (unitName != null && unitName!.trim().isNotEmpty) return unitName!.trim();
+    if (boilerNumber != null && boilerNumber! > 0) return 'Котёл №$boilerNumber';
+    return EquipmentCatalogs.unitTypeLabels[unitType] ?? 'Агрегат';
+  }
+
+  bool matchesUnit(BoilerEquipmentUnitModel u) {
+    if (equipmentUnitId != null && u.id != null && equipmentUnitId == u.id) {
+      return true;
+    }
+    if (equipmentUnitLocalUuid != null &&
+        equipmentUnitLocalUuid!.isNotEmpty &&
+        equipmentUnitLocalUuid == u.localUuid) {
+      return true;
+    }
+    if (unitType == 'boiler' &&
+        u.isBoiler &&
+        boilerNumber != null &&
+        u.boilerNumber != null &&
+        boilerNumber == u.boilerNumber) {
+      return true;
+    }
+    return false;
+  }
+
+  bool matchesDefect(IncidentEquipmentDefectDraft d) {
+    if (equipmentUnitId != null &&
+        d.equipmentUnitId != null &&
+        equipmentUnitId == d.equipmentUnitId) {
+      return true;
+    }
+    if (equipmentUnitLocalUuid != null &&
+        equipmentUnitLocalUuid!.isNotEmpty &&
+        d.equipmentUnitLocalUuid == equipmentUnitLocalUuid) {
+      return true;
+    }
+    if (d.unitKeyHint != null && d.unitKeyHint == stableKey) {
+      return true;
+    }
+    if (boilerNumber != null && d.unitKeyHint == 'boiler:$boilerNumber') {
+      return true;
+    }
+    return false;
+  }
+
+  factory IncidentEquipmentUnitImpact.fromJson(Map<String, dynamic> json) {
+    final opMode = json['operating_mode']?.toString();
+    final stopped = json['boiler_stopped'] == true || opMode == 'stopped';
+    return IncidentEquipmentUnitImpact(
+      equipmentUnitId: _toInt(json['equipment_unit_id']),
+      equipmentUnitLocalUuid: json['equipment_unit_local_uuid']?.toString(),
+      boilerNumber: _toInt(json['boiler_number']),
+      unitName: json['unit_name']?.toString(),
+      unitType: (json['unit_type'] ?? 'boiler').toString(),
+      operatingMode: opMode ?? (stopped ? 'stopped' : null),
+      boilerStopped: stopped,
+      powerLossPercent: _toDouble(json['power_loss_percent']),
+      powerLossMw: _toDouble(json['power_loss_mw']),
+      powerLossGcalH: _toDouble(json['power_loss_gcal_h']),
+      rootCause: json['root_cause']?.toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'equipment_unit_id': ?equipmentUnitId,
+        if (equipmentUnitLocalUuid != null && equipmentUnitLocalUuid!.isNotEmpty)
+          'equipment_unit_local_uuid': equipmentUnitLocalUuid,
+        'boiler_number': ?boilerNumber,
+        if (unitName != null && unitName!.isNotEmpty) 'unit_name': unitName,
+        'unit_type': unitType,
+        if (operatingMode != null && operatingMode!.isNotEmpty)
+          'operating_mode': operatingMode,
+        'boiler_stopped': isStopped,
+        if (powerLossPercent != null) 'power_loss_percent': powerLossPercent,
+        if (powerLossMw != null) 'power_loss_mw': powerLossMw,
+        if (powerLossGcalH != null) 'power_loss_gcal_h': powerLossGcalH,
+        if (rootCause != null && rootCause!.isNotEmpty) 'root_cause': rootCause,
+      };
+
+  static const Object _keep = Object();
+
+  IncidentEquipmentUnitImpact copyWith({
+    Object? equipmentUnitId = _keep,
+    Object? equipmentUnitLocalUuid = _keep,
+    Object? boilerNumber = _keep,
+    Object? unitName = _keep,
+    String? unitType,
+    Object? operatingMode = _keep,
+    bool? boilerStopped,
+    Object? powerLossPercent = _keep,
+    Object? powerLossMw = _keep,
+    Object? powerLossGcalH = _keep,
+    Object? rootCause = _keep,
+  }) {
+    return IncidentEquipmentUnitImpact(
+      equipmentUnitId: identical(equipmentUnitId, _keep)
+          ? this.equipmentUnitId
+          : equipmentUnitId as int?,
+      equipmentUnitLocalUuid: identical(equipmentUnitLocalUuid, _keep)
+          ? this.equipmentUnitLocalUuid
+          : equipmentUnitLocalUuid as String?,
+      boilerNumber: identical(boilerNumber, _keep)
+          ? this.boilerNumber
+          : boilerNumber as int?,
+      unitName: identical(unitName, _keep) ? this.unitName : unitName as String?,
+      unitType: unitType ?? this.unitType,
+      operatingMode: identical(operatingMode, _keep)
+          ? this.operatingMode
+          : operatingMode as String?,
+      boilerStopped: boilerStopped ?? this.boilerStopped,
+      powerLossPercent: identical(powerLossPercent, _keep)
+          ? this.powerLossPercent
+          : powerLossPercent as double?,
+      powerLossMw: identical(powerLossMw, _keep)
+          ? this.powerLossMw
+          : powerLossMw as double?,
+      powerLossGcalH: identical(powerLossGcalH, _keep)
+          ? this.powerLossGcalH
+          : powerLossGcalH as double?,
+      rootCause:
+          identical(rootCause, _keep) ? this.rootCause : rootCause as String?,
+    );
+  }
+}
+
 /// Черновик дефекта для создания/редактирования инцидента (в т.ч. офлайн с local_uuid).
 class IncidentEquipmentDefectDraft {
   final String localUuid;
@@ -1017,6 +1186,7 @@ class IncidentEquipmentDefectDraft {
   final String? displaySlotName;
   final String? modelHint;
   final String? articleSkuHint;
+  final String? unitKeyHint;
 
   const IncidentEquipmentDefectDraft({
     required this.localUuid,
@@ -1041,6 +1211,7 @@ class IncidentEquipmentDefectDraft {
     this.displaySlotName,
     this.modelHint,
     this.articleSkuHint,
+    this.unitKeyHint,
   });
 
   factory IncidentEquipmentDefectDraft.fromJson(Map<String, dynamic> json) {
@@ -1122,6 +1293,7 @@ class IncidentEquipmentDefectDraft {
     String? displaySlotName,
     String? modelHint,
     String? articleSkuHint,
+    String? unitKeyHint,
   }) {
     return IncidentEquipmentDefectDraft(
       localUuid: localUuid,
@@ -1162,6 +1334,7 @@ class IncidentEquipmentDefectDraft {
       displaySlotName: displaySlotName ?? this.displaySlotName,
       modelHint: modelHint ?? this.modelHint,
       articleSkuHint: articleSkuHint ?? this.articleSkuHint,
+      unitKeyHint: unitKeyHint ?? this.unitKeyHint,
     );
   }
 }

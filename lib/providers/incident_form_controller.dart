@@ -38,6 +38,7 @@ class IncidentFormController extends _$IncidentFormController {
       final inactive = initialIncident.inactiveBoilerNumbers?.toSet() ?? <int>{};
       final total = initialIncident.boilerHouse?.totalBoilersCount ?? 0;
       final derived = total > 0 && inactive.length >= total;
+      final hydratedImpacts = _hydrateInitialUnitImpacts(initialIncident, inactive);
       return IncidentFormState(
         supplyFullyStoppedIsDerived: derived,
         id: initialIncident.id,
@@ -72,6 +73,7 @@ class IncidentFormController extends _$IncidentFormController {
         powerLossGcalH: initialIncident.powerLossGcalH,
         boilerOperatingMode: initialIncident.boilerOperatingMode,
         rootCauseSummary: initialIncident.rootCauseSummary,
+        unitImpacts: hydratedImpacts,
         equipmentDefects: initialIncident.equipmentDefects
             .map(
               (d) => IncidentEquipmentDefectDraft(
@@ -94,6 +96,7 @@ class IncidentFormController extends _$IncidentFormController {
                 displaySlotName: d.componentSlotName,
                 modelHint: d.model,
                 articleSkuHint: d.articleSku,
+                unitKeyHint: d.equipmentUnitId != null ? 'id:${d.equipmentUnitId}' : null,
               ),
             )
             .toList(),
@@ -186,8 +189,451 @@ class IncidentFormController extends _$IncidentFormController {
       powerLossMw: changed ? null : state.powerLossMw,
       powerLossGcalH: changed ? null : state.powerLossGcalH,
       boilerOperatingMode: changed ? null : state.boilerOperatingMode,
+      unitImpacts: changed ? const [] : state.unitImpacts,
       equipmentDefects: changed ? const [] : state.equipmentDefects,
       errorMessage: null,
+    );
+  }
+
+  static List<IncidentEquipmentUnitImpact> _hydrateInitialUnitImpacts(
+    IncidentResponse inc,
+    Set<int> inactiveBoilers,
+  ) {
+    if (inc.equipmentUnitImpacts.isNotEmpty) {
+      return inc.equipmentUnitImpacts;
+    }
+    final out = <IncidentEquipmentUnitImpact>[];
+    final coveredBoilerNums = <int>{};
+    if (inc.equipmentUnit != null || inc.equipmentUnitId != null) {
+      final u = inc.equipmentUnit;
+      final bNum = u?.boilerNumber;
+      if (bNum != null) coveredBoilerNums.add(bNum);
+      final stopped = inc.boilerStopped ||
+          inc.boilerOperatingMode == 'stopped' ||
+          (bNum != null && inactiveBoilers.contains(bNum));
+      out.add(
+        IncidentEquipmentUnitImpact(
+          equipmentUnitId: u?.id ?? inc.equipmentUnitId,
+          equipmentUnitLocalUuid: u?.localUuid,
+          boilerNumber: bNum,
+          unitName: u?.name,
+          unitType: u?.unitType ?? 'boiler',
+          operatingMode: inc.boilerOperatingMode ?? (stopped ? 'stopped' : null),
+          boilerStopped: stopped,
+          powerLossPercent: inc.powerLossPercent ?? (stopped ? 100.0 : null),
+          powerLossMw: inc.powerLossMw,
+          powerLossGcalH: inc.powerLossGcalH,
+        ),
+      );
+    }
+    final sortedNums = inactiveBoilers.toList()..sort();
+    for (final num in sortedNums) {
+      if (coveredBoilerNums.contains(num)) continue;
+      out.add(
+        IncidentEquipmentUnitImpact(
+          boilerNumber: num,
+          unitName: 'Котёл №$num',
+          unitType: 'boiler',
+          operatingMode: 'stopped',
+          boilerStopped: true,
+          powerLossPercent: 100.0,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// Переключает участие конкретного котла или общекотельной группы в инциденте.
+  ///
+  /// При первом клике по котлу сразу добавляет его в список с режимом
+  /// «Аварийный останов» (`stopped`) и 100% потерей его мощности (быстрый 1-тап),
+  /// а пользователь прямо под чипами может переключить режим на «Снижена мощность»
+  /// или «В работе с дефектом» и добавить детали именно для ЭТОГО котла.
+  void toggleUnitImpact({
+    int? unitId,
+    String? unitLocalUuid,
+    int? boilerNumber,
+    String? unitName,
+    String unitType = 'boiler',
+    double? unitPowerMw,
+    int totalBoilers = 0,
+  }) {
+    final existingIdx = _findUnitImpactIndex(
+      unitId: unitId,
+      unitLocalUuid: unitLocalUuid,
+      boilerNumber: boilerNumber,
+      unitName: unitName,
+      unitType: unitType,
+    );
+    if (existingIdx >= 0) {
+      final removed = state.unitImpacts[existingIdx];
+      final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts)
+        ..removeAt(existingIdx);
+      final nextDefects = state.equipmentDefects
+          .where((d) => !removed.matchesDefect(d))
+          .toList();
+      _applyUnitImpactsState(
+        nextImpacts,
+        nextDefects: nextDefects,
+        totalBoilers: totalBoilers,
+      );
+      return;
+    }
+
+    final isBoiler = unitType == 'boiler';
+    final hasPow = unitPowerMw != null && unitPowerMw > 0;
+    final created = IncidentEquipmentUnitImpact(
+      equipmentUnitId: unitId,
+      equipmentUnitLocalUuid: unitLocalUuid,
+      boilerNumber: boilerNumber,
+      unitName: unitName ?? (boilerNumber != null ? 'Котёл №$boilerNumber' : null),
+      unitType: unitType,
+      operatingMode: isBoiler ? 'stopped' : 'running_with_defect',
+      boilerStopped: isBoiler,
+      powerLossPercent: isBoiler ? 100.0 : null,
+      powerLossMw: isBoiler && hasPow
+          ? double.parse(unitPowerMw.toStringAsFixed(3))
+          : null,
+      powerLossGcalH: isBoiler && hasPow ? mwToGcalH(unitPowerMw) : null,
+    );
+    final nextImpacts = [...state.unitImpacts, created];
+    _applyUnitImpactsState(nextImpacts, totalBoilers: totalBoilers);
+  }
+
+  /// Удаляет конкретный котёл/группу из инцидента вместе с привязанными дефектами.
+  void removeUnitImpact(String unitKey, {int totalBoilers = 0}) {
+    final idx = state.unitImpacts.indexWhere((u) => u.stableKey == unitKey);
+    if (idx < 0) return;
+    final removed = state.unitImpacts[idx];
+    final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts)
+      ..removeAt(idx);
+    final nextDefects = state.equipmentDefects
+        .where((d) => !removed.matchesDefect(d))
+        .toList();
+    _applyUnitImpactsState(
+      nextImpacts,
+      nextDefects: nextDefects,
+      totalBoilers: totalBoilers,
+    );
+  }
+
+  /// Меняет режим работы ТОЛЬКО выбранного котла и пересчитывает общие итоги.
+  void updateUnitImpactMode(
+    String unitKey,
+    String? mode, {
+    double? unitPowerMw,
+    int totalBoilers = 0,
+  }) {
+    final idx = state.unitImpacts.indexWhere((u) => u.stableKey == unitKey);
+    if (idx < 0) return;
+    final cur = state.unitImpacts[idx];
+    final isStopped = mode == 'stopped';
+
+    double? nextPct;
+    double? nextMw;
+    double? nextGcal;
+    if (mode == 'stopped') {
+      nextPct = 100.0;
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse(unitPowerMw.toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else if (mode == 'reduced_power') {
+      nextPct = (cur.powerLossPercent != null &&
+              cur.powerLossPercent! > 0 &&
+              cur.powerLossPercent! < 100)
+          ? cur.powerLossPercent
+          : 25.0;
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse((unitPowerMw * nextPct! / 100.0).toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else {
+      nextPct = null;
+      nextMw = null;
+      nextGcal = null;
+    }
+
+    final updated = cur.copyWith(
+      operatingMode: mode,
+      boilerStopped: isStopped,
+      powerLossPercent: nextPct,
+      powerLossMw: nextMw,
+      powerLossGcalH: nextGcal,
+    );
+    final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts);
+    nextImpacts[idx] = updated;
+    _applyUnitImpactsState(nextImpacts, totalBoilers: totalBoilers);
+  }
+
+  /// Меняет потерю мощности (% ↔ МВт ↔ Гкал/ч) ТОЛЬКО для конкретного котла.
+  void updateUnitImpactPowerLoss(
+    String unitKey, {
+    double? percent,
+    double? mw,
+    double? gcalH,
+    double? unitPowerMw,
+    bool clear = false,
+    int totalBoilers = 0,
+  }) {
+    final idx = state.unitImpacts.indexWhere((u) => u.stableKey == unitKey);
+    if (idx < 0) return;
+    final cur = state.unitImpacts[idx];
+    if (clear) {
+      final updated = cur.copyWith(
+        powerLossPercent: null,
+        powerLossMw: null,
+        powerLossGcalH: null,
+        boilerStopped: false,
+        operatingMode:
+            cur.operatingMode == 'stopped' ? 'running_with_defect' : cur.operatingMode,
+      );
+      final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts);
+      nextImpacts[idx] = updated;
+      _applyUnitImpactsState(nextImpacts, totalBoilers: totalBoilers);
+      return;
+    }
+
+    double? nextPct = percent;
+    double? nextMw = mw;
+    double? nextGcal = gcalH;
+
+    if (nextPct != null) {
+      nextPct = nextPct.clamp(0.0, 100.0);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextMw = double.parse((unitPowerMw * nextPct / 100.0).toStringAsFixed(3));
+        nextGcal = mwToGcalH(nextMw);
+      }
+    } else if (nextMw != null) {
+      nextMw = nextMw < 0 ? 0.0 : double.parse(nextMw.toStringAsFixed(3));
+      nextGcal = mwToGcalH(nextMw);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextPct = double.parse(
+          ((nextMw / unitPowerMw) * 100.0).clamp(0.0, 100.0).toStringAsFixed(1),
+        );
+      }
+    } else if (nextGcal != null) {
+      nextGcal = nextGcal < 0 ? 0.0 : double.parse(nextGcal.toStringAsFixed(3));
+      nextMw = gcalHToMw(nextGcal);
+      if (unitPowerMw != null && unitPowerMw > 0) {
+        nextPct = double.parse(
+          ((nextMw / unitPowerMw) * 100.0).clamp(0.0, 100.0).toStringAsFixed(1),
+        );
+      }
+    }
+
+    final isFullStop = nextPct != null && nextPct >= 99.9;
+    final nextMode = isFullStop
+        ? 'stopped'
+        : ((nextPct != null && nextPct > 0) || (nextMw != null && nextMw > 0))
+            ? (cur.operatingMode == 'stopped'
+                ? 'reduced_power'
+                : (cur.operatingMode ?? 'reduced_power'))
+            : cur.operatingMode;
+
+    final updated = cur.copyWith(
+      powerLossPercent: nextPct,
+      powerLossMw: nextMw,
+      powerLossGcalH: nextGcal,
+      operatingMode: nextMode,
+      boilerStopped: isFullStop,
+    );
+    final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts);
+    nextImpacts[idx] = updated;
+    _applyUnitImpactsState(nextImpacts, totalBoilers: totalBoilers);
+  }
+
+  /// Обновляет краткую причину для конкретного котла.
+  void updateUnitImpactRootCause(String unitKey, String? cause) {
+    final idx = state.unitImpacts.indexWhere((u) => u.stableKey == unitKey);
+    if (idx < 0) return;
+    final trimmed = cause?.trim();
+    final nextImpacts = List<IncidentEquipmentUnitImpact>.from(state.unitImpacts);
+    nextImpacts[idx] = nextImpacts[idx].copyWith(
+      rootCause: (trimmed == null || trimmed.isEmpty) ? null : trimmed,
+    );
+    _applyUnitImpactsState(nextImpacts);
+  }
+
+  /// Подтягивает паспортные ID, UUID и расчётную мощность (МВт / Гкал/ч) для
+  /// котлов, выбранных до загрузки сводки оборудования котельной.
+  void rebindUnitImpactsFromPassport(List<BoilerEquipmentUnitModel> units) {
+    if (units.isEmpty || state.unitImpacts.isEmpty) return;
+    var changed = false;
+    final nextImpacts = <IncidentEquipmentUnitImpact>[];
+    final keyRebind = <String, BoilerEquipmentUnitModel>{};
+
+    for (final imp in state.unitImpacts) {
+      final match = units.where((u) => imp.matchesUnit(u)).firstOrNull;
+      if (match == null) {
+        nextImpacts.add(imp);
+        continue;
+      }
+      final oldKey = imp.stableKey;
+      final needId = imp.equipmentUnitId == null && match.id != null;
+      final needUuid =
+          (imp.equipmentUnitLocalUuid == null || imp.equipmentUnitLocalUuid!.isEmpty) &&
+              match.localUuid.isNotEmpty;
+      final needName = (imp.unitName == null || imp.unitName!.isEmpty) &&
+          match.name.isNotEmpty;
+      final needMw = imp.powerLossMw == null &&
+          imp.powerLossPercent != null &&
+          match.effectivePowerMw > 0;
+      if (needId || needUuid || needName || needMw) {
+        changed = true;
+        final calcMw = needMw
+            ? double.parse(
+                (match.effectivePowerMw * imp.powerLossPercent! / 100.0)
+                    .toStringAsFixed(3),
+              )
+            : imp.powerLossMw;
+        final rebound = imp.copyWith(
+          equipmentUnitId: imp.equipmentUnitId ?? match.id,
+          equipmentUnitLocalUuid:
+              (imp.equipmentUnitLocalUuid?.isNotEmpty ?? false)
+                  ? imp.equipmentUnitLocalUuid
+                  : match.localUuid,
+          boilerNumber: imp.boilerNumber ?? match.boilerNumber,
+          unitName: needName ? match.name : imp.unitName,
+          powerLossMw: calcMw,
+          powerLossGcalH: needMw ? mwToGcalH(calcMw!) : imp.powerLossGcalH,
+        );
+        keyRebind[oldKey] = match;
+        nextImpacts.add(rebound);
+      } else {
+        nextImpacts.add(imp);
+      }
+    }
+
+    if (!changed) return;
+    final nextDefects = state.equipmentDefects.map((d) {
+      if (d.equipmentUnitId != null || d.unitKeyHint == null) return d;
+      final match = keyRebind[d.unitKeyHint];
+      if (match == null) return d;
+      return d.copyWith(
+        equipmentUnitId: match.id,
+        equipmentUnitLocalUuid: match.localUuid,
+        unitKeyHint: match.id != null ? 'id:${match.id}' : d.unitKeyHint,
+      );
+    }).toList();
+    _applyUnitImpactsState(nextImpacts, nextDefects: nextDefects);
+  }
+
+  int _findUnitImpactIndex({
+    int? unitId,
+    String? unitLocalUuid,
+    int? boilerNumber,
+    String? unitName,
+    String unitType = 'boiler',
+  }) {
+    for (int i = 0; i < state.unitImpacts.length; i++) {
+      final imp = state.unitImpacts[i];
+      if (unitId != null && imp.equipmentUnitId != null && imp.equipmentUnitId == unitId) {
+        return i;
+      }
+      if (unitLocalUuid != null &&
+          unitLocalUuid.isNotEmpty &&
+          imp.equipmentUnitLocalUuid == unitLocalUuid) {
+        return i;
+      }
+      if (unitType == 'boiler' &&
+          imp.unitType == 'boiler' &&
+          boilerNumber != null &&
+          imp.boilerNumber == boilerNumber) {
+        return i;
+      }
+      if (unitId == null &&
+          boilerNumber == null &&
+          unitName != null &&
+          imp.unitName == unitName) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  void _applyUnitImpactsState(
+    List<IncidentEquipmentUnitImpact> nextImpacts, {
+    List<IncidentEquipmentDefectDraft>? nextDefects,
+    int totalBoilers = 0,
+  }) {
+    final stoppedImpacts = nextImpacts.where((u) => u.isStopped).toList();
+    final nextInactive = <int>{
+      for (final u in stoppedImpacts)
+        if (u.boilerNumber != null && u.boilerNumber! > 0) u.boilerNumber!,
+    };
+    final allInactive = totalBoilers > 0 && nextInactive.length >= totalBoilers;
+    final bool newSupplyFullyStopped;
+    if (allInactive) {
+      newSupplyFullyStopped = true;
+    } else if (state.supplyFullyStoppedIsDerived) {
+      newSupplyFullyStopped = false;
+    } else {
+      newSupplyFullyStopped = state.supplyFullyStopped;
+    }
+
+    final primary = stoppedImpacts.firstOrNull ?? nextImpacts.firstOrNull;
+    final anyStopped = stoppedImpacts.isNotEmpty;
+    final totalMw = nextImpacts.fold<double>(
+      0.0,
+      (sum, u) => sum + (u.powerLossMw ?? 0.0),
+    );
+    final totalGcal = nextImpacts.fold<double>(
+      0.0,
+      (sum, u) => sum + (u.powerLossGcalH ?? 0.0),
+    );
+    double? aggPct;
+    if (nextImpacts.length == 1) {
+      aggPct = nextImpacts.first.powerLossPercent;
+    } else {
+      final pcts = nextImpacts
+          .map((u) => u.powerLossPercent)
+          .whereType<double>()
+          .toList();
+      if (pcts.isNotEmpty) {
+        aggPct = double.parse(
+          (pcts.reduce((a, b) => a + b) / pcts.length).toStringAsFixed(1),
+        );
+      }
+    }
+    String? aggMode;
+    if (nextImpacts.length == 1) {
+      aggMode = nextImpacts.first.operatingMode;
+    } else if (anyStopped) {
+      aggMode = 'stopped';
+    } else if (nextImpacts.any((u) => u.operatingMode == 'reduced_power')) {
+      aggMode = 'reduced_power';
+    } else {
+      aggMode = nextImpacts
+          .map((u) => u.operatingMode)
+          .whereType<String>()
+          .firstOrNull;
+    }
+
+    final unitCauseLines = nextImpacts
+        .where((u) => (u.rootCause ?? '').trim().isNotEmpty)
+        .map((u) => nextImpacts.length == 1
+            ? u.rootCause!.trim()
+            : '${u.displayName}: ${u.rootCause!.trim()}')
+        .toList();
+
+    state = state.copyWith(
+      unitImpacts: nextImpacts,
+      equipmentDefects: nextDefects ?? state.equipmentDefects,
+      inactiveBoilers: nextInactive,
+      supplyFullyStopped: newSupplyFullyStopped,
+      supplyFullyStoppedIsDerived: allInactive,
+      equipmentUnitId: primary?.equipmentUnitId,
+      equipmentUnitLocalUuid: primary?.equipmentUnitLocalUuid,
+      boilerStopped: anyStopped,
+      boilerOperatingMode: aggMode,
+      powerLossPercent: aggPct,
+      powerLossMw: totalMw > 0 ? double.parse(totalMw.toStringAsFixed(3)) : null,
+      powerLossGcalH: totalGcal > 0
+          ? double.parse(totalGcal.toStringAsFixed(3))
+          : (totalMw > 0 ? mwToGcalH(totalMw) : null),
+      rootCauseSummary:
+          unitCauseLines.isNotEmpty ? unitCauseLines.join('; ') : state.rootCauseSummary,
     );
   }
 
@@ -792,6 +1238,7 @@ class IncidentFormController extends _$IncidentFormController {
           powerLossGcalH: hasBoilerHouse ? state.powerLossGcalH : null,
           boilerOperatingMode: hasBoilerHouse ? state.boilerOperatingMode : null,
           rootCauseSummary: state.rootCauseSummary,
+          equipmentUnitImpacts: hasBoilerHouse ? state.unitImpacts : const [],
           equipmentDefects: hasBoilerHouse ? state.equipmentDefects : const [],
         );
 
@@ -847,6 +1294,9 @@ class IncidentFormController extends _$IncidentFormController {
           powerLossGcalH: hasBoilerHouse ? state.powerLossGcalH : null,
           boilerOperatingMode: hasBoilerHouse ? state.boilerOperatingMode : null,
           rootCauseSummary: state.rootCauseSummary,
+          equipmentUnitImpacts: hasBoilerHouse && state.unitImpacts.isNotEmpty
+              ? state.unitImpacts
+              : null,
           equipmentDefects: hasBoilerHouse && state.equipmentDefects.isNotEmpty
               ? state.equipmentDefects
               : null,

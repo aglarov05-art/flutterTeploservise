@@ -265,6 +265,8 @@ class IncidentResponse {
   final String? boilerOperatingMode;
   final String? rootCauseSummary;
   final EquipmentUnitBrief? equipmentUnit;
+  @JsonKey(defaultValue: <IncidentEquipmentUnitImpact>[])
+  final List<IncidentEquipmentUnitImpact> equipmentUnitImpacts;
   @JsonKey(defaultValue: <IncidentEquipmentDefectModel>[])
   final List<IncidentEquipmentDefectModel> equipmentDefects;
 
@@ -353,6 +355,7 @@ class IncidentResponse {
     this.boilerOperatingMode,
     this.rootCauseSummary,
     this.equipmentUnit,
+    this.equipmentUnitImpacts = const [],
     this.equipmentDefects = const [],
   });
 
@@ -457,6 +460,7 @@ class IncidentCreate {
   final double? powerLossGcalH;
   final String? boilerOperatingMode;
   final String? rootCauseSummary;
+  final List<IncidentEquipmentUnitImpact>? equipmentUnitImpacts;
   final List<IncidentEquipmentDefectDraft>? equipmentDefects;
 
   IncidentCreate({
@@ -494,6 +498,7 @@ class IncidentCreate {
     this.powerLossGcalH,
     this.boilerOperatingMode,
     this.rootCauseSummary,
+    this.equipmentUnitImpacts,
     this.equipmentDefects,
   });
 
@@ -551,6 +556,7 @@ class IncidentUpdate {
   final double? powerLossGcalH;
   final String? boilerOperatingMode;
   final String? rootCauseSummary;
+  final List<IncidentEquipmentUnitImpact>? equipmentUnitImpacts;
   final List<IncidentEquipmentDefectDraft>? equipmentDefects;
   @JsonKey(includeFromJson: false, includeToJson: false)
   final bool clearBoilerHouse;
@@ -598,6 +604,7 @@ class IncidentUpdate {
     this.powerLossGcalH,
     this.boilerOperatingMode,
     this.rootCauseSummary,
+    this.equipmentUnitImpacts,
     this.equipmentDefects,
   });
 

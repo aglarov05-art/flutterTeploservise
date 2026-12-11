@@ -569,6 +569,11 @@ class SyncRepository {
           powerLossGcalH: Value(create.powerLossGcalH),
           boilerOperatingMode: Value(create.boilerOperatingMode),
           rootCauseSummary: Value(create.rootCauseSummary),
+          equipmentUnitImpactsJson: Value(
+            create.equipmentUnitImpacts != null && create.equipmentUnitImpacts!.isNotEmpty
+                ? jsonEncode(create.equipmentUnitImpacts!.map((u) => u.toJson()).toList())
+                : null,
+          ),
           equipmentDefectsJson: Value(
             create.equipmentDefects != null
                 ? jsonEncode(create.equipmentDefects!.map((d) => d.toJson()).toList())
@@ -684,6 +689,13 @@ class SyncRepository {
             ? const Value(null)
             : Value.absentIfNull(update.boilerOperatingMode),
         rootCauseSummary: Value.absentIfNull(update.rootCauseSummary),
+        equipmentUnitImpactsJson: update.clearBoilerHouse
+            ? const Value(null)
+            : (update.equipmentUnitImpacts != null
+                ? Value(jsonEncode(
+                    update.equipmentUnitImpacts!.map((u) => u.toJson()).toList(),
+                  ))
+                : const Value.absent()),
         equipmentDefectsJson: update.equipmentDefects != null
             ? Value(jsonEncode(update.equipmentDefects!.map((d) => d.toJson()).toList()))
             : const Value.absent(),
@@ -1891,8 +1903,26 @@ class SyncRepository {
       boilerOperatingMode: incident.boilerOperatingMode,
       rootCauseSummary: incident.rootCauseSummary,
       equipmentUnit: _decodeEquipmentUnitBrief(incident.equipmentUnitJson),
+      equipmentUnitImpacts:
+          _decodeIncidentEquipmentUnitImpacts(incident.equipmentUnitImpactsJson),
       equipmentDefects: _decodeIncidentEquipmentDefects(incident.equipmentDefectsJson),
     );
+  }
+
+  List<IncidentEquipmentUnitImpact> _decodeIncidentEquipmentUnitImpacts(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map>()
+            .map((m) => IncidentEquipmentUnitImpact.fromJson(
+                  Map<String, dynamic>.from(m),
+                ))
+            .toList();
+      }
+    } catch (_) {}
+    return const [];
   }
 
   EquipmentUnitBrief? _decodeEquipmentUnitBrief(String? raw) {
@@ -3252,6 +3282,11 @@ extension IncidentsCompanionExtension on $IncidentsTable {
             ? jsonEncode(incident.equipmentUnit!.toJson())
             : null,
       ),
+      equipmentUnitImpactsJson: Value(
+        incident.equipmentUnitImpacts.isNotEmpty
+            ? jsonEncode(incident.equipmentUnitImpacts.map((u) => u.toJson()).toList())
+            : null,
+      ),
       equipmentDefectsJson: Value(
         incident.equipmentDefects.isNotEmpty
             ? jsonEncode(incident.equipmentDefects.map((d) => d.toJson()).toList())
@@ -3581,6 +3616,31 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
             changed = true;
           }
 
+          final rawImpacts = p['equipment_unit_impacts'];
+          if (rawImpacts is List) {
+            final updatedImpacts = <dynamic>[];
+            var impactsChanged = false;
+            for (final item in rawImpacts) {
+              if (item is Map) {
+                final m = Map<String, dynamic>.from(item);
+                final iu = m['equipment_unit_local_uuid']?.toString();
+                if (m['equipment_unit_id'] == null &&
+                    iu != null &&
+                    result.unitIdMap.containsKey(iu)) {
+                  m['equipment_unit_id'] = result.unitIdMap[iu];
+                  impactsChanged = true;
+                  changed = true;
+                }
+                updatedImpacts.add(m);
+              } else {
+                updatedImpacts.add(item);
+              }
+            }
+            if (impactsChanged) {
+              p['equipment_unit_impacts'] = updatedImpacts;
+            }
+          }
+
           final rawDefects = p['equipment_defects'];
           if (rawDefects is List) {
             final updatedList = <dynamic>[];
@@ -3622,6 +3682,9 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
                   .write(IncidentsCompanion(
                 equipmentUnitId: p['equipment_unit_id'] is int
                     ? Value(p['equipment_unit_id'] as int)
+                    : const Value.absent(),
+                equipmentUnitImpactsJson: p['equipment_unit_impacts'] is List
+                    ? Value(jsonEncode(p['equipment_unit_impacts']))
                     : const Value.absent(),
                 equipmentDefectsJson: p['equipment_defects'] is List
                     ? Value(jsonEncode(p['equipment_defects']))
