@@ -5251,7 +5251,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     'inn',
     'registration_address',
   };
-  bool _includeExtraPhones = false;
+  bool _includeExtraPhones = true;
   int _delayMinMin = 25;
   int _delayMaxMin = 65;
   int _workStartHour = 9;

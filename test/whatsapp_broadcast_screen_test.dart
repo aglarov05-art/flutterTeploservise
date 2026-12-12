@@ -1643,8 +1643,11 @@ void main() {
         const Offset(0, -350),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('wa_include_extra_phones_switch')));
-      await tester.pumpAndSettle();
+      // Тумблер доп. номеров включён по умолчанию (бот работает со всеми привязанными номерами Л/С)
+      final extraSwitch = tester.widget<SwitchListTile>(
+        find.byKey(const Key('wa_include_extra_phones_switch')),
+      );
+      expect(extraSwitch.value, isTrue);
 
       await tester.tap(find.byKey(const Key('wa_launch_campaign_btn')));
       await tester.pumpAndSettle();
