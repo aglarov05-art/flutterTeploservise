@@ -144,6 +144,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
   String? _hoveredSegmentUuid;
   int? _hoveredBoilerHouseId;
   int? _cachedHoveredBoilerHouseId;
+  final Map<int, List<LatLng>> _autoDetectedBuildingPolygons = {};
+  final Map<int, double> _autoDetectedBuildingHeightsM = {};
+  final Set<int> _buildingFootprintAttemptedIds = {};
+  bool _isFootprintAutoQueueRunning = false;
+  bool _isAutoDetectingDraftBuilding = false;
   double _currentMapZoom = 13.0;
   int _zoomBucket = 1;
   int _zoomHalfStep = 26;
@@ -231,9 +236,161 @@ class _MapScreenState extends ConsumerState<MapScreen>
       screenPoint: tapPt,
       camera: camera,
       boilerHouses: boilerHouses,
+      autoDetectedPolygons: _autoDetectedBuildingPolygons,
+      autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
       filterBoilerHouseId: _selectedBoilerHouse?.id,
       fallbackRadiusPt: radiusPt,
     );
+  }
+
+  /// Фоново подбирает реальные 3D-контуры зданий (OSM) для котельных без сохранённого полигона,
+  /// чтобы 3D-подсветка ложилась стена-в-стену прямо на дом на подложке карты.
+  void _scheduleAutoDetectMissingBoilerFootprints(List<BoilerHouseResponse> boilerHouses) {
+    if (_isFootprintAutoQueueRunning || ref.read(isOfflineProvider)) return;
+    final candidates = <BoilerHouseResponse>[];
+    for (final bh in boilerHouses) {
+      if (bh.id <= 0 || (bh.latitude == 0 && bh.longitude == 0)) continue;
+      if (_buildingFootprintAttemptedIds.contains(bh.id)) continue;
+      if (parseBoilerBuildingPolygon(bh.additionalData) != null) continue;
+      if (bh.additionalData?['building_footprint_checked'] == true) continue;
+      candidates.add(bh);
+    }
+    if (candidates.isEmpty) return;
+
+    // Сначала обрабатываем котельные, которые ближе всего к текущему центру экрана карты,
+    // чтобы видимый дом пользователя мгновенно получил свой точный повёрнутый 3D-контур.
+    try {
+      final camCenter = _mapController.camera.center;
+      candidates.sort((a, b) {
+        final da = haversineDistanceM(camCenter, LatLng(a.latitude, a.longitude));
+        final db = haversineDistanceM(camCenter, LatLng(b.latitude, b.longitude));
+        return da.compareTo(db);
+      });
+    } catch (_) {}
+    final batch = candidates.take(25).toList();
+
+    _isFootprintAutoQueueRunning = true;
+    Future.microtask(() async {
+      try {
+        final service = ref.read(boilerHouseServiceProvider);
+        final canPersist = ref
+            .read(permissionStateProvider)
+            .hasPermission(PermissionKey.boilerHouseUpdate);
+        for (final bh in batch) {
+          if (!mounted || ref.read(isOfflineProvider)) break;
+          _buildingFootprintAttemptedIds.add(bh.id);
+          try {
+            bool resolvedOnServer = false;
+            if (canPersist) {
+              try {
+                final updated = await service.detectBoilerHouseBuildingFootprint(bh.id);
+                if (parseBoilerBuildingPolygon(updated.additionalData) != null) {
+                  resolvedOnServer = true;
+                }
+              } catch (_) {}
+            }
+            if (!resolvedOnServer && mounted) {
+              final res = await service.detectBuildingFootprintAt(
+                bh.latitude,
+                bh.longitude,
+                addressHint: bh.address,
+              );
+              if (mounted && res.found && res.polygon != null) {
+                setState(() {
+                  _autoDetectedBuildingPolygons[bh.id] = res.polygon!;
+                  if (res.heightM != null) {
+                    _autoDetectedBuildingHeightsM[bh.id] = res.heightM!;
+                  }
+                });
+              }
+            }
+          } catch (_) {
+            // Тихий фолбэк: если сеть или OSM недоступны, остаётся компактный 3D-маркер
+          }
+        }
+      } finally {
+        _isFootprintAutoQueueRunning = false;
+      }
+    });
+  }
+
+  Future<void> _onAutoDetectDraftBuilding() async {
+    if (_isAutoDetectingDraftBuilding) return;
+    if (ref.read(isOfflineProvider)) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Автоподбор контура с карты требует интернета — отметьте углы вручную'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+      return;
+    }
+
+    final edState = ref.read(networkEditorProvider);
+    LatLng targetPt = _mapController.camera.center;
+    String? targetAddressHint;
+    if (edState.editingBuildingBoilerHouseId != null) {
+      for (final bh in ref.read(mapDataProvider).boilerHouses) {
+        if (bh.id == edState.editingBuildingBoilerHouseId) {
+          targetPt = LatLng(bh.latitude, bh.longitude);
+          targetAddressHint = bh.address;
+          break;
+        }
+      }
+    } else if (edState.draftBuildingPoints.isNotEmpty) {
+      targetPt = edState.draftBuildingPoints.first;
+    }
+
+    setState(() => _isAutoDetectingDraftBuilding = true);
+    try {
+      final res = await ref.read(boilerHouseServiceProvider).detectBuildingFootprintAt(
+            targetPt.latitude,
+            targetPt.longitude,
+            addressHint: targetAddressHint,
+          );
+      if (!mounted) return;
+      if (res.found && res.polygon != null && res.polygon!.length >= 3) {
+        HapticFeedback.mediumImpact();
+        ref.read(networkEditorProvider.notifier).setDraftBuildingPolygon(
+              res.polygon!,
+              heightM: res.heightM,
+            );
+        _animateCameraTo(
+          polygonCentroid(res.polygon!),
+          math.max(_currentMapZoom, 17.5),
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Контур дома подобран (${res.polygon!.length} углов${res.areaM2 != null ? ' · ${res.areaM2!.round()} м²' : ''})',
+            ),
+            backgroundColor: AppTheme.green(context),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('В этой точке нет контура дома в OSM — отметьте углы здания вручную'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Не удалось получить контур с карты — отметьте углы вручную'),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isAutoDetectingDraftBuilding = false);
+      }
+    }
   }
 
   /// Собирает все `localUuid` участков, принадлежащих котельной `boilerHouseId`
@@ -315,6 +472,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
           event is MapEventFlingAnimationEnd ||
           event is MapEventFlingAnimationNotStarted) {
         _isDraggingMap = false;
+        if (mounted) {
+          final bhs = ref.read(mapDataProvider).boilerHouses;
+          if (bhs.isNotEmpty) {
+            _scheduleAutoDetectMissingBoilerFootprints(bhs);
+          }
+        }
       }
 
       final nextZoom = event.camera.zoom;
@@ -801,9 +964,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return (point: rawGeoPt, angleDeg: null);
     }
     final anchorPt = _projectLatLng(camera, activePoints.last);
+    double refAngleRad = 0.0;
+    if (edState.tool == NetworkEditorTool.drawBoilerBuilding && activePoints.length >= 2) {
+      // Привязываем 90°/45° к углу первой стены здания (удобно для повёрнутых домов на карте).
+      final p0 = _projectLatLng(camera, activePoints[0]);
+      final p1 = _projectLatLng(camera, activePoints[1]);
+      if ((p1 - p0).distance > 1.0) {
+        refAngleRad = math.atan2(p1.dy - p0.dy, p1.dx - p0.dx);
+      }
+    }
     final ortho = snapScreenPointToOrthoAngles(
       anchorScreenPoint: anchorPt,
       rawScreenPoint: rawScreenPt,
+      referenceAngleRad: refAngleRad,
     );
     return (
       point: _unprojectOffset(camera, ortho.snappedScreenPoint),
@@ -2428,6 +2601,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
       screenPoint: screenPoint,
       camera: camera,
       boilerHouses: data.boilerHouses,
+      autoDetectedPolygons: _autoDetectedBuildingPolygons,
+      autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
       filterBoilerHouseId: _selectedBoilerHouse?.id,
       fallbackRadiusPt: _longPressHitRadius,
     );
@@ -2634,6 +2809,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
 
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
+
+    if (!rawMapData.isLoading && rawMapData.boilerHouses.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _scheduleAutoDetectMissingBoilerFootprints(rawMapData.boilerHouses);
+        }
+      });
+    }
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
@@ -2968,6 +3151,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     Boiler3DBuildingLayer(
                       boilerHouses: mapVisualData.boilerHouses,
                       colorStatuses: mapVisualData.boilerHouseColorStatuses,
+                      autoDetectedPolygons: _autoDetectedBuildingPolygons,
+                      autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
                       filterBoilerHouseId: selectedBhId,
                       selectedBoilerHouseId: _tappedItem is BoilerHouseResponse
                           ? (_tappedItem as BoilerHouseResponse).id
@@ -3192,6 +3377,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
               onSelectBuildingHeight: (h) =>
                   ref.read(networkEditorProvider.notifier).setBuildingHeightM(h),
               onFinishBoilerBuilding: _onFinishBoilerBuilding,
+              onAutoDetectBuilding: _onAutoDetectDraftBuilding,
+              isAutoDetectingBuilding: _isAutoDetectingDraftBuilding,
               floatingActionAbovePanel: RepaintBoundary(
                 child: _buildBottomRightMapControls(
                   isCompact: MediaQuery.sizeOf(context).width < 600,

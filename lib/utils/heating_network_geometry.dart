@@ -765,12 +765,13 @@ class OrthoSnapResult {
 
 /// Выравнивает курсор `rawScreenPoint` относительно предыдущей вершины `anchorScreenPoint`
 /// к ближайшему лучу с шагом `stepDegrees` (по умолчанию 45°: 0° / 45° / 90°).
-/// Вычисляется в screen-space (экранных пикселях), поэтому углы визуально строго ровные
-/// на любой широте и при любом повороте карты.
+/// Если передан `referenceAngleRad` (например, угол первой стены повёрнутого здания),
+/// привязка выполняется относительно этой оси — удобно для обводки зданий под любым углом.
 OrthoSnapResult snapScreenPointToOrthoAngles({
   required Offset anchorScreenPoint,
   required Offset rawScreenPoint,
   double stepDegrees = 45.0,
+  double referenceAngleRad = 0.0,
 }) {
   final dx = rawScreenPoint.dx - anchorScreenPoint.dx;
   final dy = rawScreenPoint.dy - anchorScreenPoint.dy;
@@ -779,11 +780,11 @@ OrthoSnapResult snapScreenPointToOrthoAngles({
     return OrthoSnapResult(snappedScreenPoint: rawScreenPoint, snappedAngleDeg: 0);
   }
   final stepRad = stepDegrees * math.pi / 180.0;
-  final rawAngle = math.atan2(dy, dx);
+  final rawAngle = math.atan2(dy, dx) - referenceAngleRad;
   final stepIndex = (rawAngle / stepRad).round();
-  final snappedRad = stepIndex * stepRad;
+  final snappedRad = referenceAngleRad + stepIndex * stepRad;
 
-  // Удобный для инженера угол в градусах [0..180] (0° — горизонталь, 90° — вертикаль, 45° — диагональ)
+  // Удобный для инженера угол в градусах [0..90] (0° — вдоль оси, 90° — перпендикуляр, 45° — диагональ)
   var deg = (stepIndex * stepDegrees).round() % 180;
   if (deg < 0) deg += 180;
   if (deg > 90) deg = 180 - deg;
@@ -1109,4 +1110,164 @@ List<LatLng> defaultBoilerBuildingFootprint(
     LatLng(center.latitude + dLat, center.longitude + dLon),
     LatLng(center.latitude + dLat, center.longitude - dLon),
   ];
+}
+
+/// Результат подбора реального полигона здания по данным OpenStreetMap `/api/0.6/map.json`.
+class OsmBuildingMatch {
+  final List<LatLng> polygon;
+  final double heightM;
+  final double areaM2;
+  final String? displayName;
+
+  const OsmBuildingMatch({
+    required this.polygon,
+    required this.heightM,
+    required this.areaM2,
+    this.displayName,
+  });
+}
+
+double _minDistanceToGeoRingM(LatLng point, List<LatLng> ring) {
+  if (pointInPolygon(point, ring)) return 0.0;
+  final mPerLat = 111320.0;
+  final cosLat = math.cos(point.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final mPerLon = 111320.0 * cosLat;
+  double best = double.infinity;
+  for (int i = 0; i < ring.length; i++) {
+    final a = ring[i];
+    final b = ring[(i + 1) % ring.length];
+    final ax = (a.longitude - point.longitude) * mPerLon;
+    final ay = (a.latitude - point.latitude) * mPerLat;
+    final bx = (b.longitude - point.longitude) * mPerLon;
+    final by = (b.latitude - point.latitude) * mPerLat;
+    final dx = bx - ax;
+    final dy = by - ay;
+    final len2 = dx * dx + dy * dy;
+    final double d;
+    if (len2 < 1e-9) {
+      d = math.sqrt(ax * ax + ay * ay);
+    } else {
+      final t = (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0);
+      final px = ax + t * dx;
+      final py = ay + t * dy;
+      d = math.sqrt(px * px + py * py);
+    }
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+double _extractOsmHeightM(Map<String, dynamic> tags) {
+  final rawH = tags['height'] ?? tags['building:height'];
+  if (rawH != null) {
+    final cleaned = rawH.toString().toLowerCase().replaceAll('m', '').replaceAll('м', '').replaceAll(',', '.').trim();
+    final h = double.tryParse(cleaned);
+    if (h != null && h.isFinite && h > 0) {
+      return h.clamp(4.0, 32.0);
+    }
+  }
+  final rawLevels = tags['building:levels'];
+  if (rawLevels != null) {
+    final lv = double.tryParse(rawLevels.toString().replaceAll(',', '.').trim());
+    if (lv != null && lv.isFinite && lv > 0) {
+      return (lv * 3.1).clamp(4.0, 32.0);
+    }
+  }
+  return 9.0;
+}
+
+/// Выбирает из ответа OpenStreetMap `/api/0.6/map.json` точный повёрнутый полигон здания,
+/// совпадающий с координатами `target` (и опциональным номером дома в `addressHint`).
+OsmBuildingMatch? parseOsmMapBuildingsJson(
+  Map<String, dynamic> payload,
+  LatLng target, {
+  String? addressHint,
+}) {
+  final rawElements = payload['elements'];
+  if (rawElements is! List || rawElements.isEmpty) return null;
+
+  final nodesById = <int, LatLng>{};
+  final ways = <Map<String, dynamic>>[];
+
+  for (final item in rawElements) {
+    if (item is! Map) continue;
+    final type = item['type'];
+    if (type == 'node') {
+      final id = (item['id'] as num?)?.toInt();
+      final lat = (item['lat'] as num?)?.toDouble();
+      final lon = (item['lon'] as num?)?.toDouble();
+      if (id != null && lat != null && lon != null) {
+        nodesById[id] = LatLng(lat, lon);
+      }
+    } else if (type == 'way') {
+      ways.add(Map<String, dynamic>.from(item));
+    }
+  }
+
+  final hintNums = <String>{};
+  if (addressHint != null && addressHint.isNotEmpty) {
+    for (final m in RegExp(r'\b(\d+[а-яa-z]?(?:/\d+[а-яa-z]?)?)\b', caseSensitive: false)
+        .allMatches(addressHint)) {
+      hintNums.add(m.group(1)!.toLowerCase());
+    }
+  }
+
+  OsmBuildingMatch? best;
+  double bestScore = double.infinity;
+
+  for (final way in ways) {
+    final rawTags = way['tags'];
+    if (rawTags is! Map) continue;
+    final tags = Map<String, dynamic>.from(rawTags);
+    if (!tags.containsKey('building') && !tags.containsKey('building:part')) continue;
+    final nids = way['nodes'];
+    if (nids is! List || nids.length < 4) continue;
+
+    final ring = <LatLng>[];
+    for (final rawId in nids) {
+      final id = (rawId as num?)?.toInt();
+      final pt = id != null ? nodesById[id] : null;
+      if (pt != null && (ring.isEmpty || haversineDistanceM(ring.last, pt) > 0.05)) {
+        ring.add(pt);
+      }
+    }
+    if (ring.length >= 4 && haversineDistanceM(ring.first, ring.last) < 0.05) {
+      ring.removeLast();
+    }
+    if (ring.length < 3 || ring.length > 160) continue;
+
+    final area = polygonAreaM2(ring);
+    if (area < 8.0 || area > 25000.0) continue;
+
+    final dist = _minDistanceToGeoRingM(target, ring);
+    if (dist > 35.0) continue;
+
+    double score = dist;
+    final houseNum = (tags['addr:housenumber']?.toString() ?? '').trim().toLowerCase();
+    if (houseNum.isNotEmpty && hintNums.isNotEmpty) {
+      if (hintNums.contains(houseNum) || hintNums.any((h) => h.startsWith('$houseNum/'))) {
+        score -= 14.0;
+      }
+    }
+    if (tags.containsKey('building') && !tags.containsKey('building:part')) {
+      score -= 2.0;
+    }
+
+    if (score < bestScore) {
+      bestScore = score;
+      final parts = [
+        tags['name']?.toString(),
+        tags['addr:street']?.toString(),
+        tags['addr:housenumber']?.toString(),
+      ].whereType<String>().where((s) => s.trim().isNotEmpty).toList();
+      best = OsmBuildingMatch(
+        polygon: ring,
+        heightM: _extractOsmHeightM(tags),
+        areaM2: area,
+        displayName: parts.isEmpty ? null : parts.join(', '),
+      );
+    }
+  }
+
+  return best;
 }

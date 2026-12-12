@@ -458,7 +458,8 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       lastSavedTemplate: state.lastSavedTemplate,
       activeBrush: state.activeBrush,
       hideSchematicLines: state.hideSchematicLines,
-      orthoSnapEnabled: state.orthoSnapEnabled,
+      // По умолчанию свободное рисование («магнитное лассо»); 90°/45° включается вручную или Shift.
+      orthoSnapEnabled: false,
     );
   }
 
@@ -470,7 +471,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       lastSavedTemplate: state.lastSavedTemplate,
       activeBrush: state.activeBrush,
       hideSchematicLines: false,
-      orthoSnapEnabled: state.orthoSnapEnabled,
+      orthoSnapEnabled: false,
     );
   }
 
@@ -509,7 +510,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       lastSavedTemplate: state.lastSavedTemplate,
       activeBrush: state.activeBrush,
       hideSchematicLines: true,
-      orthoSnapEnabled: state.orthoSnapEnabled,
+      orthoSnapEnabled: false,
     );
   }
 
@@ -591,6 +592,8 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       scissorsCuts: const [],
       clearCurrentSnap: true,
       clearSnapActionHint: true,
+      orthoSnapEnabled: false,
+      clearActiveOrthoAngle: true,
       clearError: true,
     );
   }
@@ -609,11 +612,24 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       lastSavedTemplate: state.lastSavedTemplate,
       activeBrush: state.activeBrush,
       hideSchematicLines: state.hideSchematicLines,
-      orthoSnapEnabled: true,
+      // Свободные углы по умолчанию, чтобы можно было обводить здания под любым поворотом улицы.
+      orthoSnapEnabled: false,
       draftBuildingPoints: const [],
       draftBuildingHeightM: (initialHeightM ?? kDefaultBoilerBuildingHeightM).clamp(3.0, 35.0),
       editingBuildingBoilerHouseId: forBoilerHouseId,
       editingBuildingBoilerHouseTitle: boilerHouseTitle,
+    );
+  }
+
+  /// Подставляет готовый полигон здания (например, автоподобранный с карты OSM) в черновик 3D-котельной.
+  void setDraftBuildingPolygon(List<LatLng> points, {double? heightM}) {
+    state = state.copyWith(
+      tool: NetworkEditorTool.drawBoilerBuilding,
+      draftBuildingPoints: List<LatLng>.from(points),
+      draftBuildingHeightM: heightM?.clamp(3.0, 35.0),
+      clearAimCoordinate: true,
+      clearActiveOrthoAngle: true,
+      clearError: true,
     );
   }
 

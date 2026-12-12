@@ -1,8 +1,11 @@
+import 'dart:math' as math;
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:latlong2/latlong.dart';
 import '../models/boiler_house_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
+import '../utils/heating_network_geometry.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import '../utils/offline_write.dart';
@@ -243,6 +246,131 @@ class BoilerHouseService {
     }
     await _syncRepository.deleteBoilerPhoto(photoId);
     invalidateAllBoilerHousesCache();
+  }
+
+  /// Определяет реальный контур здания (OSM) по точке на карте.
+  /// Сначала запрашивает наш бэкенд (с серверным кэшем), при 404/недоступности
+  /// бэкенда — напрямую OpenStreetMap `/api/0.6/map.json` (работает и на Web, и на Desktop/Mobile).
+  Future<BuildingFootprintDetectionResult> detectBuildingFootprintAt(
+    double latitude,
+    double longitude, {
+    String? addressHint,
+  }) async {
+    try {
+      final response = await _dio.get(
+        '/boiler-houses/building-footprint',
+        queryParameters: {
+          'lat': latitude,
+          'lon': longitude,
+          if (addressHint != null && addressHint.trim().isNotEmpty) 'address': addressHint.trim(),
+        },
+      );
+      if (response.data is Map) {
+        final parsed = BuildingFootprintDetectionResult.fromJson(
+          Map<String, dynamic>.from(response.data as Map),
+        );
+        if (parsed.found) return parsed;
+      }
+    } catch (_) {
+      // Переходим на прямой запрос к OSM Core API
+    }
+    return _detectBuildingFootprintDirectOsm(
+      latitude,
+      longitude,
+      addressHint: addressHint,
+    );
+  }
+
+  Future<BuildingFootprintDetectionResult> _detectBuildingFootprintDirectOsm(
+    double latitude,
+    double longitude, {
+    String? addressHint,
+  }) async {
+    const dLat = 0.00055;
+    final cosLat = math.cos(latitude * math.pi / 180.0).abs().clamp(0.2, 1.0);
+    final dLon = dLat / cosLat;
+    final bbox =
+        '${(longitude - dLon).toStringAsFixed(6)},${(latitude - dLat).toStringAsFixed(6)},'
+        '${(longitude + dLon).toStringAsFixed(6)},${(latitude + dLat).toStringAsFixed(6)}';
+    final osmDio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 7),
+        receiveTimeout: const Duration(seconds: 8),
+        headers: const {'Accept': 'application/json'},
+      ),
+    );
+    try {
+      final resp = await osmDio.get(
+        'https://api.openstreetmap.org/api/0.6/map.json',
+        queryParameters: {'bbox': bbox},
+      );
+      if (resp.data is Map) {
+        final match = parseOsmMapBuildingsJson(
+          Map<String, dynamic>.from(resp.data as Map),
+          LatLng(latitude, longitude),
+          addressHint: addressHint,
+        );
+        if (match != null) {
+          return BuildingFootprintDetectionResult(
+            found: true,
+            polygon: match.polygon,
+            heightM: match.heightM,
+            areaM2: match.areaM2,
+            displayName: match.displayName,
+          );
+        }
+      }
+    } catch (_) {}
+    return const BuildingFootprintDetectionResult(found: false);
+  }
+
+  /// Автоматически подбирает реальный 3D-контур здания из OSM для существующей котельной
+  /// и сохраняет его на сервере и в Drift.
+  Future<BoilerHouseResponse> detectBoilerHouseBuildingFootprint(
+    int boilerHouseId, {
+    bool force = false,
+    String? deviceId,
+  }) async {
+    final devId = deviceId ?? (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
+    final response = await _dio.post(
+      '/boiler-houses/$boilerHouseId/detect-building-footprint',
+      queryParameters: {'force': force, 'device_id': devId},
+    );
+    final updated = BoilerHouseResponse.fromJson(
+      Map<String, dynamic>.from(response.data as Map),
+    );
+    await _syncRepository.upsertBoilerHouses([updated]);
+    invalidateAllBoilerHousesCache();
+    return updated;
+  }
+}
+
+class BuildingFootprintDetectionResult {
+  final bool found;
+  final List<LatLng>? polygon;
+  final double? heightM;
+  final double? areaM2;
+  final String? displayName;
+
+  const BuildingFootprintDetectionResult({
+    required this.found,
+    this.polygon,
+    this.heightM,
+    this.areaM2,
+    this.displayName,
+  });
+
+  factory BuildingFootprintDetectionResult.fromJson(Map<String, dynamic> json) {
+    final poly = parseBoilerBuildingPolygon({
+      kBoilerBuildingPolygonKey: json['polygon'],
+    });
+    return BuildingFootprintDetectionResult(
+      found: json['found'] == true && poly != null && poly.length >= 3,
+      polygon: poly,
+      heightM: (json['height_m'] as num?)?.toDouble(),
+      areaM2: (json['area_m2'] as num?)?.toDouble(),
+      displayName: json['display_name'] as String?,
+    );
   }
 }
 

@@ -1,15 +1,15 @@
 /// Слой 2.5D/3D-зданий котельных поверх `FlutterMap` (заменяет плоские круглые пины).
 ///
-/// Возможности:
-/// - рисует каждую котельную как объёмное 3D-здание (тень, направленное освещение стен,
-///   кровля с обводкой, фирменная дымовая труба котельной);
-/// - берёт произвольный контур и высоту из `additionalData['building_polygon']` /
-///   `additionalData['building_height_m']`, либо строит типовое 3D-здание 16×11 м
-///   (на мелком зуме `< 14.5` — аккуратное фиксированное изометрическое 3D-здание);
-/// - подсвечивает само здание по статусу (бирюза / янтарь / пульсирующий красный при аварии),
-///   при наведении мышкой (hover) и выделении;
-/// - в режиме рисования `NetworkEditorTool.drawBoilerBuilding` показывает живой 3D-предпросмотр
-///   строящегося здания и площадь кровли в `м²`.
+/// Ключевые принципы визуальной интеграции с картой (2ГИС / OpenStreetMap):
+/// - строго вертикальная 2.5D-экструзия `Offset(0, -extrudePx)` без бокового перекоса —
+///   стены 3D-котельной параллельны стенам соседних зданий на тайлах 2ГИС;
+/// - пропорциональная высота (`0.58×` от метрической шкалы, `7..28 px`) — котельная
+///   не «торчит» огромным кубом выше 5-этажек;
+/// - если у котельной есть реальный контур (`additionalData['building_polygon']` или
+///   автоподобранный контур из OSM), 3D-подсветка ложится стена-в-стену прямо на само здание;
+/// - если контур ещё не задан, рисуется компактный аккуратный 3D-павильон котельной
+///   (не перегораживающий соседние дома и не конфликтующий с углом поворота улицы);
+/// - подпись всегда размещается строго НАД оголовком дымовой трубы, не перекрывая кровлю.
 library;
 
 import 'dart:math' as math;
@@ -30,7 +30,7 @@ class Boiler3DScreenGeometry {
   final Offset baseCenter;
   final Offset roofCenter;
   final double extrudePx;
-  final bool hasCustomPolygon;
+  final bool hasRealFootprint;
 
   const Boiler3DScreenGeometry({
     required this.boilerHouse,
@@ -39,7 +39,7 @@ class Boiler3DScreenGeometry {
     required this.baseCenter,
     required this.roofCenter,
     required this.extrudePx,
-    required this.hasCustomPolygon,
+    required this.hasRealFootprint,
   });
 
   /// Проверяет попадание точки `pt` в кровлю, основание или любую видимую стену 3D-здания.
@@ -95,48 +95,55 @@ double _polygonScreenSpan(List<Offset> poly) {
 Boiler3DScreenGeometry computeBoiler3DScreenGeometry({
   required BoilerHouseResponse boilerHouse,
   required MapCamera camera,
+  List<LatLng>? fallbackDetectedPolygon,
+  double? fallbackDetectedHeightM,
   double liftPx = 0.0,
 }) {
   final centerGeo = LatLng(boilerHouse.latitude, boilerHouse.longitude);
-  final customRing = parseBoilerBuildingPolygon(boilerHouse.additionalData);
-  final heightM = parseBoilerBuildingHeightM(boilerHouse.additionalData);
+  final savedRing = parseBoilerBuildingPolygon(boilerHouse.additionalData);
+  final realRing = savedRing ??
+      ((fallbackDetectedPolygon != null && fallbackDetectedPolygon.length >= 3)
+          ? fallbackDetectedPolygon
+          : null);
+  final heightM = savedRing != null
+      ? parseBoilerBuildingHeightM(boilerHouse.additionalData)
+      : (fallbackDetectedHeightM ?? parseBoilerBuildingHeightM(boilerHouse.additionalData));
   final zoom = camera.zoom;
-
-  final geoRing = customRing ?? defaultBoilerBuildingFootprint(centerGeo);
-  final projectedRing = geoRing.map((p) => _projectPoint(camera, p)).toList();
-  final spanPx = _polygonScreenSpan(projectedRing);
 
   final List<Offset> basePoly;
   final double extrudePx;
+  var hasRealFootprint = false;
 
-  // Если масштаб крупный (или пользовательский контур достаточно крупный на экране),
-  // используем реальный географический многоугольник; на обзорном зуме —
-  // компактный изометрический 3D-корпус фиксированного размера, чтобы котельная
-  // оставалась чётким 3D-зданием на любом масштабе.
-  if (zoom >= 14.5 || (customRing != null && spanPx >= 18.0)) {
-    basePoly = projectedRing;
-    final rawExtrude = metersToScreenPixels(
-          meters: heightM,
-          latitudeDeg: boilerHouse.latitude,
-          zoom: zoom,
-        ) *
-        1.15;
-    extrudePx = rawExtrude.clamp(10.0, 56.0) + liftPx;
+  if (realRing != null) {
+    final projectedRing = realRing.map((p) => _projectPoint(camera, p)).toList();
+    final spanPx = _polygonScreenSpan(projectedRing);
+    if (spanPx >= 14.0) {
+      hasRealFootprint = true;
+      basePoly = projectedRing;
+      // 2.5D-высота, точно откалиброванная под высоту стен домов 2ГИС (0.88× от метрической шкалы).
+      final rawExtrude = metersToScreenPixels(
+            meters: heightM,
+            latitudeDeg: boilerHouse.latitude,
+            zoom: zoom,
+          ) *
+          0.88;
+      extrudePx = rawExtrude.clamp(8.0, 56.0) + liftPx;
+    } else {
+      basePoly = _compactIsometricPavilionBase(
+        _projectPoint(camera, polygonCentroid(realRing)),
+      );
+      extrudePx = 10.5 + liftPx;
+    }
   } else {
-    final c = _projectPoint(camera, customRing != null ? polygonCentroid(customRing) : centerGeo);
-    const halfW = 12.5;
-    const halfH = 8.5;
-    const skewX = 3.5;
-    basePoly = <Offset>[
-      Offset(c.dx - halfW + skewX, c.dy - halfH),
-      Offset(c.dx + halfW + skewX, c.dy - halfH),
-      Offset(c.dx + halfW - skewX, c.dy + halfH),
-      Offset(c.dx - halfW - skewX, c.dy + halfH),
-    ];
-    extrudePx = (11.5 + (heightM - 6.0) * 0.4).clamp(10.0, 18.0) + liftPx;
+    // Пока реальный контур здания из OSM загружается (или здания нет в OSM),
+    // НЕ рисуем неповёрнутый «чужой» квадрат поверх повёрнутого дома на карте —
+    // показываем аккуратный компактный 3D-маркер котельной до подстановки точного контура дома.
+    basePoly = _compactIsometricPavilionBase(_projectPoint(camera, centerGeo));
+    extrudePx = 10.5 + liftPx;
   }
 
-  final extrudeVec = Offset(-extrudePx * 0.24, -extrudePx);
+  // Строго вертикальная 2.5D-экструзия (совпадает с проекцией зданий на тайлах 2ГИС).
+  final extrudeVec = Offset(0.0, -extrudePx);
   final roofPoly = basePoly.map((p) => p + extrudeVec).toList();
   final baseCenter = _polygonScreenCenter(basePoly);
   final roofCenter = _polygonScreenCenter(roofPoly);
@@ -148,8 +155,21 @@ Boiler3DScreenGeometry computeBoiler3DScreenGeometry({
     baseCenter: baseCenter,
     roofCenter: roofCenter,
     extrudePx: extrudePx,
-    hasCustomPolygon: customRing != null,
+    hasRealFootprint: hasRealFootprint,
   );
+}
+
+List<Offset> _compactIsometricPavilionBase(Offset c) {
+  // Компактный шестигранный/ромбовидный 3D-павильон (~22×14 px) — аккуратно садится
+  // на любую подложку вне зависимости от угла поворота улиц.
+  const rx = 11.0;
+  const ry = 6.8;
+  return <Offset>[
+    Offset(c.dx, c.dy - ry),
+    Offset(c.dx + rx, c.dy),
+    Offset(c.dx, c.dy + ry),
+    Offset(c.dx - rx, c.dy),
+  ];
 }
 
 /// Точный hit-test по 3D-зданиям котельных (кровля + стены + основание + буфер вокруг центра).
@@ -157,6 +177,8 @@ BoilerHouseResponse? findBoiler3DAtScreenPoint({
   required Offset screenPoint,
   required MapCamera camera,
   required List<BoilerHouseResponse> boilerHouses,
+  Map<int, List<LatLng>> autoDetectedPolygons = const {},
+  Map<int, double> autoDetectedHeightsM = const {},
   int? filterBoilerHouseId,
   double fallbackRadiusPt = 24.0,
 }) {
@@ -164,7 +186,14 @@ BoilerHouseResponse? findBoiler3DAtScreenPoint({
   for (final bh in boilerHouses) {
     if (filterBoilerHouseId != null && bh.id != filterBoilerHouseId) continue;
     if (bh.latitude == 0 && bh.longitude == 0) continue;
-    geoms.add(computeBoiler3DScreenGeometry(boilerHouse: bh, camera: camera));
+    geoms.add(
+      computeBoiler3DScreenGeometry(
+        boilerHouse: bh,
+        camera: camera,
+        fallbackDetectedPolygon: autoDetectedPolygons[bh.id],
+        fallbackDetectedHeightM: autoDetectedHeightsM[bh.id],
+      ),
+    );
   }
 
   // Сортируем спереди назад (нижние на экране здания перекрывают верхние — проверяем их первыми).
@@ -198,6 +227,8 @@ BoilerHouseResponse? findBoiler3DAtScreenPoint({
 class Boiler3DBuildingLayer extends StatefulWidget {
   final List<BoilerHouseResponse> boilerHouses;
   final Map<int, String> colorStatuses;
+  final Map<int, List<LatLng>> autoDetectedPolygons;
+  final Map<int, double> autoDetectedHeightsM;
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
@@ -210,6 +241,8 @@ class Boiler3DBuildingLayer extends StatefulWidget {
     super.key,
     required this.boilerHouses,
     required this.colorStatuses,
+    this.autoDetectedPolygons = const {},
+    this.autoDetectedHeightsM = const {},
     this.filterBoilerHouseId,
     this.selectedBoilerHouseId,
     this.hoveredBoilerHouseId,
@@ -284,6 +317,8 @@ class _Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
                 camera: camera,
                 boilerHouses: widget.boilerHouses,
                 colorStatuses: widget.colorStatuses,
+                autoDetectedPolygons: widget.autoDetectedPolygons,
+                autoDetectedHeightsM: widget.autoDetectedHeightsM,
                 filterBoilerHouseId: widget.filterBoilerHouseId,
                 selectedBoilerHouseId: widget.selectedBoilerHouseId,
                 hoveredBoilerHouseId: widget.hoveredBoilerHouseId,
@@ -306,6 +341,7 @@ class _BuildingPalette {
   final Color roofTop;
   final Color roofBottom;
   final Color wallLight;
+  final Color wallMid;
   final Color wallDark;
   final Color rim;
   final Color glow;
@@ -314,6 +350,7 @@ class _BuildingPalette {
     required this.roofTop,
     required this.roofBottom,
     required this.wallLight,
+    required this.wallMid,
     required this.wallDark,
     required this.rim,
     required this.glow,
@@ -324,6 +361,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   final MapCamera camera;
   final List<BoilerHouseResponse> boilerHouses;
   final Map<int, String> colorStatuses;
+  final Map<int, List<LatLng>> autoDetectedPolygons;
+  final Map<int, double> autoDetectedHeightsM;
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
@@ -338,6 +377,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     required this.camera,
     required this.boilerHouses,
     required this.colorStatuses,
+    required this.autoDetectedPolygons,
+    required this.autoDetectedHeightsM,
     required this.filterBoilerHouseId,
     required this.selectedBoilerHouseId,
     required this.hoveredBoilerHouseId,
@@ -352,49 +393,53 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   static _BuildingPalette _paletteForStatus(String status, {required bool isHighlighted}) {
     if (status == 'full') {
       return _BuildingPalette(
-        roofTop: isHighlighted ? const Color(0xFFFCA5A5) : const Color(0xFFF87171),
-        roofBottom: const Color(0xFFDC2626),
-        wallLight: const Color(0xFFEF4444),
-        wallDark: const Color(0xFF991B1B),
-        rim: const Color(0xFFFEE2E2),
+        roofTop: isHighlighted ? const Color(0xFFFCA5A5) : const Color(0xFFEF4444),
+        roofBottom: const Color(0xFFB91C1C),
+        wallLight: const Color(0xFFDC2626),
+        wallMid: const Color(0xFFB91C1C),
+        wallDark: const Color(0xFF7F1D1D),
+        rim: const Color(0xFFFECACA),
         glow: const Color(0xFFEF4444),
       );
     }
     if (status == 'partial') {
       return _BuildingPalette(
-        roofTop: isHighlighted ? const Color(0xFFFDBA74) : const Color(0xFFFB923C),
-        roofBottom: const Color(0xFFEA580C),
-        wallLight: const Color(0xFFF97316),
-        wallDark: const Color(0xFFC2410C),
-        rim: const Color(0xFFFFEDD5),
+        roofTop: isHighlighted ? const Color(0xFFFDBA74) : const Color(0xFFF97316),
+        roofBottom: const Color(0xFFC2410C),
+        wallLight: const Color(0xFFEA580C),
+        wallMid: const Color(0xFFC2410C),
+        wallDark: const Color(0xFF9A3412),
+        rim: const Color(0xFFFED7AA),
         glow: const Color(0xFFF97316),
       );
     }
     return _BuildingPalette(
       roofTop: isHighlighted ? const Color(0xFF2DD4BF) : const Color(0xFF14B8A6),
       roofBottom: isHighlighted ? const Color(0xFF0D9488) : HeatingNetworkPalette.boiler3dNormal,
-      wallLight: isHighlighted ? const Color(0xFF14B8A6) : const Color(0xFF0E7490),
-      wallDark: isHighlighted ? const Color(0xFF0F766E) : const Color(0xFF155E75),
-      rim: isHighlighted ? const Color(0xFFFFFFFF) : const Color(0xFFCCFBF1),
+      wallLight: isHighlighted ? const Color(0xFF0D9488) : const Color(0xFF0E7490),
+      wallMid: isHighlighted ? const Color(0xFF0F766E) : const Color(0xFF155E75),
+      wallDark: isHighlighted ? const Color(0xFF115E59) : const Color(0xFF164E63),
+      rim: isHighlighted ? const Color(0xFFCCFBF1) : const Color(0xFF99F6E4),
       glow: const Color(0xFF2DD4BF),
     );
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final screenRect = Rect.fromLTWH(-120, -120, size.width + 240, size.height + 240);
+    final screenRect = Rect.fromLTWH(-140, -140, size.width + 280, size.height + 280);
 
-    // 1. Собираем видимые 3D-котельные и сортируем по Y (задние сначала, передние поверх).
     final geoms = <Boiler3DScreenGeometry>[];
     for (final bh in boilerHouses) {
       if (filterBoilerHouseId != null && bh.id != filterBoilerHouseId) continue;
       if (bh.latitude == 0 && bh.longitude == 0) continue;
       final isSelected = bh.id == selectedBoilerHouseId;
       final isHovered = bh.id == hoveredBoilerHouseId;
-      final lift = isSelected ? 3.5 : (isHovered ? 2.5 : 0.0);
+      final lift = isSelected ? 2.5 : (isHovered ? 1.8 : 0.0);
       final g = computeBoiler3DScreenGeometry(
         boilerHouse: bh,
         camera: camera,
+        fallbackDetectedPolygon: autoDetectedPolygons[bh.id],
+        fallbackDetectedHeightM: autoDetectedHeightsM[bh.id],
         liftPx: lift,
       );
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
@@ -421,7 +466,6 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       );
     }
 
-    // 2. Живой 3D-предпросмотр строящейся котельной.
     if (isDrawingBuilding && (draftBuildingPoints.isNotEmpty || draftAimPoint != null)) {
       _paintDraftBuilding(canvas);
     }
@@ -440,65 +484,64 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     if (base.length < 3 || roof.length != base.length) return;
 
     final palette = _paletteForStatus(status, isHighlighted: isSelected || isHovered);
-    final alphaMul = isDimmed ? 0.55 : 1.0;
+    final alphaMul = isDimmed ? 0.52 : 1.0;
 
-    // 1) Падающая тень на землю (вниз-вправо)
-    final shadowShift = Offset(g.extrudePx * 0.44, g.extrudePx * 0.34);
-    final shadowPath = _pathFromPoints(base.map((p) => p + shadowShift).toList());
+    // 1) Мягкая контактная тень прямо под основанием здания (привязывает к земле без «парения»)
+    final basePath = _pathFromPoints(base);
     canvas.drawPath(
-      shadowPath,
+      basePath.shift(const Offset(0, 2.0)),
       Paint()
-        ..color = Colors.black.withValues(alpha: (isDark ? 0.42 : 0.24) * alphaMul)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0),
+        ..color = Colors.black.withValues(alpha: (isDark ? 0.45 : 0.22) * alphaMul)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0),
     );
 
-    // 2) Пульсирующее свечение при аварии ИЛИ мягкое свечение при hover / выделении
+    // 2) Свечение при аварии ИЛИ при наведении/выделении
     if (status == 'full' || status == 'partial') {
-      final pulseAlpha = (0.28 + 0.34 * pulseValue);
-      final basePath = _pathFromPoints(base);
+      final pulseAlpha = 0.22 + 0.30 * pulseValue;
       canvas.drawPath(
         basePath,
         Paint()
           ..color = palette.glow.withValues(alpha: pulseAlpha)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 6.0 + 5.0 * pulseValue
+          ..strokeWidth = 5.0 + 4.0 * pulseValue
           ..strokeJoin = StrokeJoin.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6.0),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0),
       );
     } else if (isSelected || isHovered) {
       final glowColor = isSelected
           ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
           : palette.glow;
       canvas.drawPath(
-        _pathFromPoints(base),
+        basePath,
         Paint()
-          ..color = glowColor.withValues(alpha: isSelected ? 0.72 : 0.55)
+          ..color = glowColor.withValues(alpha: isSelected ? 0.65 : 0.48)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = isSelected ? 7.0 : 6.0
+          ..strokeWidth = isSelected ? 5.5 : 4.5
           ..strokeJoin = StrokeJoin.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0),
       );
     }
 
-    // 3) Экструдированные боковые стены (сортировка от дальних к ближним)
-    final walls = <({int i, int next, double avgY, bool isLit})>[];
+    // 3) Вертикальные экструдированные стены (от дальних к ближним) с гладким фасетным освещением
+    final walls = <({int i, int next, double avgY, double shade})>[];
     for (int i = 0; i < base.length; i++) {
       final next = (i + 1) % base.length;
       final a = base[i];
       final b = base[next];
       final avgY = (a.dy + b.dy) * 0.5;
-      // Направление ребра определяет, освещена ли грань (верхне-левый источник света)
       final dx = b.dx - a.dx;
       final dy = b.dy - a.dy;
-      final isLit = (dx - dy) >= 0;
-      walls.add((i: i, next: next, avgY: avgY, isLit: isLit));
+      final len = math.sqrt(dx * dx + dy * dy);
+      // Освещённость грани зависит от направления нормали к условному свету сверху-слева
+      final shade = len > 1e-3 ? (((dx / len) * 0.65 - (dy / len) * 0.75) + 1.0) * 0.5 : 0.5;
+      walls.add((i: i, next: next, avgY: avgY, shade: shade.clamp(0.0, 1.0)));
     }
     walls.sort((a, b) => a.avgY.compareTo(b.avgY));
 
     final wallEdgePaint = Paint()
-      ..color = Colors.black.withValues(alpha: 0.16 * alphaMul)
+      ..color = Colors.black.withValues(alpha: 0.22 * alphaMul)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.85
+      ..strokeWidth = 0.75
       ..strokeJoin = StrokeJoin.round;
 
     for (final w in walls) {
@@ -508,13 +551,19 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         ..lineTo(roof[w.next].dx, roof[w.next].dy)
         ..lineTo(roof[w.i].dx, roof[w.i].dy)
         ..close();
-      final wallColor = (w.isLit ? palette.wallLight : palette.wallDark)
-          .withValues(alpha: 0.96 * alphaMul);
-      canvas.drawPath(quad, Paint()..color = wallColor);
+
+      final Color wallColor = w.shade >= 0.5
+          ? Color.lerp(palette.wallMid, palette.wallLight, (w.shade - 0.5) * 2.0)!
+          : Color.lerp(palette.wallDark, palette.wallMid, w.shade * 2.0)!;
+
+      canvas.drawPath(
+        quad,
+        Paint()..color = wallColor.withValues(alpha: 0.90 * alphaMul),
+      );
       canvas.drawPath(quad, wallEdgePaint);
     }
 
-    // 4) Кровля (градиент + аккуратная световая фаска по периметру)
+    // 4) Кровля с мягким градиентом и деликатным архитектурным кантом (без грубой толстой белой рамки)
     final roofPath = _pathFromPoints(roof);
     final roofBounds = roofPath.getBounds();
     final roofPaint = Paint()
@@ -522,19 +571,19 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: [
-          palette.roofTop.withValues(alpha: alphaMul),
-          palette.roofBottom.withValues(alpha: alphaMul),
+          palette.roofTop.withValues(alpha: 0.94 * alphaMul),
+          palette.roofBottom.withValues(alpha: 0.94 * alphaMul),
         ],
       ).createShader(roofBounds);
     canvas.drawPath(roofPath, roofPaint);
 
-    // Внутренний «парапет» кровли (добавляет объём и реалистичность промздания)
-    if (roofBounds.width >= 24 && roofBounds.height >= 16) {
+    // Тонкий внутренний парапет на крупных реальных зданиях
+    if (g.hasRealFootprint && roofBounds.width >= 26 && roofBounds.height >= 18) {
       final insetPts = roof
           .map(
             (p) => Offset(
-              g.roofCenter.dx + (p.dx - g.roofCenter.dx) * 0.78,
-              g.roofCenter.dy + (p.dy - g.roofCenter.dy) * 0.78,
+              g.roofCenter.dx + (p.dx - g.roofCenter.dx) * 0.82,
+              g.roofCenter.dy + (p.dy - g.roofCenter.dy) * 0.82,
             ),
           )
           .toList();
@@ -543,36 +592,41 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         Paint()
           ..color = Colors.white.withValues(alpha: 0.14 * alphaMul)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0,
+          ..strokeWidth = 0.85,
       );
     }
 
-    // Яркий контур кровли
     final rimColor = isSelected
         ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
-        : (isHovered ? Colors.white : palette.rim.withValues(alpha: 0.92 * alphaMul));
+        : (isHovered ? Colors.white.withValues(alpha: 0.95) : palette.rim.withValues(alpha: 0.65 * alphaMul));
     canvas.drawPath(
       roofPath,
       Paint()
         ..color = rimColor
         ..style = PaintingStyle.stroke
-        ..strokeWidth = isSelected ? 2.8 : (isHovered ? 2.4 : 1.35)
+        ..strokeWidth = isSelected ? 2.2 : (isHovered ? 1.8 : 1.1)
         ..strokeJoin = StrokeJoin.round,
     );
 
-    // 5) Фирменная дымовая труба котельной (отличает котельную от обычных домов)
-    _paintChimney(
+    // 5) Компактная дымовая труба котельной (возвращает верхнюю Y-координату для подписи)
+    final chimneyTopY = _paintChimney(
       canvas,
       g,
       alphaMul: alphaMul,
       isEmergency: status == 'full',
     );
 
-    // 6) Компактная подпись над кровлей на крупном зуме, при наведении или выделении
+    // 6) Подпись строго НАД верхней границей кровли и трубы (без наложений!)
     if (camera.zoom >= 15.2 || isSelected || isHovered || status == 'full') {
+      double minRoofY = roof.first.dy;
+      for (final p in roof) {
+        if (p.dy < minRoofY) minRoofY = p.dy;
+      }
+      final anchorTopY = math.min(minRoofY, chimneyTopY);
       _paintRoofLabel(
         canvas,
         g,
+        anchorTopY: anchorTopY,
         status: status,
         isSelected: isSelected,
         isHovered: isHovered,
@@ -580,41 +634,36 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     }
   }
 
-  void _paintChimney(
+  double _paintChimney(
     Canvas canvas,
     Boiler3DScreenGeometry g, {
     required double alphaMul,
     required bool isEmergency,
   }) {
-    final stackH = (g.extrudePx * 0.72).clamp(9.0, 26.0);
-    final stackW = (g.extrudePx * 0.24).clamp(3.6, 7.2);
-    // Смещаем трубу чуть правее и выше центра кровли
-    final basePt = Offset(
-      g.roofCenter.dx + stackW * 0.7,
-      g.roofCenter.dy - stackW * 0.25,
-    );
-    final topPt = Offset(basePt.dx - stackH * 0.10, basePt.dy - stackH);
+    final stackH = (g.extrudePx * 0.62).clamp(7.0, 17.0);
+    final stackW = (g.extrudePx * 0.22).clamp(3.0, 5.2);
+    final basePt = g.roofCenter;
+    final topPt = Offset(basePt.dx, basePt.dy - stackH);
 
-    // Тень трубы по кровле
+    // Короткая тень трубы по кровле
     canvas.drawLine(
       basePt,
-      Offset(basePt.dx + stackH * 0.36, basePt.dy + stackH * 0.22),
+      Offset(basePt.dx + stackH * 0.34, basePt.dy + stackH * 0.18),
       Paint()
-        ..color = Colors.black.withValues(alpha: 0.24 * alphaMul)
-        ..strokeWidth = stackW * 0.75
+        ..color = Colors.black.withValues(alpha: 0.22 * alphaMul)
+        ..strokeWidth = stackW * 0.72
         ..strokeCap = StrokeCap.round,
     );
 
-    // Ствол трубы (светло-серый металлический цилиндр)
     final bodyRect = Rect.fromPoints(
       Offset(topPt.dx - stackW * 0.5, topPt.dy),
       Offset(basePt.dx + stackW * 0.5, basePt.dy),
     );
     final bodyPath = Path()
-      ..moveTo(basePt.dx - stackW * 0.56, basePt.dy)
-      ..lineTo(basePt.dx + stackW * 0.56, basePt.dy)
-      ..lineTo(topPt.dx + stackW * 0.42, topPt.dy)
-      ..lineTo(topPt.dx - stackW * 0.42, topPt.dy)
+      ..moveTo(basePt.dx - stackW * 0.54, basePt.dy)
+      ..lineTo(basePt.dx + stackW * 0.54, basePt.dy)
+      ..lineTo(topPt.dx + stackW * 0.40, topPt.dy)
+      ..lineTo(topPt.dx - stackW * 0.40, topPt.dy)
       ..close();
     canvas.drawPath(
       bodyPath,
@@ -627,30 +676,30 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         ).createShader(bodyRect),
     );
 
-    // Сигнальная красно-белая полоса в верхней трети трубы
     final bandStart = Offset.lerp(topPt, basePt, 0.18)!;
     final bandEnd = Offset.lerp(topPt, basePt, 0.36)!;
     canvas.drawLine(
       bandStart,
       bandEnd,
       Paint()
-        ..color = const Color(0xFFEF4444).withValues(alpha: 0.92 * alphaMul)
-        ..strokeWidth = stackW * 0.92
+        ..color = const Color(0xFFEF4444).withValues(alpha: 0.90 * alphaMul)
+        ..strokeWidth = stackW * 0.88
         ..strokeCap = StrokeCap.butt,
     );
 
-    // Оголовок трубы
     canvas.drawOval(
-      Rect.fromCenter(center: topPt, width: stackW * 0.92, height: stackW * 0.42),
+      Rect.fromCenter(center: topPt, width: stackW * 0.88, height: stackW * 0.38),
       Paint()
         ..color = (isEmergency ? const Color(0xFF7F1D1D) : const Color(0xFF334155))
             .withValues(alpha: alphaMul),
     );
+    return topPt.dy;
   }
 
   void _paintRoofLabel(
     Canvas canvas,
     Boiler3DScreenGeometry g, {
+    required double anchorTopY,
     required String status,
     required bool isSelected,
     required bool isHovered,
@@ -666,10 +715,10 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       text: TextSpan(
         text: label,
         style: TextStyle(
-          color: isSelected || isHovered || status == 'full'
+          color: isSelected || isHovered || status == 'full' || status == 'partial'
               ? Colors.white
               : (isDark ? Colors.white : const Color(0xFF0F172A)),
-          fontSize: isSelected || isHovered ? 11.0 : 10.2,
+          fontSize: isSelected || isHovered ? 10.8 : 10.0,
           fontWeight: FontWeight.w700,
           letterSpacing: -0.15,
         ),
@@ -679,11 +728,10 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     )..layout(maxWidth: 168);
 
     const padX = 7.0;
-    const padY = 3.0;
+    const padY = 2.8;
     final pillW = tp.width + padX * 2;
     final pillH = tp.height + padY * 2;
-    final stackH = (g.extrudePx * 0.72).clamp(9.0, 26.0);
-    final pillCenter = Offset(g.roofCenter.dx, g.roofCenter.dy - stackH - pillH * 0.65 - 4);
+    final pillCenter = Offset(g.roofCenter.dx, anchorTopY - pillH * 0.5 - 6.0);
     final rrect = RRect.fromRectAndRadius(
       Rect.fromCenter(center: pillCenter, width: pillW, height: pillH),
       const Radius.circular(8),
@@ -703,7 +751,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     canvas.drawRRect(
       rrect.shift(const Offset(0, 1.5)),
       Paint()
-        ..color = Colors.black.withValues(alpha: 0.18)
+        ..color = Colors.black.withValues(alpha: 0.22)
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.0),
     );
     canvas.drawRRect(rrect, Paint()..color = bg);
@@ -711,10 +759,10 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       rrect,
       Paint()
         ..color = (isSelected
-                ? HeatingNetworkPalette.selectionGlowLight
-                : Colors.white.withValues(alpha: isDark ? 0.22 : 0.7))
+            ? HeatingNetworkPalette.selectionGlowLight
+            : Colors.white.withValues(alpha: isDark ? 0.22 : 0.7))
         ..style = PaintingStyle.stroke
-        ..strokeWidth = isSelected ? 1.5 : 0.9,
+        ..strokeWidth = isSelected ? 1.4 : 0.85,
     );
     tp.paint(canvas, Offset(pillCenter.dx - tp.width / 2, pillCenter.dy - tp.height / 2));
   }
@@ -730,25 +778,22 @@ class _Boiler3DBuildingPainter extends CustomPainter {
 
     final baseScreen = previewGeo.map((p) => _projectPoint(camera, p)).toList();
 
-    // Если уже >= 3 углов (включая курсор), рисуем живой полупрозрачный 3D-объём!
     if (baseScreen.length >= 3) {
       final rawExtrude = metersToScreenPixels(
             meters: draftBuildingHeightM,
             latitudeDeg: previewGeo.first.latitude,
             zoom: camera.zoom,
           ) *
-          1.15;
-      final extrudePx = rawExtrude.clamp(12.0, 56.0);
-      final extrudeVec = Offset(-extrudePx * 0.24, -extrudePx);
+          0.88;
+      final extrudePx = rawExtrude.clamp(8.0, 56.0);
+      final extrudeVec = Offset(0.0, -extrudePx);
       final roofScreen = baseScreen.map((p) => p + extrudeVec).toList();
 
-      // Основание
       canvas.drawPath(
         _pathFromPoints(baseScreen),
         Paint()..color = HeatingNetworkPalette.boiler3dNormal.withValues(alpha: 0.22),
       );
 
-      // Полупрозрачные 3D-стены
       final walls = <({int i, int next, double avgY})>[];
       for (int i = 0; i < baseScreen.length; i++) {
         final next = (i + 1) % baseScreen.length;
@@ -765,51 +810,50 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           ..close();
         canvas.drawPath(
           quad,
-          Paint()..color = const Color(0xFF0E7490).withValues(alpha: 0.48),
+          Paint()..color = const Color(0xFF0E7490).withValues(alpha: 0.46),
         );
         canvas.drawPath(
           quad,
           Paint()
-            ..color = Colors.white.withValues(alpha: 0.55)
+            ..color = Colors.white.withValues(alpha: 0.50)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.0,
+            ..strokeWidth = 0.9,
         );
       }
 
-      // Полупрозрачная кровля
       final roofPath = _pathFromPoints(roofScreen);
       canvas.drawPath(
         roofPath,
-        Paint()..color = const Color(0xFF14B8A6).withValues(alpha: 0.62),
+        Paint()..color = const Color(0xFF14B8A6).withValues(alpha: 0.58),
       );
       canvas.drawPath(
         roofPath,
         Paint()
-          ..color = Colors.white
+          ..color = Colors.white.withValues(alpha: 0.92)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0
+          ..strokeWidth = 1.6
           ..strokeJoin = StrokeJoin.round,
       );
 
-      // Бейдж площади и высоты прямо в центре строящейся кровли
       final areaM2 = polygonAreaM2(previewGeo);
       if (areaM2 >= 1.0) {
         final center = _polygonScreenCenter(roofScreen);
-        final text = '${areaM2.round()} м² · ${draftBuildingHeightM.toStringAsFixed(draftBuildingHeightM % 1 == 0 ? 0 : 1)} м';
+        final text =
+            '${areaM2.round()} м² · ${draftBuildingHeightM.toStringAsFixed(draftBuildingHeightM % 1 == 0 ? 0 : 1)} м';
         final tp = TextPainter(
           text: TextSpan(
             text: text,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 11.5,
+              fontSize: 11.2,
               fontWeight: FontWeight.w800,
             ),
           ),
           textDirection: TextDirection.ltr,
         )..layout();
         final rrect = RRect.fromRectAndRadius(
-          Rect.fromCenter(center: center, width: tp.width + 16, height: tp.height + 8),
-          const Radius.circular(10),
+          Rect.fromCenter(center: center, width: tp.width + 14, height: tp.height + 7),
+          const Radius.circular(9),
         );
         canvas.drawRRect(
           rrect,
@@ -820,18 +864,17 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           Paint()
             ..color = const Color(0xFF2DD4BF)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.4,
+            ..strokeWidth = 1.2,
         );
         tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - tp.height / 2));
       }
     }
 
-    // Контур зафиксированных рёбер и «резинка» к курсору
     if (baseScreen.length >= 2) {
       final linePaint = Paint()
         ..color = const Color(0xFF14B8A6)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.6
+        ..strokeWidth = 2.4
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round;
       for (int i = 0; i < baseScreen.length - 1; i++) {
@@ -839,29 +882,28 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       }
     }
 
-    // Нумерованные вершины основания
     final committedCount = pts.length;
     for (int i = 0; i < committedCount; i++) {
       final pt = _projectPoint(camera, pts[i]);
       canvas.drawCircle(
         pt,
-        9.0,
+        8.5,
         Paint()..color = i == 0 ? HeatingNetworkPalette.ageNew : HeatingNetworkPalette.boiler3dNormal,
       );
       canvas.drawCircle(
         pt,
-        9.0,
+        8.5,
         Paint()
           ..color = Colors.white
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0,
+          ..strokeWidth = 1.8,
       );
       final tp = TextPainter(
         text: TextSpan(
           text: '${i + 1}',
           style: const TextStyle(
             color: Colors.white,
-            fontSize: 9.5,
+            fontSize: 9.2,
             fontWeight: FontWeight.w800,
           ),
         ),

@@ -442,6 +442,8 @@ class NetworkEditorOverlay extends StatelessWidget {
   final VoidCallback onToggleBrushPicker;
   final ValueChanged<double>? onSelectBuildingHeight;
   final VoidCallback? onFinishBoilerBuilding;
+  final VoidCallback? onAutoDetectBuilding;
+  final bool isAutoDetectingBuilding;
   final Widget? floatingActionAbovePanel;
 
   const NetworkEditorOverlay({
@@ -464,6 +466,8 @@ class NetworkEditorOverlay extends StatelessWidget {
     required this.onToggleBrushPicker,
     this.onSelectBuildingHeight,
     this.onFinishBoilerBuilding,
+    this.onAutoDetectBuilding,
+    this.isAutoDetectingBuilding = false,
     this.floatingActionAbovePanel,
   });
 
@@ -1294,6 +1298,31 @@ class NetworkEditorOverlay extends StatelessWidget {
             const SizedBox(height: 8),
             Row(
               children: [
+                if (onAutoDetectBuilding != null) ...[
+                  Expanded(
+                    flex: 4,
+                    child: Tooltip(
+                      message: 'Подобрать точный контур дома с карты (OSM) в точке прицела / котельной',
+                      child: _IosDockButton(
+                        key: const ValueKey('editor_auto_detect_3d_btn'),
+                        icon: isAutoDetectingBuilding
+                            ? Icons.hourglass_top_rounded
+                            : Icons.auto_fix_high_rounded,
+                        label: isAutoDetectingBuilding
+                            ? 'Поиск…'
+                            : (isNarrow ? 'Авто' : 'По контуру дома'),
+                        backgroundColor: HeatingNetworkPalette.boiler3dNormal
+                            .withValues(alpha: isDark ? 0.24 : 0.14),
+                        foregroundColor: isDark
+                            ? const Color(0xFF5EEAD4)
+                            : HeatingNetworkPalette.boiler3dNormal,
+                        borderColor: HeatingNetworkPalette.boiler3dNormal.withValues(alpha: 0.32),
+                        onTap: isAutoDetectingBuilding ? null : onAutoDetectBuilding,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 if (state.aimMode == AimInputMode.centerCrosshair) ...[
                   Expanded(
                     flex: 4,
@@ -1308,13 +1337,13 @@ class NetworkEditorOverlay extends StatelessWidget {
                   const SizedBox(width: 6),
                 ],
                 Expanded(
-                  flex: 6,
+                  flex: 5,
                   child: _IosDockButton(
                     key: const ValueKey('editor_finish_3d_boiler_btn'),
                     icon: Icons.check_rounded,
                     label: isUpdatingExisting
-                        ? (isNarrow ? 'Сохранить 3D' : 'Сохранить 3D-контур')
-                        : (isNarrow ? 'Создать 3D' : 'Создать 3D-котельную'),
+                        ? (isNarrow ? 'Сохранить' : 'Сохранить 3D-контур')
+                        : (isNarrow ? 'Создать' : 'Создать 3D-котельную'),
                     backgroundColor: green,
                     foregroundColor: Colors.white,
                     onTap: (pts.length >= 3 && !state.isSaving) ? onFinishBoilerBuilding : null,

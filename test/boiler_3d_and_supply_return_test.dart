@@ -97,6 +97,38 @@ void main() {
       expect(parseBoilerBuildingHeightM(data), 9.0);
     });
 
+    test('parseOsmMapBuildingsJson выбирает точный повёрнутый полигон дома №29 по OSM map.json', () {
+      final osmPayload = <String, dynamic>{
+        'elements': [
+          {'type': 'node', 'id': 1, 'lat': 42.9503103, 'lon': 47.5559025},
+          {'type': 'node', 'id': 2, 'lat': 42.9503992, 'lon': 47.5560382},
+          {'type': 'node', 'id': 3, 'lat': 42.9502873, 'lon': 47.5561750},
+          {'type': 'node', 'id': 4, 'lat': 42.9501984, 'lon': 47.5560393},
+          {
+            'type': 'way',
+            'id': 446897271,
+            'nodes': [1, 2, 3, 4, 1],
+            'tags': {
+              'addr:street': 'Красноярская улица',
+              'addr:housenumber': '29',
+              'building': 'yes',
+              'building:levels': '3',
+            },
+          },
+        ],
+      };
+      final match = parseOsmMapBuildingsJson(
+        osmPayload,
+        const LatLng(42.950292, 47.556094),
+        addressHint: 'ООО УК «Стандарт-Сервис»',
+      );
+      expect(match, isNotNull);
+      expect(match!.polygon.length, 4);
+      expect(match.areaM2, closeTo(248.0, 5.0));
+      expect(match.heightM, closeTo(9.3, 0.1));
+      expect(match.displayName, contains('29'));
+    });
+
     test('buildHeatingNetworkPolylines в режиме supplyReturn строит 2 параллельные линии и подсвечивает сеть котельной при hover', () {
       final segBh1 = _pipe(uuid: 's1', boilerHouseId: 10, pipeCount: 2);
       final segBh2 = _pipe(
@@ -134,7 +166,7 @@ void main() {
   });
 
   group('2. Рисование 3D-котельной в NetworkEditorController и Drift v33', () {
-    test('NetworkEditorController: старт, 4 угла, смена высоты, undo, сброс', () {
+    test('NetworkEditorController: свободные углы по умолчанию (без залипания 90°), 4 угла, авто-полигон, высота, undo', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -144,15 +176,22 @@ void main() {
       var st = container.read(networkEditorProvider);
       expect(st.isActive, isTrue);
       expect(st.tool, NetworkEditorTool.drawBoilerBuilding);
-      expect(st.orthoSnapEnabled, isTrue);
+      expect(st.orthoSnapEnabled, isFalse);
       expect(st.draftBuildingHeightM, 9.0);
 
+      // Включили 90°/45° вручную -> переключение на прокладку трубы ОБЯЗАНО сбросить замок 90°
+      ctrl.toggleOrthoSnap(true);
+      expect(container.read(networkEditorProvider).orthoSnapEnabled, isTrue);
+      ctrl.setTool(NetworkEditorTool.drawSegment);
+      expect(container.read(networkEditorProvider).orthoSnapEnabled, isFalse);
+
+      // Возврат в 3D-котельную и подстановка автоподобранного полигона OSM
+      ctrl.startDrawBoilerBuilding(initialHeightM: 9.0);
       final rect = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
-      for (final p in rect) {
-        ctrl.addBuildingVertex(p);
-      }
+      ctrl.setDraftBuildingPolygon(rect, heightM: 12.8);
       st = container.read(networkEditorProvider);
       expect(st.draftBuildingPoints.length, 4);
+      expect(st.draftBuildingHeightM, 12.8);
       expect(st.canUndo, isTrue);
       expect(st.liveDraftBuildingAreaM2, greaterThan(100.0));
 
@@ -164,6 +203,20 @@ void main() {
 
       ctrl.cancelCurrentChain();
       expect(container.read(networkEditorProvider).draftBuildingPoints, isEmpty);
+    });
+
+    test('snapScreenPointToOrthoAngles поддерживает привязку относительно повёрнутой стены (referenceAngleRad)', () {
+      // Первая стена здания идёт под углом 30° (pi/6); курсор чуть отклоняется от перпендикуляра 120°
+      const wallRad = 3.1415926535 / 6.0;
+      const anchor = Offset(100, 100);
+      // Точка примерно под 122° на расстоянии 50 px
+      const raw = Offset(100 - 26.5, 100 + 42.4);
+      final res = snapScreenPointToOrthoAngles(
+        anchorScreenPoint: anchor,
+        rawScreenPoint: raw,
+        referenceAngleRad: wallRad,
+      );
+      expect(res.snappedAngleDeg, 90);
     });
 
     test('Drift v33 сохраняет и восстанавливает additionalData (building_polygon + building_height_m)', () async {
@@ -288,6 +341,7 @@ void main() {
 
       double selectedHeight = 9.0;
       var finished = false;
+      var autoDetectTapped = false;
       final pts = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
 
       await tester.pumpWidget(
@@ -317,6 +371,7 @@ void main() {
               onToggleBrushPicker: () {},
               onSelectBuildingHeight: (h) => selectedHeight = h,
               onFinishBoilerBuilding: () => finished = true,
+              onAutoDetectBuilding: () => autoDetectTapped = true,
             ),
           ),
         ),
@@ -324,6 +379,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('editor_tool_3d_boiler_tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_auto_detect_3d_btn')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('editor_auto_detect_3d_btn')));
+      expect(autoDetectTapped, isTrue);
       expect(find.byKey(const ValueKey('editor_3d_height_12')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('editor_3d_height_12')));
       expect(selectedHeight, 12.0);
