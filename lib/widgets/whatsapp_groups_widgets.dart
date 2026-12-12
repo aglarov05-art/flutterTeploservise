@@ -560,6 +560,11 @@ class _WhatsappGroupActivitySheetState
       'incident_created' => ('Инцидент создан', AppTheme.green(context)),
       'spam' => ('Спам / реклама', Colors.purple),
       'rules_warning' => ('Правила группы', AppTheme.orange(context)),
+      'info_who_are_you' => ('О боте / УК', _kGroupWaDarkGreen),
+      'info_office_contacts' => ('Контакты УК', _kGroupWaDarkGreen),
+      'info_payment' => ('Оплата / реквизиты', _kGroupWaDarkGreen),
+      'info_meters' => ('Показания ПУ', _kGroupWaDarkGreen),
+      'info_incident_status' => ('Статус аварии', AppTheme.orange(context)),
       'cancelled' => ('Решено / отбой', Colors.grey),
       _ => ('Чат', Theme.of(context).colorScheme.onSurface.withAlpha(130)),
     };

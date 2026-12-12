@@ -148,6 +148,8 @@ class _WhatsappBroadcastScreenState
   bool _groupsSyncing = false;
   bool _groupsExpanded = true;
   final Set<int> _togglingGroupIds = {};
+  final TextEditingController _groupsSearchCtrl = TextEditingController();
+  String _groupsSearchQuery = '';
 
   // ── Запомненный черновик сообщения ──
   String? _draftTitle;
@@ -209,6 +211,7 @@ class _WhatsappBroadcastScreenState
     _searchCtrl.dispose();
     _monthlySearchCtrl.dispose();
     _dialogsSearchCtrl.dispose();
+    _groupsSearchCtrl.dispose();
     _debtMinCtrl.dispose();
     _debtMaxCtrl.dispose();
     super.dispose();
@@ -3450,7 +3453,17 @@ class _WhatsappBroadcastScreenState
     final successClr = _waSuccessColor(context);
     final infoClr = _waInfoColor(context);
     final page = _groupsPage;
-    final items = page?.items ?? const <WhatsappGroupChatItem>[];
+    final allItems = page?.items ?? const <WhatsappGroupChatItem>[];
+    final qLower = _groupsSearchQuery.trim().toLowerCase();
+    final items = qLower.isEmpty
+        ? allItems
+        : allItems
+            .where(
+              (g) =>
+                  g.subject.toLowerCase().contains(qLower) ||
+                  (g.savedLocationName ?? '').toLowerCase().contains(qLower),
+            )
+            .toList();
     final monitoredCnt = page?.monitoredCount ?? _botSummary.monitoredGroupsCount;
     final incCnt =
         page?.totalIncidentsCreated ?? _botSummary.groupIncidentsCount;
@@ -3570,12 +3583,44 @@ class _WhatsappBroadcastScreenState
           ),
           if (_groupsExpanded) ...[
             const SizedBox(height: 10),
-            if (_groupsLoading && items.isEmpty)
+            if (allItems.length > 4) ...[
+              TextField(
+                key: const Key('wa_groups_search_input'),
+                controller: _groupsSearchCtrl,
+                onChanged: (v) => setState(() => _groupsSearchQuery = v),
+                decoration: InputDecoration(
+                  hintText: 'Поиск группы по названию или дому (${allItems.length})...',
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                  suffixIcon: _groupsSearchQuery.isNotEmpty
+                      ? IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 17),
+                          onPressed: () {
+                            _groupsSearchCtrl.clear();
+                            setState(() => _groupsSearchQuery = '');
+                          },
+                        )
+                      : null,
+                  isDense: true,
+                  filled: true,
+                  fillColor: cs.surfaceContainerHighest.withAlpha(110),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            if (_groupsLoading && allItems.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 12),
                 child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
               )
-            else if (items.isEmpty)
+            else if (allItems.isEmpty)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
@@ -3588,6 +3633,17 @@ class _WhatsappBroadcastScreenState
                   style: TextStyle(
                     fontSize: 11.5,
                     color: cs.onSurface.withAlpha(155),
+                  ),
+                ),
+              )
+            else if (items.isEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Text(
+                  'По запросу «$_groupsSearchQuery» группы не найдены.',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: cs.onSurface.withAlpha(150),
                   ),
                 ),
               )
