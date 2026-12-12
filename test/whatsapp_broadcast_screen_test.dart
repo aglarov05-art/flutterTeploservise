@@ -1882,4 +1882,198 @@ void main() {
       expect(find.text('Нет отопления во 2 подъезде!'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'WhatsappGroup UI: предупреждение announceOnly, дубликаты домов, ошибка доставки в журнале и кнопка повтора при waiting_replies',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      bool retryCalled = false;
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/')) return const [];
+        if (opts.path.contains('/locations/')) {
+          // Намеренные дубликаты id=7 для проверки защиты DropdownButtonFormField
+          return [
+            {'id': 7, 'name': 'ул. Красноярская, д. 27'},
+            {'id': 7, 'name': 'ул. Красноярская, д. 27'},
+          ];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {
+            'items': const [],
+            'total': 0,
+            'with_phone_count': 0,
+            'debtors_count': 0,
+            'total_debt': 0.0,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns/77/retry-failed')) {
+          retryCalled = true;
+          return {
+            'id': 77,
+            'title': 'Осенняя рассылка',
+            'message_template': 'Тест',
+            'status': 'queued',
+            'send_mode': 'two_step',
+            'total_count': 5,
+            'sent_count': 3,
+            'failed_count': 0,
+            'skipped_count': 0,
+            'pending_count': 2,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {
+            'items': [
+              {
+                'id': 77,
+                'title': 'Осенняя рассылка',
+                'message_template': 'Тест',
+                'status': 'waiting_replies',
+                'send_mode': 'two_step',
+                'total_count': 5,
+                'sent_count': 3,
+                'failed_count': 1,
+                'skipped_count': 0,
+                'pending_count': 1,
+              },
+            ],
+            'total': 1,
+          };
+        }
+        if (opts.path.contains('/whatsapp/bot/settings')) {
+          return {'bot_enabled': true, 'bot_auto_replies_today': 0};
+        }
+        if (opts.path.contains('/whatsapp/dialogs')) {
+          return {
+            'items': const [],
+            'total': 0,
+            'summary': {
+              'bot_enabled': true,
+              'monitored_groups_count': 1,
+              'group_incidents_count': 0,
+              'group_spam_warnings_count': 0,
+            },
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups/20/messages')) {
+          return {
+            'group': {
+              'id': 20,
+              'group_jid': '79281112233-1700@g.us',
+              'subject': 'Чат Красноярская (только админы)',
+              'participants_count': 50,
+              'announce_only': true,
+              'monitoring_enabled': true,
+              'active_sessions_count': 1,
+              'saved_location_id': 7,
+              'saved_location_name': 'ул. Красноярская, д. 27',
+            },
+            'sessions': const [],
+            'messages': [
+              {
+                'id': 501,
+                'group_chat_id': 20,
+                'direction': 'out',
+                'sender_type': 'bot',
+                'text': 'Уточните номер подъезда, пожалуйста.',
+                'classification': 'clarification_ask',
+                'delivery_status': 'failed',
+                'error_message': 'Писать в группу могут только администраторы.',
+                'created_at': '2026-12-12T12:00:00+00:00',
+              },
+            ],
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups')) {
+          return {
+            'items': [
+              {
+                'id': 20,
+                'group_jid': '79281112233-1700@g.us',
+                'subject': 'Чат Красноярская (только админы)',
+                'participants_count': 50,
+                'announce_only': true,
+                'monitoring_enabled': true,
+                'active_sessions_count': 1,
+                'saved_location_id': 7,
+                'saved_location_name': 'ул. Красноярская, д. 27',
+              },
+            ],
+            'total': 1,
+            'monitored_count': 1,
+            'total_incidents_created': 0,
+            'total_spam_warnings': 0,
+            'default_rules_text': 'Без спама',
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Вкладка «Рассылки»: кнопка «Повторить ошибки» доступна даже при status=waiting_replies!
+      await tester.tap(find.textContaining('Рассылки'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_retry_campaign_77')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_retry_campaign_77')));
+      await tester.pumpAndSettle();
+      expect(retryCalled, isTrue);
+
+      // 2. Вкладка «Диалоги»: раскрываем группы -> видим бейджи «Только админы» и «Уточнений: 1»
+      await tester.tap(find.text('Диалоги'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('wa_groups_card')));
+      await tester.pumpAndSettle();
+      if (find.byIcon(Icons.expand_more_rounded).evaluate().isNotEmpty) {
+        await tester.tap(find.byIcon(Icons.expand_more_rounded).first);
+        await tester.pumpAndSettle();
+      }
+      await tester.ensureVisible(find.byKey(const Key('wa_group_row_20')));
+      await tester.pumpAndSettle();
+      expect(find.text('Только админы'), findsOneWidget);
+      expect(find.text('Уточнений: 1'), findsOneWidget);
+
+      // 3. Настройки группы не падают на дубликатах домов и показывают оранжевое предупреждение announceOnly
+      await tester.ensureVisible(find.byKey(const Key('wa_group_settings_btn_20')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_settings_btn_20')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_group_sheet_announce_warning')), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.close_rounded));
+      await tester.pumpAndSettle();
+
+      // 4. Журнал 24/7 показывает красный блок ошибки доставки с текстом error_message
+      await tester.ensureVisible(find.byKey(const Key('wa_group_log_btn_20')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_log_btn_20')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_group_msg_failed_501')), findsOneWidget);
+      expect(
+        find.textContaining('Писать в группу могут только администраторы'),
+        findsOneWidget,
+      );
+    },
+  );
 }

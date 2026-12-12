@@ -109,10 +109,15 @@ class _WhatsappGroupSettingsSheetState
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    final locationIds = widget.locations
-        .map((e) => e['id'] is int ? e['id'] as int : int.tryParse('${e['id']}'))
-        .whereType<int>()
-        .toSet();
+    final uniqueLocations = <Map<String, dynamic>>[];
+    final locationIds = <int>{};
+    for (final loc in widget.locations) {
+      final rawId = loc['id'];
+      final id = rawId is int ? rawId : int.tryParse('$rawId');
+      if (id != null && locationIds.add(id)) {
+        uniqueLocations.add({'id': id, 'name': loc['name'] ?? 'Дом #$id'});
+      }
+    }
     final safeLocationId =
         (_savedLocationId != null && locationIds.contains(_savedLocationId))
             ? _savedLocationId
@@ -198,6 +203,42 @@ class _WhatsappGroupSettingsSheetState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (widget.group.announceOnly) ...[
+                        Container(
+                          key: const Key('wa_group_sheet_announce_warning'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppTheme.orange(context).withAlpha(24),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: AppTheme.orange(context).withAlpha(95),
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(
+                                Icons.admin_panel_settings_outlined,
+                                size: 18,
+                                color: AppTheme.orange(context),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'В этой группе писать могут только администраторы. Назначьте номер бота администратором группы, иначе он не сможет отвечать и напоминать правила.',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.orange(context),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
                       if (_error != null) ...[
                         Container(
                           width: double.infinity,
@@ -317,20 +358,14 @@ class _WhatsappGroupSettingsSheetState
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          for (final loc in widget.locations)
-                            if ((loc['id'] is int
-                                    ? loc['id'] as int
-                                    : int.tryParse('${loc['id']}')) !=
-                                null)
-                              DropdownMenuItem<int?>(
-                                value: loc['id'] is int
-                                    ? loc['id'] as int
-                                    : int.parse('${loc['id']}'),
-                                child: Text(
-                                  (loc['name'] ?? 'Дом #${loc['id']}').toString(),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                          for (final loc in uniqueLocations)
+                            DropdownMenuItem<int?>(
+                              value: loc['id'] as int,
+                              child: Text(
+                                loc['name'].toString(),
+                                overflow: TextOverflow.ellipsis,
                               ),
+                            ),
                         ],
                         onChanged: (val) =>
                             setState(() => _savedLocationId = val),
@@ -830,10 +865,22 @@ class _WhatsappGroupActivitySheetState
     );
   }
 
+  String _formatMsgTime(String? iso) {
+    if (iso == null || iso.isEmpty) return '';
+    final dt = DateTime.tryParse(iso)?.toLocal();
+    if (dt == null) return '';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(dt.hour)}:${two(dt.minute)} · ${two(dt.day)}.${two(dt.month)}';
+  }
+
   Widget _buildMessageBubble(BuildContext context, WhatsappGroupMessageItem m) {
     final cs = Theme.of(context).colorScheme;
     final (badgeLabel, badgeColor) =
         _classificationBadge(context, m.classification);
+    final isFailed = m.isOutgoing && m.deliveryStatus == 'failed';
+    final isPendingSend = m.isOutgoing &&
+        (m.deliveryStatus == 'queued' || m.deliveryStatus == 'sending');
+    final timeStr = _formatMsgTime(m.createdAt);
     final author = m.isBot
         ? 'Бот УК'
         : (m.senderType == 'operator'
@@ -847,14 +894,18 @@ class _WhatsappGroupActivitySheetState
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: m.isOutgoing
-            ? _kGroupWaGreen.withAlpha(20)
-            : cs.surfaceContainerHighest.withAlpha(80),
+        color: isFailed
+            ? AppTheme.red(context).withAlpha(18)
+            : (m.isOutgoing
+                ? _kGroupWaGreen.withAlpha(20)
+                : cs.surfaceContainerHighest.withAlpha(80)),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
-          color: m.isOutgoing
-              ? _kGroupWaDarkGreen.withAlpha(55)
-              : cs.outline.withAlpha(35),
+          color: isFailed
+              ? AppTheme.red(context).withAlpha(110)
+              : (m.isOutgoing
+                  ? _kGroupWaDarkGreen.withAlpha(55)
+                  : cs.outline.withAlpha(35)),
         ),
       ),
       child: Column(
@@ -870,10 +921,22 @@ class _WhatsappGroupActivitySheetState
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
-                    color: m.isOutgoing ? _kGroupWaDarkGreen : cs.onSurface,
+                    color: isFailed
+                        ? AppTheme.red(context)
+                        : (m.isOutgoing ? _kGroupWaDarkGreen : cs.onSurface),
                   ),
                 ),
               ),
+              if (timeStr.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                Text(
+                  timeStr,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: cs.onSurface.withAlpha(135),
+                  ),
+                ),
+              ],
               const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -896,6 +959,39 @@ class _WhatsappGroupActivitySheetState
           ),
           const SizedBox(height: 4),
           Text(m.text, style: const TextStyle(fontSize: 12.5)),
+          if (isPendingSend) ...[
+            const SizedBox(height: 4),
+            Text(
+              m.deliveryStatus == 'sending' ? 'Отправляется...' : 'В очереди...',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface.withAlpha(140),
+              ),
+            ),
+          ],
+          if (isFailed) ...[
+            const SizedBox(height: 6),
+            Container(
+              key: Key('wa_group_msg_failed_${m.id}'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: AppTheme.red(context).withAlpha(22),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                (m.errorMessage != null && m.errorMessage!.trim().isNotEmpty)
+                    ? 'Не отправлено: ${m.errorMessage}'
+                    : 'Ошибка доставки в группу',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.red(context),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

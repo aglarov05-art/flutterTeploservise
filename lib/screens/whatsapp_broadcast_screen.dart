@@ -3272,8 +3272,11 @@ class _WhatsappBroadcastScreenState
                                 ),
                               ),
                             ),
-                          if (!c.isActive && !c.isPaused && c.failedCount > 0)
+                          if (c.status != 'running' &&
+                              !c.isPaused &&
+                              c.failedCount > 0)
                             FilledButton.tonalIcon(
+                              key: Key('wa_retry_campaign_${c.id}'),
                               onPressed: () => _retryCampaign(c),
                               icon: const Icon(Icons.replay_rounded, size: 16),
                               label: const Text('Повторить ошибки'),
@@ -3717,6 +3720,18 @@ class _WhatsappBroadcastScreenState
                             runSpacing: 6,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              if (g.announceOnly)
+                                _buildCampaignStatPill(
+                                  label: 'Только админы',
+                                  color: AppTheme.orange(context),
+                                  bold: true,
+                                ),
+                              if (g.activeSessionsCount > 0)
+                                _buildCampaignStatPill(
+                                  label: 'Уточнений: ${g.activeSessionsCount}',
+                                  color: AppTheme.orange(context),
+                                  bold: true,
+                                ),
                               _buildCampaignStatPill(
                                 label: 'Сообщ.: ${g.messagesCount}',
                                 color: cs.onSurface.withAlpha(155),
@@ -7411,10 +7426,17 @@ class _WhatsappCampaignDetailSheetState
                                             const Spacer(),
                                             if (ev.createdAt != null)
                                               Text(
-                                                ev.createdAt!.length >= 19
-                                                    ? ev.createdAt!
-                                                        .substring(11, 19)
-                                                    : ev.createdAt!,
+                                                () {
+                                                  final dt = DateTime.tryParse(
+                                                    ev.createdAt!,
+                                                  )?.toLocal();
+                                                  if (dt == null) {
+                                                    return ev.createdAt!;
+                                                  }
+                                                  String two(int n) =>
+                                                      n.toString().padLeft(2, '0');
+                                                  return '${two(dt.day)}.${two(dt.month)} ${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+                                                }(),
                                                 style: TextStyle(
                                                   fontSize: 11,
                                                   color: cs.onSurface
