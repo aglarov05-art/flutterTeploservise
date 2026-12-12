@@ -236,6 +236,7 @@ class Boiler3DBuildingLayer extends StatefulWidget {
   final LatLng? draftAimPoint;
   final double draftBuildingHeightM;
   final bool isDrawingBuilding;
+  final bool isDraftBuildingClosed;
 
   const Boiler3DBuildingLayer({
     super.key,
@@ -251,6 +252,7 @@ class Boiler3DBuildingLayer extends StatefulWidget {
     this.draftAimPoint,
     this.draftBuildingHeightM = kDefaultBoilerBuildingHeightM,
     this.isDrawingBuilding = false,
+    this.isDraftBuildingClosed = false,
   });
 
   @override
@@ -328,6 +330,7 @@ class _Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
                 draftAimPoint: widget.draftAimPoint,
                 draftBuildingHeightM: widget.draftBuildingHeightM,
                 isDrawingBuilding: widget.isDrawingBuilding,
+                isDraftBuildingClosed: widget.isDraftBuildingClosed,
                 pulseValue: _pulseCtrl.value,
                 isDark: isDark,
               ),
@@ -377,6 +380,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   final LatLng? draftAimPoint;
   final double draftBuildingHeightM;
   final bool isDrawingBuilding;
+  final bool isDraftBuildingClosed;
   final double pulseValue;
   final bool isDark;
 
@@ -394,6 +398,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     required this.draftAimPoint,
     required this.draftBuildingHeightM,
     required this.isDrawingBuilding,
+    required this.isDraftBuildingClosed,
     required this.pulseValue,
     required this.isDark,
   });
@@ -968,7 +973,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     final pts = <LatLng>[...draftBuildingPoints];
     final previewGeo = <LatLng>[...pts];
     if (draftAimPoint != null &&
-        pts.length < 3 &&
+        !isDraftBuildingClosed &&
         (previewGeo.isEmpty || haversineDistanceM(previewGeo.last, draftAimPoint!) >= 0.3)) {
       previewGeo.add(draftAimPoint!);
     }
@@ -1091,8 +1096,9 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       }
     }
 
-    // При < 3 точках рисуем статичные номера углов (при >= 3 включаются перетаскиваемые ручки в buildNetworkEditorMapLayers)
-    if (pts.length < 3) {
+    // Пока контур не замкнут — рисуем пронумерованные точки углов (1..N, без перекрывающих ручек);
+    // при замкнутом контуре (загруженный/OSM) включаются перетаскиваемые ручки в buildNetworkEditorMapLayers.
+    if (!isDraftBuildingClosed) {
       for (int i = 0; i < pts.length; i++) {
         final pt = _projectPoint(camera, pts[i]);
         canvas.drawCircle(

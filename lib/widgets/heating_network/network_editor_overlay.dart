@@ -304,9 +304,10 @@ List<Widget> buildNetworkEditorMapLayers({
     }
   }
 
-  // 3b. Интерактивная подгонка 3D-здания котельной 1-в-1:
+  // 3b. Интерактивная подгонка 3D-здания котельной 1-в-1 (для замкнутого / автоподобранного контура):
   // перетаскиваемые углы + «+» на стенах + центральная ручка сдвига всего здания целиком.
   if (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
+      editorState.isBuildingContourClosed &&
       editorState.draftBuildingPoints.length >= 3 &&
       onMoveBuildingVertex != null) {
     final pts = editorState.draftBuildingPoints;
@@ -645,9 +646,12 @@ class NetworkEditorOverlay extends StatelessWidget {
               : '$prefixНаведите прицел на первый угол здания → «Угол»';
         }
         if (pts < 3) {
-          return 'Отмечено углов: $pts/3 — добавьте ещё ${3 - pts} для объёмного 3D-контура';
+          return 'Отмечено углов: $pts/3 — ставьте углы по форме здания на карте';
         }
-        return 'Тяните жёлтые углы, центр-крест (сдвиг) и ползунок высоты для точного совпадения 1-в-1';
+        if (!state.isBuildingContourClosed) {
+          return 'Углов: $pts — ставьте следующие углы по форме дома, нажмите угол 1 или «Сохранить»';
+        }
+        return 'Тяните жёлтые углы, «+» на стенах, центр-крест (сдвиг) и высоту 1-в-1';
       case NetworkEditorTool.idle:
         return 'Выберите «Участок», «ТК», «Ножницы» или «3D-котельная» в верхней панели';
     }

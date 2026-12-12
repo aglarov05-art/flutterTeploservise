@@ -252,6 +252,7 @@ class NetworkEditorState {
   final String? snapActionHint;
   final List<LatLng> draftBuildingPoints;
   final double draftBuildingHeightM;
+  final bool isBuildingContourClosed;
   final int? editingBuildingBoilerHouseId;
   final String? editingBuildingBoilerHouseTitle;
   final bool isSaving;
@@ -279,6 +280,7 @@ class NetworkEditorState {
     this.snapActionHint,
     this.draftBuildingPoints = const [],
     this.draftBuildingHeightM = kDefaultBoilerBuildingHeightM,
+    this.isBuildingContourClosed = false,
     this.editingBuildingBoilerHouseId,
     this.editingBuildingBoilerHouseTitle,
     this.isSaving = false,
@@ -318,11 +320,12 @@ class NetworkEditorState {
     return false;
   }
 
-  /// Живая площадь рисуемого 3D-контура котельной в м² (с учётом курсора).
+  /// Живая площадь рисуемого 3D-контура котельной в м² (с учётом курсора при обводке).
   double get liveDraftBuildingAreaM2 {
     if (tool != NetworkEditorTool.drawBoilerBuilding) return 0.0;
     final pts = <LatLng>[...draftBuildingPoints];
-    if (aimCoordinate != null &&
+    if (!isBuildingContourClosed &&
+        aimCoordinate != null &&
         (pts.isEmpty || haversineDistanceM(pts.last, aimCoordinate!) >= 0.3)) {
       pts.add(aimCoordinate!);
     }
@@ -372,6 +375,7 @@ class NetworkEditorState {
     bool clearSnapActionHint = false,
     List<LatLng>? draftBuildingPoints,
     double? draftBuildingHeightM,
+    bool? isBuildingContourClosed,
     int? editingBuildingBoilerHouseId,
     bool clearEditingBuildingBoilerHouse = false,
     String? editingBuildingBoilerHouseTitle,
@@ -403,6 +407,7 @@ class NetworkEditorState {
       snapActionHint: clearSnapActionHint ? null : (snapActionHint ?? this.snapActionHint),
       draftBuildingPoints: draftBuildingPoints ?? this.draftBuildingPoints,
       draftBuildingHeightM: draftBuildingHeightM ?? this.draftBuildingHeightM,
+      isBuildingContourClosed: isBuildingContourClosed ?? this.isBuildingContourClosed,
       editingBuildingBoilerHouseId: clearEditingBuildingBoilerHouse
           ? null
           : (editingBuildingBoilerHouseId ?? this.editingBuildingBoilerHouseId),
@@ -534,6 +539,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     if (state.draftBuildingPoints.isNotEmpty) {
       state = state.copyWith(
         draftBuildingPoints: const [],
+        isBuildingContourClosed: false,
         clearAimCoordinate: true,
         clearActiveOrthoAngle: true,
         clearError: true,
@@ -584,6 +590,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearStartSnap: true,
       draftPoints: const [],
       draftBuildingPoints: const [],
+      isBuildingContourClosed: false,
       clearEditingBuildingBoilerHouse: tool != NetworkEditorTool.drawBoilerBuilding,
       clearEditingSegment: tool != NetworkEditorTool.editVertices &&
           tool != NetworkEditorTool.splitScissors,
@@ -617,6 +624,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       orthoSnapEnabled: false,
       draftBuildingPoints: initialPoints != null ? List<LatLng>.from(initialPoints) : const [],
       draftBuildingHeightM: (initialHeightM ?? kDefaultBoilerBuildingHeightM).clamp(3.0, 35.0),
+      isBuildingContourClosed: initialPoints != null && initialPoints.length >= 3,
       editingBuildingBoilerHouseId: forBoilerHouseId,
       editingBuildingBoilerHouseTitle: boilerHouseTitle,
     );
@@ -628,6 +636,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       tool: NetworkEditorTool.drawBoilerBuilding,
       draftBuildingPoints: List<LatLng>.from(points),
       draftBuildingHeightM: heightM?.clamp(3.0, 35.0),
+      isBuildingContourClosed: points.length >= 3,
       clearAimCoordinate: true,
       clearActiveOrthoAngle: true,
       clearError: true,
@@ -692,6 +701,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   void clearBuildingDraft() {
     state = state.copyWith(
       draftBuildingPoints: const [],
+      isBuildingContourClosed: false,
       clearEditingBuildingBoilerHouse: true,
       clearAimCoordinate: true,
       clearActiveOrthoAngle: true,
@@ -805,9 +815,11 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   void undoLastStep() {
     if (state.tool == NetworkEditorTool.drawBoilerBuilding) {
       if (state.draftBuildingPoints.isEmpty) return;
+      final next =
+          state.draftBuildingPoints.sublist(0, state.draftBuildingPoints.length - 1);
       state = state.copyWith(
-        draftBuildingPoints:
-            state.draftBuildingPoints.sublist(0, state.draftBuildingPoints.length - 1),
+        draftBuildingPoints: next,
+        isBuildingContourClosed: next.length >= 3 ? state.isBuildingContourClosed : false,
         clearError: true,
       );
       return;

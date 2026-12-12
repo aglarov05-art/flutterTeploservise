@@ -249,13 +249,30 @@ void main() {
       addTearDown(container.dispose);
 
       final ctrl = container.read(networkEditorProvider.notifier);
-      ctrl.startDrawBoilerBuilding(initialHeightM: 9.0);
+      ctrl.startDrawBoilerBuilding(forBoilerHouseId: 2564, initialHeightM: 9.0);
 
       var st = container.read(networkEditorProvider);
       expect(st.isActive, isTrue);
       expect(st.tool, NetworkEditorTool.drawBoilerBuilding);
       expect(st.orthoSnapEnabled, isFalse);
+      expect(st.isBuildingContourClosed, isFalse);
       expect(st.draftBuildingHeightM, 9.0);
+
+      // Свободная обводка по форме дома (6 углов для существующей котельной — без лимита на 3 точки!)
+      const lShape = [
+        LatLng(42.98500, 47.50500),
+        LatLng(42.98500, 47.50530),
+        LatLng(42.98515, 47.50530),
+        LatLng(42.98515, 47.50515),
+        LatLng(42.98530, 47.50515),
+        LatLng(42.98530, 47.50500),
+      ];
+      for (final p in lShape) {
+        ctrl.addBuildingVertex(p);
+      }
+      st = container.read(networkEditorProvider);
+      expect(st.draftBuildingPoints.length, 6);
+      expect(st.isBuildingContourClosed, isFalse);
 
       // Включили 90°/45° вручную -> переключение на прокладку трубы ОБЯЗАНО сбросить замок 90°
       ctrl.toggleOrthoSnap(true);
@@ -263,12 +280,13 @@ void main() {
       ctrl.setTool(NetworkEditorTool.drawSegment);
       expect(container.read(networkEditorProvider).orthoSnapEnabled, isFalse);
 
-      // Возврат в 3D-котельную и подстановка автоподобранного полигона OSM
+      // Возврат в 3D-котельную и подстановка автоподобранного полигона OSM (включает замкнутый режим 1-в-1)
       ctrl.startDrawBoilerBuilding(initialHeightM: 9.0);
       final rect = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
       ctrl.setDraftBuildingPolygon(rect, heightM: 12.8);
       st = container.read(networkEditorProvider);
       expect(st.draftBuildingPoints.length, 4);
+      expect(st.isBuildingContourClosed, isTrue);
       expect(st.draftBuildingHeightM, 12.8);
       expect(st.canUndo, isTrue);
       expect(st.liveDraftBuildingAreaM2, greaterThan(100.0));
@@ -299,6 +317,7 @@ void main() {
 
       ctrl.cancelCurrentChain();
       expect(container.read(networkEditorProvider).draftBuildingPoints, isEmpty);
+      expect(container.read(networkEditorProvider).isBuildingContourClosed, isFalse);
     });
 
     test('snapScreenPointToOrthoAngles поддерживает привязку относительно повёрнутой стены (referenceAngleRad)', () {

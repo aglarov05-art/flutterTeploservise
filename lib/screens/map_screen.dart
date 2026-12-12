@@ -1123,6 +1123,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       }
       if (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
           editorState.aimMode == AimInputMode.directTap) {
+        if (editorState.isBuildingContourClosed) return;
         final cursorPt = event.localPosition;
         final rawGeoPt = _unprojectOffset(camera, cursorPt);
         final resolved = _resolveDrawGeoPoint(
@@ -1407,9 +1408,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ? 'Котельная №${existingBoilerHouse.siteNumber!.trim()}'
             : existingBoilerHouse.address)
         : null;
-    final preloadedPoly = existingBoilerHouse != null
+    final rawPreloadedPoly = existingBoilerHouse != null
         ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) ??
             _autoDetectedBuildingPolygons[existingBoilerHouse.id])
+        : null;
+    final preloadedPoly = (rawPreloadedPoly != null &&
+            existingBoilerHouse != null &&
+            minDistanceToGeoRingM(
+                  LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude),
+                  rawPreloadedPoly,
+                ) <=
+                20.0)
+        ? rawPreloadedPoly
         : null;
     final preloadedHeight = existingBoilerHouse != null
         ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) != null
@@ -1877,10 +1887,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
           return;
         }
 
-        // Когда 3+ углов уже заданы, правка формы идёт через перетаскиваемые ручки и «+» на стенах
-        // (чтобы случайный клик мимо не добавлял лишний угол в прямоугольник дома).
-        if (editorState.draftBuildingPoints.length >= 3 &&
-            editorState.editingBuildingBoilerHouseId != null) {
+        // Когда контур уже замкнут (загруженный или автоподобранный OSM-полигон),
+        // правка формы идёт через перетаскиваемые углы и «+» на стенах.
+        // Пока пользователь обводит здание с нуля — можно ставить сколько угодно углов (4, 5, 6, 7...).
+        if (editorState.isBuildingContourClosed &&
+            editorState.draftBuildingPoints.length >= 3) {
           return;
         }
 
@@ -3211,12 +3222,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       hoveredBoilerHouseId: _hoveredBoilerHouseId,
                       editingBoilerHouseId: editorState.editingBuildingBoilerHouseId,
                       draftBuildingPoints: editorState.draftBuildingPoints,
-                      draftAimPoint: editorState.tool == NetworkEditorTool.drawBoilerBuilding
+                      draftAimPoint: (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
+                              !editorState.isBuildingContourClosed)
                           ? editorState.aimCoordinate
                           : null,
                       draftBuildingHeightM: editorState.draftBuildingHeightM,
                       isDrawingBuilding: editorState.isActive &&
                           editorState.tool == NetworkEditorTool.drawBoilerBuilding,
+                      isDraftBuildingClosed: editorState.isBuildingContourClosed,
                     ),
                     // Ручки и слои редактора (поверх 3D-зданий, чтобы углы и центр-сдвиг всегда ловили касания)
                     ...buildNetworkEditorMapLayers(
