@@ -28,6 +28,10 @@ List<Widget> buildNetworkEditorMapLayers({
   required void Function(int index, LatLng pos) onMoveVertex,
   required void Function(int afterIndex, LatLng pos) onInsertVertex,
   required void Function(int index) onRemoveVertex,
+  void Function(int index, LatLng pos)? onMoveBuildingVertex,
+  void Function(int afterIndex, LatLng pos)? onInsertBuildingVertex,
+  void Function(int index)? onRemoveBuildingVertex,
+  void Function(double dLat, double dLon)? onTranslateBuilding,
 }) {
   if (!editorState.isActive) return const [];
   final layers = <Widget>[];
@@ -300,6 +304,138 @@ List<Widget> buildNetworkEditorMapLayers({
     }
   }
 
+  // 3b. Интерактивная подгонка 3D-здания котельной 1-в-1:
+  // перетаскиваемые углы + «+» на стенах + центральная ручка сдвига всего здания целиком.
+  if (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
+      editorState.draftBuildingPoints.length >= 3 &&
+      onMoveBuildingVertex != null) {
+    final pts = editorState.draftBuildingPoints;
+    final handles = <Marker>[];
+
+    // Плюсики в середине каждой стены для добавления углов (Г-образные / сложные дома)
+    if (onInsertBuildingVertex != null) {
+      for (int i = 0; i < pts.length; i++) {
+        final next = (i + 1) % pts.length;
+        final mid = LatLng(
+          (pts[i].latitude + pts[next].latitude) / 2,
+          (pts[i].longitude + pts[next].longitude) / 2,
+        );
+        handles.add(
+          Marker(
+            point: mid,
+            width: 22,
+            height: 22,
+            child: GestureDetector(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onInsertBuildingVertex(i, mid);
+              },
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: Colors.white.withValues(alpha: 0.92),
+                  border: Border.all(
+                    color: HeatingNetworkPalette.boiler3dNormal,
+                    width: 1.5,
+                  ),
+                ),
+                child: const Icon(
+                  Icons.add,
+                  size: 13,
+                  color: HeatingNetworkPalette.boiler3dNormal,
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    // Центральная ручка сдвига всего здания целиком без потери угла поворота
+    if (onTranslateBuilding != null) {
+      final centroid = polygonCentroid(pts);
+      handles.add(
+        Marker(
+          point: centroid,
+          width: 34,
+          height: 34,
+          child: Tooltip(
+            message: 'Потяните, чтобы сдвинуть здание целиком',
+            child: GestureDetector(
+              onPanUpdate: (details) {
+                final camera = mapController.camera;
+                final curPt = camera.latLngToScreenPoint(centroid);
+                final moved = camera.offsetToCrs(
+                  Offset(curPt.x + details.delta.dx, curPt.y + details.delta.dy),
+                );
+                onTranslateBuilding(
+                  moved.latitude - centroid.latitude,
+                  moved.longitude - centroid.longitude,
+                );
+              },
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0xFF0F172A).withValues(alpha: 0.88),
+                  border: Border.all(color: const Color(0xFF2DD4BF), width: 2.0),
+                  boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 6)],
+                ),
+                child: const Icon(Icons.open_with_rounded, size: 16, color: Colors.white),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Перетаскиваемые ручки углов основания (1..N)
+    for (int i = 0; i < pts.length; i++) {
+      handles.add(
+        Marker(
+          point: pts[i],
+          width: 30,
+          height: 30,
+          child: GestureDetector(
+            onPanUpdate: (details) {
+              final camera = mapController.camera;
+              final curPt = camera.latLngToScreenPoint(pts[i]);
+              final moved = camera.offsetToCrs(
+                Offset(curPt.x + details.delta.dx, curPt.y + details.delta.dy),
+              );
+              onMoveBuildingVertex(i, moved);
+            },
+            onLongPress: onRemoveBuildingVertex != null && pts.length > 3
+                ? () {
+                    HapticFeedback.mediumImpact();
+                    onRemoveBuildingVertex(i);
+                  }
+                : null,
+            child: Container(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: HeatingNetworkPalette.selectionGlowLight,
+                border: Border.all(color: const Color(0xFF0F172A), width: 2.0),
+                boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 5)],
+              ),
+              child: Center(
+                child: Text(
+                  '${i + 1}',
+                  style: const TextStyle(
+                    color: Color(0xFF0F172A),
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    layers.add(MarkerLayer(markers: handles));
+  }
+
   // 4. Пульсирующее кольцо магнитного прилипания (Snapping 20 pt) + контекстный бейдж действия
   if (editorState.currentSnap != null) {
     final snap = editorState.currentSnap!;
@@ -511,7 +647,7 @@ class NetworkEditorOverlay extends StatelessWidget {
         if (pts < 3) {
           return 'Отмечено углов: $pts/3 — добавьте ещё ${3 - pts} для объёмного 3D-контура';
         }
-        return 'Клик по 1-му углу или «${targetTitle != null ? 'Сохранить 3D-контур' : 'Создать 3D-котельную'}» завершит здание';
+        return 'Тяните жёлтые углы, центр-крест (сдвиг) и ползунок высоты для точного совпадения 1-в-1';
       case NetworkEditorTool.idle:
         return 'Выберите «Участок», «ТК», «Ножницы» или «3D-котельная» в верхней панели';
     }
@@ -1217,7 +1353,11 @@ class NetworkEditorOverlay extends StatelessWidget {
         final areaM2 = state.liveDraftBuildingAreaM2;
         final isUpdatingExisting = state.editingBuildingBoilerHouseId != null;
         final isNarrow = MediaQuery.sizeOf(context).width < 520;
-        const heightOptions = <double>[6.0, 9.0, 12.0];
+        const heightOptions = <double>[6.0, 9.0, 12.0, 16.0];
+        final clampedH = state.draftBuildingHeightM.clamp(3.0, 30.0);
+        final hLabel = clampedH % 1 == 0
+            ? '${clampedH.toStringAsFixed(0)} м'
+            : '${clampedH.toStringAsFixed(1)} м';
 
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -1245,7 +1385,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                             pts.isEmpty
                                 ? (isUpdatingExisting
                                     ? 'Обведите 3D-контур здания'
-                                    : 'Нарисуйте контур 3D-котельной')
+                                    : 'Нажмите на дом или расставьте углы')
                                 : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -1263,7 +1403,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                 const SizedBox(width: 6),
                 for (final h in heightOptions) ...[
                   Padding(
-                    padding: const EdgeInsets.only(left: 3),
+                    padding: const EdgeInsets.only(left: 2.5),
                     child: InkWell(
                       key: ValueKey('editor_3d_height_${h.round()}'),
                       borderRadius: BorderRadius.circular(10),
@@ -1272,9 +1412,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                         onSelectBuildingHeight?.call(h);
                       },
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6.5),
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                         decoration: BoxDecoration(
-                          color: (state.draftBuildingHeightM - h).abs() < 1.0
+                          color: (state.draftBuildingHeightM - h).abs() < 0.75
                               ? HeatingNetworkPalette.boiler3dNormal
                               : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
                           borderRadius: BorderRadius.circular(10),
@@ -1282,9 +1422,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                         child: Text(
                           '${h.round()}м',
                           style: TextStyle(
-                            fontSize: 11.2,
+                            fontSize: 11.0,
                             fontWeight: FontWeight.w700,
-                            color: (state.draftBuildingHeightM - h).abs() < 1.0
+                            color: (state.draftBuildingHeightM - h).abs() < 0.75
                                 ? Colors.white
                                 : onSurface.withValues(alpha: 0.78),
                           ),
@@ -1295,6 +1435,41 @@ class NetworkEditorOverlay extends StatelessWidget {
                 ],
               ],
             ),
+            if (pts.length >= 3) ...[
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Text(
+                    'Высота: $hLabel',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: onSurface.withValues(alpha: 0.8),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3.5,
+                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7.5),
+                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                      ),
+                      child: Slider(
+                        key: const ValueKey('editor_3d_height_slider'),
+                        value: clampedH,
+                        min: 3.0,
+                        max: 30.0,
+                        divisions: 54,
+                        activeColor: HeatingNetworkPalette.boiler3dNormal,
+                        onChanged: (v) => onSelectBuildingHeight?.call(v),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 8),
             Row(
               children: [

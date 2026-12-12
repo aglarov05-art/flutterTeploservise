@@ -598,10 +598,11 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     );
   }
 
-  /// Запускает режим рисования 3D-здания котельной (новой или для существующей `forBoilerHouseId`).
+  /// Запускает режим рисования/подгонки 3D-здания котельной (новой или для существующей `forBoilerHouseId`).
   void startDrawBoilerBuilding({
     int? forBoilerHouseId,
     String? boilerHouseTitle,
+    List<LatLng>? initialPoints,
     double? initialHeightM,
     AimInputMode? initialAimMode,
   }) {
@@ -614,7 +615,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       hideSchematicLines: state.hideSchematicLines,
       // Свободные углы по умолчанию, чтобы можно было обводить здания под любым поворотом улицы.
       orthoSnapEnabled: false,
-      draftBuildingPoints: const [],
+      draftBuildingPoints: initialPoints != null ? List<LatLng>.from(initialPoints) : const [],
       draftBuildingHeightM: (initialHeightM ?? kDefaultBoilerBuildingHeightM).clamp(3.0, 35.0),
       editingBuildingBoilerHouseId: forBoilerHouseId,
       editingBuildingBoilerHouseTitle: boilerHouseTitle,
@@ -631,6 +632,40 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearActiveOrthoAngle: true,
       clearError: true,
     );
+  }
+
+  /// Перетаскивает конкретный угол 3D-контура котельной (для точной подгонки 1-в-1 по стенам дома).
+  void moveBuildingVertex(int index, LatLng newPos) {
+    if (index < 0 || index >= state.draftBuildingPoints.length) return;
+    final next = List<LatLng>.from(state.draftBuildingPoints);
+    next[index] = newPos;
+    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+  }
+
+  /// Вставляет дополнительный угол на стене после вершины `afterIndex` (для Г- и П-образных зданий).
+  void insertBuildingVertex(int afterIndex, LatLng pos) {
+    if (afterIndex < 0 || afterIndex >= state.draftBuildingPoints.length) return;
+    final next = List<LatLng>.from(state.draftBuildingPoints);
+    next.insert(afterIndex + 1, pos);
+    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+  }
+
+  /// Удаляет лишний угол 3D-контура (оставляет не меньше 3 углов).
+  void removeBuildingVertex(int index) {
+    if (state.draftBuildingPoints.length <= 3) return;
+    if (index < 0 || index >= state.draftBuildingPoints.length) return;
+    final next = List<LatLng>.from(state.draftBuildingPoints)..removeAt(index);
+    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+  }
+
+  /// Плавно сдвигает весь 3D-контур целиком (сохраняя точный угол поворота и пропорции здания).
+  void translateBuilding(double dLat, double dLon) {
+    if (state.draftBuildingPoints.isEmpty) return;
+    final next = [
+      for (final p in state.draftBuildingPoints)
+        LatLng(p.latitude + dLat, p.longitude + dLon),
+    ];
+    state = state.copyWith(draftBuildingPoints: next, clearError: true);
   }
 
   /// Добавляет угол основания рисуемой 3D-котельной (игнорирует дубликаты < 0.2 м).

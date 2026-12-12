@@ -146,6 +146,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   int? _cachedHoveredBoilerHouseId;
   final Map<int, List<LatLng>> _autoDetectedBuildingPolygons = {};
   final Map<int, double> _autoDetectedBuildingHeightsM = {};
+  final Map<int, LatLng> _buildingFootprintAttemptedCoords = {};
   final Set<int> _buildingFootprintAttemptedIds = {};
   bool _isFootprintAutoQueueRunning = false;
   bool _isAutoDetectingDraftBuilding = false;
@@ -248,12 +249,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _scheduleAutoDetectMissingBoilerFootprints(List<BoilerHouseResponse> boilerHouses) {
     if (_isFootprintAutoQueueRunning || ref.read(isOfflineProvider)) return;
     final candidates = <BoilerHouseResponse>[];
+    bool evictedStaleCache = false;
     for (final bh in boilerHouses) {
       if (bh.id <= 0 || (bh.latitude == 0 && bh.longitude == 0)) continue;
+      final bhPos = LatLng(bh.latitude, bh.longitude);
+      final prevCoord = _buildingFootprintAttemptedCoords[bh.id];
+      if (prevCoord != null && haversineDistanceM(prevCoord, bhPos) >= 1.5) {
+        // Котельная переехала на новые координаты — сбрасываем старый локальный кэш контура.
+        _buildingFootprintAttemptedIds.remove(bh.id);
+        _buildingFootprintAttemptedCoords.remove(bh.id);
+        if (_autoDetectedBuildingPolygons.remove(bh.id) != null) {
+          evictedStaleCache = true;
+        }
+        _autoDetectedBuildingHeightsM.remove(bh.id);
+      }
       if (_buildingFootprintAttemptedIds.contains(bh.id)) continue;
       if (parseBoilerBuildingPolygon(bh.additionalData) != null) continue;
       if (bh.additionalData?['building_footprint_checked'] == true) continue;
       candidates.add(bh);
+    }
+    if (evictedStaleCache && mounted) {
+      setState(() {});
     }
     if (candidates.isEmpty) return;
 
@@ -279,6 +295,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         for (final bh in batch) {
           if (!mounted || ref.read(isOfflineProvider)) break;
           _buildingFootprintAttemptedIds.add(bh.id);
+          _buildingFootprintAttemptedCoords[bh.id] = LatLng(bh.latitude, bh.longitude);
           try {
             bool resolvedOnServer = false;
             if (canPersist) {
@@ -1383,19 +1400,28 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ? 'Котельная №${existingBoilerHouse.siteNumber!.trim()}'
             : existingBoilerHouse.address)
         : null;
+    final preloadedPoly = existingBoilerHouse != null
+        ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) ??
+            _autoDetectedBuildingPolygons[existingBoilerHouse.id])
+        : null;
+    final preloadedHeight = existingBoilerHouse != null
+        ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) != null
+            ? parseBoilerBuildingHeightM(existingBoilerHouse.additionalData)
+            : (_autoDetectedBuildingHeightsM[existingBoilerHouse.id] ??
+                parseBoilerBuildingHeightM(existingBoilerHouse.additionalData)))
+        : null;
     ref.read(networkEditorProvider.notifier).startDrawBoilerBuilding(
           forBoilerHouseId: existingBoilerHouse?.id,
           boilerHouseTitle: existingTitle,
-          initialHeightM: existingBoilerHouse != null
-              ? parseBoilerBuildingHeightM(existingBoilerHouse.additionalData)
-              : null,
+          initialPoints: preloadedPoly,
+          initialHeightM: preloadedHeight,
           initialAimMode: mode,
         );
     if (existingBoilerHouse != null) {
-      _animateCameraTo(
-        LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude),
-        math.max(_currentMapZoom, 17.0),
-      );
+      final focusPt = preloadedPoly != null
+          ? polygonCentroid(preloadedPoly)
+          : LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude);
+      _animateCameraTo(focusPt, math.max(_currentMapZoom, 18.0));
     }
   }
 
@@ -1429,6 +1455,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
         if (existing.additionalData != null) ...existing.additionalData!,
         kBoilerBuildingPolygonKey: serializedPoly,
         kBoilerBuildingHeightMKey: heightM,
+        'building_footprint_source': 'manual',
+        'building_footprint_checked': true,
       };
 
       final isOffline = ref.read(isOfflineProvider);
@@ -1527,6 +1555,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final initialAdditional = <String, dynamic>{
       kBoilerBuildingPolygonKey: serializedPoly,
       kBoilerBuildingHeightMKey: heightM,
+      'building_footprint_source': 'manual',
+      'building_footprint_checked': true,
     };
     final result = await showDialog<BoilerHouseResponse>(
       context: context,
@@ -1814,9 +1844,32 @@ class _MapScreenState extends ConsumerState<MapScreen>
         _lastEditorTapMs = nowMs;
         _lastEditorTapScreenPt = tapPt;
 
+        // Если черновик пуст и пользователь кликнул по существующей 3D-котельной —
+        // сразу открываем её для живой подгонки углов, положения и высоты 1-в-1!
+        if (editorState.draftBuildingPoints.isEmpty &&
+            editorState.editingBuildingBoilerHouseId == null) {
+          final hitExisting = _findBoilerHouseAtScreenPoint(
+            tapPt,
+            camera,
+            data.boilerHouses,
+          );
+          if (hitExisting != null) {
+            HapticFeedback.selectionClick();
+            _startDraw3DBoilerBuilding(existingBoilerHouse: hitExisting);
+            return;
+          }
+        }
+
         if (isDoubleTap && editorState.draftBuildingPoints.length >= 3) {
           _lastEditorTapScreenPt = null;
           _onFinishBoilerBuilding();
+          return;
+        }
+
+        // Когда 3+ углов уже заданы, правка формы идёт через перетаскиваемые ручки и «+» на стенах
+        // (чтобы случайный клик мимо не добавлял лишний угол в прямоугольник дома).
+        if (editorState.draftBuildingPoints.length >= 3 &&
+            editorState.editingBuildingBoilerHouseId != null) {
           return;
         }
 
@@ -3117,19 +3170,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           },
                         ),
                       ),
-                    ...buildNetworkEditorMapLayers(
-                      editorState: editorState,
-                      mapController: _mapController,
-                      onMoveVertex: (idx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .moveIntermediateVertex(idx, pos),
-                      onInsertVertex: (afterIdx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .insertIntermediateVertex(afterIdx, pos),
-                      onRemoveVertex: (idx) => ref
-                          .read(networkEditorProvider.notifier)
-                          .removeIntermediateVertex(idx),
-                    ),
                     if (_myLocation != null)
                       CircleLayer(
                         circles: [
@@ -3147,7 +3187,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       ignoring: isNetworkEditorBlockingBoilerTap(editorState),
                       child: MarkerLayer(markers: _cachedMarkers, rotate: true),
                     ),
-                    // 3D-здания котельных (вместо плоских пинов) + живой 3D-предпросмотр при рисовании
+                    // 3D-здания котельных (вместо плоских пинов) + живой 3D-предпросмотр при рисовании/подгонке
                     Boiler3DBuildingLayer(
                       boilerHouses: mapVisualData.boilerHouses,
                       colorStatuses: mapVisualData.boilerHouseColorStatuses,
@@ -3158,6 +3198,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ? (_tappedItem as BoilerHouseResponse).id
                           : selectedBhId,
                       hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                      editingBoilerHouseId: editorState.editingBuildingBoilerHouseId,
                       draftBuildingPoints: editorState.draftBuildingPoints,
                       draftAimPoint: editorState.tool == NetworkEditorTool.drawBoilerBuilding
                           ? editorState.aimCoordinate
@@ -3165,6 +3206,32 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       draftBuildingHeightM: editorState.draftBuildingHeightM,
                       isDrawingBuilding: editorState.isActive &&
                           editorState.tool == NetworkEditorTool.drawBoilerBuilding,
+                    ),
+                    // Ручки и слои редактора (поверх 3D-зданий, чтобы углы и центр-сдвиг всегда ловили касания)
+                    ...buildNetworkEditorMapLayers(
+                      editorState: editorState,
+                      mapController: _mapController,
+                      onMoveVertex: (idx, pos) => ref
+                          .read(networkEditorProvider.notifier)
+                          .moveIntermediateVertex(idx, pos),
+                      onInsertVertex: (afterIdx, pos) => ref
+                          .read(networkEditorProvider.notifier)
+                          .insertIntermediateVertex(afterIdx, pos),
+                      onRemoveVertex: (idx) => ref
+                          .read(networkEditorProvider.notifier)
+                          .removeIntermediateVertex(idx),
+                      onMoveBuildingVertex: (idx, pos) => ref
+                          .read(networkEditorProvider.notifier)
+                          .moveBuildingVertex(idx, pos),
+                      onInsertBuildingVertex: (afterIdx, pos) => ref
+                          .read(networkEditorProvider.notifier)
+                          .insertBuildingVertex(afterIdx, pos),
+                      onRemoveBuildingVertex: (idx) => ref
+                          .read(networkEditorProvider.notifier)
+                          .removeBuildingVertex(idx),
+                      onTranslateBuilding: (dLat, dLon) => ref
+                          .read(networkEditorProvider.notifier)
+                          .translateBuilding(dLat, dLon),
                     ),
                     if (_myLocation != null)
                       MarkerLayer(

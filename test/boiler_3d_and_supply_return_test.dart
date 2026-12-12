@@ -198,6 +198,24 @@ void main() {
       ctrl.setBuildingHeightM(12.0);
       expect(container.read(networkEditorProvider).draftBuildingHeightM, 12.0);
 
+      // Перетаскивание угла, сдвиг всего здания целиком, вставка и удаление угла
+      final beforeMove = container.read(networkEditorProvider).draftBuildingPoints[0];
+      ctrl.moveBuildingVertex(0, LatLng(beforeMove.latitude + 0.0001, beforeMove.longitude));
+      expect(
+        container.read(networkEditorProvider).draftBuildingPoints[0].latitude,
+        closeTo(beforeMove.latitude + 0.0001, 1e-7),
+      );
+      final beforeShift = container.read(networkEditorProvider).draftBuildingPoints[1];
+      ctrl.translateBuilding(0.00005, 0.00003);
+      expect(
+        container.read(networkEditorProvider).draftBuildingPoints[1].latitude,
+        closeTo(beforeShift.latitude + 0.00005, 1e-7),
+      );
+      ctrl.insertBuildingVertex(1, const LatLng(42.9851, 47.5051));
+      expect(container.read(networkEditorProvider).draftBuildingPoints.length, 5);
+      ctrl.removeBuildingVertex(2);
+      expect(container.read(networkEditorProvider).draftBuildingPoints.length, 4);
+
       ctrl.undoLastStep();
       expect(container.read(networkEditorProvider).draftBuildingPoints.length, 3);
 
@@ -380,6 +398,7 @@ void main() {
 
       expect(find.byKey(const ValueKey('editor_tool_3d_boiler_tab')), findsOneWidget);
       expect(find.byKey(const ValueKey('editor_auto_detect_3d_btn')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_3d_height_slider')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('editor_auto_detect_3d_btn')));
       expect(autoDetectTapped, isTrue);
       expect(find.byKey(const ValueKey('editor_3d_height_12')), findsOneWidget);

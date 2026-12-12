@@ -607,15 +607,56 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   }
 
   Map<String, dynamic>? _buildMergedAdditionalData() {
-    final existing = widget.initialBoilerHouse?.additionalData;
+    final initial = widget.initialBoilerHouse;
+    final existing = initial?.additionalData;
     final incoming = widget.initialAdditionalData;
     if ((existing == null || existing.isEmpty) && (incoming == null || incoming.isEmpty)) {
       return null;
     }
-    return <String, dynamic>{
+    final merged = <String, dynamic>{
       if (existing != null) ...existing,
       if (incoming != null) ...incoming,
     };
+
+    // Если при редактировании котельной пользователь изменил координаты (lat/lon >= 1 м),
+    // синхронизируем 3D-полигон с новой точкой, чтобы здание не оставалось на старом месте:
+    // - автоподобранный OSM-полигон сбрасываем, чтобы на новом месте подобрался новый дом;
+    // - вручную нарисованный 3D-контур сдвигаем на (dLat, dLon) вслед за объектом.
+    final hasExplicitIncomingPoly =
+        incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
+    if (initial != null && !hasExplicitIncomingPoly) {
+      final newLat = double.tryParse(_latController.text);
+      final newLon = double.tryParse(_lngController.text);
+      if (newLat != null && newLon != null) {
+        final movedM = haversineDistanceM(
+          LatLng(initial.latitude, initial.longitude),
+          LatLng(newLat, newLon),
+        );
+        if (movedM >= 1.0) {
+          final poly = parseBoilerBuildingPolygon(merged);
+          if (poly != null) {
+            final source = (merged['building_footprint_source'] ?? '').toString();
+            if (source == 'osm_map_api' || source == 'osm_nominatim') {
+              merged.remove(kBoilerBuildingPolygonKey);
+              merged.remove(kBoilerBuildingHeightMKey);
+              merged.remove('building_footprint_source');
+              merged.remove('building_footprint_checked');
+            } else {
+              final dLat = newLat - initial.latitude;
+              final dLon = newLon - initial.longitude;
+              final shifted = [
+                for (final p in poly) LatLng(p.latitude + dLat, p.longitude + dLon),
+              ];
+              merged[kBoilerBuildingPolygonKey] = serializeBoilerBuildingPolygon(shifted);
+            }
+          } else {
+            merged.remove('building_footprint_checked');
+          }
+        }
+      }
+    }
+
+    return merged.isEmpty ? null : merged;
   }
 
   Widget? _build3DBuildingPreviewBanner() {
