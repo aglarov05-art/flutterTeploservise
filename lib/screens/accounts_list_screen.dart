@@ -31,6 +31,7 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/offline_guard.dart';
 import '../widgets/resilient_ui.dart';
+import 'account_dossier_360_screen.dart';
 import 'account_form_screen.dart';
 import 'accounts_bulk_screen.dart';
 import 'account_gis_screen.dart';
@@ -1024,6 +1025,15 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     final cadastral = account['cadastral_number'] ?? '';
     final accountId = account['id'] as int?;
     final accountPhone = (account['phone'] ?? '').toString().trim();
+    final appealsCount = (account['appeals_count'] as num?)?.toInt() ?? 0;
+    final extraPhonesCount =
+        (account['extra_phones_count'] as num?)?.toInt() ?? 0;
+    final otherResidentsRaw = (account['possible_other_residents'] as List?) ?? const [];
+    final otherResidentsNames = otherResidentsRaw
+        .whereType<Map>()
+        .map((e) => (e['fio'] ?? '').toString().trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
     final canUpdateAccount = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.accountUpdate);
@@ -1234,8 +1244,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                               const SizedBox(width: 4),
                               Text(
                                 accountPhone.isNotEmpty
-                                    ? formatRuPhoneDisplay(accountPhone)
-                                    : '+ Телефон',
+                                    ? '${formatRuPhoneDisplay(accountPhone)}${extraPhonesCount > 0 ? ' +$extraPhonesCount' : ''}'
+                                    : (extraPhonesCount > 0
+                                        ? 'Доп. ном.: $extraPhonesCount'
+                                        : '+ Телефон'),
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
@@ -1248,11 +1260,86 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                           ),
                         ),
                       ),
+                    if (appealsCount > 0 && accountId != null)
+                      InkWell(
+                        key: Key('appeals_badge_account_$accountId'),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AccountDossier360Screen(
+                                accountId: accountId,
+                                accountTitle: 'Л/С $accountNumber · $fio',
+                                initialTab: 1,
+                              ),
+                            ),
+                          );
+                          if (mounted) _loadAccounts();
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: IosStatusPill(
+                          label: 'Жалоб ГИС: $appealsCount',
+                          icon: Icons.report_problem_outlined,
+                          color: appealsCount >= 3
+                              ? AppTheme.red(context)
+                              : AppTheme.orange(context),
+                        ),
+                      ),
+                    if (otherResidentsNames.isNotEmpty && accountId != null)
+                      InkWell(
+                        key: Key('other_resident_badge_account_$accountId'),
+                        onTap: () async {
+                          await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => AccountDossier360Screen(
+                                accountId: accountId,
+                                accountTitle: 'Л/С $accountNumber · $fio',
+                                initialTab: 0,
+                              ),
+                            ),
+                          );
+                          if (mounted) _loadAccounts();
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: IosStatusPill(
+                          label: otherResidentsNames.length == 1
+                              ? 'Другой жилец?: ${otherResidentsNames.first}'
+                              : 'Другие жильцы?: ${otherResidentsNames.length}',
+                          icon: Icons.person_add_alt_1_rounded,
+                          color: AppTheme.orange(context),
+                        ),
+                      ),
                   ],
                 ),
               ],
             ),
           ),
+          // Полное 360° досье по Л/С (жалобы, оплаты, действия)
+          if (accountId != null)
+            IconButton(
+              key: Key('account_dossier_360_$accountId'),
+              icon: Icon(
+                Icons.person_search_rounded,
+                size: 20,
+                color: appealsCount > 0
+                    ? AppTheme.orange(context)
+                    : AppTheme.accent(context),
+              ),
+              tooltip: 'Досье 360° (жалобы ГИС, оплаты, действия)',
+              onPressed: () async {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => AccountDossier360Screen(
+                      accountId: accountId,
+                      accountTitle: 'Л/С $accountNumber · $fio',
+                    ),
+                  ),
+                );
+                if (mounted) _loadAccounts();
+              },
+            ),
           // Судебно-претензионная работа по ЛС
           if (canReadLegal && accountId != null)
             IconButton(

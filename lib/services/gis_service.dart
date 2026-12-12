@@ -51,6 +51,9 @@ class GisImportResult {
   final int created;
   final int updated;
   final int skipped;
+  final int accountsMatched;
+  final int accountsEnriched;
+  final Map<String, int> fieldsFilled;
   final List<String> errors;
   final int errorsTotal;
   final List<String> warnings;
@@ -59,19 +62,31 @@ class GisImportResult {
     required this.created,
     required this.updated,
     required this.skipped,
+    this.accountsMatched = 0,
+    this.accountsEnriched = 0,
+    this.fieldsFilled = const {},
     required this.errors,
     required this.errorsTotal,
     required this.warnings,
   });
 
-  factory GisImportResult.fromJson(Map<String, dynamic> json) => GisImportResult(
-        created: (json['created'] as num?)?.toInt() ?? 0,
-        updated: (json['updated'] as num?)?.toInt() ?? 0,
-        skipped: (json['skipped'] as num?)?.toInt() ?? 0,
-        errors: (json['errors'] as List?)?.map((e) => e.toString()).toList() ?? const [],
-        errorsTotal: (json['errors_total'] as num?)?.toInt() ?? 0,
-        warnings: (json['warnings'] as List?)?.map((e) => e.toString()).toList() ?? const [],
-      );
+  factory GisImportResult.fromJson(Map<String, dynamic> json) {
+    final rawFields = (json['fields_filled'] as Map?) ?? const {};
+    return GisImportResult(
+      created: (json['created'] as num?)?.toInt() ?? 0,
+      updated: (json['updated'] as num?)?.toInt() ?? 0,
+      skipped: (json['skipped'] as num?)?.toInt() ?? 0,
+      accountsMatched: (json['accounts_matched'] as num?)?.toInt() ?? 0,
+      accountsEnriched: (json['accounts_enriched'] as num?)?.toInt() ?? 0,
+      fieldsFilled: {
+        for (final entry in rawFields.entries)
+          entry.key.toString(): (entry.value as num?)?.toInt() ?? 0,
+      },
+      errors: (json['errors'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+      errorsTotal: (json['errors_total'] as num?)?.toInt() ?? 0,
+      warnings: (json['warnings'] as List?)?.map((e) => e.toString()).toList() ?? const [],
+    );
+  }
 
   int get total => created + updated;
   bool get hasIssues => skipped > 0 || errorsTotal > 0 || warnings.isNotEmpty;

@@ -102,6 +102,7 @@ class WhatsappBroadcastService {
     bool onlyWithPhone = true,
     bool onlyDebtors = false,
     bool onlyNotSentThisMonth = false,
+    bool onlyMissingDossier = false,
     String? statsMonth,
     double? debtMin,
     double? debtMax,
@@ -119,6 +120,7 @@ class WhatsappBroadcastService {
         'only_with_phone': onlyWithPhone,
         'only_debtors': onlyDebtors,
         'only_not_sent_this_month': onlyNotSentThisMonth,
+        if (onlyMissingDossier) 'only_missing_dossier': true,
         if (statsMonth != null && statsMonth.isNotEmpty)
           'stats_month': statsMonth,
         'debt_min': ?debtMin,
@@ -170,9 +172,13 @@ class WhatsappBroadcastService {
     required String messageTemplate,
     String? greetingTemplate,
     String? sendMode,
+    String campaignPurpose = 'debt',
+    List<String>? collectFields,
+    bool includeExtraPhones = false,
     List<int>? accountIds,
     bool onlyDebtors = false,
     bool onlyNotSentThisMonth = false,
+    bool onlyMissingDossier = false,
     double? debtMin,
     double? debtMax,
     int? boilerHouseId,
@@ -200,11 +206,16 @@ class WhatsappBroadcastService {
         if (greetingTemplate != null && greetingTemplate.trim().isNotEmpty)
           'greeting_template': greetingTemplate.trim(),
         if (sendMode != null && sendMode.isNotEmpty) 'send_mode': sendMode,
+        'campaign_purpose': campaignPurpose,
+        if (collectFields != null && collectFields.isNotEmpty)
+          'collect_fields': collectFields,
+        'include_extra_phones': includeExtraPhones,
         'sample_limit': sampleLimit,
         if (accountIds != null && accountIds.isNotEmpty)
           'account_ids': accountIds,
         'only_debtors': onlyDebtors,
         'only_not_sent_this_month': onlyNotSentThisMonth,
+        'only_missing_dossier': onlyMissingDossier,
         'debt_min': ?debtMin,
         'debt_max': ?debtMax,
         'boiler_house_id': ?boilerHouseId,
@@ -237,9 +248,13 @@ class WhatsappBroadcastService {
     required String messageTemplate,
     String? greetingTemplate,
     String? sendMode,
+    String campaignPurpose = 'debt',
+    List<String>? collectFields,
+    bool includeExtraPhones = false,
     List<int>? accountIds,
     bool onlyDebtors = false,
     bool onlyNotSentThisMonth = false,
+    bool onlyMissingDossier = false,
     double? debtMin,
     double? debtMax,
     int? boilerHouseId,
@@ -272,10 +287,15 @@ class WhatsappBroadcastService {
         if (greetingTemplate != null && greetingTemplate.trim().isNotEmpty)
           'greeting_template': greetingTemplate.trim(),
         if (sendMode != null && sendMode.isNotEmpty) 'send_mode': sendMode,
+        'campaign_purpose': campaignPurpose,
+        if (collectFields != null && collectFields.isNotEmpty)
+          'collect_fields': collectFields,
+        'include_extra_phones': includeExtraPhones,
         if (accountIds != null && accountIds.isNotEmpty)
           'account_ids': accountIds,
         'only_debtors': onlyDebtors,
         'only_not_sent_this_month': onlyNotSentThisMonth,
+        'only_missing_dossier': onlyMissingDossier,
         'debt_min': ?debtMin,
         'debt_max': ?debtMax,
         'boiler_house_id': ?boilerHouseId,
@@ -398,6 +418,82 @@ class WhatsappBroadcastService {
       options: _retryableOptions(),
     );
     return (resp.data as Map).cast<String, dynamic>();
+  }
+
+  /// Загружает список всех дополнительных номеров Л/С (родственники / доп. контакты).
+  Future<List<AccountPhoneItem>> listAccountPhones(int accountId) async {
+    final resp = await _dio.get('/accounts/$accountId/phones');
+    final raw = (resp.data as Map)['items'] as List? ?? const [];
+    return raw
+        .whereType<Map>()
+        .map((e) => AccountPhoneItem.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+  }
+
+  /// Добавляет дополнительный телефон лицевого счёта (мать, отец, брат, родственник и т.д.).
+  Future<AccountPhoneItem> addAccountExtraPhone(
+    int accountId, {
+    required String phone,
+    String relationType = 'relative',
+    String? label,
+    String? note,
+    bool isPrimary = false,
+  }) async {
+    final resp = await _dio.post(
+      '/accounts/$accountId/phones',
+      data: {
+        'phone': phone.trim(),
+        'relation_type': relationType,
+        if (label != null && label.trim().isNotEmpty) 'label': label.trim(),
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        'is_primary': isPrimary,
+      },
+      options: _retryableOptions(),
+    );
+    return AccountPhoneItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  /// Обновляет дополнительный телефон лицевого счёта.
+  Future<AccountPhoneItem> updateAccountExtraPhone(
+    int accountId,
+    int phoneId, {
+    String? phone,
+    String? relationType,
+    String? label,
+    String? note,
+    bool? isPrimary,
+  }) async {
+    final resp = await _dio.patch(
+      '/accounts/$accountId/phones/$phoneId',
+      data: {
+        if (phone != null) 'phone': phone.trim(),
+        'relation_type': ?relationType,
+        'label': ?label,
+        'note': ?note,
+        'is_primary': ?isPrimary,
+      },
+      options: _retryableOptions(),
+    );
+    return AccountPhoneItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  /// Удаляет дополнительный телефон лицевого счёта.
+  Future<Map<String, dynamic>> deleteAccountExtraPhone(
+    int accountId,
+    int phoneId,
+  ) async {
+    final resp = await _dio.delete(
+      '/accounts/$accountId/phones/$phoneId',
+      options: _retryableOptions(),
+    );
+    if (resp.data is Map) {
+      return (resp.data as Map).cast<String, dynamic>();
+    }
+    return const <String, dynamic>{};
   }
 
   /// Подтягивает телефоны всех зарегистрированных жильцов и досье в пустые Л/С.

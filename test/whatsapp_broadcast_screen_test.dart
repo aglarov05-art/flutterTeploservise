@@ -1359,4 +1359,309 @@ void main() {
       expect(ownerApplied, isTrue);
     },
   );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: фильтр «Нет данных для суда», доп. номера (мать/брат), миссия «Сбор данных (досье)» и баннер автозаполнения',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      bool lastOnlyMissingDossier = false;
+      Map<String, dynamic>? lastCreatedCampaign;
+      final extraPhones = <Map<String, dynamic>>[
+        {
+          'id': 11,
+          'account_id': 1,
+          'phone': '+79280001122',
+          'phone_display': '+7 (928) 000-11-22',
+          'canonical_phone': '79280001122',
+          'relation_type': 'brother',
+          'relation_label': 'Брат',
+          'label': 'Брат Руслан',
+          'is_primary': false,
+          'wa_opted_in': false,
+          'wa_unsubscribed': false,
+        },
+      ];
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/') ||
+            opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.endsWith('/accounts/1/phones') && opts.method == 'GET') {
+          return {
+            'account_id': 1,
+            'primary_phone': '+79281112233',
+            'items': extraPhones,
+          };
+        }
+        if (opts.path.endsWith('/accounts/1/phones') && opts.method == 'POST') {
+          final body = opts.data as Map;
+          final created = {
+            'id': 12,
+            'account_id': 1,
+            'phone': '+79287770011',
+            'phone_display': '+7 (928) 777-00-11',
+            'canonical_phone': '79287770011',
+            'relation_type': body['relation_type'] ?? 'mother',
+            'relation_label': 'Мать',
+            'label': body['label'] ?? 'Мама',
+            'is_primary': false,
+            'wa_opted_in': false,
+            'wa_unsubscribed': false,
+          };
+          extraPhones.add(created);
+          return created;
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          lastOnlyMissingDossier =
+              opts.queryParameters['only_missing_dossier'] == true ||
+                  opts.queryParameters['only_missing_dossier']?.toString() ==
+                      'true';
+          return {
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': 'D001',
+                'fio': 'Гаджиев Марат',
+                'address': 'ул. Ленина, д. 5, кв. 10',
+                'phone': '+79281112233',
+                'phone_display': '+7 (928) 111-22-33',
+                'raw_account_phone': '+79281112233',
+                'has_phone': true,
+                'debt_amount': 8000.0,
+                'extra_phones': extraPhones,
+                'phones_count': 1 + extraPhones.length,
+                'missing_dossier_fields': ['birth_date', 'passport', 'snils'],
+                'missing_dossier_labels': ['Дата рождения', 'Паспорт', 'СНИЛС'],
+                'dossier_ready': false,
+              },
+            ],
+            'total': 1,
+            'with_phone_count': 1,
+            'debtors_count': 1,
+            'total_debt': 8000.0,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns/preview')) {
+          final body = opts.data as Map;
+          return {
+            'total_recipients': body['include_extra_phones'] == true ? 3 : 1,
+            'active_recipients': body['include_extra_phones'] == true ? 3 : 1,
+            'opted_in_count': 0,
+            'cold_count': body['include_extra_phones'] == true ? 3 : 1,
+            'unsubscribed_count': 0,
+            'debtors_count': 1,
+            'total_debt': 8000.0,
+            'effective_send_mode': 'two_step',
+            'campaign_purpose': body['campaign_purpose'] ?? 'debt',
+            'collect_warnings': const [],
+            'greeting_warnings': const [],
+            'samples': const [],
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/campaigns') && opts.method == 'POST') {
+          lastCreatedCampaign = Map<String, dynamic>.from(opts.data as Map);
+          return {
+            'id': 108,
+            'title': lastCreatedCampaign!['title'],
+            'message_template': lastCreatedCampaign!['message_template'],
+            'campaign_purpose': lastCreatedCampaign!['campaign_purpose'],
+            'collect_fields': lastCreatedCampaign!['collect_fields'],
+            'status': 'queued',
+            'send_mode': 'two_step',
+            'filter_snapshot': {},
+            'delay_min_sec': 1500,
+            'delay_max_sec': 3900,
+            'total_count': 3,
+            'sent_count': 0,
+            'failed_count': 0,
+            'skipped_count': 0,
+            'pending_count': 3,
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/campaigns') && opts.method == 'GET') {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/dialogs/601')) {
+          return {
+            'id': 601,
+            'account_id': 1,
+            'phone': '+79281112233',
+            'phone_display': '+7 (928) 111-22-33',
+            'canonical_phone': '79281112233',
+            'contact_name': 'Гаджиев Марат',
+            'address': 'ул. Ленина, д. 5, кв. 10',
+            'account_number': 'D001',
+            'state': 'collecting_dossier',
+            'mission_type': 'collect_dossier',
+            'collect_fields': ['birth_date', 'snils'],
+            'collected_fields': {
+              'birth_date': '1985-05-15',
+              'snils': '112-233-445 95',
+            },
+            'bot_paused': false,
+            'needs_operator': false,
+            'messages': [
+              {
+                'id': 1,
+                'direction': 'in',
+                'sender_type': 'resident',
+                'text': '15.05.1985 СНИЛС 112-233-445 95',
+                'delivery_status': 'received',
+                'created_at': '2026-12-12T10:00:00+00:00',
+              },
+            ],
+          };
+        }
+        if (opts.path.contains('/whatsapp/dialogs')) {
+          return {
+            'items': [
+              {
+                'id': 601,
+                'account_id': 1,
+                'phone': '+79281112233',
+                'phone_display': '+7 (928) 111-22-33',
+                'canonical_phone': '79281112233',
+                'contact_name': 'Гаджиев Марат',
+                'address': 'ул. Ленина, д. 5, кв. 10',
+                'account_number': 'D001',
+                'state': 'collecting_dossier',
+                'mission_type': 'collect_dossier',
+                'collected_fields': {
+                  'birth_date': '1985-05-15',
+                  'snils': '112-233-445 95',
+                },
+                'bot_paused': false,
+                'needs_operator': false,
+                'unread_count': 1,
+                'last_message_text': '15.05.1985 СНИЛС 112-233-445 95',
+                'last_message_direction': 'in',
+                'last_message_at': '2026-12-12T10:00:00+00:00',
+              },
+            ],
+            'total': 1,
+            'summary': {
+              'bot_enabled': true,
+              'total_dialogs': 1,
+              'needs_operator_count': 0,
+              'owner_phones_pending_count': 0,
+              'bot_active_count': 1,
+              'total_unread_count': 1,
+            },
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Видим чип «Нет данных для суда» и бейдж «+1 ном.»
+      expect(find.byKey(const Key('wa_only_missing_dossier_chip')), findsOneWidget);
+      expect(find.text('+1 ном.'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_only_missing_dossier_chip')));
+      await tester.pumpAndSettle();
+      expect(lastOnlyMissingDossier, isTrue);
+
+      // 2. Открываем диалог телефонов и добавляем номер матери
+      await tester.tap(find.byKey(const Key('wa_edit_phone_1')));
+      await tester.pumpAndSettle();
+      expect(find.text('Брат · Брат Руслан'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('account_add_extra_phone_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('extra_phone_rel_mother')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('extra_phone_number_input')),
+        '+7 928 777-00-11',
+      );
+      await tester.enterText(
+        find.byKey(const Key('extra_phone_label_input')),
+        'Мама Аминат',
+      );
+      await tester.tap(find.byKey(const Key('extra_phone_save_btn')));
+      await tester.pumpAndSettle();
+      expect(find.text('Мать · Мама Аминат'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.text('+2 ном.'), findsOneWidget);
+
+      // 3. Открываем конструктор рассылки -> миссия «Сбор данных (досье)» -> защита от слова «суд» -> запуск с доп. номерами
+      await tester.tap(find.byKey(const Key('wa_send_safe_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_purpose_collect_dossier')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_collect_field_snils')), findsOneWidget);
+
+      // Вводим запрещённое слово «для суда» -> красный баннер и кнопка запуска заблокирована
+      await tester.enterText(
+        find.byKey(const Key('wa_campaign_message_input')),
+        'Пришлите паспорт для суда по вашему долгу',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_collect_court_warning_banner')), findsOneWidget);
+      final blockedBtn = tester.widget<FilledButton>(
+        find.byKey(const Key('wa_launch_campaign_btn')),
+      );
+      expect(blockedBtn.onPressed, isNull);
+
+      // Заменяем на чистый нейтральный текст -> предупреждение исчезает, включаем доп. номера и запускаем
+      await tester.enterText(
+        find.byKey(const Key('wa_campaign_message_input')),
+        'Проводим сверку карточки Л/С в ГИС ЖКХ. Подскажите:\n{{missing_dossier_fields}}',
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_collect_court_warning_banner')), findsNothing);
+
+      final composerList = find.descendant(
+        of: find.byType(DraggableScrollableSheet),
+        matching: find.byType(ListView),
+      );
+      await tester.dragUntilVisible(
+        find.byKey(const Key('wa_include_extra_phones_switch')),
+        composerList,
+        const Offset(0, -350),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_include_extra_phones_switch')));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('wa_launch_campaign_btn')));
+      await tester.pumpAndSettle();
+
+      expect(lastCreatedCampaign, isNotNull);
+      expect(lastCreatedCampaign!['campaign_purpose'], 'collect_dossier');
+      expect(lastCreatedCampaign!['include_extra_phones'], isTrue);
+      expect((lastCreatedCampaign!['collect_fields'] as List), isNotEmpty);
+
+      // 4. Переходим во вкладку «Диалоги» -> открываем диалог сбора досье -> видим зелёный баннер «Автозаполнено ботом в досье»
+      await tester.tap(find.text('Диалоги'));
+      await tester.pumpAndSettle();
+      expect(find.text('Собирает досье'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_dialog_601')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_collected_dossier_banner')), findsOneWidget);
+      expect(find.byKey(const Key('wa_open_dossier_btn')), findsOneWidget);
+    },
+  );
 }

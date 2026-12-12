@@ -32,6 +32,7 @@ import '../../widgets/private_document_viewer.dart';
 import '../../widgets/receipt_reconcile_sheet.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
+import '../account_dossier_360_screen.dart';
 import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
@@ -888,6 +889,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     );
   }
 
+  void _openDossier360() {
+    final d = _details;
+    final accId = d?.accountId;
+    if (d == null || accId == null) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AccountDossier360Screen(
+          accountId: accId,
+          accountTitle:
+              d.accountNumber != null ? 'Л/С ${d.accountNumber}' : null,
+        ),
+      ),
+    );
+  }
+
   void _openResidentAnnouncement() {
     final d = _details;
     final accId = d?.accountId;
@@ -1177,6 +1194,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             if (!isOffline) _openReceiptReconcileSheet();
           case 'legal':
             _openLegalCaseSheet();
+          case 'dossier360':
+            _openDossier360();
           case 'dossier':
             _openResidentDossier();
           case 'announcement':
@@ -1238,6 +1257,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 label: 'Судебно-претензионная работа',
               ),
             ),
+          PopupMenuItem<String>(
+            value: 'dossier360',
+            child: menuRow(
+              icon: Icons.person_search_rounded,
+              iconColor: AppTheme.systemPurple,
+              label: 'Досье 360° (жалобы и оплаты)',
+            ),
+          ),
           PopupMenuItem<String>(
             value: 'dossier',
             child: menuRow(

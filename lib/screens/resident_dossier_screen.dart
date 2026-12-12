@@ -16,6 +16,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import '../widgets/private_document_viewer.dart';
+import 'account_dossier_360_screen.dart';
 import 'announcement_editor_screen.dart';
 
 /// Полное досье жильца и управление приватными документами (для админа/УК).
@@ -746,6 +747,20 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
           ],
         ),
         actions: [
+          IosCircleIconButton(
+            icon: Icons.person_search_rounded,
+            iconColor: AppTheme.systemPurple,
+            tooltip: 'Полное досье 360° (жалобы ГИС и оплаты)',
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => AccountDossier360Screen(
+                  accountId: widget.accountId,
+                  accountTitle: widget.accountTitle,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           if (canAnnounce && b != null) ...[
             IosCircleIconButton(
               icon: Icons.campaign_rounded,

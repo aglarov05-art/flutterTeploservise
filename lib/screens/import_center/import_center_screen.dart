@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/import_policy_models.dart';
 import '../../models/permission_key.dart';
+import '../../services/account_dossier_360_service.dart';
 import '../../services/accounts_bulk_service.dart';
 import '../../services/base_api_service.dart';
 import '../../services/data_import_service.dart';
@@ -2504,6 +2505,72 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         _invalidatePreview();
                       }),
             ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppTheme.accent(context).withAlpha(16),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: AppTheme.accent(context).withAlpha(55),
+                  width: 0.7,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Автообогащение Л/С: при загрузке обращений ГИС ЖКХ программа сама привяжет жалобы к лицевым счетам и дозаполнит ФИО, телефоны, доп. номера, email, ИНН и историю обращений в досье 360°.',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: cs.onSurface.withAlpha(185),
+                      height: 1.3,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton.icon(
+                    key: const Key('import_center_enrich_appeals_btn'),
+                    onPressed: _busy
+                        ? null
+                        : () async {
+                            setState(() {
+                              _busy = true;
+                              _error = null;
+                            });
+                            try {
+                              final res = await ref
+                                  .read(accountDossier360ServiceProvider)
+                                  .enrichAccountsFromGisAppeals();
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Проверено обращений: ${res.scanned} · привязано к Л/С: ${res.accountsMatched} · обогащено Л/С: ${res.accountsEnriched}',
+                                  ),
+                                  backgroundColor: AppTheme.green(context),
+                                ),
+                              );
+                            } catch (e) {
+                              if (!mounted) return;
+                              setState(() => _error = e.toString());
+                            } finally {
+                              if (mounted) setState(() => _busy = false);
+                            }
+                          },
+                    icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                    label: const Text(
+                      'Разобрать уже загруженные обращения в Л/С',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ],
         ],
       ),
@@ -2761,6 +2828,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         '${res.dryRun ? 'Будет обновлено' : 'Обновлено'}: ${res.updated}',
                     color: accent,
                   ),
+                  if (res.appealsAccountsMatched > 0)
+                    IosStatusPill(
+                      label: 'Привязано к Л/С: ${res.appealsAccountsMatched}',
+                      color: AppTheme.systemIndigo,
+                    ),
+                  if (res.appealsAccountsEnriched > 0)
+                    IosStatusPill(
+                      label: 'Обогащено Л/С: ${res.appealsAccountsEnriched}',
+                      color: green,
+                    ),
                 ],
                 if (res.skipped > 0)
                   IosStatusPill(

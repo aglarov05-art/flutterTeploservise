@@ -119,6 +119,82 @@ class WhatsappSessionStatus {
       );
 }
 
+/// Пресеты родства/роли для дополнительных номеров лицевого счёта.
+const List<(String, String)> kAccountPhoneRelationPresets = <(String, String)>[
+  ('mother', 'Мать'),
+  ('father', 'Отец'),
+  ('brother', 'Брат'),
+  ('sister', 'Сестра'),
+  ('spouse', 'Супруг / супруга'),
+  ('child', 'Сын / дочь'),
+  ('relative', 'Родственник'),
+  ('tenant', 'Квартирант'),
+  ('owner', 'Собственник'),
+  ('other', 'Другой контакт'),
+];
+
+String accountPhoneRelationLabel(String? key) {
+  for (final (k, lbl) in kAccountPhoneRelationPresets) {
+    if (k == key) return lbl;
+  }
+  return 'Другой контакт';
+}
+
+class AccountPhoneItem {
+  final int id;
+  final int? accountId;
+  final String phone;
+  final String? phoneDisplay;
+  final String? canonicalPhone;
+  final String relationType;
+  final String relationLabel;
+  final String? label;
+  final String? note;
+  final bool isPrimary;
+  final bool waOptedIn;
+  final bool waUnsubscribed;
+
+  const AccountPhoneItem({
+    required this.id,
+    this.accountId,
+    required this.phone,
+    this.phoneDisplay,
+    this.canonicalPhone,
+    this.relationType = 'relative',
+    this.relationLabel = 'Родственник',
+    this.label,
+    this.note,
+    this.isPrimary = false,
+    this.waOptedIn = false,
+    this.waUnsubscribed = false,
+  });
+
+  String get displayTitle {
+    final lbl = (label ?? '').trim();
+    if (lbl.isNotEmpty) return '$relationLabel · $lbl';
+    return relationLabel;
+  }
+
+  factory AccountPhoneItem.fromJson(Map<String, dynamic> j) {
+    final rel = (j['relation_type'] ?? 'relative').toString();
+    return AccountPhoneItem(
+      id: _toInt(j['id']),
+      accountId: j['account_id'] != null ? _toInt(j['account_id']) : null,
+      phone: (j['phone'] ?? '').toString(),
+      phoneDisplay: j['phone_display']?.toString(),
+      canonicalPhone: j['canonical_phone']?.toString(),
+      relationType: rel,
+      relationLabel: (j['relation_label'] ?? accountPhoneRelationLabel(rel))
+          .toString(),
+      label: j['label']?.toString(),
+      note: j['note']?.toString(),
+      isPrimary: j['is_primary'] == true,
+      waOptedIn: j['wa_opted_in'] == true,
+      waUnsubscribed: j['wa_unsubscribed'] == true,
+    );
+  }
+}
+
 class WhatsappRecipientItem {
   final int accountId;
   final String? accountNumber;
@@ -134,8 +210,13 @@ class WhatsappRecipientItem {
   final String? phone;
   final String? phoneDisplay;
   final String? rawAccountPhone;
-  final String? phoneSource; // account | resident | null
+  final String? phoneSource; // account | resident | extra_phone | dossier | null
   final bool hasPhone;
+  final List<AccountPhoneItem> extraPhones;
+  final int phonesCount;
+  final List<String> missingDossierFields;
+  final List<String> missingDossierLabels;
+  final bool dossierReady;
   final bool waOptedIn;
   final bool waUnsubscribed;
   final String? waLastIncomingAt;
@@ -166,6 +247,11 @@ class WhatsappRecipientItem {
     this.rawAccountPhone,
     this.phoneSource,
     required this.hasPhone,
+    this.extraPhones = const [],
+    this.phonesCount = 0,
+    this.missingDossierFields = const [],
+    this.missingDossierLabels = const [],
+    this.dossierReady = false,
     this.waOptedIn = false,
     this.waUnsubscribed = false,
     this.waLastIncomingAt,
@@ -199,6 +285,20 @@ class WhatsappRecipientItem {
         rawAccountPhone: j['raw_account_phone']?.toString(),
         phoneSource: j['phone_source']?.toString(),
         hasPhone: j['has_phone'] == true,
+        extraPhones: ((j['extra_phones'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => AccountPhoneItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        phonesCount: _toInt(j['phones_count'], j['has_phone'] == true ? 1 : 0),
+        missingDossierFields:
+            ((j['missing_dossier_fields'] as List?) ?? const [])
+                .map((e) => e.toString())
+                .toList(),
+        missingDossierLabels:
+            ((j['missing_dossier_labels'] as List?) ?? const [])
+                .map((e) => e.toString())
+                .toList(),
+        dossierReady: j['dossier_ready'] == true,
         waOptedIn: j['wa_opted_in'] == true,
         waUnsubscribed: j['wa_unsubscribed'] == true,
         waLastIncomingAt: j['wa_last_incoming_at']?.toString(),
@@ -348,8 +448,10 @@ class WhatsappPreviewResponse {
   final int debtorsCount;
   final double totalDebt;
   final String effectiveSendMode;
+  final String campaignPurpose;
   final String? defaultGreetingTemplate;
   final List<String> greetingWarnings;
+  final List<String> collectWarnings;
   final WhatsappScheduleEstimate? scheduleEstimate;
   final List<WhatsappPreviewSample> samples;
 
@@ -362,8 +464,10 @@ class WhatsappPreviewResponse {
     required this.debtorsCount,
     required this.totalDebt,
     this.effectiveSendMode = 'two_step',
+    this.campaignPurpose = 'debt',
     this.defaultGreetingTemplate,
     this.greetingWarnings = const [],
+    this.collectWarnings = const [],
     this.scheduleEstimate,
     required this.samples,
   });
@@ -371,6 +475,7 @@ class WhatsappPreviewResponse {
   factory WhatsappPreviewResponse.fromJson(Map<String, dynamic> j) {
     final raw = (j['samples'] as List?) ?? const [];
     final rawWarn = (j['greeting_warnings'] as List?) ?? const [];
+    final rawCollectWarn = (j['collect_warnings'] as List?) ?? const [];
     final totalRec = _toInt(j['total_recipients']);
     return WhatsappPreviewResponse(
       totalRecipients: totalRec,
@@ -381,8 +486,10 @@ class WhatsappPreviewResponse {
       debtorsCount: _toInt(j['debtors_count']),
       totalDebt: _toDouble(j['total_debt']),
       effectiveSendMode: (j['effective_send_mode'] ?? 'two_step').toString(),
+      campaignPurpose: (j['campaign_purpose'] ?? 'debt').toString(),
       defaultGreetingTemplate: j['default_greeting_template']?.toString(),
       greetingWarnings: rawWarn.map((e) => e.toString()).toList(),
+      collectWarnings: rawCollectWarn.map((e) => e.toString()).toList(),
       scheduleEstimate: j['schedule_estimate'] is Map
           ? WhatsappScheduleEstimate.fromJson(
               Map<String, dynamic>.from(j['schedule_estimate'] as Map),
@@ -442,6 +549,8 @@ class WhatsappCampaignItem {
   final String? greetingTemplate;
   final String status; // queued | running | waiting_replies | paused | completed | cancelled | failed
   final String sendMode; // two_step | opted_in_only | instant_single
+  final String campaignPurpose; // debt | collect_dossier | announcement
+  final List<String> collectFields;
   final Map<String, dynamic> filterSnapshot;
   final int delayMinSec;
   final int delayMaxSec;
@@ -483,6 +592,8 @@ class WhatsappCampaignItem {
     this.greetingTemplate,
     required this.status,
     this.sendMode = 'two_step',
+    this.campaignPurpose = 'debt',
+    this.collectFields = const [],
     required this.filterSnapshot,
     required this.delayMinSec,
     required this.delayMaxSec,
@@ -536,6 +647,10 @@ class WhatsappCampaignItem {
         greetingTemplate: j['greeting_template']?.toString(),
         status: (j['status'] ?? 'queued').toString(),
         sendMode: (j['send_mode'] ?? 'two_step').toString(),
+        campaignPurpose: (j['campaign_purpose'] ?? 'debt').toString(),
+        collectFields: ((j['collect_fields'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(),
         filterSnapshot: j['filter_snapshot'] is Map
             ? Map<String, dynamic>.from(j['filter_snapshot'] as Map)
             : const {},
@@ -912,7 +1027,7 @@ class WhatsappBotSummary {
   final int totalUnreadCount;
 
   const WhatsappBotSummary({
-    this.botEnabled = false,
+    this.botEnabled = true,
     this.totalDialogs = 0,
     this.needsOperatorCount = 0,
     this.ownerPhonesPendingCount = 0,
@@ -927,7 +1042,7 @@ class WhatsappBotSummary {
 
   factory WhatsappBotSummary.fromJson(Map<String, dynamic> j) =>
       WhatsappBotSummary(
-        botEnabled: j['bot_enabled'] == true,
+        botEnabled: j['bot_enabled'] != false,
         totalDialogs: _toInt(j['total_dialogs']),
         needsOperatorCount: _toInt(j['needs_operator_count']),
         ownerPhonesPendingCount: _toInt(j['owner_phones_pending_count']),
@@ -991,6 +1106,9 @@ class WhatsappDialogItem {
   final String? address;
   final String? accountNumber;
   final String state;
+  final String missionType; // general | collect_dossier
+  final List<String> collectFields;
+  final Map<String, String> collectedFields;
   final bool botPaused;
   final bool needsOperator;
   final String? operatorReason;
@@ -1019,6 +1137,9 @@ class WhatsappDialogItem {
     this.address,
     this.accountNumber,
     required this.state,
+    this.missionType = 'general',
+    this.collectFields = const [],
+    this.collectedFields = const {},
     this.botPaused = false,
     this.needsOperator = false,
     this.operatorReason,
@@ -1055,6 +1176,15 @@ class WhatsappDialogItem {
       address: j['address']?.toString(),
       accountNumber: j['account_number']?.toString(),
       state: (j['state'] ?? 'bot_active').toString(),
+      missionType: (j['mission_type'] ?? 'general').toString(),
+      collectFields: ((j['collect_fields'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      collectedFields: j['collected_fields'] is Map
+          ? (j['collected_fields'] as Map).map(
+              (k, v) => MapEntry(k.toString(), (v ?? '').toString()),
+            )
+          : const {},
       botPaused: j['bot_paused'] == true,
       needsOperator: j['needs_operator'] == true,
       operatorReason: j['operator_reason']?.toString(),

@@ -1940,6 +1940,8 @@ class ImportExecutionResult {
   int get backfillMonthsCreated => _statInt(_backfillMap, 'months_created');
   int get backfillAccountsProcessed =>
       _statInt(_backfillMap, 'accounts_processed');
+  int get appealsAccountsMatched => _statInt(raw, 'accounts_matched');
+  int get appealsAccountsEnriched => _statInt(raw, 'accounts_enriched');
 
   factory ImportExecutionResult.fromJson(
     Map<String, dynamic> json, {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,6 +7,7 @@ import '../models/whatsapp_broadcast_models.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/network_errors.dart';
+import 'resident_dossier_screen.dart';
 
 const Color _kDialogWaGreen = Color(0xFF25D366);
 const Color _kDialogWaDarkGreen = Color(0xFF128C7E);
@@ -40,20 +43,64 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
   bool _loading = true;
   bool _sending = false;
   bool _busyAction = false;
+  bool _silentRefreshing = false;
   String? _error;
+  Timer? _pollTimer;
 
   @override
   void initState() {
     super.initState();
     _dialog = widget.initialDialog;
     _load();
+    _pollTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _refreshSilent(),
+    );
   }
 
   @override
   void dispose() {
+    _pollTimer?.cancel();
     _replyCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  String _dialogSignature(WhatsappDialogItem? d) {
+    if (d == null) return '';
+    final msgSig = d.messages
+        .map((m) => '${m.id}:${m.deliveryStatus}:${m.errorMessage ?? ''}')
+        .join(',');
+    return '${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
+  }
+
+  Future<void> _refreshSilent() async {
+    if (!mounted || _loading || _sending || _busyAction || _silentRefreshing) {
+      return;
+    }
+    _silentRefreshing = true;
+    try {
+      final det = await widget.ref
+          .read(whatsappBroadcastServiceProvider)
+          .getDialogDetail(widget.conversationId);
+      if (!mounted) return;
+      final prev = _dialog;
+      if (_dialogSignature(prev) != _dialogSignature(det)) {
+        final hasNewMessages = det.messages.length > (prev?.messages.length ?? 0);
+        final nearBottom = !_scrollCtrl.hasClients ||
+            (_scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels) <
+                120;
+        setState(() => _dialog = det);
+        widget.onChanged?.call();
+        if (hasNewMessages && nearBottom) {
+          _scrollToBottom();
+        }
+      }
+    } catch (_) {
+      // Тихое фоновое обновление — не перекрываем чат баннером ошибки
+    } finally {
+      _silentRefreshing = false;
+    }
   }
 
   Future<void> _load() async {
@@ -252,6 +299,25 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
     }
   }
 
+  static const Map<String, String> _collectedFieldLabels = <String, String>{
+    'full_name': 'ФИО',
+    'last_name': 'Фамилия',
+    'first_name': 'Имя',
+    'middle_name': 'Отчество',
+    'birth_date': 'Дата рождения',
+    'birth_place': 'Место рождения',
+    'registration_address': 'Прописка',
+    'passport_series': 'Серия паспорта',
+    'passport_number': 'Номер паспорта',
+    'passport_issued_by': 'Кем выдан',
+    'passport_issue_date': 'Дата выдачи',
+    'passport_department_code': 'Код подр.',
+    'snils': 'СНИЛС',
+    'inn': 'ИНН',
+    'cadastral_number': 'Кадастровый №',
+    'egrn_number': 'ЕГРН',
+  };
+
   String _formatTime(String? iso) {
     if (iso == null || iso.isEmpty) return '';
     final dt = DateTime.tryParse(iso)?.toLocal();
@@ -436,6 +502,101 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
                           onPressed: _busyAction ? null : _revertOwnerPhone,
                         ),
                     ],
+                  ),
+                ),
+
+              // ── Баннер автоматически собранных данных досье ──
+              if (d != null && d.collectedFields.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Container(
+                    key: const Key('wa_collected_dossier_banner'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _kDialogWaGreen.withAlpha(22),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: _kDialogWaGreen.withAlpha(110),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.badge_rounded,
+                              color: _kDialogWaDarkGreen,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Автозаполнено ботом в досье',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            if (d.accountId != null)
+                              TextButton.icon(
+                                key: const Key('wa_open_dossier_btn'),
+                                onPressed: () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => ResidentDossierScreen(
+                                      accountId: d.accountId!,
+                                      accountTitle: d.accountNumber != null
+                                          ? 'Л/С ${d.accountNumber}'
+                                          : d.contactName,
+                                    ),
+                                  ),
+                                ),
+                                icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                                label: const Text(
+                                  'Открыть досье',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final entry in d.collectedFields.entries)
+                              if (!const {'last_name', 'first_name', 'middle_name'}
+                                  .contains(entry.key))
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 7,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: cs.surface.withAlpha(185),
+                                    borderRadius: BorderRadius.circular(8),
+                                  ),
+                                  child: Text(
+                                    '${_collectedFieldLabels[entry.key] ?? entry.key}: ${entry.value}',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
 
@@ -711,12 +872,20 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
                   ),
                   if (statusIcon != null) ...[
                     const SizedBox(width: 4),
-                    Icon(
-                      statusIcon,
-                      size: 12,
-                      color: m.deliveryStatus == 'failed'
-                          ? AppTheme.red(context)
-                          : cs.onSurface.withAlpha(140),
+                    Tooltip(
+                      message: switch (m.deliveryStatus) {
+                        'sent' => 'Отправлено',
+                        'failed' => 'Ошибка отправки',
+                        'sending' => 'Отправляется...',
+                        _ => 'В очереди на отправку',
+                      },
+                      child: Icon(
+                        statusIcon,
+                        size: 12,
+                        color: m.deliveryStatus == 'failed'
+                            ? AppTheme.red(context)
+                            : cs.onSurface.withAlpha(140),
+                      ),
                     ),
                   ],
                 ],

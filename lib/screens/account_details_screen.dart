@@ -16,6 +16,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/private_document_viewer.dart';
+import 'account_dossier_360_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
 import 'resident_dossier_screen.dart';
@@ -287,6 +288,24 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                               margin: const EdgeInsets.only(bottom: 14),
                               child: Column(
                                 children: [
+                                  IosNavTile(
+                                    key: const Key('account_details_dossier_360_tile'),
+                                    icon: Icons.person_search_rounded,
+                                    iconColor: AppTheme.systemPurple,
+                                    title: 'Полное досье 360° (жалобы и оплаты)',
+                                    subtitle:
+                                        'Жалобы ГИС ЖКХ с текстами, как платит, действия с организацией',
+                                    onTap: () => Navigator.of(context).push(
+                                      MaterialPageRoute(
+                                        builder: (_) => AccountDossier360Screen(
+                                          accountId: widget.accountId,
+                                          accountTitle: widget.accountTitle,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  if (canDossier || canLegal || canAnnouncement)
+                                    const Divider(height: 1, indent: 56),
                                   if (canDossier)
                                     IosNavTile(
                                       icon: Icons.badge_rounded,

@@ -5,9 +5,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
+import '../models/whatsapp_broadcast_models.dart';
 import '../services/base_api_service.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../services/whatsapp_broadcast_service.dart';
 import '../repositories/offline_accounts.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -18,9 +20,11 @@ import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/ru_phone_formatter.dart';
+import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'account_details_screen.dart';
+import 'account_dossier_360_screen.dart';
 import 'account_gis_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'cashier_detail_screen.dart';
@@ -89,6 +93,11 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   /// Дополнительные услуги счёта (автостоянка, видеонаблюдение).
   List<Map<String, dynamic>> _extraServices = [];
   bool _extraLoading = false;
+  List<Map<String, dynamic>> _possibleOtherResidents = const [];
+
+  /// Дополнительные контактные телефоны (мать, отец, брат, родственники и т.д.).
+  List<AccountPhoneItem> _extraPhones = [];
+  bool _extraPhonesLoading = false;
   LiveConflictController? _conflictCtrl;
   bool _suppressDirty = false;
 
@@ -185,7 +194,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         onEvents: (_) => _loadEntrances(),
       );
     }
-    if (a != null) _loadExtraServices();
+    if (a != null) {
+      _loadExtraServices();
+      _loadExtraPhones();
+    }
   }
 
   /// Подъезды дома — для подсказки и выбора в поле «Подъезд».
@@ -414,6 +426,24 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 child: Column(
                   children: [
                     IosNavTile(
+                      key: const Key('account_form_dossier_360_tile'),
+                      icon: Icons.person_search_rounded,
+                      iconColor: AppTheme.systemPurple,
+                      title: 'Полное досье 360° (жалобы, оплаты, действия)',
+                      subtitle:
+                          'Обращения ГИС ЖКХ с текстом жалоб, как платит за услуги, история',
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => AccountDossier360Screen(
+                            accountId: widget.account!.id,
+                            accountTitle:
+                                'Л/С ${widget.account!.accountNumber}',
+                          ),
+                        ),
+                      ),
+                    ),
+                    const Divider(height: 1, indent: 56),
+                    IosNavTile(
                       icon: Icons.badge_rounded,
                       iconColor: AppTheme.accent(context),
                       title: 'Досье и документы жильца',
@@ -471,6 +501,62 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _field(_fio, 'ФИО владельца',
                   icon: Icons.person_outline, iconColor: Colors.indigo,
                   hint: 'Иванова Мария Петровна'),
+              if (_possibleOtherResidents.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: Container(
+                    key: const Key('account_form_other_residents_banner'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.orange(context).withAlpha(22),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppTheme.orange(context).withAlpha(90),
+                        width: 0.7,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.person_add_alt_1_rounded,
+                              size: 16,
+                              color: AppTheme.orange(context),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Возможно проживает другой человек (из ГИС ЖКХ):',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.orange(context),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        for (final item in _possibleOtherResidents)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              '• ${item['fio'] ?? ''}'
+                              '${item['phone'] != null && item['phone'].toString().isNotEmpty ? ' · ${formatRuPhoneDisplay(item['phone'].toString())}' : ''}'
+                              ' (обращений: ${item['appeals_count'] ?? 1})',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
               _divider(),
               _field(_address, 'Адрес помещения',
                   icon: Icons.place_outlined, iconColor: Colors.red,
@@ -486,12 +572,16 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             // ─── Контакты ───
             _header('Контакты'),
             _card([
-              _field(_phone, 'Телефон',
+              _field(_phone, 'Основной телефон',
                   icon: Icons.phone_outlined, iconColor: Colors.green,
                   hint: '+7 (999) 123-45-67',
                   keyboard: TextInputType.phone,
                   inputFormatters: const [RuPhoneInputFormatter()],
                   validator: validateRuPhoneOptional),
+              if (_isEditing) ...[
+                _divider(),
+                _buildExtraPhonesBlock(cs, canSave: canSave),
+              ],
               _divider(),
               _field(_email, 'Email',
                   icon: Icons.alternate_email, iconColor: Colors.teal,
@@ -828,6 +918,238 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       if (!mounted) return;
       setState(() => _extraLoading = false);
     }
+  }
+
+  Future<void> _loadExtraPhones() async {
+    final model = widget.account;
+    if (model == null) return;
+    setState(() => _extraPhonesLoading = true);
+    try {
+      final resp = await ref.read(dioProvider).get('/accounts/${model.id}/phones');
+      final data = resp.data;
+      final rawItems = data is Map ? (data['items'] as List? ?? const []) : const [];
+      final list = rawItems
+          .whereType<Map>()
+          .map((e) => AccountPhoneItem.fromJson(e.cast<String, dynamic>()))
+          .toList();
+      final otherRes = data is Map
+          ? ((data['possible_other_residents'] as List?) ?? const [])
+              .whereType<Map>()
+              .map((e) => e.cast<String, dynamic>())
+              .toList()
+          : const <Map<String, dynamic>>[];
+      final serverUpdatedAt =
+          data is Map ? data['updated_at']?.toString() : null;
+      if (serverUpdatedAt != null && serverUpdatedAt.isNotEmpty) {
+        _conflictCtrl?.setBaseVersion(serverUpdatedAt);
+      }
+      if (!mounted) return;
+      setState(() {
+        _extraPhones = list;
+        _possibleOtherResidents = otherRes;
+        _extraPhonesLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _extraPhonesLoading = false);
+    }
+  }
+
+  Future<void> _addOrEditExtraPhone([AccountPhoneItem? existing]) async {
+    final model = widget.account;
+    if (model == null) return;
+    final saved = await showAccountExtraPhoneEditorDialog(
+      context: context,
+      ref: ref,
+      accountId: model.id,
+      existing: existing,
+    );
+    if (saved != null && mounted) {
+      if (saved.isPrimary) {
+        _suppressDirty = true;
+        _phone.text = formatRuPhoneDisplay(saved.phone);
+        _suppressDirty = false;
+        _conflictCtrl?.markClean('phone');
+      }
+      await _loadExtraPhones();
+    }
+  }
+
+  Future<void> _deleteExtraPhone(AccountPhoneItem item) async {
+    final model = widget.account;
+    if (model == null) return;
+    try {
+      final resp = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .deleteAccountExtraPhone(model.id, item.id);
+      if (!mounted) return;
+      if (resp['primary_phone_cleared'] == true) {
+        _suppressDirty = true;
+        _phone.text = '';
+        _suppressDirty = false;
+        _conflictCtrl?.markClean('phone');
+      }
+      final updatedAt = resp['updated_at']?.toString();
+      if (updatedAt != null && updatedAt.isNotEmpty) {
+        _conflictCtrl?.setBaseVersion(updatedAt);
+      }
+      setState(() {
+        _extraPhones = _extraPhones.where((e) => e.id != item.id).toList();
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Не удалось удалить номер: ${_errorText(e)}'),
+        backgroundColor: AppTheme.errorRed,
+      ));
+    }
+  }
+
+  Widget _buildExtraPhonesBlock(ColorScheme cs, {required bool canSave}) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _iconChip(Icons.contact_phone_outlined, Colors.teal),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Дополнительные номера (${_extraPhones.length})',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                      ),
+                    ),
+                    Text(
+                      'Мать, отец, брат, родственники, квартирант',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withAlpha(135),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (canSave)
+                TextButton.icon(
+                  key: const Key('account_form_add_extra_phone_btn'),
+                  onPressed: () => _addOrEditExtraPhone(),
+                  icon: const Icon(Icons.add_rounded, size: 17),
+                  label: const Text('Добавить', style: TextStyle(fontSize: 12.5)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  ),
+                ),
+            ],
+          ),
+          if (_extraPhonesLoading)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: LinearProgressIndicator(minHeight: 2),
+            )
+          else if (_extraPhones.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final ep in _extraPhones)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withAlpha(105),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: cs.onSurface.withAlpha(22), width: 0.7),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  ep.displayTitle,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (ep.isPrimary) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppTheme.green(context).withAlpha(28),
+                                    borderRadius: BorderRadius.circular(5),
+                                  ),
+                                  child: Text(
+                                    'Основной',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.green(context),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text(
+                            ep.phoneDisplay ?? ep.phone,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              color: cs.onSurface.withAlpha(195),
+                            ),
+                          ),
+                          if (ep.note != null && ep.note!.trim().isNotEmpty)
+                            Text(
+                              ep.note!,
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: cs.onSurface.withAlpha(140),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (canSave) ...[
+                      IconButton(
+                        tooltip: 'Изменить',
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _addOrEditExtraPhone(ep),
+                      ),
+                      IconButton(
+                        tooltip: 'Удалить',
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: AppTheme.red(context),
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => _deleteExtraPhone(ep),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
+    );
   }
 
   Future<void> _openPaymentHistory() async {

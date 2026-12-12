@@ -91,6 +91,7 @@ class _WhatsappBroadcastScreenState
   bool _onlyWithPhone = true;
   bool _onlyDebtors = false;
   bool _onlyNotSentThisMonth = false;
+  bool _onlyMissingDossier = false;
   double? _debtMin;
   double? _debtMax;
   int? _boilerHouseId;
@@ -438,6 +439,7 @@ class _WhatsappBroadcastScreenState
                 onlyWithPhone: _onlyWithPhone,
                 onlyDebtors: _onlyDebtors,
                 onlyNotSentThisMonth: _onlyNotSentThisMonth,
+                onlyMissingDossier: _onlyMissingDossier,
                 debtMin: _debtMin,
                 debtMax: _debtMax,
                 boilerHouseId: _boilerHouseId,
@@ -665,10 +667,14 @@ class _WhatsappBroadcastScreenState
           'Л/С ${item.accountNumber ?? '—'} · ${item.fio ?? item.address ?? ''}',
     );
     if (res == null || !mounted) return;
+    final hasPrimary = res.phone != null && res.phone!.isNotEmpty;
+    final primaryWasEmpty = (item.rawAccountPhone ?? item.phone ?? '').trim().isEmpty;
     _toast(
-      res.phone != null && res.phone!.isNotEmpty
-          ? 'Телефон сохранён: ${res.phoneDisplay ?? res.phone}'
-          : 'Телефон удалён из лицевого счёта',
+      res.extraPhonesChanged && !hasPrimary && primaryWasEmpty
+          ? 'Дополнительные номера обновлены'
+          : (hasPrimary
+              ? 'Телефон сохранён: ${res.phoneDisplay ?? res.phone}'
+              : 'Телефон удалён из лицевого счёта'),
       _kWaDarkGreen,
     );
     await _loadRecipients(silent: true);
@@ -875,6 +881,7 @@ class _WhatsappBroadcastScreenState
         accountIds: selectedIds,
         onlyDebtors: selective ? false : _onlyDebtors,
         onlyNotSentThisMonth: selective ? false : _onlyNotSentThisMonth,
+        onlyMissingDossier: selective ? false : _onlyMissingDossier,
         debtMin: selective ? null : _debtMin,
         debtMax: selective ? null : _debtMax,
         boilerHouseId: selective ? null : _boilerHouseId,
@@ -1326,6 +1333,7 @@ class _WhatsappBroadcastScreenState
       _locationId != null ||
       !_onlyWithPhone ||
       _onlyNotSentThisMonth ||
+      _onlyMissingDossier ||
       _sortBy != 'debt_desc';
 
   void _resetRecipientFilters() {
@@ -1340,6 +1348,7 @@ class _WhatsappBroadcastScreenState
       _locationId = null;
       _onlyWithPhone = true;
       _onlyNotSentThisMonth = false;
+      _onlyMissingDossier = false;
       _sortBy = 'debt_desc';
     });
     _loadRecipients();
@@ -2009,6 +2018,38 @@ class _WhatsappBroadcastScreenState
                   _loadRecipients();
                 },
               ),
+              FilterChip(
+                key: const Key('wa_only_missing_dossier_chip'),
+                label: Text(
+                  'Нет данных для суда',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: _onlyMissingDossier
+                        ? AppTheme.accent(context)
+                        : cs.onSurface,
+                  ),
+                ),
+                avatar: Icon(
+                  Icons.badge_outlined,
+                  size: 15,
+                  color: _onlyMissingDossier
+                      ? AppTheme.accent(context)
+                      : cs.onSurface.withAlpha(170),
+                ),
+                selected: _onlyMissingDossier,
+                selectedColor: AppTheme.accent(context).withAlpha(28),
+                showCheckmark: false,
+                side: BorderSide(
+                  color: _onlyMissingDossier
+                      ? AppTheme.accent(context).withAlpha(120)
+                      : cs.onSurface.withAlpha(35),
+                ),
+                onSelected: (v) {
+                  setState(() => _onlyMissingDossier = v);
+                  _loadRecipients();
+                },
+              ),
             ],
           ),
         ],
@@ -2320,6 +2361,45 @@ class _WhatsappBroadcastScreenState
                                     ),
                                   ),
                                 ),
+                                if (item.phonesCount > 1)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.accent(context).withAlpha(22),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      '+${item.phonesCount - 1} ном.',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.accent(context),
+                                      ),
+                                    ),
+                                  ),
+                                if (_onlyMissingDossier &&
+                                    item.missingDossierFields.isNotEmpty)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppTheme.orange(context).withAlpha(24),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      'Нет ${item.missingDossierFields.length} полей досье',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppTheme.orange(context),
+                                      ),
+                                    ),
+                                  ),
                                 if (item.hasPhone) _buildContactWaBadge(item),
                                 if (item.hasPhone &&
                                     _buildMonthlyReceivedBadge(item) != null)
@@ -3272,7 +3352,7 @@ class _WhatsappBroadcastScreenState
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Извлекает номер собственника от квартирантов, отвечает по долгу и реквизитам из БД; сложные вопросы передаёт оператору.',
+                            'Ведёт диалог с жильцами: отправляет долг после любого ответа на Шаг 1, отвечает по начислениям, оплате, адресу офиса и ФИО директора из БД.',
                             style: TextStyle(
                               fontSize: 11.5,
                               color: cs.onSurface.withAlpha(155),
@@ -3460,18 +3540,30 @@ class _WhatsappBroadcastScreenState
     final successClr = _waSuccessColor(context);
     final infoClr = _waInfoColor(context);
 
-    final (statusLbl, statusClr) = switch (d.state) {
-      'owner_phone_received' => (
+    final (statusLbl, statusClr) = () {
+      if (d.state == 'closed') {
+        return ('Закрыт', Colors.grey);
+      }
+      if (d.state == 'owner_phone_received') {
+        return (
           d.ownerPhoneApplied ? 'Номер внесён' : 'Прислал номер собств.',
-          d.ownerPhoneApplied ? successClr : AppTheme.orange(context)
-        ),
-      'needs_operator' => ('Нужен оператор', AppTheme.red(context)),
-      'awaiting_no_clarification' => ('Уточняет статус', AppTheme.orange(context)),
-      'awaiting_owner_phone' => ('Ждёт номер собств.', AppTheme.orange(context)),
-      'awaiting_owner_confirm' => ('Ждёт ответ', infoClr),
-      'closed' => ('Закрыт', Colors.grey),
-      _ => (d.botPaused ? 'На паузе' : 'Ведёт бот', d.botPaused ? Colors.grey : successClr),
-    };
+          d.ownerPhoneApplied ? successClr : AppTheme.orange(context),
+        );
+      }
+      if (d.needsOperator || d.state == 'needs_operator') {
+        return ('Нужен оператор', AppTheme.red(context));
+      }
+      if (d.botPaused) {
+        return ('На паузе', Colors.grey);
+      }
+      return switch (d.state) {
+        'collecting_dossier' => ('Собирает досье', AppTheme.accent(context)),
+        'awaiting_no_clarification' => ('Уточняет статус', AppTheme.orange(context)),
+        'awaiting_owner_phone' => ('Ждёт номер собств.', AppTheme.orange(context)),
+        'awaiting_owner_confirm' => ('Ждёт ответ', infoClr),
+        _ => ('Ведёт бот', successClr),
+      };
+    }();
 
     final whenStr = _formatShortDateTime(d.lastMessageAt ?? d.createdAt);
 
@@ -5058,6 +5150,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final List<int>? accountIds;
   final bool onlyDebtors;
   final bool onlyNotSentThisMonth;
+  final bool onlyMissingDossier;
   final double? debtMin;
   final double? debtMax;
   final int? boilerHouseId;
@@ -5077,6 +5170,7 @@ class _WhatsappComposerSheet extends StatefulWidget {
     this.accountIds,
     required this.onlyDebtors,
     this.onlyNotSentThisMonth = false,
+    this.onlyMissingDossier = false,
     this.debtMin,
     this.debtMax,
     this.boilerHouseId,
@@ -5105,8 +5199,59 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   late final TextEditingController _msgCtrl;
   late final TextEditingController _greetingCtrl;
 
+  static const String _defaultCollectDossierTemplate =
+      'В рамках планового обновления реестра собственников и сверки лицевых счетов '
+      'в системе ГИС ЖКХ просим уточнить недостающие данные по вашей квартире '
+      '({{address_with_apt}}, Л/С *{{account_number}}*):\n'
+      '{{missing_dossier_fields}}\n\n'
+      'Можно написать прямо сюда в ответ одним или несколькими сообщениями — '
+      'мы сразу внесём данные в карточку вашего лицевого счёта.\n'
+      'С уважением,\n*{{org_name}}*';
+
+  static const List<(String, String)> _collectFieldOptions = <(String, String)>[
+    ('birth_date', 'Дата рождения'),
+    ('birth_place', 'Место рождения'),
+    ('passport', 'Паспорт'),
+    ('snils', 'СНИЛС'),
+    ('inn', 'ИНН'),
+    ('registration_address', 'Прописка'),
+    ('full_name', 'ФИО полностью'),
+    ('cadastral_number', 'Кадастровый №'),
+    ('egrn_number', 'ЕГРН'),
+  ];
+
+  static final RegExp _courtWordWarnRe = RegExp(
+    r'(?:^|[^\p{L}])(суд(?:а|у|е|о|ом|ов|ам|ах|ами|ебн\p{L}*|ь[яиеюё]\p{L}*|ей)?|приказ\p{L}*|пристав\p{L}*|фссп|взыск\p{L}*|взыщ\p{L}*|должник\p{L}*|исков?\p{L}*|ист(?:ец|ц\p{L}*)|ответчик\p{L}*|досудебн\p{L}*|принудительн\p{L}*|повестк\p{L}*|арбитраж\p{L}*|госпошлин\p{L}*|исполнительн\p{L}*\s+(?:производств|лист|сбор)\p{L}*|арест\p{L}*\s+(?:счет|сч[её]т|имуществ)\p{L}*)(?:$|[^\p{L}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+
+  static String _normalizeLookalikeLatin(String input) {
+    const map = <String, String>{
+      'A': 'А', 'B': 'В', 'C': 'С', 'E': 'Е', 'H': 'Н', 'K': 'К',
+      'M': 'М', 'O': 'О', 'P': 'Р', 'T': 'Т', 'X': 'Х', 'Y': 'У',
+      'a': 'а', 'c': 'с', 'e': 'е', 'o': 'о', 'p': 'р', 'x': 'х', 'y': 'у',
+    };
+    final sb = StringBuffer();
+    for (var i = 0; i < input.length; i++) {
+      final ch = input[i];
+      sb.write(map[ch] ?? ch);
+    }
+    return sb.toString();
+  }
+
   late bool _instantMode;
   String _safeMode = 'two_step'; // two_step | opted_in_only
+  String _campaignPurpose = 'debt'; // debt | collect_dossier | announcement
+  final Set<String> _collectFields = {
+    'birth_date',
+    'birth_place',
+    'passport',
+    'snils',
+    'inn',
+    'registration_address',
+  };
+  bool _includeExtraPhones = false;
   int _delayMinMin = 25;
   int _delayMaxMin = 65;
   int _workStartHour = 9;
@@ -5118,6 +5263,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   bool _forceGreeting = false;
 
   WhatsappPreviewResponse? _preview;
+  String? _previewCheckedKey;
   bool _previewLoading = false;
   bool _sending = false;
   String? _error;
@@ -5212,11 +5358,50 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     ('{{state_duty}}', 'Госпошлина'),
     ('{{requisites}}', 'Реквизиты'),
     ('{{org_name}}', 'Компания'),
+    ('{{missing_dossier_fields}}', 'Недостающие поля досье'),
   ];
 
   static final _serverComputedVarRe = RegExp(
-    r'\{\{\s*(fio_dat|fio_gen|salutation|full_address|sum_words|notice_date|deadline|period_ru|creditor_phrase|creditor_verb_init|enforcement_fee_text|requisites|requisites_block|org_signature|state_duty|state_duty_words|total_court_sum|total_court_sum_words)\s*\}\}',
+    r'\{\{\s*(fio_dat|fio_gen|salutation|full_address|sum_words|notice_date|deadline|period_ru|creditor_phrase|creditor_verb_init|enforcement_fee_text|requisites|requisites_block|org_signature|state_duty|state_duty_words|total_court_sum|total_court_sum_words|missing_dossier_fields)\s*\}\}',
   );
+
+  String get _currentCollectCheckKey =>
+      '$_campaignPurpose|$_effectiveSendMode|${_msgCtrl.text.trim()}|${_greetingCtrl.text.trim()}';
+
+  bool get _hasActiveServerCollectWarnings =>
+      _campaignPurpose == 'collect_dossier' &&
+      _previewCheckedKey == _currentCollectCheckKey &&
+      (_preview?.collectWarnings.isNotEmpty ?? false);
+
+  bool get _hasForbiddenCourtWords {
+    if (_campaignPurpose != 'collect_dossier') return false;
+    if (_courtWordWarnRe.hasMatch(_normalizeLookalikeLatin(_msgCtrl.text))) {
+      return true;
+    }
+    if (_effectiveSendMode == 'two_step' &&
+        _courtWordWarnRe.hasMatch(_normalizeLookalikeLatin(_greetingCtrl.text))) {
+      return true;
+    }
+    return false;
+  }
+
+  void _switchPurpose(String nextPurpose) {
+    if (_campaignPurpose == nextPurpose) return;
+    setState(() {
+      _campaignPurpose = nextPurpose;
+      if (nextPurpose == 'collect_dossier') {
+        _titleCtrl.text = 'Актуализация данных лицевых счетов';
+        _msgCtrl.text = _defaultCollectDossierTemplate;
+      } else if (nextPurpose == 'announcement') {
+        _titleCtrl.text = 'Информационное объявление';
+        _msgCtrl.text = _templates.last.$2;
+      } else {
+        _titleCtrl.text = widget.initialTitle;
+        _msgCtrl.text = _templates.first.$2;
+      }
+    });
+    _loadPreview();
+  }
 
   @override
   void initState() {
@@ -5318,6 +5503,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       }
       _error = null;
     });
+    final checkedKey = _currentCollectCheckKey;
     try {
       final resp =
           await widget.ref.read(whatsappBroadcastServiceProvider).previewCampaign(
@@ -5326,9 +5512,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     ? _greetingCtrl.text.trim()
                     : null,
                 sendMode: _effectiveSendMode,
+                campaignPurpose: _campaignPurpose,
+                collectFields: _campaignPurpose == 'collect_dossier'
+                    ? _collectFields.toList()
+                    : null,
+                includeExtraPhones: _includeExtraPhones,
                 accountIds: widget.accountIds,
                 onlyDebtors: widget.onlyDebtors,
                 onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
+                onlyMissingDossier: widget.onlyMissingDossier,
                 debtMin: widget.debtMin,
                 debtMax: widget.debtMax,
                 boilerHouseId: widget.boilerHouseId,
@@ -5346,6 +5538,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       if (!mounted) return;
       setState(() {
         _preview = resp;
+        _previewCheckedKey = checkedKey;
         _previewLoading = false;
         _error = null;
       });
@@ -5370,6 +5563,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       return;
     }
 
+    if (_hasForbiddenCourtWords) {
+      setState(() {
+        _error =
+            'В режиме «Сбор данных» запрещено упоминать суд, судебный приказ или взыскание. Уберите эти слова из текста.';
+      });
+      return;
+    }
     setState(() {
       _sending = true;
       _error = null;
@@ -5383,9 +5583,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     ? _greetingCtrl.text.trim()
                     : null,
                 sendMode: _effectiveSendMode,
+                campaignPurpose: _campaignPurpose,
+                collectFields: _campaignPurpose == 'collect_dossier'
+                    ? _collectFields.toList()
+                    : null,
+                includeExtraPhones: _includeExtraPhones,
                 accountIds: widget.accountIds,
                 onlyDebtors: widget.onlyDebtors,
                 onlyNotSentThisMonth: widget.onlyNotSentThisMonth,
+                onlyMissingDossier: widget.onlyMissingDossier,
                 debtMin: widget.debtMin,
                 debtMax: widget.debtMax,
                 boilerHouseId: widget.boilerHouseId,
@@ -5546,6 +5752,156 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       const SizedBox(height: 12),
                     ],
 
+                    // ── Задание для бота (Долги / Сбор данных / Объявление) ──
+                    Text(
+                      'Задание для бота',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: cs.onSurface.withAlpha(160),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          key: const Key('wa_purpose_debt'),
+                          avatar: const Icon(Icons.payments_outlined, size: 15),
+                          label: const Text(
+                            'Долги / уведомления',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          selected: _campaignPurpose == 'debt',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => _switchPurpose('debt'),
+                        ),
+                        ChoiceChip(
+                          key: const Key('wa_purpose_collect_dossier'),
+                          avatar: const Icon(Icons.badge_outlined, size: 15),
+                          label: const Text(
+                            'Сбор данных (досье)',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          selected: _campaignPurpose == 'collect_dossier',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => _switchPurpose('collect_dossier'),
+                        ),
+                        ChoiceChip(
+                          key: const Key('wa_purpose_announcement'),
+                          avatar: const Icon(Icons.campaign_outlined, size: 15),
+                          label: const Text(
+                            'Объявление',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          selected: _campaignPurpose == 'announcement',
+                          visualDensity: VisualDensity.compact,
+                          onSelected: (_) => _switchPurpose('announcement'),
+                        ),
+                      ],
+                    ),
+                    if (_campaignPurpose == 'collect_dossier') ...[
+                      const SizedBox(height: 10),
+                      IosGlassCard(
+                        tintColor: AppTheme.accent(context),
+                        padding: const EdgeInsets.all(11),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.privacy_tip_outlined,
+                                  size: 16,
+                                  color: AppTheme.accent(context),
+                                ),
+                                const SizedBox(width: 6),
+                                const Expanded(
+                                  child: Text(
+                                    'Скрытный сбор данных (без упоминания суда)',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Бот запрашивает только недостающие поля под видом сверки ГИС ЖКХ и автоматически заполняет досье собственника — данные сразу попадут в судебный приказ.',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: cs.onSurface.withAlpha(170),
+                                height: 1.3,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 4,
+                              children: [
+                                for (final (key, lbl) in _collectFieldOptions)
+                                  FilterChip(
+                                    key: Key('wa_collect_field_$key'),
+                                    label: Text(
+                                      lbl,
+                                      style: const TextStyle(fontSize: 11.5),
+                                    ),
+                                    selected: _collectFields.contains(key),
+                                    visualDensity: VisualDensity.compact,
+                                    onSelected: (sel) {
+                                      setState(() {
+                                        if (sel) {
+                                          _collectFields.add(key);
+                                        } else if (_collectFields.length > 1) {
+                                          _collectFields.remove(key);
+                                        }
+                                      });
+                                      _loadPreview();
+                                    },
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    if (_campaignPurpose == 'collect_dossier' &&
+                        (_hasForbiddenCourtWords ||
+                            _hasActiveServerCollectWarnings)) ...[
+                      const SizedBox(height: 8),
+                      IosGlassCard(
+                        key: const Key('wa_collect_court_warning_banner'),
+                        tintColor: AppTheme.red(context),
+                        padding: const EdgeInsets.all(10),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.gpp_bad_rounded,
+                              size: 18,
+                              color: AppTheme.red(context),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _hasActiveServerCollectWarnings
+                                    ? _preview!.collectWarnings.first
+                                    : 'В тексте найдено упоминание суда/взыскания — уберите его перед запуском сбора данных!',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.red(context),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+
                     TextField(
                       key: const Key('wa_campaign_title_input'),
                       controller: _titleCtrl,
@@ -5589,6 +5945,11 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       controller: _msgCtrl,
                       maxLines: 10,
                       minLines: 4,
+                      onChanged: (_) {
+                        if (_campaignPurpose == 'collect_dossier') {
+                          setState(() {});
+                        }
+                      },
                       decoration: InputDecoration(
                         labelText:
                             'Основное сообщение (*жирный*, {Вариант 1|Вариант 2})',
@@ -6021,6 +6382,29 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             ),
                           ],
 
+                          // Доп. номера родственников
+                          SwitchListTile.adaptive(
+                            key: const Key('wa_include_extra_phones_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text(
+                              'Включать доп. номера (родственников)',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: const Text(
+                              'Отправлять также на номера матери, отца, брата и др., привязанные к Л/С',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                            value: _includeExtraPhones,
+                            onChanged: (v) {
+                              setState(() => _includeExtraPhones = v);
+                              _loadPreview();
+                            },
+                          ),
+
                           // Dry-run switch
                           SwitchListTile.adaptive(
                             key: const Key('wa_dry_run_switch'),
@@ -6203,7 +6587,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                   width: double.infinity,
                   child: FilledButton.icon(
                     key: const Key('wa_launch_campaign_btn'),
-                    onPressed: (_sending || totalRecipients <= 0) ? null : _launch,
+                    onPressed:
+                        (_sending || totalRecipients <= 0 || _hasForbiddenCourtWords)
+                            ? null
+                            : _launch,
                     icon: _sending
                         ? const SizedBox(
                             width: 18,
