@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -127,6 +129,82 @@ void main() {
       expect(match.areaM2, closeTo(248.0, 5.0));
       expect(match.heightM, closeTo(9.3, 0.1));
       expect(match.displayName, contains('29'));
+
+      // Если координаты перенесены через дорогу (45+ м) — дом #29 НЕ должен подцепляться
+      final farMatch = parseOsmMapBuildingsJson(
+        osmPayload,
+        const LatLng(42.950032, 47.555569),
+      );
+      expect(farMatch, isNull);
+    });
+
+    test('minDistanceToGeoRingM и computeBoiler3DScreenGeometry отсекают оторванный полигон (45 м), но сохраняют крупное здание (0 м внутри)', () {
+      final house29 = const [
+        LatLng(42.9503541, 47.5559466),
+        LatLng(42.9502039, 47.5560869),
+        LatLng(42.9503308, 47.5562795),
+        LatLng(42.9504687, 47.5561228),
+      ];
+      const movedPt = LatLng(42.950032, 47.555569);
+      expect(minDistanceToGeoRingM(movedPt, house29), greaterThan(40.0));
+
+      final largePlant = defaultBoilerBuildingFootprint(
+        const LatLng(42.9850, 47.5050),
+        widthM: 120.0,
+        depthM: 60.0,
+      );
+      expect(minDistanceToGeoRingM(const LatLng(42.9850, 47.5050), largePlant), 0.0);
+
+      final camera = MapCamera(
+        crs: const Epsg3857(),
+        center: movedPt,
+        zoom: 18.0,
+        rotation: 0.0,
+        nonRotatedSize: const math.Point<double>(800, 600),
+      );
+      final detachedBh = BoilerHouseResponse(
+        id: 2564,
+        address: 'ООО УК «Стандарт-Сервис»',
+        latitude: movedPt.latitude,
+        longitude: movedPt.longitude,
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(house29),
+          kBoilerBuildingHeightMKey: 9.0,
+          'building_footprint_source': 'osm_map_api',
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final geom = computeBoiler3DScreenGeometry(
+        boilerHouse: detachedBh,
+        camera: camera,
+      );
+      // Оторванный полигон через дорогу отброшен — рендер точно в новых координатах (центр экрана 400,300)
+      expect(geom.hasRealFootprint, isFalse);
+      expect((geom.baseCenter - const Offset(400, 300)).distance, lessThan(2.0));
+
+      final insideLargeBh = BoilerHouseResponse(
+        id: 2565,
+        address: 'ТЭЦ крупная',
+        latitude: 42.9850,
+        longitude: 47.5050,
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(largePlant),
+          kBoilerBuildingHeightMKey: 12.0,
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final plantCam = MapCamera(
+        crs: const Epsg3857(),
+        center: const LatLng(42.9850, 47.5050),
+        zoom: 17.0,
+        rotation: 0.0,
+        nonRotatedSize: const math.Point<double>(800, 600),
+      );
+      final plantGeom = computeBoiler3DScreenGeometry(
+        boilerHouse: insideLargeBh,
+        camera: plantCam,
+      );
+      expect(plantGeom.hasRealFootprint, isTrue);
     });
 
     test('buildHeatingNetworkPolylines в режиме supplyReturn строит 2 параллельные линии и подсвечивает сеть котельной при hover', () {

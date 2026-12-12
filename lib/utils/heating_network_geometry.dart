@@ -1127,7 +1127,9 @@ class OsmBuildingMatch {
   });
 }
 
-double _minDistanceToGeoRingM(LatLng point, List<LatLng> ring) {
+/// Минимальное расстояние в метрах от точки `point` до контура `ring`
+/// (`0.0`, если точка лежит строго внутри многоугольника).
+double minDistanceToGeoRingM(LatLng point, List<LatLng> ring) {
   if (pointInPolygon(point, ring)) return 0.0;
   final mPerLat = 111320.0;
   final cosLat = math.cos(point.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
@@ -1239,8 +1241,8 @@ OsmBuildingMatch? parseOsmMapBuildingsJson(
     final area = polygonAreaM2(ring);
     if (area < 8.0 || area > 25000.0) continue;
 
-    final dist = _minDistanceToGeoRingM(target, ring);
-    if (dist > 35.0) continue;
+    final dist = minDistanceToGeoRingM(target, ring);
+    if (dist > 18.0) continue;
 
     double score = dist;
     final houseNum = (tags['addr:housenumber']?.toString() ?? '').trim().toLowerCase();

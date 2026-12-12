@@ -68,6 +68,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     _addressController = TextEditingController(text: initial?.address ?? '');
     _latController = TextEditingController(text: initial != null ? initial.latitude.toStringAsFixed(6) : widget.position.latitude.toStringAsFixed(6));
     _lngController = TextEditingController(text: initial != null ? initial.longitude.toStringAsFixed(6) : widget.position.longitude.toStringAsFixed(6));
+    _latController.addListener(_onCoordFieldChanged);
+    _lngController.addListener(_onCoordFieldChanged);
     _siteNumberController = TextEditingController(text: initial?.siteNumber ?? '');
     _selectedSiteManager = initial?.siteManager;
     _selectedSiteManagerId = initial?.siteManagerId;
@@ -94,11 +96,18 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
     }
   }
 
+  static double? _parseCoord(String raw) =>
+      double.tryParse(raw.trim().replaceAll(',', '.'));
+
+  void _onCoordFieldChanged() {
+    if (mounted) setState(() {});
+  }
+
   Map<String, dynamic> _readCurrentValuesRaw() => {
         'name': _addressController.text,
         'address': _addressController.text,
-        'latitude': double.tryParse(_latController.text),
-        'longitude': double.tryParse(_lngController.text),
+        'latitude': _parseCoord(_latController.text),
+        'longitude': _parseCoord(_lngController.text),
         'site_number': _siteNumberController.text.isEmpty ? null : _siteNumberController.text,
         'site_manager': _selectedSiteManager,
         'site_manager_id': _selectedSiteManagerId,
@@ -388,6 +397,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   @override
   void dispose() {
     _conflictCtrl?.dispose();
+    _latController.removeListener(_onCoordFieldChanged);
+    _lngController.removeListener(_onCoordFieldChanged);
     _addressController.dispose();
     _latController.dispose();
     _lngController.dispose();
@@ -413,6 +424,25 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       return;
     }
 
+    final parsedLat = _parseCoord(_latController.text);
+    final parsedLng = _parseCoord(_lngController.text);
+    if (parsedLat == null ||
+        parsedLng == null ||
+        parsedLat < -90 ||
+        parsedLat > 90 ||
+        parsedLng < -180 ||
+        parsedLng > 180) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Проверьте формат широты и долготы'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() => _isSaving = true);
 
     try {
@@ -428,8 +458,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           if (isEditing) {
             final update = BoilerHouseUpdate(
               address: _addressController.text,
-              latitude: double.parse(_latController.text),
-              longitude: double.parse(_lngController.text),
+              latitude: parsedLat,
+              longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
@@ -444,8 +474,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           } else {
             final boilerHouse = BoilerHouseCreate(
               address: _addressController.text,
-              latitude: double.parse(_latController.text),
-              longitude: double.parse(_lngController.text),
+              latitude: parsedLat,
+              longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
@@ -468,8 +498,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
         // OFFLINE MODE: сохраняем в PendingChangesQueue
         final payload = <String, dynamic>{
           'name': _addressController.text,
-          'latitude': double.parse(_latController.text),
-          'longitude': double.parse(_lngController.text),
+          'latitude': parsedLat,
+          'longitude': parsedLng,
           'site_number': _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
           'site_manager': _selectedSiteManager,
           'site_manager_id': _selectedSiteManagerId,
@@ -494,8 +524,8 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
             BoilerHouseResponse(
               id: bh.id,
               address: _addressController.text,
-              latitude: double.parse(_latController.text),
-              longitude: double.parse(_lngController.text),
+              latitude: parsedLat,
+              longitude: parsedLng,
               siteNumber: _siteNumberController.text.isNotEmpty ? _siteNumberController.text : null,
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
@@ -618,22 +648,26 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
       if (incoming != null) ...incoming,
     };
 
-    // Если при редактировании котельной пользователь изменил координаты (lat/lon >= 1 м),
-    // синхронизируем 3D-полигон с новой точкой, чтобы здание не оставалось на старом месте:
+    // Если при редактировании котельной пользователь изменил координаты (lat/lon >= 1 м)
+    // ИЛИ существующий полигон уже оторван от точки (> 20 м до ближайшей стены),
+    // синхронизируем 3D-полигон с актуальными координатами:
     // - автоподобранный OSM-полигон сбрасываем, чтобы на новом месте подобрался новый дом;
-    // - вручную нарисованный 3D-контур сдвигаем на (dLat, dLon) вслед за объектом.
+    // - вручную нарисованный 3D-контур переносим вслед за объектом.
     final hasExplicitIncomingPoly =
         incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
     if (initial != null && !hasExplicitIncomingPoly) {
-      final newLat = double.tryParse(_latController.text);
-      final newLon = double.tryParse(_lngController.text);
+      final newLat = _parseCoord(_latController.text);
+      final newLon = _parseCoord(_lngController.text);
       if (newLat != null && newLon != null) {
+        final newPos = LatLng(newLat, newLon);
         final movedM = haversineDistanceM(
           LatLng(initial.latitude, initial.longitude),
-          LatLng(newLat, newLon),
+          newPos,
         );
-        if (movedM >= 1.0) {
-          final poly = parseBoilerBuildingPolygon(merged);
+        final poly = parseBoilerBuildingPolygon(merged);
+        final isDetached =
+            poly != null && minDistanceToGeoRingM(newPos, poly) > 20.0;
+        if (movedM >= 1.0 || isDetached) {
           if (poly != null) {
             final source = (merged['building_footprint_source'] ?? '').toString();
             if (source == 'osm_map_api' || source == 'osm_nominatim') {
@@ -642,14 +676,18 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
               merged.remove('building_footprint_source');
               merged.remove('building_footprint_checked');
             } else {
-              final dLat = newLat - initial.latitude;
-              final dLon = newLon - initial.longitude;
+              final dLat = isDetached
+                  ? newLat - polygonCentroid(poly).latitude
+                  : newLat - initial.latitude;
+              final dLon = isDetached
+                  ? newLon - polygonCentroid(poly).longitude
+                  : newLon - initial.longitude;
               final shifted = [
                 for (final p in poly) LatLng(p.latitude + dLat, p.longitude + dLon),
               ];
               merged[kBoilerBuildingPolygonKey] = serializeBoilerBuildingPolygon(shifted);
             }
-          } else {
+          } else if (movedM >= 1.0) {
             merged.remove('building_footprint_checked');
           }
         }

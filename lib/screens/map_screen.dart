@@ -264,8 +264,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
         _autoDetectedBuildingHeightsM.remove(bh.id);
       }
       if (_buildingFootprintAttemptedIds.contains(bh.id)) continue;
-      if (parseBoilerBuildingPolygon(bh.additionalData) != null) continue;
-      if (bh.additionalData?['building_footprint_checked'] == true) continue;
+      final savedPoly = parseBoilerBuildingPolygon(bh.additionalData);
+      final savedSource = (bh.additionalData?['building_footprint_source'] ?? '').toString();
+      final isDetachedOsmPoly = savedPoly != null &&
+          (savedSource == 'osm_map_api' || savedSource == 'osm_nominatim') &&
+          minDistanceToGeoRingM(bhPos, savedPoly) > 20.0;
+      if (savedPoly != null && !isDetachedOsmPoly) continue;
+      if (!isDetachedOsmPoly && bh.additionalData?['building_footprint_checked'] == true) {
+        continue;
+      }
       candidates.add(bh);
     }
     if (evictedStaleCache && mounted) {
@@ -1511,6 +1518,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ),
           ]);
         }
+        _autoDetectedBuildingPolygons.remove(existing.id);
+        _autoDetectedBuildingHeightsM.remove(existing.id);
+        _buildingFootprintAttemptedIds.remove(existing.id);
+        _buildingFootprintAttemptedCoords.remove(existing.id);
         edCtrl.clearBuildingDraft();
         edCtrl.exitEditor();
         if (mounted) {
@@ -7003,6 +7014,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
     
     if (result != null && mounted) {
+      setState(() {
+        _autoDetectedBuildingPolygons.remove(result.id);
+        _autoDetectedBuildingHeightsM.remove(result.id);
+        _buildingFootprintAttemptedIds.remove(result.id);
+        _buildingFootprintAttemptedCoords.remove(result.id);
+      });
+      _scheduleAutoDetectMissingBoilerFootprints([result]);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Котельная успешно обновлена')),
       );

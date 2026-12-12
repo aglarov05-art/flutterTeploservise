@@ -107,9 +107,9 @@ Boiler3DScreenGeometry computeBoiler3DScreenGeometry({
       ((fallbackDetectedPolygon != null && fallbackDetectedPolygon.length >= 3)
           ? fallbackDetectedPolygon
           : null);
-  // Защита от рассинхрона координат и устаревшего полигона (> 80 м от точки котельной).
-  if (realRing != null &&
-      haversineDistanceM(centerGeo, polygonCentroid(realRing)) > 80.0) {
+  // Защита от рассинхрона координат и устаревшего полигона (> 20 м до ближайшей стены;
+  // внутри любого сколь угодно крупного здания minDistanceToGeoRingM == 0 м).
+  if (realRing != null && minDistanceToGeoRingM(centerGeo, realRing) > 20.0) {
     realRing = null;
   }
   final heightM = savedRing != null
