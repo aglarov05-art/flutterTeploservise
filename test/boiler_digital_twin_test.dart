@@ -248,6 +248,57 @@ void main() {
     expect(find.text('234,5 т/ч'), findsOneWidget);
   });
 
+  testWidgets('BoilerDigitalTwinCanvas selects 1/2/3/4 3D cutaway assets, keeps alert unclipped, and toggles 3D/Schematic',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    for (final count in [1, 2, 3, 4]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: BoilerDigitalTwinCanvas(
+                latest: _sampleLatest(boilersCount: count, faultLast: true),
+                config: const BoilerTelemetryConfigModel(boilerHouseId: 14),
+                activeEvents: _sampleTwin(boilersCount: count).activeEvents,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+
+      expect(find.byKey(ValueKey('boiler_twin_3d_scene_v$count')), findsOneWidget);
+      for (int i = 1; i <= count; i++) {
+        expect(find.byKey(ValueKey('twin_pin_boiler_$i')), findsOneWidget);
+      }
+
+      // Проверяем, что алерт-баннер строго внутри полотна (никогда не обрезан слева/снизу)
+      final canvasRect = tester.getRect(find.byKey(const ValueKey('boiler_digital_twin_canvas_card')));
+      final alertRect = tester.getRect(find.byKey(const ValueKey('twin_alert_banner_77')));
+      expect(alertRect.left, greaterThanOrEqualTo(canvasRect.left));
+      expect(alertRect.right, lessThanOrEqualTo(canvasRect.right));
+      expect(alertRect.top, greaterThanOrEqualTo(canvasRect.top));
+      expect(alertRect.bottom, lessThanOrEqualTo(canvasRect.bottom));
+      expect(tester.takeException(), isNull);
+    }
+
+    // Переключение на 2D-схему и обратно на 3D-разрез
+    await tester.tap(find.byKey(const ValueKey('twin_mode_toggle_schematic')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey('boiler_twin_3d_scene_v4')), findsNothing);
+    expect(find.byKey(const ValueKey('twin_pin_boiler_4')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('twin_mode_toggle_3d')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey('boiler_twin_3d_scene_v4')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('BoilerDigitalTwinScreen renders cleanly on mobile 375×812 without overflow',
       (tester) async {
     tester.view.physicalSize = const Size(375, 812);

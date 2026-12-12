@@ -642,8 +642,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             children: [
               SegmentedButton<String>(
                 segments: const [
-                  ButtonSegment(value: 'auto_25d', label: Text('Авто 2.5D-зал')),
-                  ButtonSegment(value: 'custom_image', label: Text('3D-рендер (URL)')),
+                  ButtonSegment(value: 'auto_25d', label: Text('Авто 3D-разрез')),
+                  ButtonSegment(value: 'custom_image', label: Text('Свой 3D-рендер (URL)')),
                 ],
                 selected: {_visualMode},
                 onSelectionChanged: (s) => setState(() => _visualMode = s.first),
@@ -651,8 +651,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               const SizedBox(height: 10),
               Text(
                 _visualMode == 'auto_25d'
-                    ? 'Схема автоматически строится по реальному числу котлов (1..N) и узлов (Н, П, Г, Э) из паспорта этой котельной.'
-                    : 'Укажите URL 3D-изометрии котельной — поверх неё будут отображаться те же живые пины и поповеры.',
+                    ? 'Встроенный фотореалистичный 3D-разрез котельной автоматически подбирается под реальное число котлов (1, 2, 3 или 4+) и узлов (Н, П, Г, Э).'
+                    : 'Укажите URL собственного 3D-рендера котельной — поверх него будут отображаться те же живые пины и поповеры.',
                 style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.68)),
               ),
               if (_visualMode == 'custom_image') ...[
