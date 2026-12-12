@@ -1132,6 +1132,12 @@ class SyncRepository {
             offBalanceReason: Value(loc.offBalanceReason),
             offBalanceManual: Value(loc.offBalanceManual ?? false),
             offBalanceSince: Value(loc.offBalanceSince),
+            gisHouseKind: Value(loc.gisHouseKind),
+            additionalDataJson: Value(
+              loc.additionalData != null && loc.additionalData!.isNotEmpty
+                  ? jsonEncode(loc.additionalData)
+                  : null,
+            ),
           );
 
           final existingLocalId = existingIdByBackend[loc.id];
@@ -2081,6 +2087,16 @@ class SyncRepository {
       offBalanceReason: loc.offBalanceReason,
       offBalanceManual: loc.offBalanceManual,
       offBalanceSince: loc.offBalanceSince,
+      gisHouseKind: loc.gisHouseKind,
+      additionalData: () {
+        final rawJson = loc.additionalDataJson;
+        if (rawJson == null || rawJson.isEmpty) return null;
+        try {
+          final decoded = jsonDecode(rawJson);
+          if (decoded is Map) return Map<String, dynamic>.from(decoded);
+        } catch (_) {}
+        return null;
+      }(),
       photos: photos?.map((p) {
         final url = p.url ?? '';
         final fullUrl = url.startsWith('http') ? url : '$baseUrlPrefix$url';

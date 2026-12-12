@@ -141,6 +141,23 @@ class LocationService {
     return result;
   }
 
+  /// Автоматически подбирает реальный 3D-контур дома из OSM и сохраняет его на сервере и в Drift.
+  Future<SavedLocationResponse> detectLocationBuildingFootprint(
+    int locationId, {
+    bool force = false,
+  }) async {
+    final response = await _dio.post(
+      '/locations/$locationId/detect-building-footprint',
+      queryParameters: {'force': force},
+    );
+    final updated = SavedLocationResponse.fromJson(
+      Map<String, dynamic>.from(response.data as Map),
+    );
+    await _syncRepository.upsertSavedLocations([updated]);
+    invalidateAllLocationsCache();
+    return updated;
+  }
+
   /// Переносит дом в «Снятые с баланса» или возвращает на баланс (ручной режим).
   ///
   /// Сразу обновляет локальную БД (Drift) и сбрасывает кэш списка домов, чтобы

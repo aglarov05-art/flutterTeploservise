@@ -53,6 +53,8 @@ SavedLocationResponse _$SavedLocationResponseFromJson(
   offBalanceReason: json['off_balance_reason'] as String?,
   offBalanceManual: json['off_balance_manual'] as bool?,
   offBalanceSince: json['off_balance_since'] as String?,
+  gisHouseKind: json['gis_house_kind'] as String?,
+  additionalData: json['additional_data'] as Map<String, dynamic>?,
   createdAt: json['created_at'] as String,
   updatedAt: json['updated_at'] as String?,
   photos: (json['photos'] as List<dynamic>?)
@@ -110,6 +112,8 @@ Map<String, dynamic> _$SavedLocationResponseToJson(
   'off_balance_reason': instance.offBalanceReason,
   'off_balance_manual': instance.offBalanceManual,
   'off_balance_since': instance.offBalanceSince,
+  'gis_house_kind': instance.gisHouseKind,
+  'additional_data': instance.additionalData,
   'created_at': instance.createdAt,
   'updated_at': instance.updatedAt,
   'photos': instance.photos,
@@ -157,6 +161,8 @@ SavedLocationCreate _$SavedLocationCreateFromJson(Map<String, dynamic> json) =>
       offBalanceReason: json['off_balance_reason'] as String?,
       offBalanceManual: json['off_balance_manual'] as bool?,
       offBalanceSince: json['off_balance_since'] as String?,
+      gisHouseKind: json['gis_house_kind'] as String?,
+      additionalData: json['additional_data'] as Map<String, dynamic>?,
     );
 
 Map<String, dynamic> _$SavedLocationCreateToJson(
@@ -200,6 +206,8 @@ Map<String, dynamic> _$SavedLocationCreateToJson(
   'off_balance_reason': instance.offBalanceReason,
   'off_balance_manual': instance.offBalanceManual,
   'off_balance_since': instance.offBalanceSince,
+  'gis_house_kind': instance.gisHouseKind,
+  'additional_data': instance.additionalData,
 };
 
 SavedLocationUpdate _$SavedLocationUpdateFromJson(Map<String, dynamic> json) =>
@@ -243,6 +251,8 @@ SavedLocationUpdate _$SavedLocationUpdateFromJson(Map<String, dynamic> json) =>
       offBalanceReason: json['off_balance_reason'] as String?,
       offBalanceManual: json['off_balance_manual'] as bool?,
       offBalanceSince: json['off_balance_since'] as String?,
+      gisHouseKind: json['gis_house_kind'] as String?,
+      additionalData: json['additional_data'] as Map<String, dynamic>?,
     );
 
 Map<String, dynamic> _$SavedLocationUpdateToJson(
@@ -286,6 +296,8 @@ Map<String, dynamic> _$SavedLocationUpdateToJson(
   'off_balance_reason': ?instance.offBalanceReason,
   'off_balance_manual': ?instance.offBalanceManual,
   'off_balance_since': ?instance.offBalanceSince,
+  'gis_house_kind': ?instance.gisHouseKind,
+  'additional_data': ?instance.additionalData,
 };
 
 AccountResponse _$AccountResponseFromJson(Map<String, dynamic> json) =>

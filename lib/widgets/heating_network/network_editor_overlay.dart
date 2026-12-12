@@ -13,6 +13,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../models/heating_network_models.dart';
+import '../../models/location_models.dart';
 import '../../providers/network_editor_controller.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/heating_network_geometry.dart';
@@ -304,9 +305,9 @@ List<Widget> buildNetworkEditorMapLayers({
     }
   }
 
-  // 3b. Интерактивная подгонка 3D-здания котельной 1-в-1 (для замкнутого / автоподобранного контура):
+  // 3b. Интерактивная подгонка 3D-здания (котельной или дома) 1-в-1:
   // перетаскиваемые углы + «+» на стенах + центральная ручка сдвига всего здания целиком.
-  if (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
+  if (editorState.isDrawingAny3DBuilding &&
       editorState.isBuildingContourClosed &&
       editorState.draftBuildingPoints.length >= 3 &&
       onMoveBuildingVertex != null) {
@@ -578,6 +579,7 @@ class NetworkEditorOverlay extends StatelessWidget {
   final ValueChanged<PipeBrushPreset> onSelectBrush;
   final VoidCallback onToggleBrushPicker;
   final ValueChanged<double>? onSelectBuildingHeight;
+  final ValueChanged<HouseBuildingKind>? onSelectHouseKind;
   final VoidCallback? onFinishBoilerBuilding;
   final VoidCallback? onAutoDetectBuilding;
   final bool isAutoDetectingBuilding;
@@ -602,6 +604,7 @@ class NetworkEditorOverlay extends StatelessWidget {
     required this.onSelectBrush,
     required this.onToggleBrushPicker,
     this.onSelectBuildingHeight,
+    this.onSelectHouseKind,
     this.onFinishBoilerBuilding,
     this.onAutoDetectBuilding,
     this.isAutoDetectingBuilding = false,
@@ -637,13 +640,18 @@ class NetworkEditorOverlay extends StatelessWidget {
       case NetworkEditorTool.editVertices:
         return 'Тяните жёлтые углы • «+» добавит поворот • Удержание удалит угол';
       case NetworkEditorTool.drawBoilerBuilding:
-        final targetTitle = state.editingBuildingBoilerHouseTitle;
+      case NetworkEditorTool.drawHouseBuilding:
+        final isHouse = state.tool == NetworkEditorTool.drawHouseBuilding;
+        final targetTitle = isHouse
+            ? state.editingBuildingHouseTitle
+            : state.editingBuildingBoilerHouseTitle;
         final pts = state.draftBuildingPoints.length;
         if (pts == 0) {
           final prefix = targetTitle != null ? 'Контур для «$targetTitle»: ' : '';
+          final objWord = isHouse ? 'дома (${state.draftHouseKind.label})' : 'здания котельной';
           return state.aimMode == AimInputMode.directTap
-              ? '$prefixКликайте углы здания котельной на карте (минимум 3 угла)'
-              : '$prefixНаведите прицел на первый угол здания → «Угол»';
+              ? '$prefixКликайте углы $objWord на карте (минимум 3 угла)'
+              : '$prefixНаведите прицел на первый угол $objWord → «Угол»';
         }
         if (pts < 3) {
           return 'Отмечено углов: $pts/3 — ставьте углы по форме здания на карте';
@@ -667,7 +675,7 @@ class NetworkEditorOverlay extends StatelessWidget {
         (state.tool == NetworkEditorTool.drawSegment ||
             state.tool == NetworkEditorTool.placeChamber ||
             state.tool == NetworkEditorTool.splitScissors ||
-            state.tool == NetworkEditorTool.drawBoilerBuilding);
+            state.isDrawingAny3DBuilding);
     final isNarrow = MediaQuery.sizeOf(context).width < 560;
 
     return Stack(
@@ -750,6 +758,16 @@ class NetworkEditorOverlay extends StatelessWidget {
                                       compact: isNarrow,
                                       onTap: () =>
                                           onSelectTool(NetworkEditorTool.drawBoilerBuilding),
+                                    ),
+                                    _IosSegmentTab(
+                                      key: const ValueKey('editor_tool_3d_house_tab'),
+                                      icon: Icons.home_work_rounded,
+                                      label: '3D-дом',
+                                      selected: state.tool == NetworkEditorTool.drawHouseBuilding,
+                                      isDark: isDark,
+                                      compact: isNarrow,
+                                      onTap: () =>
+                                          onSelectTool(NetworkEditorTool.drawHouseBuilding),
                                     ),
                                   ],
                                 ),
@@ -1353,11 +1371,17 @@ class NetworkEditorOverlay extends StatelessWidget {
         );
 
       case NetworkEditorTool.drawBoilerBuilding:
+      case NetworkEditorTool.drawHouseBuilding:
+        final isHouse = state.tool == NetworkEditorTool.drawHouseBuilding;
         final pts = state.draftBuildingPoints;
         final areaM2 = state.liveDraftBuildingAreaM2;
-        final isUpdatingExisting = state.editingBuildingBoilerHouseId != null;
+        final isUpdatingExisting = isHouse
+            ? state.editingBuildingHouseId != null
+            : state.editingBuildingBoilerHouseId != null;
         final isNarrow = MediaQuery.sizeOf(context).width < 520;
-        const heightOptions = <double>[6.0, 9.0, 12.0, 16.0];
+        final heightOptions = isHouse && state.draftHouseKind == HouseBuildingKind.privateHouse
+            ? const <double>[4.0, 6.0, 8.0, 10.0]
+            : const <double>[6.0, 9.0, 12.0, 16.0];
         final clampedH = state.draftBuildingHeightM.clamp(3.0, 30.0);
         final hLabel = clampedH % 1 == 0
             ? '${clampedH.toStringAsFixed(0)} м'
@@ -1367,6 +1391,71 @@ class NetworkEditorOverlay extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (isHouse) ...[
+              Row(
+                children: [
+                  for (final kind in HouseBuildingKind.values) ...[
+                    Expanded(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          right: kind == HouseBuildingKind.mkd ? 4 : 0,
+                          left: kind == HouseBuildingKind.privateHouse ? 4 : 0,
+                        ),
+                        child: InkWell(
+                          key: ValueKey('editor_3d_house_kind_${kind.additionalDataKey}'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            onSelectHouseKind?.call(kind);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                            decoration: BoxDecoration(
+                              color: state.draftHouseKind == kind
+                                  ? (kind == HouseBuildingKind.privateHouse
+                                      ? const Color(0xFFD97706)
+                                      : const Color(0xFF059669))
+                                  : onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  kind == HouseBuildingKind.privateHouse
+                                      ? Icons.cottage_rounded
+                                      : Icons.apartment_rounded,
+                                  size: 15,
+                                  color: state.draftHouseKind == kind
+                                      ? Colors.white
+                                      : onSurface.withValues(alpha: 0.78),
+                                ),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    kind.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12.0,
+                                      fontWeight: FontWeight.w700,
+                                      color: state.draftHouseKind == kind
+                                          ? Colors.white
+                                          : onSurface.withValues(alpha: 0.85),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 6),
+            ],
             Row(
               children: [
                 Expanded(
@@ -1378,10 +1467,18 @@ class NetworkEditorOverlay extends StatelessWidget {
                     ),
                     child: Row(
                       children: [
-                        const Icon(
-                          Icons.view_in_ar_rounded,
+                        Icon(
+                          isHouse
+                              ? (state.draftHouseKind == HouseBuildingKind.privateHouse
+                                  ? Icons.cottage_rounded
+                                  : Icons.apartment_rounded)
+                              : Icons.view_in_ar_rounded,
                           size: 16,
-                          color: HeatingNetworkPalette.boiler3dNormal,
+                          color: isHouse
+                              ? (state.draftHouseKind == HouseBuildingKind.privateHouse
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF059669))
+                              : HeatingNetworkPalette.boiler3dNormal,
                         ),
                         const SizedBox(width: 7),
                         Expanded(
@@ -1389,7 +1486,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                             pts.isEmpty
                                 ? (isUpdatingExisting
                                     ? 'Обведите 3D-контур здания'
-                                    : 'Нажмите на дом или расставьте углы')
+                                    : (isHouse
+                                        ? 'Нажмите на дом или расставьте углы'
+                                        : 'Нажмите на котельную или расставьте углы'))
                                 : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -1522,7 +1621,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                     icon: Icons.check_rounded,
                     label: isUpdatingExisting
                         ? (isNarrow ? 'Сохранить' : 'Сохранить 3D-контур')
-                        : (isNarrow ? 'Создать' : 'Создать 3D-котельную'),
+                        : (isHouse
+                            ? (isNarrow ? 'Создать' : 'Создать 3D-дом')
+                            : (isNarrow ? 'Создать' : 'Создать 3D-котельную')),
                     backgroundColor: green,
                     foregroundColor: Colors.white,
                     onTap: (pts.length >= 3 && !state.isSaving) ? onFinishBoilerBuilding : null,

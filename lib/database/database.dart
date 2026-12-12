@@ -481,6 +481,10 @@ class SavedLocations extends Table {
   BoolColumn get offBalanceManual => boolean().withDefault(const Constant(false))();
   TextColumn get offBalanceSince => text().nullable()();
 
+  // Тип дома (MKD / ZHD) и 3D-контур на карте (building_polygon, building_height_m, building_kind)
+  TextColumn get gisHouseKind => text().nullable()();
+  TextColumn get additionalDataJson => text().nullable()();
+
   // Relationships
   IntColumn get boilerHouseId => integer().nullable().references(BoilerHouses, #backendId)();
   TextColumn get managementCompanyRefId => text().nullable().references(ManagementCompanies, #id)();
@@ -979,16 +983,17 @@ class AppDatabase extends _$AppDatabase {
   // 31: INCIDENT MULTI-BOILER UNIT IMPACTS: поле equipment_unit_impacts_json в incidents.
   // 32: BOILER DIGITAL TWIN & TELEMETRY: локальный кэш boiler_telemetry_latest_local.
   // 33: 3D BOILER BUILDING FOOTPRINT: колонка additional_data_json в boiler_houses.
-  int get schemaVersion => 33;
+  // 34: 3D HOUSE BUILDING FOOTPRINT: колонки gis_house_kind и additional_data_json в saved_locations.
+  int get schemaVersion => 34;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24..v32 -> v33:
+      // Инкрементальная неразрушающая миграция v24..v33 -> v34:
       // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
       // теплосети, оборудование, лицевые счета и очереди).
-      if (from >= 24 && from < 33) {
+      if (from >= 24 && from < 34) {
         if (from < 25) {
           await m.createTable(networkNodes);
           await m.createTable(pipeSegments);

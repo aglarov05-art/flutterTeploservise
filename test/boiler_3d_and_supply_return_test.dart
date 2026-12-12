@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/heating_network_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/network_editor_controller.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
@@ -530,6 +531,178 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('boiler_form_3d_contour_banner')), findsOneWidget);
       expect(find.textContaining('3D-контур котельной: 4 углов'), findsOneWidget);
+    });
+
+    test('resolveHouseBuildingKind, computeHouse3DScreenGeometry (МКД vs Частный дом) и Drift v34', () async {
+      final mkdRect = defaultBoilerBuildingFootprint(const LatLng(42.9850, 47.5050), widthM: 32, depthM: 14);
+      final cottageRect = defaultBoilerBuildingFootprint(const LatLng(42.9860, 47.5060), widthM: 11, depthM: 9);
+
+      final mkd = SavedLocationResponse(
+        id: 501,
+        name: 'ул. Ленина, д. 12',
+        latitude: 42.9850,
+        longitude: 47.5050,
+        boilerHouseId: 1,
+        floors: 5,
+        rooms: 40,
+        gisHouseKind: 'MKD',
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(mkdRect),
+          kBoilerBuildingHeightMKey: 15.0,
+          kHouseBuildingKindKey: 'mkd',
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final cottage = SavedLocationResponse(
+        id: 502,
+        name: 'ул. Садовая, д. 4',
+        latitude: 42.9860,
+        longitude: 47.5060,
+        boilerHouseId: 1,
+        floors: 1,
+        rooms: 1,
+        gisHouseKind: 'ZHD',
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(cottageRect),
+          kBoilerBuildingHeightMKey: 5.5,
+          kHouseBuildingKindKey: 'private',
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+
+      expect(resolveHouseBuildingKind(mkd), HouseBuildingKind.mkd);
+      expect(resolveHouseBuildingKind(cottage), HouseBuildingKind.privateHouse);
+
+      final cam = MapCamera(
+        crs: const Epsg3857(),
+        center: const LatLng(42.9855, 47.5055),
+        zoom: 18.0,
+        rotation: 0.0,
+        nonRotatedSize: const math.Point<double>(800, 600),
+      );
+      final mkdGeom = computeHouse3DScreenGeometry(location: mkd, camera: cam);
+      final cottageGeom = computeHouse3DScreenGeometry(location: cottage, camera: cam);
+      expect(mkdGeom.hasRealFootprint, isTrue);
+      expect(mkdGeom.ridgeLiftPx, 0.0);
+      expect(cottageGeom.hasRealFootprint, isTrue);
+      expect(cottageGeom.ridgeLiftPx, greaterThan(4.0));
+
+      // Drift v34 сохраняет gisHouseKind и additionalData для домов
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      await repo.upsertSavedLocations([mkd, cottage]);
+      final stored = await repo.watchAllLocations().first;
+      expect(stored.length, 2);
+      final storedCottage = stored.firstWhere((l) => l.id == 502);
+      expect(storedCottage.gisHouseKind, 'ZHD');
+      expect(resolveHouseBuildingKind(storedCottage), HouseBuildingKind.privateHouse);
+      expect(parseBoilerBuildingPolygon(storedCottage.additionalData)?.length, 4);
+    });
+
+    testWidgets('Boiler3DBuildingLayer и NetworkEditorOverlay рендерят 3D-котельные, МКД и частные дома без ошибок', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final mkdRect = defaultBoilerBuildingFootprint(const LatLng(42.9850, 47.5050), widthM: 28, depthM: 12);
+      final cottageRect = defaultBoilerBuildingFootprint(const LatLng(42.9858, 47.5058), widthM: 11, depthM: 9);
+
+      final mkd = SavedLocationResponse(
+        id: 601,
+        name: 'ул. Мира, д. 5',
+        latitude: 42.9850,
+        longitude: 47.5050,
+        boilerHouseId: 1,
+        floors: 5,
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(mkdRect),
+          kBoilerBuildingHeightMKey: 15.0,
+          kHouseBuildingKindKey: 'mkd',
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final cottage = SavedLocationResponse(
+        id: 602,
+        name: 'ул. Дачная, д. 7',
+        latitude: 42.9858,
+        longitude: 47.5058,
+        boilerHouseId: 1,
+        floors: 1,
+        gisHouseKind: 'ZHD',
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(cottageRect),
+          kBoilerBuildingHeightMKey: 5.5,
+          kHouseBuildingKindKey: 'private',
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+
+      var selectedKind = HouseBuildingKind.mkd;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Stack(
+              children: [
+                FlutterMap(
+                  options: const MapOptions(
+                    initialCenter: LatLng(42.9854, 47.5054),
+                    initialZoom: 17.5,
+                  ),
+                  children: [
+                    Boiler3DBuildingLayer(
+                      boilerHouses: const [],
+                      colorStatuses: const {},
+                      houses: [mkd, cottage],
+                      houseColorStatuses: const {601: 'normal', 602: 'partial'},
+                      draftBuildingPoints: cottageRect,
+                      draftBuildingHeightM: 5.5,
+                      isDrawingBuilding: true,
+                      isDrawingHouse: true,
+                      draftHouseKind: HouseBuildingKind.privateHouse,
+                    ),
+                  ],
+                ),
+                NetworkEditorOverlay(
+                  state: NetworkEditorState(
+                    isActive: true,
+                    tool: NetworkEditorTool.drawHouseBuilding,
+                    aimMode: AimInputMode.directTap,
+                    draftHouseKind: selectedKind,
+                    draftBuildingPoints: cottageRect,
+                    draftBuildingHeightM: 5.5,
+                  ),
+                  onExit: () {},
+                  onSelectTool: (_) {},
+                  onToggleAimMode: () {},
+                  onToggleHideSchematicLines: () {},
+                  onUndo: () {},
+                  onCancelChain: () {},
+                  onAddPointAtCrosshair: () {},
+                  onCommitJunctionAndSwitchPipe: () {},
+                  onFinishSegment: () {},
+                  onPlaceChamberAtCrosshair: () {},
+                  onCommitVertices: () {},
+                  onExecuteScissorsSplit: () {},
+                  onSelectBrush: (_) {},
+                  onToggleBrushPicker: () {},
+                  onSelectHouseKind: (k) => selectedKind = k,
+                  onSelectBuildingHeight: (_) {},
+                  onFinishBoilerBuilding: () {},
+                  onAutoDetectBuilding: () {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.byKey(const ValueKey('editor_tool_3d_house_tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_3d_house_kind_mkd')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_3d_house_kind_private')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('editor_3d_house_kind_private')));
+      expect(selectedKind, HouseBuildingKind.privateHouse);
+      expect(tester.takeException(), isNull);
     });
   });
 }

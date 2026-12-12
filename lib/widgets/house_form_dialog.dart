@@ -16,6 +16,7 @@ import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_validators.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/heating_network_geometry.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
@@ -36,12 +37,16 @@ class HouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
   final int boilerHouseId;
   final SavedLocationResponse? initialLocation;
+  final Map<String, dynamic>? initialAdditionalData;
+  final HouseBuildingKind? initialHouseKind;
 
   const HouseFormDialog({
     super.key,
     required this.position,
     required this.boilerHouseId,
     this.initialLocation,
+    this.initialAdditionalData,
+    this.initialHouseKind,
   });
 
   @override
@@ -80,6 +85,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   late final TextEditingController _heatLoadDhwController;
   String? _stoveType;
   String? _housingType;
+  late HouseBuildingKind _selectedHouseKind;
 
   // ─── ГИС ЖКХ: лист «Характеристики МКД» шаблона импорта сведений о МКД ───
   late final TextEditingController _gisOktmoController;
@@ -164,6 +170,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     _gisStatus = initial?.gisStatus;
     _stoveType = initial?.stoveType;
     _housingType = initial?.housingType;
+    _selectedHouseKind = widget.initialHouseKind ??
+        (initial != null ? resolveHouseBuildingKind(initial) : HouseBuildingKind.mkd);
     // Счётчик «заполнено N из M» в заголовке секции ГИС должен
     // меняться сразу при вводе. Пикеры вызывают setState сами, а поля
     // с клавиатуры — нет, поэтому слушаем их контроллеры.
@@ -814,6 +822,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     try {
       final isEditing = widget.initialLocation != null;
+      final mergedAdditionalData = _buildMergedAdditionalData();
       dynamic result;
 
       if (isEditing && _copySourceId != null) {
@@ -859,6 +868,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          gisHouseKind: _selectedHouseKind.gisCode,
+          additionalData: mergedAdditionalData,
         );
         // Обновляем target (дом справочника) данными из формы.
         await ref.read(locationServiceProvider).updateSavedLocation(
@@ -923,6 +934,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          gisHouseKind: _selectedHouseKind.gisCode,
+          additionalData: mergedAdditionalData,
           isOffBalance: _isOffBalance != (widget.initialLocation?.isOffBalance ?? false)
               ? _isOffBalance
               : null,
@@ -985,6 +998,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          gisHouseKind: _selectedHouseKind.gisCode,
+          additionalData: mergedAdditionalData,
         );
         result = await ref.read(locationServiceProvider).updateSavedLocation(
           _copySourceId!, update,
@@ -1027,6 +1042,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           gisMunicipalProperty: _gisMunicipalProperty,
           gisHostelType: _textOrNull(_gisHostelTypeController),
           gisStatus: _gisStatus,
+          gisHouseKind: _selectedHouseKind.gisCode,
+          additionalData: mergedAdditionalData,
           isOffBalance: _isOffBalance ? true : null,
         );
         result = await ref.read(locationServiceProvider).createSavedLocation(location);
@@ -1217,11 +1234,144 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         '$_gisStatus',
         '$_stoveType',
         '$_housingType',
+        _selectedHouseKind.additionalDataKey,
         '$_providesHeating',
         '$_providesHotWater',
         '$_isOffBalance',
         '$_selectedManagementCompanyId',
       ].join('\u0001');
+
+  Map<String, dynamic>? _buildMergedAdditionalData() {
+    final initial = widget.initialLocation;
+    final existing = initial?.additionalData;
+    final incoming = widget.initialAdditionalData;
+    final merged = <String, dynamic>{
+      if (existing != null) ...existing,
+      if (incoming != null) ...incoming,
+      kHouseBuildingKindKey: _selectedHouseKind.additionalDataKey,
+    };
+
+    final hasExplicitIncomingPoly =
+        incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
+    if (initial != null && !hasExplicitIncomingPoly) {
+      final newLat = double.tryParse(_latController.text.trim().replaceAll(',', '.'));
+      final newLon = double.tryParse(_lngController.text.trim().replaceAll(',', '.'));
+      if (newLat != null && newLon != null) {
+        final newPos = LatLng(newLat, newLon);
+        final movedM = haversineDistanceM(
+          LatLng(initial.latitude, initial.longitude),
+          newPos,
+        );
+        final poly = parseBoilerBuildingPolygon(merged);
+        final isDetached =
+            poly != null && minDistanceToGeoRingM(newPos, poly) > 20.0;
+        if (movedM >= 1.0 || isDetached) {
+          if (poly != null) {
+            final source = (merged['building_footprint_source'] ?? '').toString();
+            if (source == 'osm_map_api' || source == 'osm_nominatim') {
+              merged.remove(kBoilerBuildingPolygonKey);
+              merged.remove(kBoilerBuildingHeightMKey);
+              merged.remove('building_footprint_source');
+              merged.remove('building_footprint_checked');
+            } else {
+              final dLat = isDetached
+                  ? newLat - polygonCentroid(poly).latitude
+                  : newLat - initial.latitude;
+              final dLon = isDetached
+                  ? newLon - polygonCentroid(poly).longitude
+                  : newLon - initial.longitude;
+              final shifted = [
+                for (final p in poly) LatLng(p.latitude + dLat, p.longitude + dLon),
+              ];
+              merged[kBoilerBuildingPolygonKey] = serializeBoilerBuildingPolygon(shifted);
+            }
+          } else if (movedM >= 1.0) {
+            merged.remove('building_footprint_checked');
+          }
+        }
+      }
+    }
+
+    return merged.isEmpty ? null : merged;
+  }
+
+  Widget _buildHouseKindRow() {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: (_selectedHouseKind == HouseBuildingKind.privateHouse
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF059669))
+                  .withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Icon(
+              _selectedHouseKind == HouseBuildingKind.privateHouse
+                  ? Icons.cottage_rounded
+                  : Icons.apartment_rounded,
+              size: 17,
+              color: _selectedHouseKind == HouseBuildingKind.privateHouse
+                  ? const Color(0xFFD97706)
+                  : const Color(0xFF059669),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'Тип дома (3D)',
+              style: TextStyle(
+                color: onSurface.withAlpha(190),
+                fontSize: 15,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          SegmentedButton<HouseBuildingKind>(
+            segments: const [
+              ButtonSegment<HouseBuildingKind>(
+                value: HouseBuildingKind.mkd,
+                label: Text('МКД', style: TextStyle(fontSize: 12.5)),
+              ),
+              ButtonSegment<HouseBuildingKind>(
+                value: HouseBuildingKind.privateHouse,
+                label: Text('Частный', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+            selected: {_selectedHouseKind},
+            showSelectedIcon: false,
+            style: ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              backgroundColor: WidgetStateProperty.resolveWith((states) {
+                if (states.contains(WidgetState.selected)) {
+                  return _selectedHouseKind == HouseBuildingKind.privateHouse
+                      ? const Color(0xFFD97706)
+                      : const Color(0xFF059669);
+                }
+                return onSurface.withValues(alpha: isDark ? 0.08 : 0.05);
+              }),
+              foregroundColor: WidgetStateProperty.resolveWith((states) {
+                return states.contains(WidgetState.selected) ? Colors.white : onSurface;
+              }),
+            ),
+            onSelectionChanged: (sel) {
+              if (sel.isNotEmpty) {
+                setState(() => _selectedHouseKind = sel.first);
+                _syncDirtyState();
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
 
   /// Есть ли несохранённые изменения.
   bool get _isDirty => _snapshot() != _initialSnapshot;
@@ -1406,6 +1556,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
                         const _SectionHeader('Характеристики'),
                         _buildSection([
+                          _buildHouseKindRow(),
+                          _buildDivider(),
                           _buildInputRow(Icons.square_foot_rounded, accent, 'Площадь, м²', _areaController,
                               hint: '150.0',
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),

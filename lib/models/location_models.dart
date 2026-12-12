@@ -52,6 +52,8 @@ class SavedLocationResponse {
   final String? offBalanceReason;
   final bool? offBalanceManual;
   final String? offBalanceSince;
+  final String? gisHouseKind;
+  final Map<String, dynamic>? additionalData;
   final String createdAt;
   final String? updatedAt;
   final List<PhotoInfo>? photos;
@@ -102,6 +104,8 @@ class SavedLocationResponse {
     this.offBalanceReason,
     this.offBalanceManual,
     this.offBalanceSince,
+    this.gisHouseKind,
+    this.additionalData,
     required this.createdAt,
     this.updatedAt,
     this.photos,
@@ -155,6 +159,8 @@ class SavedLocationCreate {
   final String? offBalanceReason;
   final bool? offBalanceManual;
   final String? offBalanceSince;
+  final String? gisHouseKind;
+  final Map<String, dynamic>? additionalData;
 
   SavedLocationCreate({
     required this.name,
@@ -195,6 +201,8 @@ class SavedLocationCreate {
     this.offBalanceReason,
     this.offBalanceManual,
     this.offBalanceSince,
+    this.gisHouseKind,
+    this.additionalData,
   });
 
   factory SavedLocationCreate.fromJson(Map<String, dynamic> json) => _$SavedLocationCreateFromJson(json);
@@ -246,6 +254,8 @@ class SavedLocationUpdate {
   final String? offBalanceReason;
   final bool? offBalanceManual;
   final String? offBalanceSince;
+  final String? gisHouseKind;
+  final Map<String, dynamic>? additionalData;
 
   SavedLocationUpdate({
     this.name,
@@ -286,6 +296,8 @@ class SavedLocationUpdate {
     this.offBalanceReason,
     this.offBalanceManual,
     this.offBalanceSince,
+    this.gisHouseKind,
+    this.additionalData,
   });
 
   factory SavedLocationUpdate.fromJson(Map<String, dynamic> json) => _$SavedLocationUpdateFromJson(json);
@@ -553,4 +565,67 @@ class AccountUpdate {
 
   factory AccountUpdate.fromJson(Map<String, dynamic> json) => _$AccountUpdateFromJson(json);
   Map<String, dynamic> toJson() => _$AccountUpdateToJson(this);
+}
+
+/// Архитектурный тип 3D-дома на карте: многоквартирный (МКД) или частный дом (ИЖС/ЖД).
+enum HouseBuildingKind {
+  mkd('МКД', 'mkd', 'MKD'),
+  privateHouse('Частный дом', 'private', 'ZHD');
+
+  final String label;
+  final String additionalDataKey;
+  final String gisCode;
+  const HouseBuildingKind(this.label, this.additionalDataKey, this.gisCode);
+}
+
+/// Ключ типа 3D-здания в `SavedLocationResponse.additionalData`.
+const String kHouseBuildingKindKey = 'building_kind';
+
+/// Определяет тип дома (МКД или частный дом) для 3D-визуализации на карте.
+HouseBuildingKind resolveHouseBuildingKind(SavedLocationResponse loc) {
+  final rawKind = loc.additionalData?[kHouseBuildingKindKey]?.toString().trim().toLowerCase();
+  if (rawKind == 'private' || rawKind == 'zhd' || rawKind == 'house' || rawKind == 'individual') {
+    return HouseBuildingKind.privateHouse;
+  }
+  if (rawKind == 'mkd' || rawKind == 'apartments') {
+    return HouseBuildingKind.mkd;
+  }
+
+  final gisKind = loc.gisHouseKind?.trim().toUpperCase();
+  if (gisKind == 'ZHD') return HouseBuildingKind.privateHouse;
+  if (gisKind == 'MKD') return HouseBuildingKind.mkd;
+
+  final floors = loc.floors;
+  final rooms = loc.rooms;
+  final entrances = loc.entrancesCount;
+  if ((floors != null && floors >= 3) ||
+      (rooms != null && rooms >= 3) ||
+      (entrances != null && entrances >= 2)) {
+    return HouseBuildingKind.mkd;
+  }
+  if (floors != null &&
+      floors >= 1 &&
+      floors <= 2 &&
+      (rooms == null || rooms <= 2) &&
+      (entrances == null || entrances <= 1)) {
+    return HouseBuildingKind.privateHouse;
+  }
+
+  final lowerName = loc.name.toLowerCase();
+  if (lowerName.contains('частн') ||
+      lowerName.contains('ижс') ||
+      lowerName.contains('коттедж')) {
+    return HouseBuildingKind.privateHouse;
+  }
+
+  return HouseBuildingKind.mkd;
+}
+
+/// Рекомендуемая высота 3D-здания дома (м) по этажности и типу (МКД vs частный дом).
+double resolveHouseDefaultHeightM(SavedLocationResponse loc) {
+  final floors = loc.floors;
+  if (floors != null && floors >= 1) {
+    return (floors * 3.0).clamp(4.0, 32.0);
+  }
+  return resolveHouseBuildingKind(loc) == HouseBuildingKind.privateHouse ? 5.5 : 12.0;
 }

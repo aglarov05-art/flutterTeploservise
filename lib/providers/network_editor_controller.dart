@@ -16,6 +16,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
+import '../models/location_models.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../services/heating_network_service.dart';
@@ -216,7 +217,8 @@ enum NetworkEditorTool {
   placeChamber('Добавить ТК'),
   editVertices('Правка углов'),
   splitScissors('Ножницы'),
-  drawBoilerBuilding('3D-котельная');
+  drawBoilerBuilding('3D-котельная'),
+  drawHouseBuilding('3D-дом');
 
   final String title;
   const NetworkEditorTool(this.title);
@@ -253,8 +255,11 @@ class NetworkEditorState {
   final List<LatLng> draftBuildingPoints;
   final double draftBuildingHeightM;
   final bool isBuildingContourClosed;
+  final HouseBuildingKind draftHouseKind;
   final int? editingBuildingBoilerHouseId;
   final String? editingBuildingBoilerHouseTitle;
+  final int? editingBuildingHouseId;
+  final String? editingBuildingHouseTitle;
   final bool isSaving;
   final String? errorMessage;
 
@@ -281,8 +286,11 @@ class NetworkEditorState {
     this.draftBuildingPoints = const [],
     this.draftBuildingHeightM = kDefaultBoilerBuildingHeightM,
     this.isBuildingContourClosed = false,
+    this.draftHouseKind = HouseBuildingKind.mkd,
     this.editingBuildingBoilerHouseId,
     this.editingBuildingBoilerHouseTitle,
+    this.editingBuildingHouseId,
+    this.editingBuildingHouseTitle,
     this.isSaving = false,
     this.errorMessage,
   });
@@ -312,17 +320,21 @@ class NetworkEditorState {
   double get committedDraftLengthM =>
       draftPoints.length < 2 ? 0.0 : calculatePolylineLengthM(draftPoints);
 
+  bool get isDrawingAny3DBuilding =>
+      tool == NetworkEditorTool.drawBoilerBuilding ||
+      tool == NetworkEditorTool.drawHouseBuilding;
+
   bool get canUndo {
     if (tool == NetworkEditorTool.drawSegment) return draftPoints.isNotEmpty;
-    if (tool == NetworkEditorTool.drawBoilerBuilding) return draftBuildingPoints.isNotEmpty;
+    if (isDrawingAny3DBuilding) return draftBuildingPoints.isNotEmpty;
     if (tool == NetworkEditorTool.splitScissors) return scissorsCuts.isNotEmpty;
     if (tool == NetworkEditorTool.editVertices) return vertexUndoStack.isNotEmpty;
     return false;
   }
 
-  /// Живая площадь рисуемого 3D-контура котельной в м² (с учётом курсора при обводке).
+  /// Живая площадь рисуемого 3D-контура здания в м² (с учётом курсора при обводке).
   double get liveDraftBuildingAreaM2 {
-    if (tool != NetworkEditorTool.drawBoilerBuilding) return 0.0;
+    if (!isDrawingAny3DBuilding) return 0.0;
     final pts = <LatLng>[...draftBuildingPoints];
     if (!isBuildingContourClosed &&
         aimCoordinate != null &&
@@ -376,9 +388,13 @@ class NetworkEditorState {
     List<LatLng>? draftBuildingPoints,
     double? draftBuildingHeightM,
     bool? isBuildingContourClosed,
+    HouseBuildingKind? draftHouseKind,
     int? editingBuildingBoilerHouseId,
     bool clearEditingBuildingBoilerHouse = false,
     String? editingBuildingBoilerHouseTitle,
+    int? editingBuildingHouseId,
+    bool clearEditingBuildingHouse = false,
+    String? editingBuildingHouseTitle,
     bool? isSaving,
     String? errorMessage,
     bool clearError = false,
@@ -408,12 +424,19 @@ class NetworkEditorState {
       draftBuildingPoints: draftBuildingPoints ?? this.draftBuildingPoints,
       draftBuildingHeightM: draftBuildingHeightM ?? this.draftBuildingHeightM,
       isBuildingContourClosed: isBuildingContourClosed ?? this.isBuildingContourClosed,
+      draftHouseKind: draftHouseKind ?? this.draftHouseKind,
       editingBuildingBoilerHouseId: clearEditingBuildingBoilerHouse
           ? null
           : (editingBuildingBoilerHouseId ?? this.editingBuildingBoilerHouseId),
       editingBuildingBoilerHouseTitle: clearEditingBuildingBoilerHouse
           ? null
           : (editingBuildingBoilerHouseTitle ?? this.editingBuildingBoilerHouseTitle),
+      editingBuildingHouseId: clearEditingBuildingHouse
+          ? null
+          : (editingBuildingHouseId ?? this.editingBuildingHouseId),
+      editingBuildingHouseTitle: clearEditingBuildingHouse
+          ? null
+          : (editingBuildingHouseTitle ?? this.editingBuildingHouseTitle),
       isSaving: isSaving ?? this.isSaving,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -592,6 +615,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       draftBuildingPoints: const [],
       isBuildingContourClosed: false,
       clearEditingBuildingBoilerHouse: tool != NetworkEditorTool.drawBoilerBuilding,
+      clearEditingBuildingHouse: tool != NetworkEditorTool.drawHouseBuilding,
+      draftBuildingHeightM: tool == NetworkEditorTool.drawHouseBuilding
+          ? (state.draftHouseKind == HouseBuildingKind.privateHouse ? 5.5 : 12.0)
+          : (tool == NetworkEditorTool.drawBoilerBuilding ? kDefaultBoilerBuildingHeightM : null),
       clearEditingSegment: tool != NetworkEditorTool.editVertices &&
           tool != NetworkEditorTool.splitScissors,
       editingVertices: const [],
@@ -630,10 +657,55 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     );
   }
 
-  /// Подставляет готовый полигон здания (например, автоподобранный с карты OSM) в черновик 3D-котельной.
-  void setDraftBuildingPolygon(List<LatLng> points, {double? heightM}) {
+  /// Запускает режим рисования/подгонки 3D-здания жилого дома (МКД или частного дома) — 1-в-1 как у котельной.
+  void startDrawHouseBuilding({
+    int? forHouseId,
+    String? houseTitle,
+    HouseBuildingKind initialKind = HouseBuildingKind.mkd,
+    List<LatLng>? initialPoints,
+    double? initialHeightM,
+    AimInputMode? initialAimMode,
+  }) {
+    final defaultH = initialKind == HouseBuildingKind.privateHouse ? 5.5 : 12.0;
+    state = NetworkEditorState(
+      isActive: true,
+      tool: NetworkEditorTool.drawHouseBuilding,
+      aimMode: initialAimMode ?? state.aimMode,
+      lastSavedTemplate: state.lastSavedTemplate,
+      activeBrush: state.activeBrush,
+      hideSchematicLines: state.hideSchematicLines,
+      orthoSnapEnabled: false,
+      draftBuildingPoints: initialPoints != null ? List<LatLng>.from(initialPoints) : const [],
+      draftBuildingHeightM: (initialHeightM ?? defaultH).clamp(3.0, 35.0),
+      isBuildingContourClosed: initialPoints != null && initialPoints.length >= 3,
+      draftHouseKind: initialKind,
+      editingBuildingHouseId: forHouseId,
+      editingBuildingHouseTitle: houseTitle,
+    );
+  }
+
+  /// Переключает тип рисуемого 3D-дома (МКД / Частный дом) с адаптивной высотой по умолчанию.
+  void setDraftHouseKind(HouseBuildingKind kind) {
+    final curH = state.draftBuildingHeightM;
+    double nextH = curH;
+    if (kind == HouseBuildingKind.privateHouse && curH >= 9.0) {
+      nextH = 5.5;
+    } else if (kind == HouseBuildingKind.mkd && curH <= 7.0) {
+      nextH = 12.0;
+    }
     state = state.copyWith(
-      tool: NetworkEditorTool.drawBoilerBuilding,
+      draftHouseKind: kind,
+      draftBuildingHeightM: nextH,
+    );
+  }
+
+  /// Подставляет готовый полигон здания (например, автоподобранный с карты OSM) в черновик 3D-здания.
+  void setDraftBuildingPolygon(List<LatLng> points, {double? heightM}) {
+    final targetTool = state.tool == NetworkEditorTool.drawHouseBuilding
+        ? NetworkEditorTool.drawHouseBuilding
+        : NetworkEditorTool.drawBoilerBuilding;
+    state = state.copyWith(
+      tool: targetTool,
       draftBuildingPoints: List<LatLng>.from(points),
       draftBuildingHeightM: heightM?.clamp(3.0, 35.0),
       isBuildingContourClosed: points.length >= 3,
@@ -677,14 +749,17 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     state = state.copyWith(draftBuildingPoints: next, clearError: true);
   }
 
-  /// Добавляет угол основания рисуемой 3D-котельной (игнорирует дубликаты < 0.2 м).
+  /// Добавляет угол основания рисуемой 3D-котельной или 3D-дома (игнорирует дубликаты < 0.2 м).
   void addBuildingVertex(LatLng point) {
     if (state.draftBuildingPoints.isNotEmpty &&
         haversineDistanceM(state.draftBuildingPoints.last, point) < 0.2) {
       return;
     }
+    final targetTool = state.tool == NetworkEditorTool.drawHouseBuilding
+        ? NetworkEditorTool.drawHouseBuilding
+        : NetworkEditorTool.drawBoilerBuilding;
     state = state.copyWith(
-      tool: NetworkEditorTool.drawBoilerBuilding,
+      tool: targetTool,
       draftBuildingPoints: [...state.draftBuildingPoints, point],
       clearError: true,
     );
@@ -697,12 +772,13 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     );
   }
 
-  /// Сбрасывает черновик полигона 3D-здания котельной.
+  /// Сбрасывает черновик полигона 3D-здания (котельной или дома).
   void clearBuildingDraft() {
     state = state.copyWith(
       draftBuildingPoints: const [],
       isBuildingContourClosed: false,
       clearEditingBuildingBoilerHouse: true,
+      clearEditingBuildingHouse: true,
       clearAimCoordinate: true,
       clearActiveOrthoAngle: true,
       clearError: true,
@@ -813,7 +889,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
 
   /// Откат последнего действия (вершины рисования / разреза «Ножниц» / шага правки углов).
   void undoLastStep() {
-    if (state.tool == NetworkEditorTool.drawBoilerBuilding) {
+    if (state.isDrawingAny3DBuilding) {
       if (state.draftBuildingPoints.isEmpty) return;
       final next =
           state.draftBuildingPoints.sublist(0, state.draftBuildingPoints.length - 1);

@@ -19,8 +19,14 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 
 import '../../models/boiler_house_models.dart';
+import '../../models/location_models.dart';
 import '../../utils/heating_network_geometry.dart';
 import '../../utils/heating_network_styles.dart';
+
+/// Базовая прозрачность заливки 3D-объектов (стен и кровли), чтобы под объектом
+/// слегка просвечивала подложка карты (контур и номер дома 2ГИС/OSM).
+const double k3DBuildingWallAlpha = 0.76;
+const double k3DBuildingRoofAlpha = 0.74;
 
 /// Экранная геометрия 3D-здания котельной (общая для рендера и pixel-accurate hit-test).
 class Boiler3DScreenGeometry {
@@ -163,6 +169,214 @@ Boiler3DScreenGeometry computeBoiler3DScreenGeometry({
   );
 }
 
+/// Экранная геометрия 3D-здания жилого дома (МКД или частный дом) — 1-в-1 аналог котельной.
+class House3DScreenGeometry {
+  final SavedLocationResponse location;
+  final HouseBuildingKind kind;
+  final List<Offset> basePolygon;
+  final List<Offset> roofPolygon;
+  final Offset baseCenter;
+  final Offset roofCenter;
+  final double extrudePx;
+  final double ridgeLiftPx;
+  final double heightM;
+  final bool hasRealFootprint;
+
+  const House3DScreenGeometry({
+    required this.location,
+    required this.kind,
+    required this.basePolygon,
+    required this.roofPolygon,
+    required this.baseCenter,
+    required this.roofCenter,
+    required this.extrudePx,
+    required this.ridgeLiftPx,
+    required this.heightM,
+    required this.hasRealFootprint,
+  });
+
+  bool hitTest(Offset pt) {
+    if (pointInScreenPolygon(pt, roofPolygon)) return true;
+    if (pointInScreenPolygon(pt, basePolygon)) return true;
+    // Для частного дома учитываем также приподнятый скат крыши
+    if (ridgeLiftPx > 0.5) {
+      final raisedRoof = roofPolygon.map((p) => Offset(p.dx, p.dy - ridgeLiftPx * 0.7)).toList();
+      if (pointInScreenPolygon(pt, raisedRoof)) return true;
+    }
+    for (int i = 0; i < basePolygon.length; i++) {
+      final next = (i + 1) % basePolygon.length;
+      final wall = <Offset>[
+        basePolygon[i],
+        basePolygon[next],
+        roofPolygon[next],
+        roofPolygon[i],
+      ];
+      if (pointInScreenPolygon(pt, wall)) return true;
+    }
+    return false;
+  }
+}
+
+/// Строит экранную 3D-геометрию одного дома (МКД / частный дом) для текущей камеры.
+House3DScreenGeometry computeHouse3DScreenGeometry({
+  required SavedLocationResponse location,
+  required MapCamera camera,
+  List<LatLng>? fallbackDetectedPolygon,
+  double? fallbackDetectedHeightM,
+  double liftPx = 0.0,
+}) {
+  final centerGeo = LatLng(location.latitude, location.longitude);
+  final kind = resolveHouseBuildingKind(location);
+  final savedRing = parseBoilerBuildingPolygon(location.additionalData);
+  var realRing = savedRing ??
+      ((fallbackDetectedPolygon != null && fallbackDetectedPolygon.length >= 3)
+          ? fallbackDetectedPolygon
+          : null);
+  if (realRing != null && minDistanceToGeoRingM(centerGeo, realRing) > 20.0) {
+    realRing = null;
+  }
+  final hasExplicitSavedHeight =
+      location.additionalData?[kBoilerBuildingHeightMKey] != null;
+  final double heightM;
+  if (savedRing != null && hasExplicitSavedHeight) {
+    heightM = parseBoilerBuildingHeightM(location.additionalData);
+  } else if (fallbackDetectedHeightM != null && location.floors == null) {
+    heightM = kind == HouseBuildingKind.privateHouse
+        ? fallbackDetectedHeightM.clamp(4.0, 9.0)
+        : fallbackDetectedHeightM;
+  } else {
+    heightM = resolveHouseDefaultHeightM(location);
+  }
+  final zoom = camera.zoom;
+
+  final List<Offset> basePoly;
+  final double extrudePx;
+  var hasRealFootprint = false;
+
+  if (realRing != null) {
+    final projectedRing = realRing.map((p) => _projectPoint(camera, p)).toList();
+    final spanPx = _polygonScreenSpan(projectedRing);
+    if (spanPx >= 14.0) {
+      hasRealFootprint = true;
+      basePoly = projectedRing;
+      final rawExtrude = metersToScreenPixels(
+            meters: heightM,
+            latitudeDeg: location.latitude,
+            zoom: zoom,
+          ) *
+          0.90;
+      extrudePx = (kind == HouseBuildingKind.privateHouse
+              ? rawExtrude.clamp(6.0, 48.0)
+              : rawExtrude.clamp(10.0, 145.0)) +
+          liftPx;
+    } else {
+      final c = _projectPoint(camera, polygonCentroid(realRing));
+      basePoly = kind == HouseBuildingKind.privateHouse
+          ? _compactPrivateHouseBase(c)
+          : _compactMkdBase(c);
+      extrudePx = (kind == HouseBuildingKind.privateHouse ? 7.5 : 13.5) + liftPx;
+    }
+  } else {
+    final c = _projectPoint(camera, centerGeo);
+    basePoly = kind == HouseBuildingKind.privateHouse
+        ? _compactPrivateHouseBase(c)
+        : _compactMkdBase(c);
+    extrudePx = (kind == HouseBuildingKind.privateHouse ? 7.5 : 13.5) + liftPx;
+  }
+
+  final ridgeLiftPx = kind == HouseBuildingKind.privateHouse
+      ? (hasRealFootprint ? (extrudePx * 0.50).clamp(5.5, 22.0) : 7.0)
+      : 0.0;
+
+  final extrudeVec = Offset(0.0, -extrudePx);
+  final roofPoly = basePoly.map((p) => p + extrudeVec).toList();
+  final baseCenter = _polygonScreenCenter(basePoly);
+  final roofCenter = _polygonScreenCenter(roofPoly);
+
+  return House3DScreenGeometry(
+    location: location,
+    kind: kind,
+    basePolygon: basePoly,
+    roofPolygon: roofPoly,
+    baseCenter: baseCenter,
+    roofCenter: roofCenter,
+    extrudePx: extrudePx,
+    ridgeLiftPx: ridgeLiftPx,
+    heightM: heightM,
+    hasRealFootprint: hasRealFootprint,
+  );
+}
+
+List<Offset> _compactMkdBase(Offset c) {
+  const rx = 11.2;
+  const ry = 6.8;
+  return <Offset>[
+    Offset(c.dx, c.dy - ry),
+    Offset(c.dx + rx, c.dy),
+    Offset(c.dx, c.dy + ry),
+    Offset(c.dx - rx, c.dy),
+  ];
+}
+
+List<Offset> _compactPrivateHouseBase(Offset c) {
+  const rx = 9.0;
+  const ry = 5.8;
+  return <Offset>[
+    Offset(c.dx, c.dy - ry),
+    Offset(c.dx + rx, c.dy),
+    Offset(c.dx, c.dy + ry),
+    Offset(c.dx - rx, c.dy),
+  ];
+}
+
+/// Точный hit-test по 3D-домам (МКД и частным домам).
+SavedLocationResponse? findHouse3DAtScreenPoint({
+  required Offset screenPoint,
+  required MapCamera camera,
+  required List<SavedLocationResponse> houses,
+  Map<int, List<LatLng>> autoDetectedPolygons = const {},
+  Map<int, double> autoDetectedHeightsM = const {},
+  int? filterBoilerHouseId,
+  double fallbackRadiusPt = 22.0,
+}) {
+  final geoms = <House3DScreenGeometry>[];
+  for (final loc in houses) {
+    if (loc.boilerHouseId == null || loc.boilerHouseId == 0) continue;
+    if (filterBoilerHouseId != null && loc.boilerHouseId != filterBoilerHouseId) continue;
+    if (loc.latitude == 0 && loc.longitude == 0) continue;
+    geoms.add(
+      computeHouse3DScreenGeometry(
+        location: loc,
+        camera: camera,
+        fallbackDetectedPolygon: autoDetectedPolygons[loc.id],
+        fallbackDetectedHeightM: autoDetectedHeightsM[loc.id],
+      ),
+    );
+  }
+
+  geoms.sort((a, b) => b.baseCenter.dy.compareTo(a.baseCenter.dy));
+
+  for (final g in geoms) {
+    if (g.hitTest(screenPoint)) {
+      return g.location;
+    }
+  }
+
+  SavedLocationResponse? best;
+  double bestDist = fallbackRadiusPt;
+  for (final g in geoms) {
+    final d = math.min(
+      (screenPoint - g.roofCenter).distance,
+      (screenPoint - g.baseCenter).distance,
+    );
+    if (d <= bestDist) {
+      bestDist = d;
+      best = g.location;
+    }
+  }
+  return best;
+}
+
 List<Offset> _compactIsometricPavilionBase(Offset c) {
   const rx = 11.0;
   const ry = 6.8;
@@ -228,14 +442,23 @@ class Boiler3DBuildingLayer extends StatefulWidget {
   final Map<int, String> colorStatuses;
   final Map<int, List<LatLng>> autoDetectedPolygons;
   final Map<int, double> autoDetectedHeightsM;
+  final List<SavedLocationResponse> houses;
+  final Map<int, String> houseColorStatuses;
+  final Map<int, List<LatLng>> autoDetectedHousePolygons;
+  final Map<int, double> autoDetectedHouseHeightsM;
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
+  final int? selectedHouseId;
+  final int? hoveredHouseId;
   final int? editingBoilerHouseId;
+  final int? editingHouseId;
   final List<LatLng> draftBuildingPoints;
   final LatLng? draftAimPoint;
   final double draftBuildingHeightM;
   final bool isDrawingBuilding;
+  final bool isDrawingHouse;
+  final HouseBuildingKind draftHouseKind;
   final bool isDraftBuildingClosed;
 
   const Boiler3DBuildingLayer({
@@ -244,14 +467,23 @@ class Boiler3DBuildingLayer extends StatefulWidget {
     required this.colorStatuses,
     this.autoDetectedPolygons = const {},
     this.autoDetectedHeightsM = const {},
+    this.houses = const [],
+    this.houseColorStatuses = const {},
+    this.autoDetectedHousePolygons = const {},
+    this.autoDetectedHouseHeightsM = const {},
     this.filterBoilerHouseId,
     this.selectedBoilerHouseId,
     this.hoveredBoilerHouseId,
+    this.selectedHouseId,
+    this.hoveredHouseId,
     this.editingBoilerHouseId,
+    this.editingHouseId,
     this.draftBuildingPoints = const [],
     this.draftAimPoint,
     this.draftBuildingHeightM = kDefaultBoilerBuildingHeightM,
     this.isDrawingBuilding = false,
+    this.isDrawingHouse = false,
+    this.draftHouseKind = HouseBuildingKind.mkd,
     this.isDraftBuildingClosed = false,
   });
 
@@ -269,6 +501,13 @@ class _Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
         continue;
       }
       final st = widget.colorStatuses[bh.id];
+      if (st == 'full' || st == 'partial') return true;
+    }
+    for (final loc in widget.houses) {
+      if (widget.filterBoilerHouseId != null && loc.boilerHouseId != widget.filterBoilerHouseId) {
+        continue;
+      }
+      final st = widget.houseColorStatuses[loc.id];
       if (st == 'full' || st == 'partial') return true;
     }
     return false;
@@ -322,14 +561,23 @@ class _Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
                 colorStatuses: widget.colorStatuses,
                 autoDetectedPolygons: widget.autoDetectedPolygons,
                 autoDetectedHeightsM: widget.autoDetectedHeightsM,
+                houses: widget.houses,
+                houseColorStatuses: widget.houseColorStatuses,
+                autoDetectedHousePolygons: widget.autoDetectedHousePolygons,
+                autoDetectedHouseHeightsM: widget.autoDetectedHouseHeightsM,
                 filterBoilerHouseId: widget.filterBoilerHouseId,
                 selectedBoilerHouseId: widget.selectedBoilerHouseId,
                 hoveredBoilerHouseId: widget.hoveredBoilerHouseId,
+                selectedHouseId: widget.selectedHouseId,
+                hoveredHouseId: widget.hoveredHouseId,
                 editingBoilerHouseId: widget.editingBoilerHouseId,
+                editingHouseId: widget.editingHouseId,
                 draftBuildingPoints: widget.draftBuildingPoints,
                 draftAimPoint: widget.draftAimPoint,
                 draftBuildingHeightM: widget.draftBuildingHeightM,
                 isDrawingBuilding: widget.isDrawingBuilding,
+                isDrawingHouse: widget.isDrawingHouse,
+                draftHouseKind: widget.draftHouseKind,
                 isDraftBuildingClosed: widget.isDraftBuildingClosed,
                 pulseValue: _pulseCtrl.value,
                 isDark: isDark,
@@ -372,14 +620,23 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   final Map<int, String> colorStatuses;
   final Map<int, List<LatLng>> autoDetectedPolygons;
   final Map<int, double> autoDetectedHeightsM;
+  final List<SavedLocationResponse> houses;
+  final Map<int, String> houseColorStatuses;
+  final Map<int, List<LatLng>> autoDetectedHousePolygons;
+  final Map<int, double> autoDetectedHouseHeightsM;
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
+  final int? selectedHouseId;
+  final int? hoveredHouseId;
   final int? editingBoilerHouseId;
+  final int? editingHouseId;
   final List<LatLng> draftBuildingPoints;
   final LatLng? draftAimPoint;
   final double draftBuildingHeightM;
   final bool isDrawingBuilding;
+  final bool isDrawingHouse;
+  final HouseBuildingKind draftHouseKind;
   final bool isDraftBuildingClosed;
   final double pulseValue;
   final bool isDark;
@@ -390,14 +647,23 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     required this.colorStatuses,
     required this.autoDetectedPolygons,
     required this.autoDetectedHeightsM,
+    required this.houses,
+    required this.houseColorStatuses,
+    required this.autoDetectedHousePolygons,
+    required this.autoDetectedHouseHeightsM,
     required this.filterBoilerHouseId,
     required this.selectedBoilerHouseId,
     required this.hoveredBoilerHouseId,
+    required this.selectedHouseId,
+    required this.hoveredHouseId,
     required this.editingBoilerHouseId,
+    required this.editingHouseId,
     required this.draftBuildingPoints,
     required this.draftAimPoint,
     required this.draftBuildingHeightM,
     required this.isDrawingBuilding,
+    required this.isDrawingHouse,
+    required this.draftHouseKind,
     required this.isDraftBuildingClosed,
     required this.pulseValue,
     required this.isDark,
@@ -443,14 +709,53 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     );
   }
 
+  static _BuildingPalette _paletteForHouse(
+    String status, {
+    required HouseBuildingKind kind,
+    required bool isHighlighted,
+  }) {
+    if (status == 'full' || status == 'partial') {
+      return _paletteForStatus(status, isHighlighted: isHighlighted);
+    }
+    if (kind == HouseBuildingKind.privateHouse) {
+      // Частный дом: тёплые светлые жилые стены + выразительная терракотово-черепичная скатная крыша
+      return _BuildingPalette(
+        roofLight: isHighlighted ? const Color(0xFFFCD34D) : const Color(0xFFF59E0B),
+        roofMid: isHighlighted ? const Color(0xFFD97706) : const Color(0xFFB45309),
+        roofDeck: const Color(0xFF92400E),
+        wallSunTop: isHighlighted ? const Color(0xFF6EE7B7) : const Color(0xFF34D399),
+        wallSunBottom: isHighlighted ? const Color(0xFF10B981) : const Color(0xFF059669),
+        wallShadowTop: isHighlighted ? const Color(0xFF059669) : const Color(0xFF047857),
+        wallShadowBottom: isHighlighted ? const Color(0xFF065F46) : const Color(0xFF064E3B),
+        highlightEdge: const Color(0xFFFEF3C7),
+        glow: const Color(0xFF34D399),
+      );
+    }
+    // МКД: свежий архитектурный изумрудно-мятный блок с плоской кровлей и окнами по этажам
+    return _BuildingPalette(
+      roofLight: isHighlighted ? const Color(0xFFA7F3D0) : const Color(0xFF6EE7B7),
+      roofMid: isHighlighted ? const Color(0xFF34D399) : const Color(0xFF10B981),
+      roofDeck: isHighlighted ? const Color(0xFF10B981) : const Color(0xFF059669),
+      wallSunTop: isHighlighted ? const Color(0xFF34D399) : const Color(0xFF10B981),
+      wallSunBottom: isHighlighted ? const Color(0xFF059669) : const Color(0xFF047857),
+      wallShadowTop: isHighlighted ? const Color(0xFF047857) : const Color(0xFF065F46),
+      wallShadowBottom: isHighlighted ? const Color(0xFF064E3B) : const Color(0xFF022C22),
+      highlightEdge: const Color(0xFFD1FAE5),
+      glow: const Color(0xFF34D399),
+    );
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final screenRect = Rect.fromLTWH(-180, -180, size.width + 360, size.height + 360);
 
-    final geoms = <Boiler3DScreenGeometry>[];
+    // Единая сортировка по глубине (baseCenter.dy) для котельных и домов вместе —
+    // исключает визуальное перекрытие дальних зданий поверх ближних!
+    final items = <({double sortY, Boiler3DScreenGeometry? boiler, House3DScreenGeometry? house})>[];
+
     for (final bh in boilerHouses) {
       if (filterBoilerHouseId != null && bh.id != filterBoilerHouseId) continue;
-      if (isDrawingBuilding && editingBoilerHouseId == bh.id) continue;
+      if (isDrawingBuilding && !isDrawingHouse && editingBoilerHouseId == bh.id) continue;
       if (bh.latitude == 0 && bh.longitude == 0) continue;
       final isSelected = bh.id == selectedBoilerHouseId;
       final isHovered = bh.id == hoveredBoilerHouseId;
@@ -465,25 +770,70 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
         continue;
       }
-      geoms.add(g);
+      items.add((sortY: g.baseCenter.dy, boiler: g, house: null));
     }
 
-    geoms.sort((a, b) => a.baseCenter.dy.compareTo(b.baseCenter.dy));
-
-    for (final g in geoms) {
-      final status = colorStatuses[g.boilerHouse.id] ?? 'normal';
-      final isSelected = g.boilerHouse.id == selectedBoilerHouseId;
-      final isHovered = g.boilerHouse.id == hoveredBoilerHouseId;
-      final isDimmed = hoveredBoilerHouseId != null && !isHovered && !isSelected && status == 'normal';
-
-      _paint3DBuilding(
-        canvas,
-        g,
-        status: status,
-        isSelected: isSelected,
-        isHovered: isHovered,
-        isDimmed: isDimmed,
+    for (final loc in houses) {
+      if (loc.boilerHouseId == null || loc.boilerHouseId == 0) continue;
+      if (filterBoilerHouseId != null && loc.boilerHouseId != filterBoilerHouseId) continue;
+      if (isDrawingBuilding && isDrawingHouse && editingHouseId == loc.id) continue;
+      if (loc.latitude == 0 && loc.longitude == 0) continue;
+      final isSelected = loc.id == selectedHouseId;
+      final isHovered = loc.id == hoveredHouseId ||
+          (hoveredBoilerHouseId != null && loc.boilerHouseId == hoveredBoilerHouseId);
+      final lift = isSelected ? 2.2 : (isHovered ? 1.5 : 0.0);
+      final g = computeHouse3DScreenGeometry(
+        location: loc,
+        camera: camera,
+        fallbackDetectedPolygon: autoDetectedHousePolygons[loc.id],
+        fallbackDetectedHeightM: autoDetectedHouseHeightsM[loc.id],
+        liftPx: lift,
       );
+      if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
+        continue;
+      }
+      items.add((sortY: g.baseCenter.dy, boiler: null, house: g));
+    }
+
+    items.sort((a, b) => a.sortY.compareTo(b.sortY));
+
+    for (final it in items) {
+      if (it.boiler != null) {
+        final g = it.boiler!;
+        final status = colorStatuses[g.boilerHouse.id] ?? 'normal';
+        final isSelected = g.boilerHouse.id == selectedBoilerHouseId;
+        final isHovered = g.boilerHouse.id == hoveredBoilerHouseId;
+        final isDimmed =
+            hoveredBoilerHouseId != null && !isHovered && !isSelected && status == 'normal';
+
+        _paint3DBuilding(
+          canvas,
+          g,
+          status: status,
+          isSelected: isSelected,
+          isHovered: isHovered,
+          isDimmed: isDimmed,
+        );
+      } else if (it.house != null) {
+        final g = it.house!;
+        final status = houseColorStatuses[g.location.id] ?? 'normal';
+        final isSelected = g.location.id == selectedHouseId;
+        final isHovered = g.location.id == hoveredHouseId ||
+            (hoveredBoilerHouseId != null && g.location.boilerHouseId == hoveredBoilerHouseId);
+        final isDimmed = hoveredBoilerHouseId != null &&
+            g.location.boilerHouseId != hoveredBoilerHouseId &&
+            !isSelected &&
+            status == 'normal';
+
+        _paint3DHouse(
+          canvas,
+          g,
+          status: status,
+          isSelected: isSelected,
+          isHovered: isHovered,
+          isDimmed: isDimmed,
+        );
+      }
     }
 
     if (isDrawingBuilding && (draftBuildingPoints.isNotEmpty || draftAimPoint != null)) {
@@ -634,8 +984,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
             colors: [
-              topColor.withValues(alpha: 0.96 * alphaMul),
-              botColor.withValues(alpha: 0.98 * alphaMul),
+              topColor.withValues(alpha: k3DBuildingWallAlpha * alphaMul),
+              botColor.withValues(alpha: (k3DBuildingWallAlpha + 0.04) * alphaMul),
             ],
           ).createShader(wallRect),
       );
@@ -718,8 +1068,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            palette.roofLight.withValues(alpha: 0.97 * alphaMul),
-            palette.roofMid.withValues(alpha: 0.97 * alphaMul),
+            palette.roofLight.withValues(alpha: k3DBuildingRoofAlpha * alphaMul),
+            palette.roofMid.withValues(alpha: (k3DBuildingRoofAlpha + 0.03) * alphaMul),
           ],
         ).createShader(roofBounds),
     );
@@ -737,7 +1087,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       final insetPath = _pathFromPoints(insetPts);
       canvas.drawPath(
         insetPath,
-        Paint()..color = palette.roofDeck.withValues(alpha: 0.72 * alphaMul),
+        Paint()..color = palette.roofDeck.withValues(alpha: 0.50 * alphaMul),
       );
       canvas.drawPath(
         insetPath,
@@ -832,6 +1182,589 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         isHovered: isHovered,
       );
     }
+  }
+
+  /// Рисует полупрозрачный 3D-дом (МКД с окнами и плоской кровлей ИЛИ частный дом со скатной крышей).
+  void _paint3DHouse(
+    Canvas canvas,
+    House3DScreenGeometry g, {
+    required String status,
+    required bool isSelected,
+    required bool isHovered,
+    required bool isDimmed,
+  }) {
+    final base = g.basePolygon;
+    final roof = g.roofPolygon;
+    if (base.length < 3 || roof.length != base.length) return;
+
+    final isPrivate = g.kind == HouseBuildingKind.privateHouse;
+    final palette = _paletteForHouse(
+      status,
+      kind: g.kind,
+      isHighlighted: isSelected || isHovered,
+    );
+    final alphaMul = isDimmed ? 0.36 : 1.0;
+
+    // 1) Мягкая тень на землю
+    final basePath = _pathFromPoints(base);
+    final castShift = Offset(g.extrudePx * 0.22, g.extrudePx * 0.13);
+    canvas.drawPath(
+      basePath.shift(castShift),
+      Paint()
+        ..color = Colors.black.withValues(alpha: (isDark ? 0.30 : 0.13) * alphaMul)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
+    );
+    canvas.drawPath(
+      basePath,
+      Paint()
+        ..color = Colors.black.withValues(alpha: (isDark ? 0.38 : 0.20) * alphaMul)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeJoin = StrokeJoin.round
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2),
+    );
+
+    // 2) Свечение при аварии или наведении/выделении
+    if (status == 'full' || status == 'partial') {
+      final pulseAlpha = 0.20 + 0.28 * pulseValue;
+      canvas.drawPath(
+        basePath,
+        Paint()
+          ..color = palette.glow.withValues(alpha: pulseAlpha)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 4.5 + 3.5 * pulseValue
+          ..strokeJoin = StrokeJoin.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
+      );
+    } else if (isSelected || isHovered) {
+      final glowColor = isSelected
+          ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
+          : palette.glow;
+      canvas.drawPath(
+        basePath,
+        Paint()
+          ..color = glowColor.withValues(alpha: isSelected ? 0.62 : 0.44)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSelected ? 5.0 : 4.0
+          ..strokeJoin = StrokeJoin.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.8),
+      );
+    }
+
+    // 3) Стены с трёхтонным освещением (полупрозрачные, чтобы просвечивала подложка карты)
+    final isCwScreen = _signedScreenArea(base) > 0;
+    final walls = <({
+      int i,
+      int next,
+      double avgY,
+      double sunFactor,
+      bool isFrontFacing,
+      double edgeLenPx,
+    })>[];
+    const lightX = -0.82;
+    const lightY = -0.57;
+
+    for (int i = 0; i < base.length; i++) {
+      final next = (i + 1) % base.length;
+      final a = base[i];
+      final b = base[next];
+      final dx = b.dx - a.dx;
+      final dy = b.dy - a.dy;
+      final len = math.sqrt(dx * dx + dy * dy);
+      final double nx;
+      final double ny;
+      if (len > 1e-3) {
+        if (isCwScreen) {
+          nx = dy / len;
+          ny = -dx / len;
+        } else {
+          nx = -dy / len;
+          ny = dx / len;
+        }
+      } else {
+        nx = 0.0;
+        ny = 1.0;
+      }
+      final sunDot = (nx * lightX + ny * lightY).clamp(-1.0, 1.0);
+      walls.add((
+        i: i,
+        next: next,
+        avgY: (a.dy + b.dy) * 0.5,
+        sunFactor: (sunDot + 1.0) * 0.5,
+        isFrontFacing: ny > -0.15,
+        edgeLenPx: len,
+      ));
+    }
+    walls.sort((a, b) => a.avgY.compareTo(b.avgY));
+
+    final floors = isPrivate
+        ? (g.location.floors ?? 1).clamp(1, 2)
+        : (g.location.floors ?? (g.heightM / 3.0).round()).clamp(2, 14);
+
+    for (final w in walls) {
+      final b0 = base[w.i];
+      final b1 = base[w.next];
+      final r0 = roof[w.i];
+      final r1 = roof[w.next];
+
+      final quad = Path()
+        ..moveTo(b0.dx, b0.dy)
+        ..lineTo(b1.dx, b1.dy)
+        ..lineTo(r1.dx, r1.dy)
+        ..lineTo(r0.dx, r0.dy)
+        ..close();
+
+      final topColor = Color.lerp(palette.wallShadowTop, palette.wallSunTop, w.sunFactor)!;
+      final botColor = Color.lerp(palette.wallShadowBottom, palette.wallSunBottom, w.sunFactor)!;
+      canvas.drawPath(
+        quad,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              topColor.withValues(alpha: (k3DBuildingWallAlpha - 0.02) * alphaMul),
+              botColor.withValues(alpha: (k3DBuildingWallAlpha + 0.02) * alphaMul),
+            ],
+          ).createShader(quad.getBounds()),
+      );
+
+      // Окна и линии этажей на видимых фасадах:
+      // - у МКД — частые ряды окон по этажам (сразу читается многоэтажка);
+      // - у частного дома — 1-2 уютных тёплых окна коттеджа.
+      if (w.isFrontFacing && w.edgeLenPx >= 10.0 && g.extrudePx >= 7.0) {
+        _paintHouseFacadeWindows(
+          canvas,
+          b0: b0,
+          b1: b1,
+          r0: r0,
+          r1: r1,
+          edgeLenPx: w.edgeLenPx,
+          extrudePx: g.extrudePx,
+          floors: floors,
+          isPrivate: isPrivate,
+          sunFactor: w.sunFactor,
+          alphaMul: alphaMul,
+        );
+      }
+
+      // Чёткие рёбра и цоколь
+      final edgePaint = Paint()
+        ..color = Colors.black.withValues(alpha: 0.18 * alphaMul)
+        ..strokeWidth = 0.75;
+      canvas.drawLine(b0, r0, edgePaint);
+      canvas.drawLine(b1, r1, edgePaint);
+      canvas.drawLine(
+        b0,
+        b1,
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.24 * alphaMul)
+          ..strokeWidth = 0.85,
+      );
+    }
+
+    // 4) Кровля:
+    // - Частный дом → настоящая 3D скатная/вальмовая крыша с коньком и маленькой трубой;
+    // - МКД → плоская утопленная кровля с парапетом и надстройками лифтовых шахт.
+    double highestRoofY = roof.first.dy;
+    for (final p in roof) {
+      if (p.dy < highestRoofY) highestRoofY = p.dy;
+    }
+
+    if (isPrivate) {
+      highestRoofY = _paintPitchedRoof(
+        canvas,
+        roof: roof,
+        roofCenter: g.roofCenter,
+        ridgeLiftPx: g.ridgeLiftPx,
+        palette: palette,
+        alphaMul: alphaMul,
+        isSelected: isSelected,
+        isHovered: isHovered,
+        hasRealFootprint: g.hasRealFootprint,
+      );
+    } else {
+      final roofPath = _pathFromPoints(roof);
+      final roofBounds = roofPath.getBounds();
+      canvas.drawPath(
+        roofPath,
+        Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              palette.roofLight.withValues(alpha: k3DBuildingRoofAlpha * alphaMul),
+              palette.roofMid.withValues(alpha: (k3DBuildingRoofAlpha + 0.03) * alphaMul),
+            ],
+          ).createShader(roofBounds),
+      );
+
+      // Парапет и лифтовые надстройки МКД
+      if (g.hasRealFootprint && roofBounds.width >= 24 && roofBounds.height >= 16) {
+        final insetPts = roof
+            .map(
+              (p) => Offset(
+                g.roofCenter.dx + (p.dx - g.roofCenter.dx) * 0.86,
+                g.roofCenter.dy + (p.dy - g.roofCenter.dy) * 0.86,
+              ),
+            )
+            .toList();
+        final insetPath = _pathFromPoints(insetPts);
+        canvas.drawPath(
+          insetPath,
+          Paint()..color = palette.roofDeck.withValues(alpha: 0.44 * alphaMul),
+        );
+        canvas.drawPath(
+          insetPath,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.14 * alphaMul)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.9,
+        );
+
+        // 1–2 компактные надстройки выходов на кровлю / машинных помещений лифтов МКД
+        if (roofBounds.width >= 48 && roofBounds.height >= 28) {
+          final count = (g.location.entrancesCount ?? 2).clamp(1, 3);
+          for (int k = 0; k < count; k++) {
+            final t = count == 1 ? 0.5 : (0.28 + 0.44 * (k / (count - 1)));
+            final bx = roofBounds.left + roofBounds.width * t;
+            final by = g.roofCenter.dy;
+            if (!pointInScreenPolygon(Offset(bx, by), insetPts)) continue;
+            final bBase = Rect.fromCenter(center: Offset(bx, by), width: 8.5, height: 5.5);
+            final bTop = bBase.shift(const Offset(0, -3.0));
+            canvas.drawRect(
+              Rect.fromLTRB(bBase.left, bTop.bottom, bBase.right, bBase.bottom),
+              Paint()..color = palette.wallShadowTop.withValues(alpha: 0.74 * alphaMul),
+            );
+            canvas.drawRect(
+              bTop,
+              Paint()..color = palette.roofLight.withValues(alpha: 0.84 * alphaMul),
+            );
+          }
+        }
+      }
+
+      if (isSelected || isHovered) {
+        final rimColor = isSelected
+            ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
+            : Colors.white.withValues(alpha: 0.85);
+        canvas.drawPath(
+          roofPath,
+          Paint()
+            ..color = rimColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = isSelected ? 2.1 : 1.5
+            ..strokeJoin = StrokeJoin.round,
+        );
+      } else {
+        canvas.drawPath(
+          roofPath,
+          Paint()
+            ..color = palette.highlightEdge.withValues(alpha: 0.42 * alphaMul)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.95
+            ..strokeJoin = StrokeJoin.round,
+        );
+      }
+    }
+
+    // 5) Компактная подпись дома (при сильном приближении или выделении/аварии)
+    if (camera.zoom >= 17.2 || isSelected || isHovered || status == 'full') {
+      _paintHouseRoofLabel(
+        canvas,
+        g,
+        anchorTopY: highestRoofY,
+        status: status,
+        isSelected: isSelected,
+        isHovered: isHovered,
+      );
+    }
+  }
+
+  /// Рисует окна на фасаде 3D-дома:
+  /// у МКД — многоэтажная сетка окон по этажам; у частного дома — 1–2 уютных окна.
+  void _paintHouseFacadeWindows(
+    Canvas canvas, {
+    required Offset b0,
+    required Offset b1,
+    required Offset r0,
+    required Offset r1,
+    required double edgeLenPx,
+    required double extrudePx,
+    required int floors,
+    required bool isPrivate,
+    required double sunFactor,
+    required double alphaMul,
+  }) {
+    final visibleRows = isPrivate
+        ? (extrudePx >= 14.0 ? math.min(floors, 2) : 1)
+        : (extrudePx / 6.0).floor().clamp(1, math.min(floors, 8));
+    final cols = isPrivate
+        ? (edgeLenPx / 12.0).floor().clamp(1, 3)
+        : (edgeLenPx / 7.2).floor().clamp(1, 10);
+
+    final winColor = (isPrivate
+            ? const Color(0xFFFEF9C3) // тёплый уютный свет окон частного дома
+            : (sunFactor > 0.5 ? const Color(0xFFECFEFF) : const Color(0xFFBAE6FD)))
+        .withValues(alpha: (sunFactor > 0.5 ? 0.56 : 0.36) * alphaMul);
+    final winPaint = Paint()..color = winColor;
+
+    // У МКД добавляем деликатные межэтажные пояски
+    if (!isPrivate && visibleRows >= 2 && extrudePx >= 16.0) {
+      final bandPaint = Paint()
+        ..color = Colors.black.withValues(alpha: 0.11 * alphaMul)
+        ..strokeWidth = 0.65;
+      for (int f = 1; f < visibleRows; f++) {
+        final tv = f / visibleRows;
+        canvas.drawLine(
+          Offset.lerp(b0, r0, tv)!,
+          Offset.lerp(b1, r1, tv)!,
+          bandPaint,
+        );
+      }
+    }
+
+    for (int row = 0; row < visibleRows; row++) {
+      final v0 = (row + 0.24) / visibleRows;
+      final v1 = (row + 0.72) / visibleRows;
+      if (v1 > 0.94) continue;
+      for (int col = 0; col < cols; col++) {
+        final u0 = (col + (isPrivate ? 0.24 : 0.20)) / cols;
+        final u1 = (col + (isPrivate ? 0.76 : 0.80)) / cols;
+        final p00 = Offset.lerp(Offset.lerp(b0, b1, u0)!, Offset.lerp(r0, r1, u0)!, v0)!;
+        final p10 = Offset.lerp(Offset.lerp(b0, b1, u1)!, Offset.lerp(r0, r1, u1)!, v0)!;
+        final p11 = Offset.lerp(Offset.lerp(b0, b1, u1)!, Offset.lerp(r0, r1, u1)!, v1)!;
+        final p01 = Offset.lerp(Offset.lerp(b0, b1, u0)!, Offset.lerp(r0, r1, u0)!, v1)!;
+        final wp = Path()
+          ..moveTo(p00.dx, p00.dy)
+          ..lineTo(p10.dx, p10.dy)
+          ..lineTo(p11.dx, p11.dy)
+          ..lineTo(p01.dx, p01.dy)
+          ..close();
+        canvas.drawPath(wp, winPaint);
+      }
+    }
+  }
+
+  /// Рисует 3D скатную (вальмовую) крышу с коньком вдоль главной оси частного дома.
+  double _paintPitchedRoof(
+    Canvas canvas, {
+    required List<Offset> roof,
+    required Offset roofCenter,
+    required double ridgeLiftPx,
+    required _BuildingPalette palette,
+    required double alphaMul,
+    required bool isSelected,
+    required bool isHovered,
+    required bool hasRealFootprint,
+  }) {
+    // Находим направление самой длинной стены дома, чтобы конёк шёл строго вдоль здания
+    double bestLen = -1.0;
+    double ux = 1.0;
+    double uy = 0.0;
+    for (int i = 0; i < roof.length; i++) {
+      final a = roof[i];
+      final b = roof[(i + 1) % roof.length];
+      final dx = b.dx - a.dx;
+      final dy = b.dy - a.dy;
+      final len = math.sqrt(dx * dx + dy * dy);
+      if (len > bestLen && len > 1e-3) {
+        bestLen = len;
+        ux = dx / len;
+        uy = dy / len;
+      }
+    }
+
+    double minProj = double.infinity;
+    double maxProj = double.negativeInfinity;
+    for (final p in roof) {
+      final pr = (p.dx - roofCenter.dx) * ux + (p.dy - roofCenter.dy) * uy;
+      if (pr < minProj) minProj = pr;
+      if (pr > maxProj) maxProj = pr;
+    }
+
+    final span = maxProj - minProj;
+    final ridgeHalf = (span * 0.26).clamp(0.0, 26.0);
+    final midProj = (minProj + maxProj) * 0.5;
+    final ridgeA = Offset(
+      roofCenter.dx + ux * (midProj - ridgeHalf),
+      roofCenter.dy + uy * (midProj - ridgeHalf) - ridgeLiftPx,
+    );
+    final ridgeB = Offset(
+      roofCenter.dx + ux * (midProj + ridgeHalf),
+      roofCenter.dy + uy * (midProj + ridgeHalf) - ridgeLiftPx,
+    );
+
+    final isCwScreen = _signedScreenArea(roof) > 0;
+    const lightX = -0.82;
+    const lightY = -0.57;
+
+    // Строим скаты от каждого ребра карниза к коньку (сортировка от дальних к ближним)
+    final slopes = <({Path path, double avgY, double sunFactor})>[];
+    for (int i = 0; i < roof.length; i++) {
+      final a = roof[i];
+      final b = roof[(i + 1) % roof.length];
+      final dx = b.dx - a.dx;
+      final dy = b.dy - a.dy;
+      final len = math.sqrt(dx * dx + dy * dy);
+      final double nx;
+      final double ny;
+      if (len > 1e-3) {
+        nx = isCwScreen ? dy / len : -dy / len;
+        ny = isCwScreen ? -dx / len : dx / len;
+      } else {
+        nx = 0.0;
+        ny = 1.0;
+      }
+      final sunFactor = ((nx * lightX + ny * lightY).clamp(-1.0, 1.0) + 1.0) * 0.5;
+
+      // Привязываем вершины ребра к ближайшему концу конька: длинные стены дают трапеции, торцы — треугольники
+      final pa = (a.dx - roofCenter.dx) * ux + (a.dy - roofCenter.dy) * uy;
+      final pb = (b.dx - roofCenter.dx) * ux + (b.dy - roofCenter.dy) * uy;
+      final nearA = pa <= midProj ? ridgeA : ridgeB;
+      final nearB = pb <= midProj ? ridgeA : ridgeB;
+
+      final slopePath = Path()
+        ..moveTo(a.dx, a.dy)
+        ..lineTo(b.dx, b.dy)
+        ..lineTo(nearB.dx, nearB.dy);
+      if ((nearA - nearB).distance > 0.5) {
+        slopePath.lineTo(nearA.dx, nearA.dy);
+      }
+      slopePath.close();
+
+      slopes.add((
+        path: slopePath,
+        avgY: (a.dy + b.dy + nearA.dy + nearB.dy) * 0.25,
+        sunFactor: sunFactor,
+      ));
+    }
+    slopes.sort((a, b) => a.avgY.compareTo(b.avgY));
+
+    for (final s in slopes) {
+      final fillColor = Color.lerp(palette.roofDeck, palette.roofLight, s.sunFactor)!;
+      canvas.drawPath(
+        s.path,
+        Paint()..color = fillColor.withValues(alpha: (k3DBuildingRoofAlpha + 0.04) * alphaMul),
+      );
+      canvas.drawPath(
+        s.path,
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.16 * alphaMul)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.85
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    // Светлый конёк крыши (главная узнаваемая деталь частного дома!)
+    canvas.drawLine(
+      ridgeA,
+      ridgeB,
+      Paint()
+        ..color = palette.highlightEdge.withValues(alpha: 0.88 * alphaMul)
+        ..strokeWidth = hasRealFootprint ? 1.8 : 1.4
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Маленькая аккуратная печная/дымоходная труба на скате частного дома
+    if (hasRealFootprint && ridgeLiftPx >= 7.0) {
+      final chimBase = Offset.lerp(ridgeA, ridgeB, 0.72)! + const Offset(0, 1.5);
+      final chimRect = Rect.fromCenter(
+        center: Offset(chimBase.dx, chimBase.dy - 2.6),
+        width: 4.2,
+        height: 5.2,
+      );
+      canvas.drawRect(
+        chimRect,
+        Paint()..color = const Color(0xFF7C2D12).withValues(alpha: 0.86 * alphaMul),
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(chimRect.left - 0.6, chimRect.top - 1.2, chimRect.width + 1.2, 1.5),
+        Paint()..color = const Color(0xFF431407).withValues(alpha: 0.90 * alphaMul),
+      );
+    }
+
+    if (isSelected || isHovered) {
+      final rimColor = isSelected
+          ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
+          : Colors.white.withValues(alpha: 0.85);
+      canvas.drawPath(
+        _pathFromPoints(roof),
+        Paint()
+          ..color = rimColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = isSelected ? 2.0 : 1.4
+          ..strokeJoin = StrokeJoin.round,
+      );
+    }
+
+    return math.min(ridgeA.dy, ridgeB.dy);
+  }
+
+  void _paintHouseRoofLabel(
+    Canvas canvas,
+    House3DScreenGeometry g, {
+    required double anchorTopY,
+    required String status,
+    required bool isSelected,
+    required bool isHovered,
+  }) {
+    final raw = g.location.name.trim();
+    if (raw.isEmpty) return;
+    // Для краткой бирки на крыше оставляем последнюю часть адреса или до 18 символов
+    final parts = raw.split(',');
+    final shortRaw = parts.length >= 2 && parts.last.trim().length <= 10
+        ? '${parts[parts.length - 2].trim()}, ${parts.last.trim()}'
+        : raw;
+    final label = shortRaw.length > 20 ? '${shortRaw.substring(0, 19)}…' : shortRaw;
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          color: isSelected || status == 'full' || status == 'partial'
+              ? Colors.white
+              : (isDark ? Colors.white : const Color(0xFF0F172A)),
+          fontSize: isSelected || isHovered ? 10.2 : 9.4,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.15,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout(maxWidth: 150);
+
+    const padX = 6.0;
+    const padY = 2.2;
+    final pillW = tp.width + padX * 2;
+    final pillH = tp.height + padY * 2;
+    final pillCenter = Offset(g.roofCenter.dx, anchorTopY - pillH * 0.5 - 5.0);
+    final rrect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: pillCenter, width: pillW, height: pillH),
+      const Radius.circular(7),
+    );
+
+    final Color bg;
+    if (status == 'full') {
+      bg = const Color(0xFFDC2626).withValues(alpha: 0.90);
+    } else if (status == 'partial') {
+      bg = const Color(0xFFEA580C).withValues(alpha: 0.90);
+    } else if (isSelected) {
+      bg = const Color(0xFF059669).withValues(alpha: 0.92);
+    } else {
+      bg = (isDark ? const Color(0xFF0F172A) : Colors.white).withValues(alpha: 0.86);
+    }
+
+    canvas.drawRRect(rrect, Paint()..color = bg);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = Colors.white.withValues(alpha: isDark ? 0.22 : 0.65)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8,
+    );
+    tp.paint(canvas, Offset(pillCenter.dx - tp.width / 2, pillCenter.dy - tp.height / 2));
   }
 
   double _paintChimney(
@@ -1034,18 +1967,40 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       }
 
       final roofPath = _pathFromPoints(roofScreen);
-      canvas.drawPath(
-        roofPath,
-        Paint()..color = const Color(0xFF14B8A6).withValues(alpha: 0.42),
-      );
-      canvas.drawPath(
-        roofPath,
-        Paint()
-          ..color = Colors.white.withValues(alpha: 0.92)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.8
-          ..strokeJoin = StrokeJoin.round,
-      );
+      if (isDrawingHouse && draftHouseKind == HouseBuildingKind.privateHouse) {
+        final draftPalette = _paletteForHouse(
+          'normal',
+          kind: HouseBuildingKind.privateHouse,
+          isHighlighted: true,
+        );
+        _paintPitchedRoof(
+          canvas,
+          roof: roofScreen,
+          roofCenter: _polygonScreenCenter(roofScreen),
+          ridgeLiftPx: (extrudePx * 0.50).clamp(5.5, 22.0),
+          palette: draftPalette,
+          alphaMul: 0.68,
+          isSelected: false,
+          isHovered: false,
+          hasRealFootprint: true,
+        );
+      } else {
+        final roofTint = isDrawingHouse
+            ? const Color(0xFF10B981)
+            : const Color(0xFF14B8A6);
+        canvas.drawPath(
+          roofPath,
+          Paint()..color = roofTint.withValues(alpha: 0.42),
+        );
+        canvas.drawPath(
+          roofPath,
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.92)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.8
+            ..strokeJoin = StrokeJoin.round,
+        );
+      }
 
       final areaM2 = polygonAreaM2(previewGeo);
       if (areaM2 >= 1.0) {
@@ -1053,7 +2008,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         final hStr = draftBuildingHeightM % 1 == 0
             ? draftBuildingHeightM.toStringAsFixed(0)
             : draftBuildingHeightM.toStringAsFixed(1);
-        final text = '${areaM2.round()} м² · $hStr м';
+        final kindTag = isDrawingHouse ? '${draftHouseKind.label} · ' : '';
+        final text = '$kindTag${areaM2.round()} м² · $hStr м';
         final tp = TextPainter(
           text: TextSpan(
             text: text,
