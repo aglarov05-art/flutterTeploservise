@@ -998,8 +998,23 @@ class PipeSegmentModel {
 
   double get effectiveLengthM => manualLengthM ?? calculatedLengthM;
   double get singlePipeLengthM => double.parse((effectiveLengthM * pipeCount).toStringAsFixed(2));
+  bool get isManualLength => manualLengthM != null;
   bool get isPendingSync => syncStatus != 'synced';
   bool get hasHighRiskCrossings => crossings.any((c) => c.utilityType.isHighRisk);
+
+  /// Аккуратно форматирует длину в метрах: целые без `.0` (`152`), дробные с 1 знаком (`152.5`).
+  static String formatLengthMeters(double meters) {
+    final fixed = meters.toStringAsFixed(1);
+    return fixed.endsWith('.0') ? fixed.substring(0, fixed.length - 2) : fixed;
+  }
+
+  /// Форматирует длину для компактного отображения (`152 м`, `152.5 м`, `1.25 км`).
+  static String formatLengthCompact(double meters) {
+    if (meters >= 1000) {
+      return '${(meters / 1000).toStringAsFixed(2)} км';
+    }
+    return '${formatLengthMeters(meters)} м';
+  }
 
   /// Компактная этикетка для отрисовки вдоль линии на zoom >= 16: `Ду150 • ППУ-ПЭ • 2019`.
   String get shortMapLabel {
@@ -1022,7 +1037,8 @@ class PipeSegmentModel {
       parts.add('$installYear');
     }
     if (parts.isEmpty) {
-      return isDraft ? 'Черновик (${effectiveLengthM.round()} м)' : '${effectiveLengthM.round()} м';
+      final lenStr = formatLengthMeters(effectiveLengthM);
+      return isDraft ? 'Черновик ($lenStr м)' : '$lenStr м';
     }
     return parts.join(' • ');
   }
@@ -1120,7 +1136,7 @@ class PipeSegmentModel {
         if (endNodeLocalUuid.isNotEmpty) 'end_node_local_uuid': endNodeLocalUuid,
         if (name != null) 'name': name,
         'coordinates': coordinates.map((p) => [p.latitude, p.longitude]).toList(),
-        if (manualLengthM != null) 'manual_length_m': manualLengthM,
+        'manual_length_m': manualLengthM,
         'network_role': networkRole.wire,
         'contour': contour.wire,
         'pipe_count': pipeCount,

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../../models/heating_network_models.dart';
 import '../../utils/heating_network_styles.dart';
 import '../ios_ui.dart';
+import 'network_editor_overlay.dart';
 
 class NetworkLegendPill extends StatefulWidget {
   final NetworkColorMode mode;
@@ -110,8 +111,8 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(widget.mode.icon, size: 16, color: HeatingNetworkPalette.steelPpuPe),
-                        const SizedBox(width: 5),
+                        const _LegendColorDots(),
+                        const SizedBox(width: 6),
                         Text(
                           widget.contourFilter != null
                               ? '${widget.mode.title} · ${widget.contourFilter!.shortTitle}'
@@ -315,14 +316,43 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                     ),
                   ),
                   Divider(
+                    height: 14,
+                    color: onSurface.withValues(alpha: isDark ? 0.14 : 0.12),
+                  ),
+                  Text(
+                    'Рисунок линии (способ прокладки)',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: onSurface.withValues(alpha: 0.7),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  const _LegendLineSampleRow(
+                    laying: LayingMethod.channelless,
+                    label: 'В земле (бесканальная)',
+                  ),
+                  const _LegendLineSampleRow(
+                    laying: LayingMethod.channel,
+                    label: 'В ж/б канале / тоннеле',
+                  ),
+                  const _LegendLineSampleRow(
+                    laying: LayingMethod.aboveground,
+                    label: 'Надземная (воздушка)',
+                  ),
+                  const _LegendLineSampleRow(
+                    laying: LayingMethod.basement,
+                    label: 'Транзит по подвалу',
+                  ),
+                  Divider(
                     height: 12,
                     color: onSurface.withValues(alpha: isDark ? 0.14 : 0.12),
                   ),
                   Text(
-                    'Прокладка: сплошная — бескан. · двойная — ж/б канал · длин. пунктир — надзем. · коротк. — подвал',
+                    'Узлы: ⬜ Тепловая камера (ТК) · ◆ Стык смены трубы · ● Тройник',
                     style: TextStyle(
-                      fontSize: 10.5,
-                      color: onSurface.withValues(alpha: 0.65),
+                      fontSize: 10.8,
+                      color: onSurface.withValues(alpha: 0.72),
                     ),
                   ),
                 ],
@@ -332,6 +362,68 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _LegendColorDots extends StatelessWidget {
+  const _LegendColorDots();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final c in const [
+          HeatingNetworkPalette.steelPpuPe,
+          HeatingNetworkPalette.pexFlex,
+          HeatingNetworkPalette.steelMineralWool,
+        ])
+          Container(
+            width: 7,
+            height: 7,
+            margin: const EdgeInsets.only(right: 2),
+            decoration: BoxDecoration(color: c, shape: BoxShape.circle),
+          ),
+      ],
+    );
+  }
+}
+
+class _LegendLineSampleRow extends StatelessWidget {
+  final LayingMethod laying;
+  final String label;
+
+  const _LegendLineSampleRow({
+    required this.laying,
+    required this.label,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 3.5),
+      child: Row(
+        children: [
+          PipeLineSampleSwatch(
+            color: HeatingNetworkPalette.steelPpuPe,
+            layingMethod: laying,
+            strokeWidth: 3.6,
+            width: 24,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                color: onSurface.withValues(alpha: 0.85),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

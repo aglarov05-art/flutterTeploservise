@@ -172,7 +172,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       data.networkNodes.length,
       data.pipeSegments.length,
       Object.hashAll(data.networkNodes.map((n) => Object.hash(n.localUuid, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus))),
-      Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.isDraft, s.syncStatus, s.coordinates.length))),
+      Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.manualLengthM, s.isDraft, s.syncStatus, s.coordinates.length))),
       Object.hashAll(data.emergencySegmentIds),
       Object.hashAll(data.emergencyNodeIds),
       data.incidents.where((i) => i.hasActiveTemporaryRepair).length,
@@ -1595,7 +1595,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                     title: Text(s.name?.isNotEmpty == true ? s.name! : s.shortMapLabel),
                     subtitle: Text(
-                      '${s.shortMapLabel} • ${s.effectiveLengthM.toStringAsFixed(1)} м • ${s.layingMethod.shortTitle}',
+                      '${s.shortMapLabel} • ${PipeSegmentModel.formatLengthMeters(s.effectiveLengthM)} м${s.isManualLength ? ' (вруч.)' : ''} • ${s.layingMethod.shortTitle}',
                     ),
                     onTap: () => Navigator.pop(ctx, h),
                   );
@@ -2479,12 +2479,17 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if (_cachedNetworkPolylines.isNotEmpty)
                           PolylineLayer(polylines: _cachedNetworkPolylines),
-                        if (mapVisualData.pipeSegments.isNotEmpty && _zoomBucket >= 4)
+                        if (mapVisualData.pipeSegments.isNotEmpty &&
+                            (_zoomBucket >= 3 ||
+                                _selectedSegmentUuid != null ||
+                                _hoveredSegmentUuid != null))
                           PipeSegmentLabelsLayer(
                             segments: mapVisualData.pipeSegments,
                             filterBoilerHouseId: selectedBhId,
                             contourFilter: _networkContourFilter,
                             selectedSegmentLocalUuid: _selectedSegmentUuid,
+                            hoveredSegmentLocalUuid: _hoveredSegmentUuid,
+                            colorMode: _networkColorMode,
                           ),
                         if (_cachedNetworkNodeMarkers.isNotEmpty)
                           IgnorePointer(

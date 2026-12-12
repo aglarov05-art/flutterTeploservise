@@ -21,6 +21,7 @@ import '../../services/heating_network_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
+import 'network_editor_overlay.dart';
 
 class PipeSegmentSheetResult {
   final PipeSegmentModel savedSegment;
@@ -156,7 +157,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
   void _initFromModel(PipeSegmentModel s) {
     _nameCtrl = TextEditingController(text: s.name ?? '');
     _manualLenCtrl = TextEditingController(
-      text: s.manualLengthM != null ? s.manualLengthM!.toStringAsFixed(1) : '',
+      text: s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '',
     );
     _installYearCtrl = TextEditingController(text: s.installYear?.toString() ?? '');
     _overhaulYearCtrl = TextEditingController(text: s.overhaulYear?.toString() ?? '');
@@ -174,7 +175,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
 
   void _applyModelFields(PipeSegmentModel s) {
     _nameCtrl.text = s.name ?? '';
-    _manualLenCtrl.text = s.manualLengthM != null ? s.manualLengthM!.toStringAsFixed(1) : '';
+    _manualLenCtrl.text =
+        s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '';
     _installYearCtrl.text = s.installYear?.toString() ?? '';
     _overhaulYearCtrl.text = s.overhaulYear?.toString() ?? '';
     _wallCtrl.text = s.wallThicknessMm != null ? s.wallThicknessMm!.toString() : '';
@@ -573,8 +575,72 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
     });
   }
 
+  String? _manualLengthError() {
+    final raw = _manualLenCtrl.text.trim();
+    if (raw.isEmpty) return null;
+    final parsed = double.tryParse(raw.replaceAll(',', '.'));
+    if (parsed == null || parsed <= 0 || parsed > 100000) {
+      return 'Введите длину больше 0 (до 100 000 м)';
+    }
+    return null;
+  }
+
+  double? _parseManualLength() {
+    final raw = _manualLenCtrl.text.trim();
+    if (raw.isEmpty) return null;
+    final parsed = double.tryParse(raw.replaceAll(',', '.'));
+    if (parsed == null || parsed <= 0 || parsed > 100000) return null;
+    return double.parse(parsed.toStringAsFixed(2));
+  }
+
+  void _nudgeManualLength(double deltaMeters) {
+    HapticFeedback.selectionClick();
+    final base = _parseManualLength() ?? widget.segment.calculatedLengthM;
+    final next = (base + deltaMeters).clamp(0.5, 100000.0);
+    setState(() {
+      _manualLenCtrl.text = PipeSegmentModel.formatLengthMeters(next);
+    });
+  }
+
+  void _applyQuickPreset({
+    required NetworkRole role,
+    required PipeContour contour,
+    required int dn,
+    required PipeMaterial material,
+    required InsulationType insulation,
+    required LayingMethod laying,
+  }) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _copiedFromPrevious = false;
+      _role = role;
+      _contour = contour;
+      _pipeCount = contour == PipeContour.combined ? 4 : 2;
+      _dnSupply = dn;
+      if (!_separateReturnDn) _dnReturn = dn;
+      _material = material;
+      _insulation = insulation;
+      _layingMethod = laying;
+    });
+  }
+
+  String _extendedPassportSummary() {
+    final parts = <String>[];
+    if (_condition != null) parts.add(_condition!.title);
+    if (_hasWear) parts.add('Износ $_wearPercent%');
+    final depth = _depthCtrl.text.trim();
+    if (depth.isNotEmpty) parts.add('Глубина $depth м');
+    final wall = _wallCtrl.text.trim();
+    if (wall.isNotEmpty) parts.add('Стенка $wall мм');
+    if (_photos.isNotEmpty) parts.add('Фото: ${_photos.length}');
+    if (parts.isEmpty) {
+      return 'Необязательно — состояние, износ %, глубина, стенка, давление, фото';
+    }
+    return parts.join(' • ');
+  }
+
   PipeSegmentModel _buildResultModel() {
-    final manualLen = double.tryParse(_manualLenCtrl.text.replaceAll(',', '.').trim());
+    final manualLen = _parseManualLength();
     final installY = int.tryParse(_installYearCtrl.text.trim());
     final overhaulY = int.tryParse(_overhaulYearCtrl.text.trim());
     final wallMm = double.tryParse(_wallCtrl.text.replaceAll(',', '.').trim());
@@ -628,6 +694,11 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
 
   void _submit({required bool continueFromEnd}) {
     if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
+    if (_manualLengthError() != null) {
+      setState(() {});
+      HapticFeedback.heavyImpact();
+      return;
+    }
     HapticFeedback.selectionClick();
     Navigator.pop(
       context,
@@ -649,11 +720,18 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
     final readOnly = !widget.canWrite;
 
     return DraggableScrollableSheet(
-      initialChildSize: 0.72,
+      initialChildSize: 0.78,
       minChildSize: 0.42,
       maxChildSize: 0.94,
       expand: false,
       builder: (context, scrollController) {
+        final missingRequired = <String>[
+          if (_dnSupply == null) 'Диаметр (Ду)',
+          if (_material == null) 'Материал',
+          if (_insulation == null) 'Изоляцию',
+        ];
+        final isReady = missingRequired.isEmpty;
+
         return Container(
           decoration: BoxDecoration(
             color: theme.scaffoldBackgroundColor,
@@ -674,20 +752,25 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                 ),
               ),
 
-              // Заголовок + цветной превью-индикатор трубы + длина
+              // Заголовок + живой визуальный образец линии трубы + длина
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(
                   children: [
                     Container(
-                      width: 26,
-                      height: strokeWidthForDn(_dnSupply) + 2,
+                      key: const ValueKey('pipe_sheet_visual_preview'),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
                       decoration: BoxDecoration(
+                        color: previewColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: previewColor.withValues(alpha: 0.4)),
+                      ),
+                      child: PipeLineSampleSwatch(
                         color: previewColor,
-                        borderRadius: BorderRadius.circular(4),
-                        border: _layingMethod == LayingMethod.channel
-                            ? Border.all(color: HeatingNetworkPalette.channelBorder, width: 1.5)
-                            : null,
+                        layingMethod: _layingMethod,
+                        strokeWidth: strokeWidthForDn(_dnSupply),
+                        width: 32,
+                        isDraft: previewModel.isDraft,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -706,7 +789,9 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            'Трасса: ${effLen.toStringAsFixed(1)} м • $_pipeCount-тр: ${singlePipeLen.toStringAsFixed(1)} м'
+                            'Трасса: ${PipeSegmentModel.formatLengthMeters(effLen)} м'
+                            '${previewModel.isManualLength ? ' (вруч.)' : ''}'
+                            ' • $_pipeCount-тр: ${PipeSegmentModel.formatLengthMeters(singlePipeLen)} м'
                             '${age != null ? ' • Возраст: $age л.' : ''}',
                             style: theme.textTheme.bodySmall,
                           ),
@@ -719,6 +804,55 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                         visualDensity: VisualDensity.compact,
                       ),
                   ],
+                ),
+              ),
+
+              // Понятная строка готовности: что уже выбрано или что осталось нажать
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 2),
+                child: Container(
+                  key: const ValueKey('pipe_sheet_readiness_banner'),
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: isReady
+                        ? HeatingNetworkPalette.ageNew.withValues(alpha: 0.12)
+                        : HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.09),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isReady
+                          ? HeatingNetworkPalette.ageNew.withValues(alpha: 0.45)
+                          : HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isReady ? Icons.check_circle_rounded : Icons.touch_app_rounded,
+                        size: 15,
+                        color: isReady
+                            ? HeatingNetworkPalette.ageNew
+                            : HeatingNetworkPalette.steelPpuPe,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          isReady
+                              ? 'Готово: ${previewModel.shortMapLabel} • ${_layingMethod.title}'
+                              : 'Укажите ниже: ${missingRequired.join(', ')} (или нажмите готовый шаблон)',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: isReady
+                                ? HeatingNetworkPalette.ageNew
+                                : theme.colorScheme.onSurface.withValues(alpha: 0.86),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
 
@@ -1057,7 +1191,107 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                         ),
                         onChanged: _applyPreviousTemplate,
                       ),
-                      const Divider(height: 14),
+                      const Divider(height: 12),
+                    ],
+
+                    // Готовые типовые шаблоны труб РСО (заполнение в 1 нажатие без ручного перебора!)
+                    if (widget.canWrite) ...[
+                      const _SectionTitle('Быстрый выбор типовой трубы (1 нажатие)'),
+                      SingleChildScrollView(
+                        key: const ValueKey('pipe_sheet_quick_presets'),
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _QuickSegmentPresetChip(
+                              key: const ValueKey('preset_trunk_200'),
+                              label: 'Магистраль Ду200 ППУ-ПЭ',
+                              color: HeatingNetworkPalette.steelPpuPe,
+                              selected: _role == NetworkRole.trunk &&
+                                  _dnSupply == 200 &&
+                                  _material == PipeMaterial.steelWelded &&
+                                  _insulation == InsulationType.ppuPe,
+                              onTap: () => _applyQuickPreset(
+                                role: NetworkRole.trunk,
+                                contour: PipeContour.heating,
+                                dn: 200,
+                                material: PipeMaterial.steelWelded,
+                                insulation: InsulationType.ppuPe,
+                                laying: LayingMethod.channelless,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _QuickSegmentPresetChip(
+                              key: const ValueKey('preset_dist_100'),
+                              label: 'Квартальная Ду100 ППУ-ПЭ',
+                              color: HeatingNetworkPalette.steelPpuPe,
+                              selected: _role == NetworkRole.distribution &&
+                                  _dnSupply == 100 &&
+                                  _material == PipeMaterial.steelWelded &&
+                                  _insulation == InsulationType.ppuPe,
+                              onTap: () => _applyQuickPreset(
+                                role: NetworkRole.distribution,
+                                contour: PipeContour.heating,
+                                dn: 100,
+                                material: PipeMaterial.steelWelded,
+                                insulation: InsulationType.ppuPe,
+                                laying: LayingMethod.channelless,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _QuickSegmentPresetChip(
+                              key: const ValueKey('preset_channel_150'),
+                              label: 'В канале Ду150 Минвата',
+                              color: HeatingNetworkPalette.steelMineralWool,
+                              selected: _dnSupply == 150 &&
+                                  _insulation == InsulationType.mineralWool &&
+                                  _layingMethod == LayingMethod.channel,
+                              onTap: () => _applyQuickPreset(
+                                role: NetworkRole.distribution,
+                                contour: PipeContour.heating,
+                                dn: 150,
+                                material: PipeMaterial.steelWelded,
+                                insulation: InsulationType.mineralWool,
+                                laying: LayingMethod.channel,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _QuickSegmentPresetChip(
+                              key: const ValueKey('preset_branch_65_pex'),
+                              label: 'Ввод в дом Ду65 PEX',
+                              color: HeatingNetworkPalette.pexFlex,
+                              selected: _role == NetworkRole.branch &&
+                                  _dnSupply == 65 &&
+                                  _material == PipeMaterial.pexFlex,
+                              onTap: () => _applyQuickPreset(
+                                role: NetworkRole.branch,
+                                contour: PipeContour.heating,
+                                dn: 65,
+                                material: PipeMaterial.pexFlex,
+                                insulation: InsulationType.ppuPe,
+                                laying: LayingMethod.channelless,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _QuickSegmentPresetChip(
+                              key: const ValueKey('preset_dhw_80'),
+                              label: 'ГВС Ду80 ППУ-ОЦ',
+                              color: HeatingNetworkPalette.steelPpuOc,
+                              selected: _contour == PipeContour.dhw &&
+                                  _dnSupply == 80 &&
+                                  _insulation == InsulationType.ppuOc,
+                              onTap: () => _applyQuickPreset(
+                                role: NetworkRole.distribution,
+                                contour: PipeContour.dhw,
+                                dn: 80,
+                                material: PipeMaterial.steelSeamless,
+                                insulation: InsulationType.ppuOc,
+                                laying: LayingMethod.channelless,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
                     ],
 
                     // Название участка
@@ -1066,14 +1300,261 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                       readOnly: readOnly,
                       decoration: const InputDecoration(
                         labelText: 'Обозначение участка (напр. ТК-1 → ТК-2)',
+                        hintText: 'Оставьте пустым — назовётся автоматически',
                         isDense: true,
                         border: OutlineInputBorder(),
                       ),
                     ),
+                    const SizedBox(height: 10),
+
+                    // ─── ДЛИНА УЧАСТКА (АВТО ПО КАРТЕ + РУЧНАЯ КОРРЕКЦИЯ + КНОПКИ ±М) ───
+                    Builder(
+                      builder: (context) {
+                        final calcLen = widget.segment.calculatedLengthM;
+                        final calcStr = PipeSegmentModel.formatLengthMeters(calcLen);
+                        final manualVal = _parseManualLength();
+                        final manualErr = _manualLengthError();
+                        final hasText = _manualLenCtrl.text.trim().isNotEmpty;
+                        final singleStr = PipeSegmentModel.formatLengthMeters(singlePipeLen);
+                        final diff = manualVal != null ? manualVal - calcLen : null;
+                        final diffPrefix = diff != null && diff > 0 ? '+' : '';
+                        final diffStr = diff != null
+                            ? '$diffPrefix${PipeSegmentModel.formatLengthMeters(diff)}'
+                            : null;
+                        final isManual = manualVal != null;
+                        final badgeColor = isManual
+                            ? HeatingNetworkPalette.steelPpuPe
+                            : theme.colorScheme.onSurface.withValues(alpha: 0.6);
+
+                        return Container(
+                          key: const ValueKey('segment_length_section'),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: isManual
+                                ? HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.07)
+                                : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: manualErr != null
+                                  ? HeatingNetworkPalette.emergencyFull.withValues(alpha: 0.7)
+                                  : isManual
+                                      ? HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.45)
+                                      : theme.colorScheme.outlineVariant.withValues(alpha: 0.55),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      'Длина участка',
+                                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                                    ),
+                                  ),
+                                  Container(
+                                    key: const ValueKey('segment_length_mode_badge'),
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: badgeColor.withValues(alpha: 0.13),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      isManual ? 'Уточнена вручную' : 'Авто по карте',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: badgeColor,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 7),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      key: const ValueKey('segment_manual_length_field'),
+                                      controller: _manualLenCtrl,
+                                      readOnly: readOnly,
+                                      keyboardType:
+                                          const TextInputType.numberWithOptions(decimal: true),
+                                      decoration: InputDecoration(
+                                        labelText: 'Фактическая длина (м)',
+                                        hintText: '$calcStr (авто по карте)',
+                                        suffixText: 'м',
+                                        errorText: manualErr,
+                                        isDense: true,
+                                        border: const OutlineInputBorder(),
+                                        suffixIcon: !readOnly && hasText
+                                            ? IconButton(
+                                                key: const ValueKey(
+                                                  'segment_reset_manual_length_btn',
+                                                ),
+                                                tooltip: 'Вернуть авто по карте ($calcStr м)',
+                                                icon:
+                                                    const Icon(Icons.restart_alt_rounded, size: 19),
+                                                onPressed: () =>
+                                                    setState(() => _manualLenCtrl.clear()),
+                                              )
+                                            : null,
+                                      ),
+                                      onChanged: (_) => setState(() {}),
+                                    ),
+                                  ),
+                                  if (!readOnly) ...[
+                                    const SizedBox(width: 6),
+                                    _LengthNudgeButton(
+                                      key: const ValueKey('segment_len_minus_1_btn'),
+                                      label: '−1 м',
+                                      onTap: () => _nudgeManualLength(-1),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _LengthNudgeButton(
+                                      key: const ValueKey('segment_len_plus_1_btn'),
+                                      label: '+1 м',
+                                      onTap: () => _nudgeManualLength(1),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _LengthNudgeButton(
+                                      key: const ValueKey('segment_len_plus_5_btn'),
+                                      label: '+5 м',
+                                      onTap: () => _nudgeManualLength(5),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                isManual
+                                    ? 'По карте: $calcStr м • Поправка: $diffStr м • $_pipeCount-тр: $singleStr м'
+                                    : 'По карте: $calcStr м • $_pipeCount-тр: $singleStr м — введите вручную или нажмите ±м',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 11.5,
+                                  color: theme.colorScheme.onSurface.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                     const SizedBox(height: 12),
 
-                    // ─── БАЗОВЫЕ СВОЙСТВА (5–6 кликов чипами) ───
-                    _SectionTitle('Категория (роль сети)'),
+                    // ─── ГЛАВНЫЕ СВОЙСТВА ТРУБЫ (1 → 2 → 3 → 4) ───
+                    const _SectionTitle('Диаметр условный — Ду подачи (мм)'),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: kQuickDnMm.map((dn) {
+                        return ChoiceChip(
+                          label: Text('Ду$dn'),
+                          selected: _dnSupply == dn,
+                          visualDensity: VisualDensity.compact,
+                          onSelected: readOnly
+                              ? null
+                              : (_) => setState(() {
+                                    _dnSupply = dn;
+                                    if (!_separateReturnDn) _dnReturn = dn;
+                                  }),
+                        );
+                      }).toList(),
+                    ),
+                    if (!readOnly)
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        value: _separateReturnDn,
+                        title: const Text(
+                          'Указать диаметр обратки отдельно',
+                          style: TextStyle(fontSize: 12.5),
+                        ),
+                        onChanged: (v) => setState(() => _separateReturnDn = v ?? false),
+                      ),
+                    if (_separateReturnDn) ...[
+                      const _SectionTitle('Ду обратки (мм)'),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: kQuickDnMm.map((dn) {
+                          return ChoiceChip(
+                            label: Text('Ду$dn'),
+                            selected: _dnReturn == dn,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: readOnly ? null : (_) => setState(() => _dnReturn = dn),
+                          );
+                        }).toList(),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+
+                    const _SectionTitle('Материал трубы'),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: PipeMaterial.values.map((m) {
+                        return ChoiceChip(
+                          label: Text(m.shortTitle),
+                          selected: _material == m,
+                          onSelected: readOnly ? null : (_) => setState(() => _material = m),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+
+                    const _SectionTitle(
+                      'Тип изоляции (цвет на карте)',
+                      subtitle: 'По цвету изоляции на карте сразу видно, где какая труба проложена',
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: InsulationType.values.map((ins) {
+                        final swatch = resolveNormalPipeColor(
+                          previewModel.copyWith(insulationType: ins, isDraft: false),
+                          NetworkColorMode.material,
+                        );
+                        return ChoiceChip(
+                          avatar: Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(color: swatch, shape: BoxShape.circle),
+                          ),
+                          label: Text(ins.shortTitle),
+                          selected: _insulation == ins,
+                          onSelected: readOnly ? null : (_) => setState(() => _insulation = ins),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 10),
+
+                    const _SectionTitle(
+                      'Способ прокладки (паттерн линии)',
+                      subtitle: 'Сплошная — в земле • Двойная — в ж/б канале • Пунктир — над землёй / подвал',
+                    ),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: LayingMethod.values.map((m) {
+                        return ChoiceChip(
+                          avatar: PipeLineSampleSwatch(
+                            color: previewColor,
+                            layingMethod: m,
+                            strokeWidth: 3.4,
+                            width: 18,
+                          ),
+                          label: Text(m.shortTitle),
+                          selected: _layingMethod == m,
+                          onSelected: readOnly ? null : (_) => setState(() => _layingMethod = m),
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+
+                    const _SectionTitle('Категория (роль сети)'),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -1085,9 +1566,9 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                         );
                       }).toList(),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
 
-                    _SectionTitle('Контур теплосети'),
+                    const _SectionTitle('Контур теплосети'),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -1177,112 +1658,16 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 12),
-
-                    _SectionTitle('Диаметр условный — Ду подачи (мм)'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: kQuickDnMm.map((dn) {
-                        return ChoiceChip(
-                          label: Text('Ду$dn'),
-                          selected: _dnSupply == dn,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: readOnly
-                              ? null
-                              : (_) => setState(() {
-                                    _dnSupply = dn;
-                                    if (!_separateReturnDn) _dnReturn = dn;
-                                  }),
-                        );
-                      }).toList(),
-                    ),
-                    if (!readOnly)
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        value: _separateReturnDn,
-                        title: const Text(
-                          'Указать диаметр обратки отдельно',
-                          style: TextStyle(fontSize: 12.5),
-                        ),
-                        onChanged: (v) => setState(() => _separateReturnDn = v ?? false),
-                      ),
-                    if (_separateReturnDn) ...[
-                      _SectionTitle('Ду обратки (мм)'),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: kQuickDnMm.map((dn) {
-                          return ChoiceChip(
-                            label: Text('Ду$dn'),
-                            selected: _dnReturn == dn,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: readOnly ? null : (_) => setState(() => _dnReturn = dn),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-
-                    _SectionTitle('Материал трубы'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: PipeMaterial.values.map((m) {
-                        return ChoiceChip(
-                          label: Text(m.shortTitle),
-                          selected: _material == m,
-                          onSelected: readOnly ? null : (_) => setState(() => _material = m),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 10),
-
-                    _SectionTitle('Тип изоляции (цвет на карте)'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: InsulationType.values.map((ins) {
-                        final swatch = resolveNormalPipeColor(
-                          previewModel.copyWith(insulationType: ins, isDraft: false),
-                          NetworkColorMode.material,
-                        );
-                        return ChoiceChip(
-                          avatar: Container(
-                            width: 10,
-                            height: 10,
-                            decoration: BoxDecoration(color: swatch, shape: BoxShape.circle),
-                          ),
-                          label: Text(ins.shortTitle),
-                          selected: _insulation == ins,
-                          onSelected: readOnly ? null : (_) => setState(() => _insulation = ins),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 10),
-
-                    _SectionTitle('Способ прокладки (паттерн линии)'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: LayingMethod.values.map((m) {
-                        return ChoiceChip(
-                          label: Text(m.shortTitle),
-                          selected: _layingMethod == m,
-                          onSelected: readOnly ? null : (_) => setState(() => _layingMethod = m),
-                        );
-                      }).toList(),
-                    ),
                     const SizedBox(height: 10),
 
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              _SectionTitle('Трубность'),
+                              const _SectionTitle('Трубность'),
                               Wrap(
                                 spacing: 6,
                                 children: kAllowedPipeCounts.map((cnt) {
@@ -1300,18 +1685,62 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                           ),
                         ),
                         const SizedBox(width: 12),
-                        SizedBox(
-                          width: 120,
-                          child: TextField(
-                            controller: _installYearCtrl,
-                            readOnly: readOnly,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Год прокладки',
-                              isDense: true,
-                              border: OutlineInputBorder(),
-                            ),
-                            onChanged: (_) => setState(() {}),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              TextField(
+                                controller: _installYearCtrl,
+                                readOnly: readOnly,
+                                keyboardType: TextInputType.number,
+                                decoration: const InputDecoration(
+                                  labelText: 'Год прокладки',
+                                  hintText: 'Напр. 2020',
+                                  isDense: true,
+                                  border: OutlineInputBorder(),
+                                ),
+                                onChanged: (_) => setState(() {}),
+                              ),
+                              if (!readOnly) ...[
+                                const SizedBox(height: 4),
+                                Wrap(
+                                  spacing: 4,
+                                  runSpacing: 4,
+                                  children: [DateTime.now().year, 2020, 2010, 1995].map((yr) {
+                                    final isCur = _installYearCtrl.text.trim() == '$yr';
+                                    return InkWell(
+                                      borderRadius: BorderRadius.circular(6),
+                                      onTap: () => setState(() => _installYearCtrl.text = '$yr'),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: isCur
+                                              ? HeatingNetworkPalette.steelPpuPe
+                                                  .withValues(alpha: 0.16)
+                                              : theme.colorScheme.surfaceContainerHighest
+                                                  .withValues(alpha: 0.5),
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        child: Text(
+                                          '$yr',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: isCur
+                                                ? HeatingNetworkPalette.steelPpuPe
+                                                : theme.colorScheme.onSurface
+                                                    .withValues(alpha: 0.72),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  }).toList(),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
@@ -1467,7 +1896,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                     ),
                     const SizedBox(height: 12),
 
-                    // ─── РАСШИРЕННЫЙ ПАСПОРТ (раскрываемый) ───
+                    // ─── РАСШИРЕННЫЙ ПАСПОРТ (раскрываемый, с краткой сводкой) ───
                     ExpansionTile(
                       tilePadding: EdgeInsets.zero,
                       initiallyExpanded: _expandedPassport,
@@ -1476,38 +1905,23 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                         'Расширенный паспорт, раскопки, баланс и фото',
                         style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                       ),
+                      subtitle: Text(
+                        _extendedPassportSummary(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall,
+                      ),
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _manualLenCtrl,
-                                readOnly: readOnly,
-                                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                                decoration: InputDecoration(
-                                  labelText: 'Длина по паспорту (м)',
-                                  hintText: widget.segment.calculatedLengthM.toStringAsFixed(1),
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
-                                ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: TextField(
-                                controller: _overhaulYearCtrl,
-                                readOnly: readOnly,
-                                keyboardType: TextInputType.number,
-                                decoration: const InputDecoration(
-                                  labelText: 'Год капремонта',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                                onChanged: (_) => setState(() {}),
-                              ),
-                            ),
-                          ],
+                        TextField(
+                          controller: _overhaulYearCtrl,
+                          readOnly: readOnly,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Год капремонта',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          onChanged: (_) => setState(() {}),
                         ),
                         const SizedBox(height: 10),
 
@@ -1879,34 +2293,50 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                 ),
               ),
 
-              // Нижняя панель кнопок: Сохранить + «+ Продолжить трассу отсюда»
+              // Нижняя панель кнопок: Сохранить + «+ Продолжить с другой трубой»
               if (widget.canWrite)
                 SafeArea(
                   top: false,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                    child: Row(
+                    padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            key: const ValueKey('pipe_sheet_save_btn'),
-                            onPressed: () => _submit(continueFromEnd: false),
-                            child: const Text('Сохранить'),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Text(
+                            'Дальше меняется диаметр или материал? Нажмите «+ Продолжить с другой трубой»',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11.2,
+                              color: theme.colorScheme.onSurface.withValues(alpha: 0.68),
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          flex: 2,
-                          child: FilledButton.icon(
-                            key: const ValueKey('pipe_sheet_continue_btn'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: HeatingNetworkPalette.steelPpuPe,
-                              foregroundColor: Colors.white,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton(
+                                key: const ValueKey('pipe_sheet_save_btn'),
+                                onPressed: () => _submit(continueFromEnd: false),
+                                child: const Text('Сохранить'),
+                              ),
                             ),
-                            onPressed: () => _submit(continueFromEnd: true),
-                            icon: const Icon(Icons.add_road_rounded, size: 18),
-                            label: const Text('+ Продолжить с другой трубой'),
-                          ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: FilledButton.icon(
+                                key: const ValueKey('pipe_sheet_continue_btn'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: HeatingNetworkPalette.steelPpuPe,
+                                  foregroundColor: Colors.white,
+                                ),
+                                onPressed: () => _submit(continueFromEnd: true),
+                                icon: const Icon(Icons.add_road_rounded, size: 18),
+                                label: const Text('+ Продолжить с другой трубой'),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -1922,18 +2352,127 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
 
 class _SectionTitle extends StatelessWidget {
   final String text;
-  const _SectionTitle(this.text);
+  final String? subtitle;
+  const _SectionTitle(this.text, {this.subtitle});
 
   @override
   Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.72),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 12.2,
+              fontWeight: FontWeight.w700,
+              color: onSurface.withValues(alpha: 0.8),
+            ),
+          ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 1.5),
+            Text(
+              subtitle!,
+              style: TextStyle(
+                fontSize: 11,
+                color: onSurface.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _QuickSegmentPresetChip extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _QuickSegmentPresetChip({
+    super.key,
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? color.withValues(alpha: 0.18) : color.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? color : color.withValues(alpha: 0.35),
+            width: selected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected ? color : onSurface.withValues(alpha: 0.88),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LengthNudgeButton extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _LengthNudgeButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onTap,
+      child: Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: cs.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: cs.outlineVariant),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: cs.onSurface,
+          ),
         ),
       ),
     );

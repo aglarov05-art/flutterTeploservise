@@ -11,7 +11,11 @@ import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/network_editor_controller.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
+import 'package:teploservice_flutter/utils/heating_network_styles.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_editor_overlay.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_legend_pill.dart';
 import 'package:teploservice_flutter/widgets/heating_network/network_node_sheet.dart';
+import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_card.dart';
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
 
 void main() {
@@ -363,5 +367,355 @@ void main() {
       expect(captured!.continueFromHere, isTrue);
       expect(captured!.savedNode.valves.single.isOpen, isFalse);
     });
+
+    testWidgets(
+      'PipeSegmentSheet: ручная корректировка длины 150 → 152 на главном экране, поправка и сохранение',
+      (tester) async {
+        final seg = PipeSegmentModel(
+          localUuid: 'seg-len-1',
+          startNodeLocalUuid: 'n1',
+          endNodeLocalUuid: 'n2',
+          coordinates: const [LatLng(42.9800, 47.5000), LatLng(42.98135, 47.5000)],
+          calculatedLengthM: 150.0,
+          dnSupplyMm: 150,
+          material: PipeMaterial.steelWelded,
+          insulationType: InsulationType.ppuPe,
+          pipeCount: 2,
+        );
+
+        PipeSegmentSheetResult? captured;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    onPressed: () async {
+                      captured = await showModalBottomSheet<PipeSegmentSheetResult>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => PipeSegmentSheet(
+                          segment: seg,
+                          canWrite: true,
+                          isNewSegment: false,
+                        ),
+                      );
+                    },
+                    child: const Text('OpenLen'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OpenLen'));
+        await tester.pumpAndSettle();
+
+        // Поле ручной длины видно сразу, без раскрытия «Расширенного паспорта»
+        final field = find.byKey(const ValueKey('segment_manual_length_field'));
+        expect(field, findsOneWidget);
+        expect(find.text('Авто по карте'), findsOneWidget);
+        expect(find.textContaining('Трасса: 150 м • 2-тр: 300 м'), findsOneWidget);
+
+        // Вводим 152 вместо 150
+        await tester.enterText(field, '152');
+        await tester.pumpAndSettle();
+
+        expect(find.text('Уточнена вручную'), findsOneWidget);
+        expect(find.textContaining('Трасса: 152 м (вруч.) • 2-тр: 304 м'), findsOneWidget);
+        expect(find.textContaining('Поправка: +2 м'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('pipe_sheet_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(captured, isNotNull);
+        expect(captured!.savedSegment.manualLengthM, 152.0);
+        expect(captured!.savedSegment.effectiveLengthM, 152.0);
+        expect(captured!.savedSegment.singlePipeLengthM, 304.0);
+        expect(captured!.savedSegment.toBatchJson()['manual_length_m'], 152.0);
+      },
+    );
+
+    testWidgets(
+      'PipeSegmentSheet: валидация невалидной длины (0 / текст) и сброс к авто по карте',
+      (tester) async {
+        final seg = PipeSegmentModel(
+          localUuid: 'seg-len-2',
+          startNodeLocalUuid: 'n1',
+          endNodeLocalUuid: 'n2',
+          coordinates: const [LatLng(42.9800, 47.5000), LatLng(42.98135, 47.5000)],
+          calculatedLengthM: 150.0,
+          manualLengthM: 152.0,
+          dnSupplyMm: 150,
+          material: PipeMaterial.steelWelded,
+          insulationType: InsulationType.ppuPe,
+        );
+
+        PipeSegmentSheetResult? captured;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    onPressed: () async {
+                      captured = await showModalBottomSheet<PipeSegmentSheetResult>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => PipeSegmentSheet(
+                          segment: seg,
+                          canWrite: true,
+                          isNewSegment: false,
+                        ),
+                      );
+                    },
+                    child: const Text('OpenReset'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OpenReset'));
+        await tester.pumpAndSettle();
+
+        final field = find.byKey(const ValueKey('segment_manual_length_field'));
+        expect(find.text('Уточнена вручную'), findsOneWidget);
+
+        // Вводим 0 -> должна быть ошибка и шторка не закрывается
+        await tester.enterText(field, '0');
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('pipe_sheet_save_btn')));
+        await tester.pumpAndSettle();
+        expect(captured, isNull);
+        expect(find.textContaining('Введите длину больше 0'), findsOneWidget);
+
+        // Нажимаем сброс к авто по карте
+        await tester.tap(find.byKey(const ValueKey('segment_reset_manual_length_btn')));
+        await tester.pumpAndSettle();
+        expect(find.text('Авто по карте'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('pipe_sheet_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(captured, isNotNull);
+        expect(captured!.savedSegment.manualLengthM, isNull);
+        expect(captured!.savedSegment.effectiveLengthM, 150.0);
+        // Явный null в toBatchJson гарантирует очистку manual_length_m на сервере
+        final batchJson = captured!.savedSegment.toBatchJson();
+        expect(batchJson.containsKey('manual_length_m'), isTrue);
+        expect(batchJson['manual_length_m'], isNull);
+      },
+    );
+
+    testWidgets(
+      'PipeSegmentMiniCard: показывает ручную длину (152.5 м) и пометку про длину по карте',
+      (tester) async {
+        final seg = PipeSegmentModel(
+          localUuid: 'seg-mini-len',
+          startNodeLocalUuid: 'n1',
+          endNodeLocalUuid: 'n2',
+          coordinates: const [LatLng(42.9800, 47.5000), LatLng(42.98135, 47.5000)],
+          calculatedLengthM: 150.0,
+          manualLengthM: 152.5,
+          dnSupplyMm: 150,
+          material: PipeMaterial.steelWelded,
+          insulationType: InsulationType.ppuPe,
+          pipeCount: 2,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Center(
+                child: PipeSegmentMiniCard(
+                  segment: seg,
+                  colorMode: NetworkColorMode.material,
+                  onClose: () {},
+                  onOpenFullCard: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('152.5 м (2-тр)'), findsOneWidget);
+        expect(find.byKey(const ValueKey('pipe_mini_card_manual_length_note')), findsOneWidget);
+        expect(find.text('Длина вручную (по карте 150 м)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'NetworkEditorOverlay: пошаговый навигатор 1→2→3, памятка «Помощь» и типовые пресеты трубы',
+      (tester) async {
+        PipeBrushPreset? selectedBrush;
+        int undoCalls = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NetworkEditorOverlay(
+                state: const NetworkEditorState(
+                  isActive: true,
+                  tool: NetworkEditorTool.drawSegment,
+                  aimMode: AimInputMode.directTap,
+                  showBrushPicker: true,
+                  draftPoints: [
+                    LatLng(42.9800, 47.5000),
+                    LatLng(42.9810, 47.5000),
+                  ],
+                ),
+                onExit: () {},
+                onSelectTool: (_) {},
+                onToggleAimMode: () {},
+                onToggleHideSchematicLines: () {},
+                onUndo: () => undoCalls++,
+                onCancelChain: () {},
+                onAddPointAtCrosshair: () {},
+                onCommitJunctionAndSwitchPipe: () {},
+                onFinishSegment: () {},
+                onPlaceChamberAtCrosshair: () {},
+                onCommitVertices: () {},
+                onExecuteScissorsSplit: () {},
+                onSelectBrush: (b) => selectedBrush = b,
+                onToggleBrushPicker: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const ValueKey('editor_visual_stepper')), findsOneWidget);
+        expect(find.text('1. Старт'), findsOneWidget);
+        expect(find.text('2. Повороты'), findsOneWidget);
+        expect(find.text('3. Дом / Стык'), findsOneWidget);
+
+        // Кнопка «Шаг назад» прямо на нижней панели действий
+        await tester.tap(find.byKey(const ValueKey('editor_bottom_undo_btn')));
+        expect(undoCalls, 1);
+
+        // Выбор готовой типовой трубы в 1 нажатие
+        await tester.tap(find.text('Квартальная Ду100 ППУ-ПЭ'));
+        expect(selectedBrush, isNotNull);
+        expect(selectedBrush!.dnSupplyMm, 100);
+        expect(selectedBrush!.insulationType, InsulationType.ppuPe);
+
+        // Открытие иллюстрированной памятки «Помощь»
+        await tester.tap(find.byKey(const ValueKey('editor_help_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('network_drawing_help_sheet')), findsOneWidget);
+        expect(find.text('Как легко проложить теплотрассу'), findsOneWidget);
+        await tester.tap(find.text('Понятно, начать работу'));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'PipeSegmentSheet: заполнение в 1 клик типовым шаблоном и подстройка длины +1 м без клавиатуры',
+      (tester) async {
+        const draft = PipeSegmentModel(
+          localUuid: 'seg-preset-ux',
+          startNodeLocalUuid: 'n1',
+          endNodeLocalUuid: 'n2',
+          coordinates: [LatLng(42.9800, 47.5000), LatLng(42.98135, 47.5000)],
+          calculatedLengthM: 150.0,
+          isDraft: true,
+        );
+
+        PipeSegmentSheetResult? captured;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (context) => ElevatedButton(
+                    onPressed: () async {
+                      captured = await showModalBottomSheet<PipeSegmentSheetResult>(
+                        context: context,
+                        isScrollControlled: true,
+                        builder: (_) => const PipeSegmentSheet(
+                          segment: draft,
+                          canWrite: true,
+                          isNewSegment: true,
+                        ),
+                      );
+                    },
+                    child: const Text('OpenPresetUx'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('OpenPresetUx'));
+        await tester.pumpAndSettle();
+
+        // Изначально баннер подсказывает, чего не хватает
+        expect(find.byKey(const ValueKey('pipe_sheet_readiness_banner')), findsOneWidget);
+        expect(find.textContaining('Укажите ниже: Диаметр (Ду), Материал, Изоляцию'), findsOneWidget);
+
+        // 1 клик по шаблону «Квартальная Ду100 ППУ-ПЭ» заполняет все базовые свойства
+        await tester.tap(find.byKey(const ValueKey('preset_dist_100')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Готово: Ду100 • ППУ-ПЭ'), findsOneWidget);
+
+        // Два клика по кнопке «+1 м» переводят 150 -> 152 м без клавиатуры
+        final plus1Btn = find.byKey(const ValueKey('segment_len_plus_1_btn'));
+        await tester.tap(plus1Btn);
+        await tester.pump();
+        await tester.tap(plus1Btn);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Уточнена вручную'), findsOneWidget);
+        expect(find.textContaining('Трасса: 152 м (вруч.)'), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('pipe_sheet_save_btn')));
+        await tester.pumpAndSettle();
+
+        expect(captured, isNotNull);
+        expect(captured!.savedSegment.isDraft, isFalse);
+        expect(captured!.savedSegment.dnSupplyMm, 100);
+        expect(captured!.savedSegment.material, PipeMaterial.steelWelded);
+        expect(captured!.savedSegment.insulationType, InsulationType.ppuPe);
+        expect(captured!.savedSegment.manualLengthM, 152.0);
+      },
+    );
+
+    testWidgets(
+      'NetworkLegendPill: раскрытая легенда показывает визуальные образцы линий прокладки и узлов',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topRight,
+                child: NetworkLegendPill(
+                  mode: NetworkColorMode.material,
+                  segmentsCount: 3,
+                  onModeChanged: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Материал'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Рисунок линии (способ прокладки)'), findsOneWidget);
+        expect(find.text('В земле (бесканальная)'), findsOneWidget);
+        expect(find.text('В ж/б канале / тоннеле'), findsOneWidget);
+        expect(find.text('Надземная (воздушка)'), findsOneWidget);
+        expect(find.text('Транзит по подвалу'), findsOneWidget);
+        expect(find.textContaining('Тепловая камера (ТК)'), findsOneWidget);
+      },
+    );
   });
 }

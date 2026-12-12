@@ -653,11 +653,23 @@ void main() {
       expect(find.byKey(const ValueKey('segment_dhw_specs_box')), findsNothing);
 
       final combinedChip = find.byKey(const ValueKey('segment_contour_combined'));
-      await tester.ensureVisible(combinedChip);
+      await tester.scrollUntilVisible(
+        combinedChip,
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       await tester.tap(combinedChip);
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('segment_dhw_specs_box')), findsOneWidget);
+      final dhwBox = find.byKey(const ValueKey('segment_dhw_specs_box'));
+      await tester.scrollUntilVisible(
+        dhwBox,
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      expect(dhwBox, findsOneWidget);
     });
 
     testWidgets('NetworkNodeSheet: выбор ветки для задвижки в ТК', (tester) async {

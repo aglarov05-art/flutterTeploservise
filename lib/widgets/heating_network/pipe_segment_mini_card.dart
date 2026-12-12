@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import '../../models/heating_network_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/heating_network_styles.dart';
+import 'network_editor_overlay.dart';
 
 /// Компактная плавающая карточка-превью участка теплотрассы прямо на карте.
 /// Вся поверхность кликабельна и открывает полную карточку `PipeSegmentSheet` (Шаг 2).
@@ -64,9 +65,7 @@ class PipeSegmentMiniCard extends StatelessWidget {
     ];
     final matText = matParts.isNotEmpty ? matParts.join(' • ') : 'Материал не задан';
 
-    final lenText = segment.effectiveLengthM >= 1000
-        ? '${(segment.effectiveLengthM / 1000).toStringAsFixed(2)} км'
-        : '${segment.effectiveLengthM.round()} м';
+    final lenText = PipeSegmentModel.formatLengthCompact(segment.effectiveLengthM);
 
     final ageParts = <String>[
       if (segment.installYear != null) '${segment.installYear} г.',
@@ -121,17 +120,12 @@ class PipeSegmentMiniCard extends StatelessWidget {
                         // Шапка: цветной маркер + роль + (+ Продолжить) + ×
                         Row(
                           children: [
-                            Container(
-                              width: 12,
-                              height: 12,
-                              decoration: BoxDecoration(
-                                color: segmentColor,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: cs.onSurface.withAlpha(35),
-                                  width: 1,
-                                ),
-                              ),
+                            PipeLineSampleSwatch(
+                              color: segmentColor,
+                              layingMethod: segment.layingMethod,
+                              strokeWidth: strokeWidthForDn(segment.dnSupplyMm),
+                              width: 22,
+                              isDraft: segment.isDraft,
                             ),
                             const SizedBox(width: 7),
                             Expanded(
@@ -208,6 +202,24 @@ class PipeSegmentMiniCard extends StatelessWidget {
                             height: 1.2,
                           ),
                         ),
+                        if (segment.isDraft) ...[
+                          const SizedBox(height: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: HeatingNetworkPalette.steelPpuPe.withValues(alpha: 0.1),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              'Черновик — нажмите, чтобы задать диаметр и материал',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: HeatingNetworkPalette.steelPpuPe,
+                              ),
+                            ),
+                          ),
+                        ],
 
                         // Аварийная метка (единственный случай красного цвета!)
                         if (isEmergency) ...[
@@ -303,6 +315,16 @@ class PipeSegmentMiniCard extends StatelessWidget {
                             ),
                           ],
                         ),
+                        if (segment.isManualLength) ...[
+                          const SizedBox(height: 4),
+                          _InfoLine(
+                            key: const ValueKey('pipe_mini_card_manual_length_note'),
+                            icon: Icons.edit_note_rounded,
+                            text:
+                                'Длина вручную (по карте ${PipeSegmentModel.formatLengthCompact(segment.calculatedLengthM)})',
+                            color: HeatingNetworkPalette.steelPpuPe,
+                          ),
+                        ],
                         const SizedBox(height: 6),
 
                         // Материал/изоляция, ГВС (если 4-трубная) и способ прокладки
@@ -375,13 +397,27 @@ class PipeSegmentMiniCard extends StatelessWidget {
                         Row(
                           children: [
                             Expanded(
-                              child: Text(
-                                'Подробные свойства',
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: accent,
-                                ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Подробные свойства',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: accent,
+                                    ),
+                                  ),
+                                  Text(
+                                    'Длина, диаметр, материал и паспорт участка',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.8,
+                                      color: cs.onSurface.withValues(alpha: 0.62),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                             Icon(
@@ -452,6 +488,7 @@ class _InfoLine extends StatelessWidget {
   final Color color;
 
   const _InfoLine({
+    super.key,
     required this.icon,
     required this.text,
     required this.color,

@@ -651,7 +651,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     final readOnly = !widget.canWrite;
 
     return DraggableScrollableSheet(
-      initialChildSize: 0.72,
+      initialChildSize: 0.84,
       minChildSize: 0.42,
       maxChildSize: 0.94,
       expand: false,
@@ -771,6 +771,16 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                           onSelected: readOnly ? null : (_) => setState(() => _nodeType = t),
                         );
                       }).toList(),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _nodeTypePlainDescription(_nodeType),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontSize: 11.2,
+                        color: theme.colorScheme.onSurface.withValues(alpha: 0.68),
+                      ),
                     ),
                     if (_nodeType == NetworkNodeType.compensator) ...[
                       const SizedBox(height: 12),
@@ -1290,14 +1300,17 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                         const SizedBox(width: 10),
                         Expanded(
                           flex: 2,
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: HeatingNetworkPalette.steelPpuPe,
-                              foregroundColor: Colors.white,
+                          child: Tooltip(
+                            message: 'Повести новую ветку или продолжить трассу от этого узла',
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: HeatingNetworkPalette.steelPpuPe,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: () => _submit(continueFromHere: true),
+                              icon: const Icon(Icons.add_road_rounded, size: 18),
+                              label: const Text('+ Продолжить от узла'),
                             ),
-                            onPressed: () => _submit(continueFromHere: true),
-                            icon: const Icon(Icons.add_road_rounded, size: 18),
-                            label: const Text('+ Продолжить от узла'),
                           ),
                         ),
                       ],
@@ -1309,6 +1322,31 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
         );
       },
     );
+  }
+}
+
+String _nodeTypePlainDescription(NetworkNodeType type) {
+  switch (type) {
+    case NetworkNodeType.heatChamber:
+      return 'Подземная тепловая камера (ТК) с задвижками, спускниками и возможностью ответвлений.';
+    case NetworkNodeType.pavilion:
+      return 'Наземный павильон тепловой сети с запорной арматурой.';
+    case NetworkNodeType.junction:
+      return 'Стык / переход — точка смены диаметра, материала или изоляции трубы без строительства камеры.';
+    case NetworkNodeType.tee:
+      return 'Бескамерный тройник — ответвление трубы к дому или кварталу прямо в грунте.';
+    case NetworkNodeType.ctp:
+      return 'Центральный тепловой пункт (ЦТП) — подготовка и распределение отопления/ГВС на квартал.';
+    case NetworkNodeType.pns:
+      return 'Перекачивающая насосная станция (ПНС) на магистральной сети.';
+    case NetworkNodeType.fixedSupport:
+      return 'Неподвижная опора (НО) для восприятия тепловых удлинений трубопровода.';
+    case NetworkNodeType.compensator:
+      return 'Компенсатор тепловых расширений (П-образный, сильфонный, сальниковый).';
+    case NetworkNodeType.boilerHouse:
+      return 'Выход теплотрассы непосредственно из источника тепла (котельной).';
+    case NetworkNodeType.buildingEntry:
+      return 'Ввод теплотрассы в фундамент/подвал здания потребителя.';
   }
 }
 

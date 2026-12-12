@@ -162,7 +162,7 @@ List<Marker> buildHeatingNetworkNodeMarkers({
               node.nodeType == NetworkNodeType.tee ||
               node.nodeType == NetworkNodeType.fixedSupport ||
               node.nodeType == NetworkNodeType.compensator) &&
-          currentZoom < 14.0) {
+          currentZoom < 13.3) {
         continue;
       }
     }
@@ -191,13 +191,17 @@ List<Marker> buildHeatingNetworkNodeMarkers({
       Marker(
         key: ValueKey('hn_node_${node.localUuid}'),
         point: node.latLng,
-        width: showChamberLabel ? 84 : 30 * scale,
-        height: showChamberLabel ? 44 : 30 * scale,
+        width: showChamberLabel ? 88 : 32 * scale,
+        height: showChamberLabel ? 44 : 32 * scale,
         alignment: Alignment.center,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onNodeTap != null ? () => onNodeTap(node) : null,
-          child: Center(child: iconWidget),
+        child: Tooltip(
+          message: '${node.displayName} (${node.nodeType.title})',
+          waitDuration: const Duration(milliseconds: 350),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onNodeTap != null ? () => onNodeTap(node) : null,
+            child: Center(child: iconWidget),
+          ),
         ),
       ),
     );
@@ -343,33 +347,51 @@ Widget _buildNodeGlyph({
       break;
 
     case NetworkNodeType.junction:
-      // Белый ромб с тёмной обводкой — визуально «разрубает» соседние участки
-      final size = 11.0 * scale;
+      // Белый ромб с контрастной точкой внутри — чётко показывает место смены трубы на карте
+      final size = 12.5 * scale;
       shape = Transform.rotate(
         angle: math.pi / 4,
         child: Container(
           width: size,
           height: size,
+          alignment: Alignment.center,
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(1.5),
-            border: Border.all(color: borderColor, width: isSelected ? 2.4 : 1.8),
-            boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+            borderRadius: BorderRadius.circular(2),
+            border: Border.all(color: borderColor, width: isSelected ? 2.4 : 1.9),
+            boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 3)],
+          ),
+          child: Container(
+            width: 3.5 * scale,
+            height: 3.5 * scale,
+            decoration: BoxDecoration(
+              color: HeatingNetworkPalette.pexFlex,
+              borderRadius: BorderRadius.circular(0.8),
+            ),
           ),
         ),
       );
       break;
 
     case NetworkNodeType.tee:
-      final size = 11.0 * scale;
+      final size = 12.5 * scale;
       shape = Container(
         width: size,
         height: size,
+        alignment: Alignment.center,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: Colors.white,
           border: Border.all(color: borderColor, width: isSelected ? 2.4 : 2.0),
-          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 2)],
+          boxShadow: [BoxShadow(color: glowColor, blurRadius: isSelected ? 8 : 3)],
+        ),
+        child: Container(
+          width: 4.2 * scale,
+          height: 4.2 * scale,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: borderColor,
+          ),
         ),
       );
       break;
@@ -423,13 +445,17 @@ Widget _buildNodeGlyph({
   );
 }
 
-/// Слой подписей вдоль участков теплотрасс на крупном зуме (`zoom >= 16`).
-/// Рисует компактные повернутые этикетки `Ду150 • ППУ-ПЭ • 2019` без перекрытия.
+/// Слой подписей вдоль участков теплотрасс (`zoom >= 14.8`, а для выделенного или
+/// наведённого мышкой участка — на любом зуме `>= 12.0`).
+/// Рисует компактные повернутые этикетки с цветным маркером, характеристиками и длиной
+/// (`Ду150 • ППУ-ПЭ • 152 м`) с защитой от перекрытия соседних подписей.
 class PipeSegmentLabelsLayer extends StatelessWidget {
   final List<PipeSegmentModel> segments;
   final int? filterBoilerHouseId;
   final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
+  final String? hoveredSegmentLocalUuid;
+  final NetworkColorMode colorMode;
   final double minZoom;
 
   const PipeSegmentLabelsLayer({
@@ -438,13 +464,19 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
     this.filterBoilerHouseId,
     this.contourFilter,
     this.selectedSegmentLocalUuid,
-    this.minZoom = 16.0,
+    this.hoveredSegmentLocalUuid,
+    this.colorMode = NetworkColorMode.material,
+    this.minZoom = 14.8,
   });
 
   @override
   Widget build(BuildContext context) {
     final camera = MapCamera.maybeOf(context);
-    if (camera == null || camera.zoom < minZoom || segments.isEmpty) {
+    if (camera == null || segments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final hasFocusSeg = selectedSegmentLocalUuid != null || hoveredSegmentLocalUuid != null;
+    if (camera.zoom < minZoom && (!hasFocusSeg || camera.zoom < 12.0)) {
       return const SizedBox.shrink();
     }
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -456,6 +488,9 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
           filterBoilerHouseId: filterBoilerHouseId,
           contourFilter: contourFilter,
           selectedSegmentLocalUuid: selectedSegmentLocalUuid,
+          hoveredSegmentLocalUuid: hoveredSegmentLocalUuid,
+          colorMode: colorMode,
+          minZoom: minZoom,
           isDark: isDark,
         ),
         size: Size(camera.size.x, camera.size.y),
@@ -470,6 +505,9 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
   final int? filterBoilerHouseId;
   final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
+  final String? hoveredSegmentLocalUuid;
+  final NetworkColorMode colorMode;
+  final double minZoom;
   final bool isDark;
 
   _PipeSegmentLabelsPainter({
@@ -478,28 +516,54 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
     required this.filterBoilerHouseId,
     required this.contourFilter,
     required this.selectedSegmentLocalUuid,
+    required this.hoveredSegmentLocalUuid,
+    required this.colorMode,
+    required this.minZoom,
     required this.isDark,
   });
+
+  String _composeLabelText(PipeSegmentModel seg, {required bool isFocused, required double bestLen}) {
+    final base = seg.shortMapLabel;
+    final includeLength = (isFocused || (camera.zoom >= 15.4 && bestLen >= 96.0)) &&
+        !base.endsWith(' м') &&
+        !base.endsWith(' м)');
+    final withLen = includeLength
+        ? '$base • ${PipeSegmentModel.formatLengthCompact(seg.effectiveLengthM)}'
+        : base;
+    return seg.isPendingSync ? '⏳ $withLen' : withLen;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
     final bgPaint = Paint()
-      ..color = (isDark ? const Color(0xFF0F172A) : Colors.white).withValues(alpha: 0.88)
+      ..color = (isDark ? const Color(0xFF0F172A) : Colors.white).withValues(alpha: 0.92)
       ..style = PaintingStyle.fill;
-    final borderPaint = Paint()
-      ..color = (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(alpha: 0.28)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 0.8;
 
     final viewport = Rect.fromLTWH(-40, -40, size.width + 80, size.height + 80);
     final visibleBounds = camera.visibleBounds;
+    final placedBoxes = <Rect>[];
 
-    for (final seg in segments) {
+    // Рисуем сначала выделенный/hover-участок (чтобы его подпись всегда имела приоритет), затем остальные
+    final ordered = <PipeSegmentModel>[
+      for (final s in segments)
+        if (s.localUuid == selectedSegmentLocalUuid || s.localUuid == hoveredSegmentLocalUuid) s,
+      for (final s in segments)
+        if (s.localUuid != selectedSegmentLocalUuid && s.localUuid != hoveredSegmentLocalUuid) s,
+    ];
+
+    for (final seg in ordered) {
       if (seg.isDeleted || seg.coordinates.length < 2) continue;
       if (!seg.contour.matchesFilter(contourFilter)) continue;
       if (filterBoilerHouseId != null &&
           seg.boilerHouseId != null &&
           seg.boilerHouseId != filterBoilerHouseId) {
+        continue;
+      }
+
+      final isSelected = seg.localUuid == selectedSegmentLocalUuid;
+      final isHovered = seg.localUuid == hoveredSegmentLocalUuid;
+      final isFocused = isSelected || isHovered;
+      if (!isFocused && camera.zoom < minZoom) {
         continue;
       }
 
@@ -527,18 +591,19 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
         }
       }
 
-      final isSelected = seg.localUuid == selectedSegmentLocalUuid;
-      if (bestA == null || bestB == null || (bestLen < 72.0 && !isSelected)) {
+      final minScreenEdge = camera.zoom >= 16.0 ? 66.0 : 84.0;
+      if (bestA == null || bestB == null || (bestLen < minScreenEdge && !isFocused)) {
         continue;
       }
 
-      final labelText = seg.isPendingSync ? '⏳ ${seg.shortMapLabel}' : seg.shortMapLabel;
+      final labelText = _composeLabelText(seg, isFocused: isFocused, bestLen: bestLen);
+      final pipeColor = resolveNormalPipeColor(seg, colorMode);
       final tp = TextPainter(
         text: TextSpan(
           text: labelText,
           style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+            fontSize: isFocused ? 11.2 : 10.5,
+            fontWeight: isFocused ? FontWeight.w800 : FontWeight.w600,
             color: isDark ? Colors.white : const Color(0xFF0F172A),
           ),
         ),
@@ -546,29 +611,55 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
         maxLines: 1,
       )..layout();
 
-      if (!isSelected && tp.width + 16 > bestLen * 1.15) continue;
+      final pillWidth = tp.width + 20.0;
+      final pillHeight = tp.height + 5.0;
+      if (!isFocused && pillWidth + 6 > bestLen * 1.18) continue;
 
       final mid = Offset((bestA.dx + bestB.dx) / 2, (bestA.dy + bestB.dy) / 2);
+      final collisionBox = Rect.fromCenter(
+        center: mid,
+        width: pillWidth + 8,
+        height: pillHeight + 14,
+      );
+      if (!isFocused && placedBoxes.any((b) => b.overlaps(collisionBox))) {
+        continue;
+      }
+      placedBoxes.add(collisionBox);
+
       double angle = math.atan2(bestB.dy - bestA.dy, bestB.dx - bestA.dx);
       // Всегда держим текст читаемым слева направо
       if (angle > math.pi / 2) angle -= math.pi;
       if (angle < -math.pi / 2) angle += math.pi;
 
+      final borderPaint = Paint()
+        ..color = isFocused
+            ? pipeColor
+            : (isDark ? Colors.white : const Color(0xFF0F172A)).withValues(alpha: 0.3)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isFocused ? 1.4 : 0.85;
+      final dotPaint = Paint()..color = pipeColor;
+
       canvas.save();
       canvas.translate(mid.dx, mid.dy);
       canvas.rotate(angle);
 
+      const yCenter = -12.0;
       final pillRect = RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: const Offset(0, -11),
-          width: tp.width + 10,
-          height: tp.height + 4,
+          center: const Offset(0, yCenter),
+          width: pillWidth,
+          height: pillHeight,
         ),
-        const Radius.circular(5),
+        const Radius.circular(6),
       );
       canvas.drawRRect(pillRect, bgPaint);
       canvas.drawRRect(pillRect, borderPaint);
-      tp.paint(canvas, Offset(-tp.width / 2, -11 - tp.height / 2));
+      canvas.drawCircle(
+        Offset(-pillWidth / 2 + 7.5, yCenter),
+        3.2,
+        dotPaint,
+      );
+      tp.paint(canvas, Offset(-pillWidth / 2 + 13.5, yCenter - tp.height / 2));
       canvas.restore();
     }
   }
