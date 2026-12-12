@@ -717,5 +717,69 @@ void main() {
         expect(find.textContaining('Тепловая камера (ТК)'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'NetworkEditorOverlay (Mobile 375x812): геолокация строго НАД панелью без перекрытия и компактная 2-рядная вёрстка',
+      (tester) async {
+        tester.view.physicalSize = const Size(375, 812);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        int exitCalls = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: NetworkEditorOverlay(
+                state: const NetworkEditorState(
+                  isActive: true,
+                  tool: NetworkEditorTool.drawSegment,
+                  aimMode: AimInputMode.centerCrosshair,
+                  draftPoints: [LatLng(42.9800, 47.5000)],
+                  aimCoordinate: LatLng(42.9807, 47.5000),
+                ),
+                floatingActionAbovePanel: const SizedBox(
+                  key: ValueKey('test_geo_fab'),
+                  width: 42,
+                  height: 42,
+                  child: Icon(Icons.near_me_rounded),
+                ),
+                onExit: () => exitCalls++,
+                onSelectTool: (_) {},
+                onToggleAimMode: () {},
+                onToggleHideSchematicLines: () {},
+                onUndo: () {},
+                onCancelChain: () {},
+                onAddPointAtCrosshair: () {},
+                onCommitJunctionAndSwitchPipe: () {},
+                onFinishSegment: () {},
+                onPlaceChamberAtCrosshair: () {},
+                onCommitVertices: () {},
+                onExecuteScissorsSplit: () {},
+                onSelectBrush: (_) {},
+                onToggleBrushPicker: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final geoRect = tester.getRect(find.byKey(const ValueKey('test_geo_fab')));
+        final cardRect = tester.getRect(find.byKey(const ValueKey('editor_bottom_panel_card')));
+        final exitRect = tester.getRect(find.byKey(const ValueKey('editor_exit_btn')));
+
+        // Кнопка «Выйти» всегда закреплена справа в пределах экрана 375 px без скролла
+        expect(exitRect.left, greaterThanOrEqualTo(0));
+        expect(exitRect.right, lessThanOrEqualTo(375.0));
+        await tester.tap(find.byKey(const ValueKey('editor_exit_btn')));
+        expect(exitCalls, 1);
+
+        // Кнопка геолокации строго ВЫШЕ карточки минимум на 7 px — ноль наложений!
+        expect(geoRect.bottom, lessThanOrEqualTo(cardRect.top - 7.0));
+        // Карточка компактная (не перекрывает пол-экрана на мобильном)
+        expect(cardRect.height, lessThan(185.0));
+        expect(find.textContaining('Точек: 1'), findsOneWidget);
+      },
+    );
   });
 }

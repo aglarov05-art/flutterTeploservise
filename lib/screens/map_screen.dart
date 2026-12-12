@@ -2610,8 +2610,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
           // Глобальный баннер статуса связи монтируется в MaterialApp.builder
           // (над всеми экранами, не перекрывая элементы управления).
 
-          // 3. Top-Left Control Buttons (Journal & Incidents & Profile)
-          SafeArea(
+          // 3. Top-Left Control Buttons (Journal & Incidents & Profile) — скрываем в режиме конструктора
+          if (!editorState.isActive)
+            SafeArea(
             child: RepaintBoundary(
               child: Padding(
                 padding: const EdgeInsets.only(left: 12.0, top: 12.0),
@@ -2782,26 +2783,34 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   ref.read(networkEditorProvider.notifier).setActiveBrush(brush),
               onToggleBrushPicker: () =>
                   ref.read(networkEditorProvider.notifier).toggleBrushPicker(),
+              floatingActionAbovePanel: RepaintBoundary(
+                child: _buildBottomRightMapControls(
+                  isCompact: MediaQuery.sizeOf(context).width < 600,
+                  showNetworkEditor: false,
+                ),
+              ),
             ),
 
-          // 3e. Нижний правый угол: «Моё местоположение» + единая кнопка «Редактор сетей» (компактно на Mobile)
-          Builder(
-            builder: (context) {
-              final isCompact = MediaQuery.sizeOf(context).width < 600;
-              final bottomPad = MediaQuery.of(context).padding.bottom +
-                  (editorState.isActive ? 156.0 : (isCompact ? 76.0 : 78.0));
-              return Positioned(
-                right: isCompact ? 12 : 16,
-                bottom: bottomPad,
-                child: RepaintBoundary(
-                  child: _buildBottomRightMapControls(
-                    isCompact: isCompact,
-                    showNetworkEditor: !editorState.isActive && canWriteNetwork,
+          // 3e. Нижний правый угол: «Моё местоположение» + единая кнопка «Редактор сетей» (компактно на Mobile).
+          // В активном редакторе «Моё местоположение» передаётся внутрь NetworkEditorOverlay строго НАД нижней панелью.
+          if (!editorState.isActive)
+            Builder(
+              builder: (context) {
+                final isCompact = MediaQuery.sizeOf(context).width < 600;
+                final bottomPad =
+                    MediaQuery.of(context).padding.bottom + (isCompact ? 76.0 : 78.0);
+                return Positioned(
+                  right: isCompact ? 12 : 16,
+                  bottom: bottomPad,
+                  child: RepaintBoundary(
+                    child: _buildBottomRightMapControls(
+                      isCompact: isCompact,
+                      showNetworkEditor: canWriteNetwork,
+                    ),
                   ),
-                ),
-              );
-            },
-          ),
+                );
+              },
+            ),
 
           // 3f. Единый взаимоисключающий слот центрированной мини-карточки поверх карты
           // (BoilerHouseMiniCard / HouseCallout / PipeSegmentMiniCard — строго по центру экрана)
@@ -2853,28 +2862,30 @@ class _MapScreenState extends ConsumerState<MapScreen>
           ),
 
           // 5. Menu Backdrop — закрывает меню тапом вне панели, не дёргая карту
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: !_isMenuOpen,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _closeMenu,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  color: _isMenuOpen
-                      ? Colors.black.withValues(alpha: 0.22)
-                      : Colors.transparent,
+          if (!editorState.isActive)
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: !_isMenuOpen,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _closeMenu,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    color: _isMenuOpen
+                        ? Colors.black.withValues(alpha: 0.22)
+                        : Colors.transparent,
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // 6. Top-Right Floating Menu Button (поверх таблицы и backdrop)
-          Positioned(
-            top: MediaQuery.of(context).padding.top + 12,
-            right: 12,
-            child: _buildFloatingMenu(),
-          ),
+          // 6. Top-Right Floating Menu Button (скрываем в режиме конструктора, чтобы не закрывать «Выйти»)
+          if (!editorState.isActive)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 12,
+              right: 12,
+              child: _buildFloatingMenu(),
+            ),
 
           if (mapData.isLoading)
             const Center(child: CircularProgressIndicator()),

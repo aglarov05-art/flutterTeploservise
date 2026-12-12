@@ -439,6 +439,7 @@ class NetworkEditorOverlay extends StatelessWidget {
   final VoidCallback onExecuteScissorsSplit;
   final ValueChanged<PipeBrushPreset> onSelectBrush;
   final VoidCallback onToggleBrushPicker;
+  final Widget? floatingActionAbovePanel;
 
   const NetworkEditorOverlay({
     super.key,
@@ -458,6 +459,7 @@ class NetworkEditorOverlay extends StatelessWidget {
     required this.onExecuteScissorsSplit,
     required this.onSelectBrush,
     required this.onToggleBrushPicker,
+    this.floatingActionAbovePanel,
   });
 
   int _activeDrawStep() {
@@ -533,78 +535,93 @@ class NetworkEditorOverlay extends StatelessWidget {
               Center(
                 child: IosMapLiquidGlass(
                   borderRadius: BorderRadius.circular(18),
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        _ToolChip(
-                          icon: Icons.timeline_rounded,
-                          label: 'Участок',
-                          selected: state.tool == NetworkEditorTool.drawSegment,
-                          onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          icon: Icons.crop_square_rounded,
-                          label: 'ТК',
-                          selected: state.tool == NetworkEditorTool.placeChamber,
-                          onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          icon: Icons.content_cut_rounded,
-                          label: 'Ножницы',
-                          selected: state.tool == NetworkEditorTool.splitScissors,
-                          onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          key: const ValueKey('editor_help_btn'),
-                          icon: Icons.help_outline_rounded,
-                          label: 'Помощь',
-                          selected: false,
-                          onTap: () => showNetworkDrawingHelpSheet(context),
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          icon: state.aimMode == AimInputMode.directTap
-                              ? Icons.mouse_rounded
-                              : Icons.gps_fixed_rounded,
-                          label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
-                          selected: false,
-                          onTap: onToggleAimMode,
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          key: const ValueKey('editor_ortho_snap_btn'),
-                          icon: Icons.square_foot_rounded,
-                          label: '90°/45°',
-                          selected: state.orthoSnapEnabled,
-                          onTap: onToggleOrthoSnap ?? () {},
-                        ),
-                        const SizedBox(width: 5),
-                        _ToolChip(
-                          key: const ValueKey('editor_hide_schematic_btn'),
-                          icon: state.hideSchematicLines
-                              ? Icons.visibility_off_rounded
-                              : Icons.visibility_outlined,
-                          label: 'Скрыть пунктиры',
-                          selected: state.hideSchematicLines,
-                          onTap: onToggleHideSchematicLines,
-                        ),
-                        if (state.canUndo) ...[
-                          const SizedBox(width: 5),
-                          _ToolChip(
-                            icon: Icons.undo_rounded,
-                            label: 'Отмена',
-                            selected: false,
-                            onTap: onUndo,
+                        Flexible(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _ToolChip(
+                                  icon: Icons.timeline_rounded,
+                                  label: 'Участок',
+                                  selected: state.tool == NetworkEditorTool.drawSegment,
+                                  onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  icon: Icons.crop_square_rounded,
+                                  label: 'ТК',
+                                  selected: state.tool == NetworkEditorTool.placeChamber,
+                                  onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  icon: Icons.content_cut_rounded,
+                                  label: 'Ножницы',
+                                  selected: state.tool == NetworkEditorTool.splitScissors,
+                                  onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  key: const ValueKey('editor_help_btn'),
+                                  icon: Icons.help_outline_rounded,
+                                  label: 'Помощь',
+                                  selected: false,
+                                  onTap: () => showNetworkDrawingHelpSheet(context),
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  icon: state.aimMode == AimInputMode.directTap
+                                      ? Icons.mouse_rounded
+                                      : Icons.gps_fixed_rounded,
+                                  label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
+                                  selected: false,
+                                  onTap: onToggleAimMode,
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  key: const ValueKey('editor_ortho_snap_btn'),
+                                  icon: Icons.square_foot_rounded,
+                                  label: '90°/45°',
+                                  selected: state.orthoSnapEnabled,
+                                  onTap: onToggleOrthoSnap ?? () {},
+                                ),
+                                const SizedBox(width: 5),
+                                _ToolChip(
+                                  key: const ValueKey('editor_hide_schematic_btn'),
+                                  icon: state.hideSchematicLines
+                                      ? Icons.visibility_off_rounded
+                                      : Icons.visibility_outlined,
+                                  label: 'Скрыть пунктиры',
+                                  selected: state.hideSchematicLines,
+                                  onTap: onToggleHideSchematicLines,
+                                ),
+                                if (state.canUndo) ...[
+                                  const SizedBox(width: 5),
+                                  _ToolChip(
+                                    icon: Icons.undo_rounded,
+                                    label: 'Отмена',
+                                    selected: false,
+                                    onTap: onUndo,
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
-                        ],
-                        const SizedBox(width: 6),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 22,
+                          margin: const EdgeInsets.symmetric(horizontal: 6),
+                          color: onSurface.withValues(alpha: 0.16),
+                        ),
                         FilledButton.tonal(
+                          key: const ValueKey('editor_exit_btn'),
                           onPressed: onExit,
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
@@ -673,39 +690,55 @@ class NetworkEditorOverlay extends StatelessWidget {
         ),
 
         // 3. Нижняя панель действий текущего инструмента + селектор «Текущая труба»
+        // Кнопка «Моё местоположение» (floatingActionAbovePanel) всегда в этом же Column
+        // строго НАД карточкой (+8 px), поэтому перекрытие невозможно ни при какой высоте панели.
         Positioned(
-          left: 14,
-          right: 14,
-          bottom: MediaQuery.of(context).padding.bottom + 16,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 580),
-              child: IosMapLiquidGlass(
-                borderRadius: BorderRadius.circular(20),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (state.errorMessage != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            state.errorMessage!,
-                            style: const TextStyle(
-                              color: Color(0xFFD97706),
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
+          left: 12,
+          right: 12,
+          bottom: MediaQuery.of(context).padding.bottom + 12,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (floatingActionAbovePanel != null) ...[
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: floatingActionAbovePanel!,
+                ),
+                const SizedBox(height: 8),
+              ],
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 580),
+                  child: IosMapLiquidGlass(
+                    key: const ValueKey('editor_bottom_panel_card'),
+                    borderRadius: BorderRadius.circular(18),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (state.errorMessage != null)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Text(
+                                state.errorMessage!,
+                                style: const TextStyle(
+                                  color: Color(0xFFD97706),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
                             ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                      _buildBottomActions(context, onSurface),
-                    ],
+                          _buildBottomActions(context, onSurface),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ),
         ),
       ],
@@ -810,15 +843,15 @@ class NetworkEditorOverlay extends StatelessWidget {
                 ),
                 if (hasStart)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                     decoration: BoxDecoration(
                       color: onSurface.withValues(alpha: 0.07),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'По карте: ${PipeSegmentModel.formatLengthCompact(lenM)} • Углов: $ptsCount',
+                      'По карте: ${PipeSegmentModel.formatLengthCompact(lenM)} • Точек: $ptsCount',
                       style: TextStyle(
-                        fontSize: 12,
+                        fontSize: 11.5,
                         fontWeight: FontWeight.w700,
                         color: onSurface,
                       ),
@@ -864,72 +897,198 @@ class NetworkEditorOverlay extends StatelessWidget {
             ],
 
             if (hasStart || state.aimMode == AimInputMode.centerCrosshair) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                alignment: WrapAlignment.center,
-                children: [
-                  if (state.aimMode == AimInputMode.centerCrosshair)
-                    FilledButton.icon(
-                      onPressed: onAddPointAtCrosshair,
-                      icon: Icon(
-                        hasStart ? Icons.turn_right_rounded : Icons.play_arrow_rounded,
-                        size: 18,
-                      ),
-                      label: Text(hasStart ? 'Поворот' : 'Начать трассу'),
-                    ),
-                  if (hasStart && state.canUndo)
-                    Tooltip(
-                      message: 'Убрать последнюю поставленную точку поворота',
-                      child: OutlinedButton.icon(
-                        key: const ValueKey('editor_bottom_undo_btn'),
-                        onPressed: onUndo,
-                        icon: const Icon(Icons.undo_rounded, size: 16),
-                        label: const Text('Шаг назад'),
-                      ),
-                    ),
-                  if (hasStart)
-                    Tooltip(
-                      message:
-                          'Зафиксировать этот кусок трубы, поставить стык и дальше вести трубу другого диаметра/материала',
-                      child: FilledButton.icon(
-                        key: const ValueKey('editor_junction_switch_btn'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: HeatingNetworkPalette.pexFlex,
-                          foregroundColor: Colors.white,
+              const SizedBox(height: 7),
+              Builder(
+                builder: (context) {
+                  final isNarrow = MediaQuery.sizeOf(context).width < 520;
+                  ButtonStyle compactFilled({Color? bg, Color? fg}) => FilledButton.styleFrom(
+                        backgroundColor: bg,
+                        foregroundColor: fg,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isNarrow ? 10 : 12,
+                          vertical: 8,
                         ),
-                        onPressed: (canCommitJunction && !state.isSaving)
-                            ? onCommitJunctionAndSwitchPipe
-                            : null,
-                        icon: const Icon(Icons.swap_horiz_rounded, size: 18),
-                        label: const Text('Стык (сменить трубу)'),
-                      ),
+                        minimumSize: const Size(0, 38),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      );
+                  final compactOutlinedStyle = OutlinedButton.styleFrom(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isNarrow ? 10 : 12,
+                      vertical: 8,
                     ),
-                  if (hasStart)
-                    Tooltip(
-                      message: 'Закончить участок и открыть карточку его свойств и точной длины',
-                      child: FilledButton.icon(
-                        key: const ValueKey('editor_finish_segment_btn'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: HeatingNetworkPalette.ageNew,
-                          foregroundColor: Colors.white,
+                    minimumSize: const Size(0, 38),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  );
+
+                  // Компактная 2-рядная раскладка в режиме мобильного прицела (в 2 раза ниже на телефоне)
+                  if (state.aimMode == AimInputMode.centerCrosshair && hasStart) {
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FilledButton.icon(
+                                style: compactFilled(),
+                                onPressed: onAddPointAtCrosshair,
+                                icon: const Icon(Icons.turn_right_rounded, size: 17),
+                                label: const Text(
+                                  'Поворот',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            if (state.canUndo) ...[
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: 'Шаг назад: убрать последнюю точку',
+                                child: OutlinedButton.icon(
+                                  key: const ValueKey('editor_bottom_undo_btn'),
+                                  style: compactOutlinedStyle,
+                                  onPressed: onUndo,
+                                  icon: const Icon(Icons.undo_rounded, size: 16),
+                                  label: Text(isNarrow ? 'Назад' : 'Шаг назад'),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: 'Сбросить текущую линию',
+                              child: OutlinedButton(
+                                style: compactOutlinedStyle.copyWith(
+                                  padding: const WidgetStatePropertyAll(
+                                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                  ),
+                                ),
+                                onPressed: onCancelChain,
+                                child: const Icon(Icons.close_rounded, size: 17),
+                              ),
+                            ),
+                          ],
                         ),
-                        onPressed: state.isSaving ? null : onFinishSegment,
-                        icon: const Icon(Icons.check_rounded, size: 18),
-                        label: const Text('Завершить участок'),
-                      ),
-                    ),
-                  if (hasStart)
-                    Tooltip(
-                      message: 'Отменить текущую недорисованную линию',
-                      child: OutlinedButton.icon(
-                        onPressed: onCancelChain,
-                        icon: const Icon(Icons.close_rounded, size: 16),
-                        label: const Text('Сброс'),
-                      ),
-                    ),
-                ],
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              flex: 6,
+                              child: Tooltip(
+                                message:
+                                    'Зафиксировать кусок, поставить стык и вести дальше другую трубу',
+                                child: FilledButton.icon(
+                                  key: const ValueKey('editor_junction_switch_btn'),
+                                  style: compactFilled(
+                                    bg: HeatingNetworkPalette.pexFlex,
+                                    fg: Colors.white,
+                                  ),
+                                  onPressed: (canCommitJunction && !state.isSaving)
+                                      ? onCommitJunctionAndSwitchPipe
+                                      : null,
+                                  icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                                  label: const Text(
+                                    'Стык (сменить трубу)',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              flex: 4,
+                              child: Tooltip(
+                                message: 'Закончить участок и открыть его настройки',
+                                child: FilledButton.icon(
+                                  key: const ValueKey('editor_finish_segment_btn'),
+                                  style: compactFilled(
+                                    bg: HeatingNetworkPalette.ageNew,
+                                    fg: Colors.white,
+                                  ),
+                                  onPressed: state.isSaving ? null : onFinishSegment,
+                                  icon: const Icon(Icons.check_rounded, size: 17),
+                                  label: Text(
+                                    isNarrow ? 'Готово' : 'Завершить',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  }
+
+                  return Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      if (state.aimMode == AimInputMode.centerCrosshair)
+                        FilledButton.icon(
+                          style: compactFilled(),
+                          onPressed: onAddPointAtCrosshair,
+                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                          label: const Text('Начать трассу'),
+                        ),
+                      if (hasStart && state.canUndo)
+                        Tooltip(
+                          message: 'Убрать последнюю поставленную точку поворота',
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('editor_bottom_undo_btn'),
+                            style: compactOutlinedStyle,
+                            onPressed: onUndo,
+                            icon: const Icon(Icons.undo_rounded, size: 16),
+                            label: Text(isNarrow ? 'Назад' : 'Шаг назад'),
+                          ),
+                        ),
+                      if (hasStart)
+                        Tooltip(
+                          message:
+                              'Зафиксировать этот кусок трубы, поставить стык и дальше вести трубу другого диаметра/материала',
+                          child: FilledButton.icon(
+                            key: const ValueKey('editor_junction_switch_btn'),
+                            style: compactFilled(
+                              bg: HeatingNetworkPalette.pexFlex,
+                              fg: Colors.white,
+                            ),
+                            onPressed: (canCommitJunction && !state.isSaving)
+                                ? onCommitJunctionAndSwitchPipe
+                                : null,
+                            icon: const Icon(Icons.swap_horiz_rounded, size: 17),
+                            label: const Text('Стык (сменить трубу)'),
+                          ),
+                        ),
+                      if (hasStart)
+                        Tooltip(
+                          message: 'Закончить участок и открыть карточку его свойств и точной длины',
+                          child: FilledButton.icon(
+                            key: const ValueKey('editor_finish_segment_btn'),
+                            style: compactFilled(
+                              bg: HeatingNetworkPalette.ageNew,
+                              fg: Colors.white,
+                            ),
+                            onPressed: state.isSaving ? null : onFinishSegment,
+                            icon: const Icon(Icons.check_rounded, size: 17),
+                            label: const Text('Завершить участок'),
+                          ),
+                        ),
+                      if (hasStart)
+                        Tooltip(
+                          message: 'Отменить текущую недорисованную линию',
+                          child: OutlinedButton.icon(
+                            style: compactOutlinedStyle,
+                            onPressed: onCancelChain,
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            label: const Text('Сброс'),
+                          ),
+                        ),
+                    ],
+                  );
+                },
               ),
             ],
           ],
