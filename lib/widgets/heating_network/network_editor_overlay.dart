@@ -7,6 +7,8 @@
 /// - быстрый выбор текущей трубы (Ду / Материал / Изоляция) и кнопка «Стык (сменить трубу)».
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -33,6 +35,7 @@ List<Widget> buildNetworkEditorMapLayers({
   void Function(int afterIndex, LatLng pos)? onInsertBuildingVertex,
   void Function(int index)? onRemoveBuildingVertex,
   void Function(double dLat, double dLon)? onTranslateBuilding,
+  ValueChanged<bool>? onHandleInteractionChanged,
 }) {
   if (!editorState.isActive) return const [];
   final layers = <Widget>[];
@@ -216,9 +219,10 @@ List<Widget> buildNetworkEditorMapLayers({
       final isEndpoint = i == 0 || i == verts.length - 1;
       handles.add(
         Marker(
+          key: ValueKey('pipe_v_$i'),
           point: verts[i],
-          width: isEndpoint ? 22 : 34,
-          height: isEndpoint ? 22 : 34,
+          width: isEndpoint ? 22 : 44,
+          height: isEndpoint ? 22 : 44,
           child: isEndpoint
               ? Container(
                   decoration: BoxDecoration(
@@ -227,28 +231,31 @@ List<Widget> buildNetworkEditorMapLayers({
                     border: Border.all(color: Colors.white, width: 2),
                   ),
                 )
-              : GestureDetector(
-                  onPanUpdate: (details) {
+              : _Interactive3DHandle(
+                  key: ValueKey('pipe_vh_$i'),
+                  tooltip: 'Потяните поворот • Удержание удалит',
+                  normalDiameter: 26,
+                  hoverDiameter: 34,
+                  dragDiameter: 36,
+                  normalColor: HeatingNetworkPalette.selectionGlowLight,
+                  hoverColor: const Color(0xFFFDE047),
+                  dragColor: const Color(0xFF2DD4BF),
+                  borderColor: const Color(0xFF0F172A),
+                  glowColor: const Color(0xFF2DD4BF),
+                  onDragDelta: (delta) {
                     final camera = mapController.camera;
                     final curPt = camera.latLngToScreenPoint(verts[i]);
                     final moved = camera.offsetToCrs(
-                      Offset(curPt.x + details.delta.dx, curPt.y + details.delta.dy),
+                      Offset(curPt.x + delta.dx, curPt.y + delta.dy),
                     );
                     onMoveVertex(i, moved);
                   },
-                  onLongPress: () {
+                  onLongPressAction: () {
                     HapticFeedback.mediumImpact();
                     onRemoveVertex(i);
                   },
-                  child: Container(
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: HeatingNetworkPalette.selectionGlowLight,
-                      border: Border.all(color: const Color(0xFF0F172A), width: 2.2),
-                      boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 5)],
-                    ),
-                    child: const Icon(Icons.open_with_rounded, size: 16, color: Color(0xFF0F172A)),
-                  ),
+                  onInteractionChanged: onHandleInteractionChanged,
+                  child: const Icon(Icons.open_with_rounded, size: 15, color: Color(0xFF0F172A)),
                 ),
         ),
       );
@@ -324,29 +331,19 @@ List<Widget> buildNetworkEditorMapLayers({
         );
         handles.add(
           Marker(
+            key: ValueKey('b3d_mid_$i'),
             point: mid,
-            width: 22,
-            height: 22,
-            child: GestureDetector(
+            width: 34,
+            height: 34,
+            child: _InteractiveMidpointHandle(
+              key: ValueKey('b3d_mid_h_$i'),
+              tooltip: 'Нажмите, чтобы добавить угол на стене',
+              accentColor: HeatingNetworkPalette.boiler3dNormal,
               onTap: () {
                 HapticFeedback.selectionClick();
                 onInsertBuildingVertex(i, mid);
               },
-              child: Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: Colors.white.withValues(alpha: 0.92),
-                  border: Border.all(
-                    color: HeatingNetworkPalette.boiler3dNormal,
-                    width: 1.5,
-                  ),
-                ),
-                child: const Icon(
-                  Icons.add,
-                  size: 13,
-                  color: HeatingNetworkPalette.boiler3dNormal,
-                ),
-              ),
+              onInteractionChanged: onHandleInteractionChanged,
             ),
           ),
         );
@@ -358,75 +355,83 @@ List<Widget> buildNetworkEditorMapLayers({
       final centroid = polygonCentroid(pts);
       handles.add(
         Marker(
+          key: const ValueKey('b3d_move'),
           point: centroid,
-          width: 34,
-          height: 34,
-          child: Tooltip(
-            message: 'Потяните, чтобы сдвинуть здание целиком',
-            child: GestureDetector(
-              onPanUpdate: (details) {
-                final camera = mapController.camera;
-                final curPt = camera.latLngToScreenPoint(centroid);
-                final moved = camera.offsetToCrs(
-                  Offset(curPt.x + details.delta.dx, curPt.y + details.delta.dy),
-                );
-                onTranslateBuilding(
-                  moved.latitude - centroid.latitude,
-                  moved.longitude - centroid.longitude,
-                );
-              },
-              child: Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFF0F172A).withValues(alpha: 0.88),
-                  border: Border.all(color: const Color(0xFF2DD4BF), width: 2.0),
-                  boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 6)],
-                ),
-                child: const Icon(Icons.open_with_rounded, size: 16, color: Colors.white),
-              ),
-            ),
+          width: 48,
+          height: 48,
+          child: _Interactive3DHandle(
+            key: const ValueKey('b3d_move_h'),
+            tooltip: 'Зажмите и потяните, чтобы сдвинуть здание целиком',
+            normalDiameter: 34,
+            hoverDiameter: 42,
+            dragDiameter: 44,
+            normalColor: const Color(0xFF0F172A).withValues(alpha: 0.90),
+            hoverColor: const Color(0xFF0D9488),
+            dragColor: const Color(0xFF14B8A6),
+            borderColor: const Color(0xFF2DD4BF),
+            glowColor: const Color(0xFF2DD4BF),
+            onDragDelta: (delta) {
+              final camera = mapController.camera;
+              final curPt = camera.latLngToScreenPoint(centroid);
+              final moved = camera.offsetToCrs(
+                Offset(curPt.x + delta.dx, curPt.y + delta.dy),
+              );
+              onTranslateBuilding(
+                moved.latitude - centroid.latitude,
+                moved.longitude - centroid.longitude,
+              );
+            },
+            onInteractionChanged: onHandleInteractionChanged,
+            child: const Icon(Icons.open_with_rounded, size: 17, color: Colors.white),
           ),
         ),
       );
     }
 
-    // Перетаскиваемые ручки углов основания (1..N)
+    // Перетаскиваемые ручки углов основания (1..N) — с подсветкой при наведении,
+    // захватом курсора grab/grabbing и блокировкой сдвига карты на время перетаскивания.
     for (int i = 0; i < pts.length; i++) {
       handles.add(
         Marker(
+          key: ValueKey('b3d_v_$i'),
           point: pts[i],
-          width: 30,
-          height: 30,
-          child: GestureDetector(
-            onPanUpdate: (details) {
+          width: 44,
+          height: 44,
+          child: _Interactive3DHandle(
+            key: ValueKey('b3d_vh_$i'),
+            tooltip: pts.length > 3
+                ? 'Угол ${i + 1}: потяните для правки • Удержание удалит'
+                : 'Угол ${i + 1}: зажмите и потяните для правки',
+            normalDiameter: 26,
+            hoverDiameter: 34,
+            dragDiameter: 36,
+            normalColor: HeatingNetworkPalette.selectionGlowLight,
+            hoverColor: const Color(0xFFFDE047),
+            dragColor: const Color(0xFF2DD4BF),
+            borderColor: const Color(0xFF0F172A),
+            glowColor: const Color(0xFF2DD4BF),
+            onDragDelta: (delta) {
               final camera = mapController.camera;
               final curPt = camera.latLngToScreenPoint(pts[i]);
               final moved = camera.offsetToCrs(
-                Offset(curPt.x + details.delta.dx, curPt.y + details.delta.dy),
+                Offset(curPt.x + delta.dx, curPt.y + delta.dy),
               );
               onMoveBuildingVertex(i, moved);
             },
-            onLongPress: onRemoveBuildingVertex != null && pts.length > 3
+            onLongPressAction: onRemoveBuildingVertex != null && pts.length > 3
                 ? () {
                     HapticFeedback.mediumImpact();
                     onRemoveBuildingVertex(i);
                   }
                 : null,
-            child: Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: HeatingNetworkPalette.selectionGlowLight,
-                border: Border.all(color: const Color(0xFF0F172A), width: 2.0),
-                boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 5)],
-              ),
-              child: Center(
-                child: Text(
-                  '${i + 1}',
-                  style: const TextStyle(
-                    color: Color(0xFF0F172A),
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
-                  ),
+            onInteractionChanged: onHandleInteractionChanged,
+            child: Center(
+              child: Text(
+                '${i + 1}',
+                style: const TextStyle(
+                  color: Color(0xFF0F172A),
+                  fontSize: 11.0,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
             ),
@@ -2552,4 +2557,270 @@ class _CrosshairPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CrosshairPainter oldDelegate) => oldDelegate.color != color;
+}
+
+/// Интерактивная перетаскиваемая ручка угла / сдвига 3D-здания и вершин трубы:
+/// - подсвечивается, увеличивается и меняет курсор на `grab` при наведении;
+/// - использует `Listener` (прямые события указателя без борьбы в Gesture Arena с `FlutterMap`);
+/// - сообщает карте через `onInteractionChanged`, чтобы на время захвата отключить pan карты.
+class _Interactive3DHandle extends StatefulWidget {
+  final String tooltip;
+  final double normalDiameter;
+  final double hoverDiameter;
+  final double dragDiameter;
+  final Color normalColor;
+  final Color hoverColor;
+  final Color dragColor;
+  final Color borderColor;
+  final Color glowColor;
+  final ValueChanged<Offset> onDragDelta;
+  final VoidCallback? onLongPressAction;
+  final ValueChanged<bool>? onInteractionChanged;
+  final Widget child;
+
+  const _Interactive3DHandle({
+    super.key,
+    required this.tooltip,
+    required this.normalDiameter,
+    required this.hoverDiameter,
+    required this.dragDiameter,
+    required this.normalColor,
+    required this.hoverColor,
+    required this.dragColor,
+    required this.borderColor,
+    required this.glowColor,
+    required this.onDragDelta,
+    this.onLongPressAction,
+    this.onInteractionChanged,
+    required this.child,
+  });
+
+  @override
+  State<_Interactive3DHandle> createState() => _Interactive3DHandleState();
+}
+
+class _Interactive3DHandleState extends State<_Interactive3DHandle> {
+  bool _hovered = false;
+  bool _dragging = false;
+  int? _activePointerId;
+  double _dragDistancePx = 0.0;
+  Timer? _longPressTimer;
+
+  void _notifyInteraction() {
+    widget.onInteractionChanged?.call(_hovered || _dragging);
+  }
+
+  void _cancelLongPress() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+  }
+
+  @override
+  void dispose() {
+    _cancelLongPress();
+    if (_hovered || _dragging) {
+      final cb = widget.onInteractionChanged;
+      WidgetsBinding.instance.addPostFrameCallback((_) => cb?.call(false));
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = _hovered || _dragging;
+    final diameter = _dragging
+        ? widget.dragDiameter
+        : (_hovered ? widget.hoverDiameter : widget.normalDiameter);
+    final fill = _dragging
+        ? widget.dragColor
+        : (_hovered ? widget.hoverColor : widget.normalColor);
+
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 450),
+      child: MouseRegion(
+        cursor: _dragging ? SystemMouseCursors.grabbing : SystemMouseCursors.grab,
+        onEnter: (_) {
+          if (!_hovered) {
+            setState(() => _hovered = true);
+            _notifyInteraction();
+          }
+        },
+        onExit: (_) {
+          if (_hovered) {
+            setState(() => _hovered = false);
+            _notifyInteraction();
+          }
+        },
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            if (_activePointerId != null) return;
+            _activePointerId = event.pointer;
+            _dragDistancePx = 0.0;
+            HapticFeedback.selectionClick();
+            setState(() => _dragging = true);
+            _notifyInteraction();
+            _cancelLongPress();
+            if (widget.onLongPressAction != null) {
+              _longPressTimer = Timer(const Duration(milliseconds: 550), () {
+                if (mounted && _dragging && _dragDistancePx < 6.0) {
+                  _activePointerId = null;
+                  setState(() => _dragging = false);
+                  _notifyInteraction();
+                  widget.onLongPressAction?.call();
+                }
+              });
+            }
+          },
+          onPointerMove: (event) {
+            if (event.pointer != _activePointerId) return;
+            final delta = event.delta;
+            if (delta == Offset.zero) return;
+            _dragDistancePx += delta.distance;
+            if (_dragDistancePx >= 5.0) {
+              _cancelLongPress();
+            }
+            widget.onDragDelta(delta);
+          },
+          onPointerUp: (event) {
+            if (event.pointer != _activePointerId) return;
+            _cancelLongPress();
+            _activePointerId = null;
+            if (_dragging) {
+              setState(() => _dragging = false);
+              _notifyInteraction();
+            }
+          },
+          onPointerCancel: (event) {
+            if (event.pointer != _activePointerId) return;
+            _cancelLongPress();
+            _activePointerId = null;
+            if (_dragging) {
+              setState(() => _dragging = false);
+              _notifyInteraction();
+            }
+          },
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
+              width: diameter,
+              height: diameter,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: fill,
+                border: Border.all(
+                  color: active ? Colors.white : widget.borderColor,
+                  width: active ? 2.6 : 2.0,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: active
+                        ? widget.glowColor.withValues(alpha: 0.72)
+                        : Colors.black38,
+                    blurRadius: active ? 12 : 5,
+                    spreadRadius: active ? 2.5 : 0,
+                  ),
+                ],
+              ),
+              child: Center(child: widget.child),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Кнопка «+» на середине стены 3D-здания с подсветкой при наведении и широкой зоной клика.
+class _InteractiveMidpointHandle extends StatefulWidget {
+  final String tooltip;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final ValueChanged<bool>? onInteractionChanged;
+
+  const _InteractiveMidpointHandle({
+    super.key,
+    required this.tooltip,
+    required this.accentColor,
+    required this.onTap,
+    this.onInteractionChanged,
+  });
+
+  @override
+  State<_InteractiveMidpointHandle> createState() => _InteractiveMidpointHandleState();
+}
+
+class _InteractiveMidpointHandleState extends State<_InteractiveMidpointHandle> {
+  bool _hovered = false;
+
+  @override
+  void dispose() {
+    if (_hovered) {
+      final cb = widget.onInteractionChanged;
+      WidgetsBinding.instance.addPostFrameCallback((_) => cb?.call(false));
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final size = _hovered ? 28.0 : 21.0;
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) {
+          if (!_hovered) {
+            setState(() => _hovered = true);
+            widget.onInteractionChanged?.call(true);
+          }
+        },
+        onExit: (_) {
+          if (_hovered) {
+            setState(() => _hovered = false);
+            widget.onInteractionChanged?.call(false);
+          }
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: Center(
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 110),
+              curve: Curves.easeOutCubic,
+              width: size,
+              height: size,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _hovered
+                    ? widget.accentColor
+                    : Colors.white.withValues(alpha: 0.94),
+                border: Border.all(
+                  color: _hovered ? Colors.white : widget.accentColor,
+                  width: _hovered ? 2.2 : 1.6,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: _hovered
+                        ? widget.accentColor.withValues(alpha: 0.65)
+                        : Colors.black26,
+                    blurRadius: _hovered ? 10 : 3,
+                    spreadRadius: _hovered ? 1.5 : 0,
+                  ),
+                ],
+              ),
+              child: Icon(
+                Icons.add,
+                size: _hovered ? 16 : 13,
+                color: _hovered ? Colors.white : widget.accentColor,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

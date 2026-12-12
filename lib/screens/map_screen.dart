@@ -172,6 +172,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Set<int> _cachedConnectedLocIds = {};
   int _lastHoverTsMs = 0;
   bool _isDraggingMap = false;
+  bool _isInteractingWithEditorHandle = false;
   bool _isSegmentSheetOpen = false;
   SchematicConnectionHit? _selectedSchematicHit;
   bool _loggedMissingNetworkPerm = false;
@@ -3111,6 +3112,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   Future<void> _onMapLongPress(TapPosition tapPosition, LatLng point) async {
+    if (ref.read(networkEditorProvider).isActive) return;
     // Удержание на пине — приблизиться к нему, а не создавать объект.
     //
     // relative, а не global: latLngToScreenPoint возвращает координаты
@@ -3513,11 +3515,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         initialZoom: 13,
                         minZoom: 3,
                         maxZoom: 20,
-                        // В directTap рисования отключаем doubleTapZoom, чтобы двойной клик завершал участок
+                        // В directTap рисования отключаем doubleTapZoom, чтобы двойной клик завершал участок.
+                        // При наведении/захвате ручки 3D-угла или сдвига отключаем drag карты,
+                        // чтобы карта никогда не перехватывала перетаскивание кружочков.
                         interactionOptions: InteractionOptions(
-                          flags: isDirectTapDrawing
-                              ? (InteractiveFlag.all & ~InteractiveFlag.doubleTapZoom)
-                              : InteractiveFlag.all,
+                          flags: () {
+                            var flags = isDirectTapDrawing
+                                ? (InteractiveFlag.all & ~InteractiveFlag.doubleTapZoom)
+                                : InteractiveFlag.all;
+                            if (editorState.isActive && _isInteractingWithEditorHandle) {
+                              flags &= ~InteractiveFlag.drag;
+                            }
+                            return flags;
+                          }(),
                         ),
                         onTap: _onMapTap,
                         onLongPress: _onMapLongPress,
@@ -3710,6 +3720,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       onTranslateBuilding: (dLat, dLon) => ref
                           .read(networkEditorProvider.notifier)
                           .translateBuilding(dLat, dLon),
+                      onHandleInteractionChanged: (active) {
+                        if (_isInteractingWithEditorHandle != active && mounted) {
+                          setState(() => _isInteractingWithEditorHandle = active);
+                        }
+                      },
                     ),
                     if (_myLocation != null)
                       MarkerLayer(
