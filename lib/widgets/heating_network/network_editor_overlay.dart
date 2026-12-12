@@ -14,6 +14,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../../models/heating_network_models.dart';
 import '../../providers/network_editor_controller.dart';
+import '../../utils/app_theme.dart';
 import '../../utils/heating_network_geometry.dart';
 import '../../utils/heating_network_styles.dart';
 import '../ios_ui.dart';
@@ -473,36 +474,39 @@ class NetworkEditorOverlay extends StatelessWidget {
       case NetworkEditorTool.drawSegment:
         if (state.draftPoints.isEmpty) {
           return state.aimMode == AimInputMode.directTap
-              ? 'Шаг 1: Нажмите на Котельную, Дом, ТК или трубу на карте — оттуда начнётся участок'
-              : 'Шаг 1: Наведите прицел на Котельную, Дом или ТК и нажмите «Начать трассу»';
+              ? 'Нажмите на котельную, дом, ТК или трубу, чтобы начать'
+              : 'Наведите прицел на котельную, дом или ТК → «Начать»';
         }
         if (state.draftPoints.length == 1) {
-          return 'Шаг 2: Ведите трубу вдоль улицы — нажимайте повороты или сразу нажмите на Дом / ТК. «Стык (сменить трубу)» — переход на другой диаметр';
+          return 'Ставьте повороты до дома/ТК • «Стык (сменить трубу)» — сменить диаметр';
         }
-        return 'Шаг 3: Продолжайте повороты, нажмите на Дом/ТК для подключения, «Завершить участок» или «Стык (сменить трубу)»';
+        return 'Нажмите на дом/ТК, «Готово» или «Стык (сменить трубу)»';
       case NetworkEditorTool.placeChamber:
         return state.aimMode == AimInputMode.directTap
-            ? 'Нажмите на карте в том месте, где расположена тепловая камера (ТК)'
+            ? 'Нажмите на карте, чтобы поставить тепловую камеру (ТК)'
             : 'Наведите прицел на место камеры и нажмите «Поставить ТК»';
       case NetworkEditorTool.splitScissors:
         return state.editingSegment == null
-            ? 'Шаг 1: Нажмите по участку трубы на карте, который нужно разрезать «Ножницами»'
-            : 'Шаг 2: Отметьте 1 или 2 места разреза на выбранной трубе и нажмите «Разрезать»';
+            ? 'Нажмите по трубе на карте, чтобы разрезать её «Ножницами»'
+            : 'Отметьте 1–2 места разреза на трубе и нажмите «Разрезать»';
       case NetworkEditorTool.editVertices:
-        return 'Перетаскивайте жёлтые точки углов • Кнопка «+» добавит новый поворот • Долгое нажатие удалит угол';
+        return 'Тяните жёлтые углы • «+» добавит поворот • Удержание удалит угол';
       case NetworkEditorTool.idle:
-        return 'Выберите «Участок» (рисовать трубу), «ТК» (поставить камеру) или «Ножницы» (разрезать трубу)';
+        return 'Выберите «Участок», «ТК» или «Ножницы» в верхней панели';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     if (!state.isActive) return const SizedBox.shrink();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final accent = AppTheme.accent(context);
     final showCrosshair = state.aimMode == AimInputMode.centerCrosshair &&
         (state.tool == NetworkEditorTool.drawSegment ||
             state.tool == NetworkEditorTool.placeChamber ||
             state.tool == NetworkEditorTool.splitScissors);
+    final isNarrow = MediaQuery.sizeOf(context).width < 560;
 
     return Stack(
       children: [
@@ -524,197 +528,235 @@ class NetworkEditorOverlay extends StatelessWidget {
             ),
           ),
 
-        // 2. Верхняя панель инструментов + пошаговая подсказка
+        // 2. Верхняя iOS Liquid Glass навигация: [Сегмент инструментов] [?] [✕ Выйти] + опции + тонкая подсказка
         Positioned(
           top: MediaQuery.of(context).padding.top + 8,
           left: 12,
           right: 12,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Center(
-                child: IosMapLiquidGlass(
-                  borderRadius: BorderRadius.circular(18),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Flexible(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Строка 1: Сегмент 3 инструментов + круглый «?» + отдельная стеклянная пилюля «Выйти»
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: isNarrow ? Alignment.centerLeft : Alignment.center,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: isNarrow ? Alignment.centerLeft : Alignment.center,
+                            child: IosMapLiquidGlass(
+                              borderRadius: BorderRadius.circular(20),
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    _IosSegmentTab(
+                                      icon: Icons.timeline_rounded,
+                                      label: 'Участок',
+                                      selected: state.tool == NetworkEditorTool.drawSegment,
+                                      isDark: isDark,
+                                      compact: isNarrow,
+                                      onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
+                                    ),
+                                    _IosSegmentTab(
+                                      icon: Icons.crop_square_rounded,
+                                      label: 'ТК',
+                                      selected: state.tool == NetworkEditorTool.placeChamber,
+                                      isDark: isDark,
+                                      compact: isNarrow,
+                                      onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
+                                    ),
+                                    _IosSegmentTab(
+                                      icon: Icons.content_cut_rounded,
+                                      label: 'Ножницы',
+                                      selected: state.tool == NetworkEditorTool.splitScissors,
+                                      isDark: isDark,
+                                      compact: isNarrow,
+                                      onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: 'Как проложить теплотрассу',
+                        child: IosMapLiquidGlass(
+                          borderRadius: BorderRadius.circular(19),
+                          inkWellKey: const ValueKey('editor_help_btn'),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            showNetworkDrawingHelpSheet(context);
+                          },
+                          child: SizedBox(
+                            width: 36,
+                            height: 36,
+                            child: Icon(
+                              Icons.help_outline_rounded,
+                              size: 18,
+                              color: onSurface.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      IosMapLiquidGlass(
+                        borderRadius: BorderRadius.circular(19),
+                        inkWellKey: const ValueKey('editor_exit_btn'),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onExit();
+                        },
+                        child: SizedBox(
+                          height: 36,
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(horizontal: isNarrow ? 10 : 13),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                _ToolChip(
-                                  icon: Icons.timeline_rounded,
-                                  label: 'Участок',
-                                  selected: state.tool == NetworkEditorTool.drawSegment,
-                                  onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
+                                Icon(
+                                  Icons.close_rounded,
+                                  size: 15.5,
+                                  color: onSurface.withValues(alpha: 0.85),
                                 ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  icon: Icons.crop_square_rounded,
-                                  label: 'ТК',
-                                  selected: state.tool == NetworkEditorTool.placeChamber,
-                                  onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
-                                ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  icon: Icons.content_cut_rounded,
-                                  label: 'Ножницы',
-                                  selected: state.tool == NetworkEditorTool.splitScissors,
-                                  onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
-                                ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  key: const ValueKey('editor_help_btn'),
-                                  icon: Icons.help_outline_rounded,
-                                  label: 'Помощь',
-                                  selected: false,
-                                  onTap: () => showNetworkDrawingHelpSheet(context),
-                                ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  icon: state.aimMode == AimInputMode.directTap
-                                      ? Icons.mouse_rounded
-                                      : Icons.gps_fixed_rounded,
-                                  label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
-                                  selected: false,
-                                  onTap: onToggleAimMode,
-                                ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  key: const ValueKey('editor_ortho_snap_btn'),
-                                  icon: Icons.square_foot_rounded,
-                                  label: '90°/45°',
-                                  selected: state.orthoSnapEnabled,
-                                  onTap: onToggleOrthoSnap ?? () {},
-                                ),
-                                const SizedBox(width: 5),
-                                _ToolChip(
-                                  key: const ValueKey('editor_hide_schematic_btn'),
-                                  icon: state.hideSchematicLines
-                                      ? Icons.visibility_off_rounded
-                                      : Icons.visibility_outlined,
-                                  label: 'Скрыть пунктиры',
-                                  selected: state.hideSchematicLines,
-                                  onTap: onToggleHideSchematicLines,
-                                ),
-                                if (state.canUndo) ...[
-                                  const SizedBox(width: 5),
-                                  _ToolChip(
-                                    icon: Icons.undo_rounded,
-                                    label: 'Отмена',
-                                    selected: false,
-                                    onTap: onUndo,
+                                const SizedBox(width: 3.5),
+                                Text(
+                                  'Выйти',
+                                  style: TextStyle(
+                                    fontSize: isNarrow ? 12.2 : 13,
+                                    fontWeight: FontWeight.w600,
+                                    color: onSurface,
+                                    letterSpacing: -0.15,
                                   ),
-                                ],
+                                ),
                               ],
                             ),
                           ),
                         ),
-                        Container(
-                          width: 1,
-                          height: 22,
-                          margin: const EdgeInsets.symmetric(horizontal: 6),
-                          color: onSurface.withValues(alpha: 0.16),
-                        ),
-                        FilledButton.tonal(
-                          key: const ValueKey('editor_exit_btn'),
-                          onPressed: onExit,
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          ),
-                          child: const Text('Выйти', style: TextStyle(fontSize: 12.5)),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ),
-              ),
-              const SizedBox(height: 6),
-              // Пошаговый навигатор (1 -> 2 -> 3) + строка-подсказка простым языком
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 700),
-                  child: IosMapLiquidGlass(
-                    borderRadius: BorderRadius.circular(14),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (state.tool == NetworkEditorTool.drawSegment) ...[
-                            _VisualDrawStepper(
-                              key: const ValueKey('editor_visual_stepper'),
-                              activeStep: _activeDrawStep(),
-                              accentColor: state.activeBrush.previewColor,
+                  const SizedBox(height: 6),
+
+                  // Строка 2: Тонкий стеклянный бар вспомогательных переключателей (без скролла и обрезки)
+                  Center(
+                    child: IosMapLiquidGlass(
+                      borderRadius: BorderRadius.circular(16),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3.5),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _IosMiniToggle(
+                              key: const ValueKey('editor_ortho_snap_btn'),
+                              icon: Icons.square_foot_rounded,
+                              label: '90°/45°',
+                              active: state.orthoSnapEnabled,
+                              accent: accent,
+                              onTap: onToggleOrthoSnap ?? () {},
                             ),
-                            const SizedBox(height: 5),
+                            _HairlineDivider(onSurface: onSurface),
+                            _IosMiniToggle(
+                              key: const ValueKey('editor_hide_schematic_btn'),
+                              icon: state.hideSchematicLines
+                                  ? Icons.visibility_off_rounded
+                                  : Icons.visibility_outlined,
+                              label: state.hideSchematicLines ? 'Пунктиры скрыты' : 'Скрыть пунктиры',
+                              active: state.hideSchematicLines,
+                              accent: accent,
+                              onTap: onToggleHideSchematicLines,
+                            ),
+                            _HairlineDivider(onSurface: onSurface),
+                            _IosMiniToggle(
+                              icon: state.aimMode == AimInputMode.directTap
+                                  ? Icons.mouse_rounded
+                                  : Icons.gps_fixed_rounded,
+                              label: state.aimMode == AimInputMode.directTap ? 'Мышь' : 'Прицел',
+                              active: false,
+                              accent: accent,
+                              onTap: onToggleAimMode,
+                            ),
                           ],
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.tips_and_updates_outlined,
-                                size: 15,
-                                color: state.activeBrush.previewColor,
-                              ),
-                              const SizedBox(width: 7),
-                              Flexible(
-                                child: Text(
-                                  _stepHintText(),
-                                  key: const ValueKey('network_editor_step_hint'),
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: onSurface,
-                                    height: 1.25,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
+                  const SizedBox(height: 5),
+
+                  // Строка 3: Воздушная 2-строчная подсказка + типографический степпер (без кричащих плашек)
+                  Center(
+                    child: IosMapLiquidGlass(
+                      borderRadius: BorderRadius.circular(14),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5.5),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (state.tool == NetworkEditorTool.drawSegment) ...[
+                              _VisualDrawStepper(
+                                key: const ValueKey('editor_visual_stepper'),
+                                activeStep: _activeDrawStep(),
+                                accentColor: accent,
+                              ),
+                              const SizedBox(height: 2.5),
+                            ],
+                            Text(
+                              _stepHintText(),
+                              key: const ValueKey('network_editor_step_hint'),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: onSurface.withValues(alpha: 0.78),
+                                height: 1.25,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
 
-        // 3. Нижняя панель действий текущего инструмента + селектор «Текущая труба»
-        // Кнопка «Моё местоположение» (floatingActionAbovePanel) всегда в этом же Column
-        // строго НАД карточкой (+8 px), поэтому перекрытие невозможно ни при какой высоте панели.
+        // 3. Нижняя iOS Liquid Glass карточка инструмента + кнопка геолокации строго НАД ней (+10 px)
         Positioned(
           left: 12,
           right: 12,
           bottom: MediaQuery.of(context).padding.bottom + 12,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (floatingActionAbovePanel != null) ...[
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: floatingActionAbovePanel!,
-                ),
-                const SizedBox(height: 8),
-              ],
-              Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 580),
-                  child: IosMapLiquidGlass(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (floatingActionAbovePanel != null) ...[
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: floatingActionAbovePanel!,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  IosMapLiquidGlass(
                     key: const ValueKey('editor_bottom_panel_card'),
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: BorderRadius.circular(22),
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -723,8 +765,8 @@ class NetworkEditorOverlay extends StatelessWidget {
                               padding: const EdgeInsets.only(bottom: 6),
                               child: Text(
                                 state.errorMessage!,
-                                style: const TextStyle(
-                                  color: Color(0xFFD97706),
+                                style: TextStyle(
+                                  color: AppTheme.orange(context),
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -736,9 +778,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                       ),
                     ),
                   ),
-                ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ],
@@ -746,6 +788,10 @@ class NetworkEditorOverlay extends StatelessWidget {
   }
 
   Widget _buildBottomActions(BuildContext context, Color onSurface) {
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     switch (state.tool) {
       case NetworkEditorTool.drawSegment:
         final ptsCount = state.draftPoints.length;
@@ -757,137 +803,119 @@ class NetworkEditorOverlay extends StatelessWidget {
                 state.trailingRubberSegmentLengthM >= 0.5 &&
                 state.aimMode == AimInputMode.centerCrosshair);
         final brush = state.activeBrush;
+        final isNarrow = MediaQuery.sizeOf(context).width < 520;
 
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // Строка «Какую трубу сейчас тянем» (живой образец линии + Ду + материал/изоляция) + длина
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              alignment: WrapAlignment.spaceBetween,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            // Строка 1: Селектор трубы + метрика длины в одну ровную линию (iOS Inset Bar)
+            Row(
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      'Труба:',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: onSurface.withValues(alpha: 0.72),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: InkWell(
-                        key: const ValueKey('editor_brush_selector_pill'),
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: onToggleBrushPicker,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: brush.previewColor.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: brush.previewColor.withValues(alpha: 0.55),
+                Expanded(
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const ValueKey('editor_brush_selector_pill'),
+                      borderRadius: BorderRadius.circular(13),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onToggleBrushPicker();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: Row(
+                          children: [
+                            PipeLineSampleSwatch(
+                              color: brush.previewColor,
+                              layingMethod: brush.layingMethod,
+                              strokeWidth: brush.previewStrokeWidth,
+                              width: 22,
                             ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              PipeLineSampleSwatch(
-                                color: brush.previewColor,
-                                layingMethod: brush.layingMethod,
-                                strokeWidth: brush.previewStrokeWidth,
-                                width: 24,
-                              ),
-                              const SizedBox(width: 7),
-                              Flexible(
-                                child: Text(
-                                  brush.shortLabel,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: onSurface,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                state.showBrushPicker ? 'Свернуть' : 'Изменить',
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                brush.shortLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: brush.previewColor,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: onSurface,
+                                  letterSpacing: -0.15,
                                 ),
                               ),
-                              const SizedBox(width: 2),
-                              Icon(
-                                state.showBrushPicker
-                                    ? Icons.keyboard_arrow_up_rounded
-                                    : Icons.tune_rounded,
-                                size: 15,
-                                color: brush.previewColor,
-                              ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              state.showBrushPicker
+                                  ? Icons.keyboard_arrow_up_rounded
+                                  : Icons.tune_rounded,
+                              size: 16,
+                              color: onSurface.withValues(alpha: 0.55),
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                  ],
+                  ),
                 ),
-                if (hasStart)
+                if (hasStart) ...[
+                  const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6.5),
                     decoration: BoxDecoration(
-                      color: onSurface.withValues(alpha: 0.07),
-                      borderRadius: BorderRadius.circular(10),
+                      color: onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
+                      borderRadius: BorderRadius.circular(13),
                     ),
-                    child: Text(
-                      'По карте: ${PipeSegmentModel.formatLengthCompact(lenM)} • Точек: $ptsCount',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: onSurface,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          PipeSegmentModel.formatLengthCompact(lenM),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: onSurface,
+                            height: 1.05,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Text(
+                          'Точек: $ptsCount',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w500,
+                            color: onSurface.withValues(alpha: 0.58),
+                            height: 1.15,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
+                ],
               ],
             ),
 
-            // Наглядная шпаргалка «Откуда начать», пока первая точка ещё не поставлена
+            // Тихая 1-строчная подсказка старта до первой точки
             if (!hasStart && !state.showBrushPicker) ...[
-              const SizedBox(height: 7),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                alignment: WrapAlignment.center,
-                children: const [
-                  _StartTargetHintPill(
-                    icon: Icons.local_fire_department_rounded,
-                    label: 'От котельной',
-                    color: HeatingNetworkPalette.steelPpuPe,
-                  ),
-                  _StartTargetHintPill(
-                    icon: Icons.crop_square_rounded,
-                    label: 'От камеры (ТК) / стыка',
-                    color: HeatingNetworkPalette.steelPpm,
-                  ),
-                  _StartTargetHintPill(
-                    icon: Icons.call_split_rounded,
-                    label: 'От середины трубы (тройник)',
-                    color: HeatingNetworkPalette.pexFlex,
-                  ),
-                ],
+              const SizedBox(height: 6),
+              Text(
+                'Начните от котельной, камеры (ТК) или середины любой трубы',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.2,
+                  color: onSurface.withValues(alpha: 0.58),
+                ),
               ),
             ],
 
-            // Раскрываемая мини-панель быстрого выбора трубы (типовые пресеты + Ду, Материал, Изоляция, Прокладка)
+            // Раскрываемая iOS-панель быстрого выбора трубы
             if (state.showBrushPicker) ...[
               const SizedBox(height: 8),
               _QuickPipeBrushPicker(
@@ -896,200 +924,148 @@ class NetworkEditorOverlay extends StatelessWidget {
               ),
             ],
 
+            // Кнопки действий (единый iOS-стиль: 1 главный акцент + мягкий glass + круглые утилиты)
             if (hasStart || state.aimMode == AimInputMode.centerCrosshair) ...[
-              const SizedBox(height: 7),
-              Builder(
-                builder: (context) {
-                  final isNarrow = MediaQuery.sizeOf(context).width < 520;
-                  ButtonStyle compactFilled({Color? bg, Color? fg}) => FilledButton.styleFrom(
-                        backgroundColor: bg,
-                        foregroundColor: fg,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: isNarrow ? 10 : 12,
-                          vertical: 8,
-                        ),
-                        minimumSize: const Size(0, 38),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                      );
-                  final compactOutlinedStyle = OutlinedButton.styleFrom(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isNarrow ? 10 : 12,
-                      vertical: 8,
-                    ),
-                    minimumSize: const Size(0, 38),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                  );
-
-                  // Компактная 2-рядная раскладка в режиме мобильного прицела (в 2 раза ниже на телефоне)
-                  if (state.aimMode == AimInputMode.centerCrosshair && hasStart) {
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
+              const SizedBox(height: 8),
+              if (state.aimMode == AimInputMode.centerCrosshair && !hasStart)
+                _IosDockButton(
+                  icon: Icons.play_arrow_rounded,
+                  label: 'Начать трассу',
+                  backgroundColor: accent,
+                  foregroundColor: Colors.white,
+                  onTap: onAddPointAtCrosshair,
+                )
+              else if (state.aimMode == AimInputMode.centerCrosshair && hasStart)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton.icon(
-                                style: compactFilled(),
-                                onPressed: onAddPointAtCrosshair,
-                                icon: const Icon(Icons.turn_right_rounded, size: 17),
-                                label: const Text(
-                                  'Поворот',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                            ),
-                            if (state.canUndo) ...[
-                              const SizedBox(width: 6),
-                              Tooltip(
-                                message: 'Шаг назад: убрать последнюю точку',
-                                child: OutlinedButton.icon(
-                                  key: const ValueKey('editor_bottom_undo_btn'),
-                                  style: compactOutlinedStyle,
-                                  onPressed: onUndo,
-                                  icon: const Icon(Icons.undo_rounded, size: 16),
-                                  label: Text(isNarrow ? 'Назад' : 'Шаг назад'),
-                                ),
-                              ),
-                            ],
-                            const SizedBox(width: 6),
-                            Tooltip(
-                              message: 'Сбросить текущую линию',
-                              child: OutlinedButton(
-                                style: compactOutlinedStyle.copyWith(
-                                  padding: const WidgetStatePropertyAll(
-                                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                  ),
-                                ),
-                                onPressed: onCancelChain,
-                                child: const Icon(Icons.close_rounded, size: 17),
-                              ),
-                            ),
-                          ],
+                        Expanded(
+                          child: _IosDockButton(
+                            icon: Icons.add_location_alt_outlined,
+                            label: 'Поставить поворот',
+                            backgroundColor: accent,
+                            foregroundColor: Colors.white,
+                            onTap: onAddPointAtCrosshair,
+                          ),
                         ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Expanded(
-                              flex: 6,
-                              child: Tooltip(
-                                message:
-                                    'Зафиксировать кусок, поставить стык и вести дальше другую трубу',
-                                child: FilledButton.icon(
-                                  key: const ValueKey('editor_junction_switch_btn'),
-                                  style: compactFilled(
-                                    bg: HeatingNetworkPalette.pexFlex,
-                                    fg: Colors.white,
-                                  ),
-                                  onPressed: (canCommitJunction && !state.isSaving)
-                                      ? onCommitJunctionAndSwitchPipe
-                                      : null,
-                                  icon: const Icon(Icons.swap_horiz_rounded, size: 17),
-                                  label: const Text(
-                                    'Стык (сменить трубу)',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              flex: 4,
-                              child: Tooltip(
-                                message: 'Закончить участок и открыть его настройки',
-                                child: FilledButton.icon(
-                                  key: const ValueKey('editor_finish_segment_btn'),
-                                  style: compactFilled(
-                                    bg: HeatingNetworkPalette.ageNew,
-                                    fg: Colors.white,
-                                  ),
-                                  onPressed: state.isSaving ? null : onFinishSegment,
-                                  icon: const Icon(Icons.check_rounded, size: 17),
-                                  label: Text(
-                                    isNarrow ? 'Готово' : 'Завершить',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                        if (state.canUndo) ...[
+                          const SizedBox(width: 6),
+                          _IosDockIconButton(
+                            key: const ValueKey('editor_bottom_undo_btn'),
+                            tooltip: 'Шаг назад',
+                            icon: Icons.undo_rounded,
+                            onTap: onUndo,
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        _IosDockIconButton(
+                          tooltip: 'Сбросить линию',
+                          icon: Icons.close_rounded,
+                          onTap: onCancelChain,
                         ),
                       ],
-                    );
-                  }
-
-                  return Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.center,
-                    children: [
-                      if (state.aimMode == AimInputMode.centerCrosshair)
-                        FilledButton.icon(
-                          style: compactFilled(),
-                          onPressed: onAddPointAtCrosshair,
-                          icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                          label: const Text('Начать трассу'),
-                        ),
-                      if (hasStart && state.canUndo)
-                        Tooltip(
-                          message: 'Убрать последнюю поставленную точку поворота',
-                          child: OutlinedButton.icon(
-                            key: const ValueKey('editor_bottom_undo_btn'),
-                            style: compactOutlinedStyle,
-                            onPressed: onUndo,
-                            icon: const Icon(Icons.undo_rounded, size: 16),
-                            label: Text(isNarrow ? 'Назад' : 'Шаг назад'),
-                          ),
-                        ),
-                      if (hasStart)
-                        Tooltip(
-                          message:
-                              'Зафиксировать этот кусок трубы, поставить стык и дальше вести трубу другого диаметра/материала',
-                          child: FilledButton.icon(
-                            key: const ValueKey('editor_junction_switch_btn'),
-                            style: compactFilled(
-                              bg: HeatingNetworkPalette.pexFlex,
-                              fg: Colors.white,
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 6,
+                          child: Tooltip(
+                            message:
+                                'Поставить стык и дальше вести трубу другого диаметра или материала',
+                            child: _IosDockButton(
+                              key: const ValueKey('editor_junction_switch_btn'),
+                              icon: Icons.swap_horiz_rounded,
+                              label: 'Стык (сменить трубу)',
+                              backgroundColor: HeatingNetworkPalette.pexFlex
+                                  .withValues(alpha: isDark ? 0.22 : 0.12),
+                              foregroundColor: isDark
+                                  ? const Color(0xFFC4B5FD)
+                                  : HeatingNetworkPalette.pexFlex,
+                              borderColor: HeatingNetworkPalette.pexFlex.withValues(alpha: 0.28),
+                              onTap: (canCommitJunction && !state.isSaving)
+                                  ? onCommitJunctionAndSwitchPipe
+                                  : null,
                             ),
-                            onPressed: (canCommitJunction && !state.isSaving)
-                                ? onCommitJunctionAndSwitchPipe
-                                : null,
-                            icon: const Icon(Icons.swap_horiz_rounded, size: 17),
-                            label: const Text('Стык (сменить трубу)'),
                           ),
                         ),
-                      if (hasStart)
-                        Tooltip(
-                          message: 'Закончить участок и открыть карточку его свойств и точной длины',
-                          child: FilledButton.icon(
-                            key: const ValueKey('editor_finish_segment_btn'),
-                            style: compactFilled(
-                              bg: HeatingNetworkPalette.ageNew,
-                              fg: Colors.white,
+                        const SizedBox(width: 6),
+                        Expanded(
+                          flex: 4,
+                          child: Tooltip(
+                            message: 'Закончить участок и открыть его параметры',
+                            child: _IosDockButton(
+                              key: const ValueKey('editor_finish_segment_btn'),
+                              icon: Icons.check_rounded,
+                              label: isNarrow ? 'Готово' : 'Завершить',
+                              backgroundColor: green,
+                              foregroundColor: Colors.white,
+                              onTap: state.isSaving ? null : onFinishSegment,
                             ),
-                            onPressed: state.isSaving ? null : onFinishSegment,
-                            icon: const Icon(Icons.check_rounded, size: 17),
-                            label: const Text('Завершить участок'),
                           ),
                         ),
-                      if (hasStart)
-                        Tooltip(
-                          message: 'Отменить текущую недорисованную линию',
-                          child: OutlinedButton.icon(
-                            style: compactOutlinedStyle,
-                            onPressed: onCancelChain,
-                            icon: const Icon(Icons.close_rounded, size: 16),
-                            label: const Text('Сброс'),
-                          ),
+                      ],
+                    ),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 5,
+                      child: Tooltip(
+                        message:
+                            'Поставить стык и дальше вести трубу другого диаметра или материала',
+                        child: _IosDockButton(
+                          key: const ValueKey('editor_junction_switch_btn'),
+                          icon: Icons.swap_horiz_rounded,
+                          label: 'Стык (сменить трубу)',
+                          backgroundColor: HeatingNetworkPalette.pexFlex
+                              .withValues(alpha: isDark ? 0.22 : 0.12),
+                          foregroundColor: isDark
+                              ? const Color(0xFFC4B5FD)
+                              : HeatingNetworkPalette.pexFlex,
+                          borderColor: HeatingNetworkPalette.pexFlex.withValues(alpha: 0.28),
+                          onTap: (canCommitJunction && !state.isSaving)
+                              ? onCommitJunctionAndSwitchPipe
+                              : null,
                         ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      flex: 4,
+                      child: Tooltip(
+                        message: 'Закончить участок и открыть карточку свойств и точной длины',
+                        child: _IosDockButton(
+                          key: const ValueKey('editor_finish_segment_btn'),
+                          icon: Icons.check_rounded,
+                          label: isNarrow ? 'Готово' : 'Завершить участок',
+                          backgroundColor: green,
+                          foregroundColor: Colors.white,
+                          onTap: state.isSaving ? null : onFinishSegment,
+                        ),
+                      ),
+                    ),
+                    if (state.canUndo) ...[
+                      const SizedBox(width: 6),
+                      _IosDockIconButton(
+                        key: const ValueKey('editor_bottom_undo_btn'),
+                        tooltip: 'Шаг назад',
+                        icon: Icons.undo_rounded,
+                        onTap: onUndo,
+                      ),
                     ],
-                  );
-                },
-              ),
+                    const SizedBox(width: 6),
+                    _IosDockIconButton(
+                      tooltip: 'Сбросить линию',
+                      icon: Icons.close_rounded,
+                      onTap: onCancelChain,
+                    ),
+                  ],
+                ),
             ],
           ],
         );
@@ -1100,17 +1076,19 @@ class NetworkEditorOverlay extends StatelessWidget {
             Expanded(
               child: Text(
                 state.aimMode == AimInputMode.centerCrosshair
-                    ? 'Наведите прицел на место тепловой камеры'
-                    : 'Кликните на карте в месте тепловой камеры',
-                style: TextStyle(fontSize: 12.5, color: onSurface, fontWeight: FontWeight.w600),
+                    ? 'Наведите прицел на место камеры (ТК)'
+                    : 'Нажмите на карте, чтобы поставить ТК',
+                style: TextStyle(fontSize: 12.5, color: onSurface, fontWeight: FontWeight.w500),
               ),
             ),
             if (state.aimMode == AimInputMode.centerCrosshair) ...[
               const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: onPlaceChamberAtCrosshair,
-                icon: const Icon(Icons.add_box_outlined, size: 18),
-                label: const Text('Поставить ТК'),
+              _IosDockButton(
+                icon: Icons.add_box_outlined,
+                label: 'Поставить ТК',
+                backgroundColor: accent,
+                foregroundColor: Colors.white,
+                onTap: onPlaceChamberAtCrosshair,
               ),
             ],
           ],
@@ -1122,15 +1100,22 @@ class NetworkEditorOverlay extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                'L = ${len.toStringAsFixed(1)} м • Точек: ${state.editingVertices.length}',
-                style: TextStyle(fontSize: 12.5, color: onSurface, fontWeight: FontWeight.w700),
+                '${PipeSegmentModel.formatLengthCompact(len)} • Точек: ${state.editingVertices.length}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: onSurface,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
               ),
             ),
             const SizedBox(width: 8),
-            FilledButton.icon(
-              onPressed: state.isSaving ? null : onCommitVertices,
-              icon: const Icon(Icons.save_rounded, size: 18),
-              label: const Text('Сохранить'),
+            _IosDockButton(
+              icon: Icons.check_rounded,
+              label: 'Сохранить',
+              backgroundColor: green,
+              foregroundColor: Colors.white,
+              onTap: state.isSaving ? null : onCommitVertices,
             ),
           ],
         );
@@ -1139,22 +1124,23 @@ class NetworkEditorOverlay extends StatelessWidget {
         final seg = state.editingSegment;
         if (seg == null) {
           return Text(
-            'Кликните по участку теплотрассы на карте, чтобы разрезать его «Ножницами»',
-            style: TextStyle(fontSize: 12.5, color: onSurface, fontWeight: FontWeight.w600),
+            'Нажмите по участку теплотрассы на карте, чтобы разрезать его «Ножницами»',
+            style: TextStyle(fontSize: 12.5, color: onSurface.withValues(alpha: 0.8), fontWeight: FontWeight.w500),
             textAlign: TextAlign.center,
           );
         }
         final cutsCount = state.scissorsCuts.length;
         final preview = state.scissorsPreview;
         String infoText =
-            '«Ножницы»: поставьте 1 или 2 точки разреза на «${seg.name ?? seg.shortMapLabel}» ($cutsCount/2)';
+            'Отметьте 1–2 точки разреза на «${seg.name ?? seg.shortMapLabel}» ($cutsCount/2)';
         if (preview != null && preview.pieces.length == 3) {
           final midLen = calculatePolylineLengthM(preview.pieces[1]);
-          infoText = 'Разрез на 3 участка • Вырезаемая врезка: ${midLen.toStringAsFixed(1)} м';
+          infoText = 'Разрез на 3 участка • Врезка: ${PipeSegmentModel.formatLengthCompact(midLen)}';
         } else if (preview != null && preview.pieces.length == 2) {
           final l1 = calculatePolylineLengthM(preview.pieces[0]);
           final l2 = calculatePolylineLengthM(preview.pieces[1]);
-          infoText = 'Разрез на 2 участка: ${l1.toStringAsFixed(1)} м + ${l2.toStringAsFixed(1)} м';
+          infoText =
+              'Разрез на 2 участка: ${PipeSegmentModel.formatLengthCompact(l1)} + ${PipeSegmentModel.formatLengthCompact(l2)}';
         }
         return Column(
           mainAxisSize: MainAxisSize.min,
@@ -1169,24 +1155,24 @@ class NetworkEditorOverlay extends StatelessWidget {
               children: [
                 if (state.aimMode == AimInputMode.centerCrosshair && cutsCount < 2)
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: onAddPointAtCrosshair,
-                      icon: const Icon(Icons.content_cut_rounded, size: 16),
-                      label: Text('Точка разреза ${cutsCount + 1}'),
+                    child: _IosDockButton(
+                      icon: Icons.content_cut_rounded,
+                      label: 'Точка разреза ${cutsCount + 1}',
+                      backgroundColor: onSurface.withValues(alpha: isDark ? 0.12 : 0.08),
+                      foregroundColor: onSurface,
+                      onTap: onAddPointAtCrosshair,
                     ),
                   ),
                 if (state.aimMode == AimInputMode.centerCrosshair && cutsCount > 0 && cutsCount < 2)
                   const SizedBox(width: 8),
                 if (cutsCount > 0)
                   Expanded(
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: HeatingNetworkPalette.pexFlex,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: state.isSaving ? null : onExecuteScissorsSplit,
-                      icon: const Icon(Icons.check_rounded, size: 18),
-                      label: Text('Разрезать на ${cutsCount + 1}'),
+                    child: _IosDockButton(
+                      icon: Icons.check_rounded,
+                      label: 'Разрезать на ${cutsCount + 1}',
+                      backgroundColor: HeatingNetworkPalette.pexFlex,
+                      foregroundColor: Colors.white,
+                      onTap: state.isSaving ? null : onExecuteScissorsSplit,
                     ),
                   ),
               ],
@@ -1196,15 +1182,15 @@ class NetworkEditorOverlay extends StatelessWidget {
 
       case NetworkEditorTool.idle:
         return Text(
-          'Выберите участок или ТК на карте для правки, либо нажмите «Участок» для прокладки трассы',
-          style: TextStyle(fontSize: 12.5, color: onSurface, fontWeight: FontWeight.w600),
+          'Выберите участок или ТК на карте для правки, либо «Участок» для прокладки',
+          style: TextStyle(fontSize: 12.5, color: onSurface.withValues(alpha: 0.8), fontWeight: FontWeight.w500),
           textAlign: TextAlign.center,
         );
     }
   }
 }
 
-/// Компактная мини-панель быстрого выбора параметров следующей трубы
+/// Компактная iOS-панель быстрого выбора параметров следующей трубы
 /// (готовые типовые пресеты в 1 клик + Ду, Материал, Изоляция, Прокладка).
 class _QuickPipeBrushPicker extends StatelessWidget {
   final PipeBrushPreset brush;
@@ -1264,142 +1250,119 @@ class _QuickPipeBrushPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = AppTheme.accent(context);
+
+    Widget sectionLabel(String text) => Padding(
+          padding: const EdgeInsets.only(bottom: 4),
+          child: Text(
+            text.toUpperCase(),
+            style: TextStyle(
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.45,
+              color: onSurface.withValues(alpha: 0.5),
+            ),
+          ),
+        );
+
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
+        color: onSurface.withValues(alpha: isDark ? 0.06 : 0.045),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            'Типовые трубы (1 нажатие)',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
+          sectionLabel('Типовые трубы'),
           SingleChildScrollView(
             key: const ValueKey('quick_brush_presets_row'),
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 for (final item in _presets) ...[
-                  ChoiceChip(
-                    avatar: Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: item.preset.previewColor,
-                      ),
-                    ),
-                    label: Text(item.title, style: const TextStyle(fontSize: 11.5)),
+                  _IosBrushChip(
+                    label: item.title,
+                    dotColor: item.preset.previewColor,
                     selected: _matchesPreset(item.preset),
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => onChanged(item.preset),
+                    accent: item.preset.previewColor,
+                    onTap: () => onChanged(item.preset),
                   ),
                   const SizedBox(width: 5),
                 ],
               ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Диаметр (Ду, мм)',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
+          sectionLabel('Диаметр (Ду, мм)'),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 for (final dn in _quickDns) ...[
-                  ChoiceChip(
-                    label: Text('Ду$dn', style: const TextStyle(fontSize: 11.5)),
+                  _IosBrushChip(
+                    label: 'Ду$dn',
                     selected: brush.dnSupplyMm == dn,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => onChanged(brush.copyWith(dnSupplyMm: dn)),
+                    accent: accent,
+                    onTap: () => onChanged(brush.copyWith(dnSupplyMm: dn)),
                   ),
                   const SizedBox(width: 5),
                 ],
               ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Материал',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
+          sectionLabel('Материал'),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 for (final mat in PipeMaterial.values) ...[
-                  ChoiceChip(
-                    label: Text(mat.shortTitle, style: const TextStyle(fontSize: 11.5)),
+                  _IosBrushChip(
+                    label: mat.shortTitle,
                     selected: brush.material == mat,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => onChanged(brush.copyWith(material: mat)),
+                    accent: accent,
+                    onTap: () => onChanged(brush.copyWith(material: mat)),
                   ),
                   const SizedBox(width: 5),
                 ],
               ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Изоляция (цвет на карте)',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
+          sectionLabel('Изоляция (цвет)'),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 for (final ins in InsulationType.values) ...[
-                  ChoiceChip(
-                    avatar: Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: brush.copyWith(insulationType: ins).previewColor,
-                      ),
-                    ),
-                    label: Text(ins.shortTitle, style: const TextStyle(fontSize: 11.5)),
+                  _IosBrushChip(
+                    label: ins.shortTitle,
+                    dotColor: brush.copyWith(insulationType: ins).previewColor,
                     selected: brush.insulationType == ins,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => onChanged(brush.copyWith(insulationType: ins)),
+                    accent: brush.copyWith(insulationType: ins).previewColor,
+                    onTap: () => onChanged(brush.copyWith(insulationType: ins)),
                   ),
                   const SizedBox(width: 5),
                 ],
               ],
             ),
           ),
-          const SizedBox(height: 6),
-          Text(
-            'Способ прокладки (рисунок линии)',
-            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 8),
+          sectionLabel('Прокладка'),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
                 for (final lm in LayingMethod.values) ...[
-                  ChoiceChip(
-                    label: Text(lm.shortTitle, style: const TextStyle(fontSize: 11.5)),
+                  _IosBrushChip(
+                    label: lm.shortTitle,
                     selected: brush.layingMethod == lm,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    onSelected: (_) => onChanged(brush.copyWith(layingMethod: lm)),
+                    accent: accent,
+                    onTap: () => onChanged(brush.copyWith(layingMethod: lm)),
                   ),
                   const SizedBox(width: 5),
                 ],
@@ -1519,6 +1482,7 @@ class _VisualDrawStepper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final green = AppTheme.green(context);
     const steps = [
       (1, '1. Старт'),
       (2, '2. Повороты'),
@@ -1526,8 +1490,8 @@ class _VisualDrawStepper extends StatelessWidget {
     ];
 
     return Wrap(
-      spacing: 6,
-      runSpacing: 4,
+      spacing: 4,
+      runSpacing: 2,
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
@@ -1535,8 +1499,8 @@ class _VisualDrawStepper extends StatelessWidget {
           if (i > 0)
             Icon(
               Icons.chevron_right_rounded,
-              size: 14,
-              color: onSurface.withValues(alpha: 0.4),
+              size: 13,
+              color: onSurface.withValues(alpha: 0.3),
             ),
           Builder(
             builder: (context) {
@@ -1544,39 +1508,28 @@ class _VisualDrawStepper extends StatelessWidget {
               final title = steps[i].$2;
               final isCurrent = activeStep == num;
               final isDone = activeStep > num;
-              final bg = isCurrent
+              final color = isCurrent
                   ? accentColor
                   : isDone
-                      ? HeatingNetworkPalette.ageNew.withValues(alpha: 0.16)
-                      : onSurface.withValues(alpha: 0.07);
-              final fg = isCurrent
-                  ? Colors.white
-                  : isDone
-                      ? HeatingNetworkPalette.ageNew
-                      : onSurface.withValues(alpha: 0.72);
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: bg,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (isDone) ...[
-                      Icon(Icons.check_rounded, size: 12, color: fg),
-                      const SizedBox(width: 3),
-                    ],
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: isCurrent ? FontWeight.w800 : FontWeight.w600,
-                        color: fg,
-                      ),
-                    ),
+                      ? green
+                      : onSurface.withValues(alpha: 0.45);
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isDone) ...[
+                    Icon(Icons.check_rounded, size: 11.5, color: color),
+                    const SizedBox(width: 2),
                   ],
-                ),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w500,
+                      color: color,
+                      letterSpacing: -0.1,
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -1586,47 +1539,7 @@ class _VisualDrawStepper extends StatelessWidget {
   }
 }
 
-class _StartTargetHintPill extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final Color color;
-
-  const _StartTargetHintPill({
-    required this.icon,
-    required this.label,
-    required this.color,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.1),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12.5, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: onSurface.withValues(alpha: 0.85),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Открывает простую и наглядную памятку инженера по рисованию теплотрасс (4 карточки без сложных терминов).
+/// Открывает простую и наглядную памятку инженера в стиле iOS Liquid Glass (4 карточки).
 Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
@@ -1642,7 +1555,7 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
         ),
         decoration: BoxDecoration(
           color: theme.scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
         ),
         child: SafeArea(
           top: false,
@@ -1655,29 +1568,32 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
                   width: 38,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: cs.onSurface.withValues(alpha: 0.22),
+                    color: cs.onSurface.withValues(alpha: 0.2),
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
+                padding: const EdgeInsets.fromLTRB(16, 4, 10, 10),
                 child: Row(
                   children: [
-                    const Icon(
-                      Icons.school_rounded,
-                      color: HeatingNetworkPalette.steelPpuPe,
-                      size: 22,
+                    IosSquircleIcon(
+                      icon: Icons.route_rounded,
+                      color: AppTheme.accent(ctx),
+                      size: 34,
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 11),
                     Expanded(
                       child: Text(
                         'Как легко проложить теплотрассу',
-                        style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                        ),
                       ),
                     ),
                     IconButton(
-                      icon: const Icon(Icons.close_rounded),
+                      icon: const Icon(Icons.close_rounded, size: 20),
                       onPressed: () => Navigator.pop(ctx),
                     ),
                   ],
@@ -1689,39 +1605,35 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                   children: const [
                     _HelpStepCard(
-                      stepNumber: '1',
                       color: HeatingNetworkPalette.steelPpuPe,
                       icon: Icons.route_rounded,
-                      title: 'От котельной до дома с обходом зданий',
+                      title: '1. От котельной до дома',
                       body:
-                          'Нажмите на Котельную → кликайте по карте в местах поворотов вдоль проездов → в конце нажмите на Дом или ТК. Откроется карточка параметров участка.',
+                          'Нажмите на Котельную → отмечайте повороты вдоль проездов → в конце нажмите на Дом или ТК. Откроется карточка параметров участка.',
                     ),
                     SizedBox(height: 10),
                     _HelpStepCard(
-                      stepNumber: '2',
                       color: HeatingNetworkPalette.pexFlex,
                       icon: Icons.swap_horiz_rounded,
-                      title: 'Если по пути меняется труба (диаметр / материал)',
+                      title: '2. Смена трубы по пути',
                       body:
-                          'Доведите первый участок до места перехода и нажмите фиолетовую кнопку «Стык (сменить трубу)». Поставится ромб-стык, выберите новую трубу (например PEX или Минвату) — дальше линия пойдёт уже другим цветом и толщиной.',
+                          'Доведите участок до места перехода и нажмите «Стык (сменить трубу)». Выберите новую трубу — дальше линия пойдёт другим цветом и толщиной.',
                     ),
                     SizedBox(height: 10),
                     _HelpStepCard(
-                      stepNumber: '3',
                       color: HeatingNetworkPalette.steelPpm,
                       icon: Icons.call_split_rounded,
-                      title: 'Ответвление к соседнему дому (тройник) и кольца',
+                      title: '3. Тройник и замыкание кольца',
                       body:
-                          'Наведите курсор на середину любой уже проложенной трубы — появится подсветка «Врезать тройник». Нажмите и ведите ответвление к дому или замкните кольцо на другую ТК.',
+                          'Наведите на середину любой трубы — появится «Врезать тройник». Нажмите и ведите ответвление к дому или замкните кольцо на другую ТК.',
                     ),
                     SizedBox(height: 10),
                     _HelpStepCard(
-                      stepNumber: '4',
                       color: HeatingNetworkPalette.ageNew,
                       icon: Icons.straighten_rounded,
-                      title: 'Точная длина вручную (150 → 152 м) и правка',
+                      title: '4. Точная длина (150 → 152 м)',
                       body:
-                          'В карточке любого участка сразу наверху можно поправить длину вручную (например 152 м вместо 150 м по карте), а также подвинуть углы («Правка углов») или вырезать кусок («Ножницы»).',
+                          'В карточке любого участка сразу наверху можно поправить длину вручную (кнопками ±м или с клавиатуры), а также подвинуть углы или разрезать трубу «Ножницами».',
                     ),
                   ],
                 ),
@@ -1730,9 +1642,20 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
                 child: SizedBox(
                   width: double.infinity,
+                  height: 46,
                   child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.accent(ctx),
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
                     onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Понятно, начать работу'),
+                    child: const Text(
+                      'Понятно, начать работу',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                    ),
                   ),
                 ),
               ),
@@ -1745,14 +1668,12 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
 }
 
 class _HelpStepCard extends StatelessWidget {
-  final String stepNumber;
   final Color color;
   final IconData icon;
   final String title;
   final String body;
 
   const _HelpStepCard({
-    required this.stepNumber,
     required this.color,
     required this.icon,
     required this.title,
@@ -1761,62 +1682,35 @@ class _HelpStepCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: color.withValues(alpha: 0.32)),
-      ),
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return IosGlassCard(
+      padding: const EdgeInsets.all(13),
+      borderRadius: 16,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 30,
-            height: 30,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-            ),
-            child: Text(
-              stepNumber,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-                fontSize: 14,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
+          IosSquircleIcon(icon: icon, color: color, size: 32, soft: true),
+          const SizedBox(width: 11),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Icon(icon, size: 16, color: color),
-                    const SizedBox(width: 5),
-                    Expanded(
-                      child: Text(
-                        title,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSurface,
-                        ),
-                      ),
-                    ),
-                  ],
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: onSurface,
+                    letterSpacing: -0.15,
+                  ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 3),
                 Text(
                   body,
                   style: TextStyle(
                     fontSize: 12.2,
                     height: 1.35,
-                    color: cs.onSurface.withValues(alpha: 0.82),
+                    color: onSurface.withValues(alpha: 0.72),
                   ),
                 ),
               ],
@@ -1828,51 +1722,329 @@ class _HelpStepCard extends StatelessWidget {
   }
 }
 
-class _ToolChip extends StatelessWidget {
+class _IosSegmentTab extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final bool isDark;
+  final bool compact;
   final VoidCallback onTap;
 
-  const _ToolChip({
-    super.key,
+  const _IosSegmentTab({
     required this.icon,
     required this.label,
     required this.selected,
+    required this.isDark,
+    required this.compact,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-        decoration: BoxDecoration(
-          color: selected
-              ? HeatingNetworkPalette.steelPpuPe
-              : onSurface.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(14),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 15, color: selected ? Colors.white : onSurface),
-            const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: selected ? Colors.white : onSurface,
+    final activeBg = isDark ? Colors.white.withValues(alpha: 0.16) : Colors.white;
+    final fg = selected ? onSurface : onSurface.withValues(alpha: 0.62);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(17),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          height: 30,
+          padding: EdgeInsets.symmetric(horizontal: compact ? 7.5 : 11),
+          decoration: BoxDecoration(
+            color: selected ? activeBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: selected && !isDark
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 6,
+                      offset: const Offset(0, 1.5),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: compact ? 14 : 15,
+                color: selected ? AppTheme.accent(context) : fg,
               ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: compact ? 11.5 : 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                  letterSpacing: -0.15,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IosMiniToggle extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool active;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _IosMiniToggle({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final fg = active ? accent : onSurface.withValues(alpha: 0.78);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: active ? accent.withValues(alpha: 0.14) : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: fg),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                  letterSpacing: -0.1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HairlineDivider extends StatelessWidget {
+  final Color onSurface;
+  const _HairlineDivider({required this.onSurface});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 0.8,
+      height: 14,
+      margin: const EdgeInsets.symmetric(horizontal: 2),
+      color: onSurface.withValues(alpha: 0.14),
+    );
+  }
+}
+
+class _IosDockButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color backgroundColor;
+  final Color foregroundColor;
+  final Color? borderColor;
+  final VoidCallback? onTap;
+
+  const _IosDockButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.backgroundColor,
+    required this.foregroundColor,
+    this.borderColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = onTap != null;
+    return Opacity(
+      opacity: enabled ? 1.0 : 0.42,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: enabled
+              ? () {
+                  HapticFeedback.selectionClick();
+                  onTap!();
+                }
+              : null,
+          child: Container(
+            height: 40,
+            padding: const EdgeInsets.symmetric(horizontal: 11),
+            decoration: BoxDecoration(
+              color: backgroundColor,
+              borderRadius: BorderRadius.circular(13),
+              border: borderColor != null ? Border.all(color: borderColor!, width: 0.9) : null,
             ),
-          ],
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 17, color: foregroundColor),
+                const SizedBox(width: 5.5),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.8,
+                      fontWeight: FontWeight.w600,
+                      color: foregroundColor,
+                      letterSpacing: -0.15,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IosDockIconButton extends StatelessWidget {
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  const _IosDockIconButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(13),
+          onTap: () {
+            HapticFeedback.selectionClick();
+            onTap();
+          },
+          child: Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: onSurface.withValues(alpha: isDark ? 0.11 : 0.07),
+              borderRadius: BorderRadius.circular(13),
+            ),
+            child: Icon(icon, size: 18, color: onSurface.withValues(alpha: 0.85)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _IosBrushChip extends StatelessWidget {
+  final String label;
+  final Color? dotColor;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  const _IosBrushChip({
+    required this.label,
+    this.dotColor,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(9),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          height: 29,
+          padding: const EdgeInsets.symmetric(horizontal: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? accent.withValues(alpha: isDark ? 0.28 : 0.15)
+                : (isDark ? Colors.white.withValues(alpha: 0.06) : Colors.white.withValues(alpha: 0.78)),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
+              color: selected
+                  ? accent.withValues(alpha: 0.55)
+                  : onSurface.withValues(alpha: isDark ? 0.10 : 0.09),
+              width: selected ? 1.1 : 0.7,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dotColor != null) ...[
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected
+                      ? (isDark ? Colors.white : accent)
+                      : onSurface.withValues(alpha: 0.85),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
