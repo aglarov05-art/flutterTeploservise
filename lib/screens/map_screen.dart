@@ -213,6 +213,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
     HapticFeedback.selectionClick();
+    _collapseSheet();
     setState(() {
       _selectedSegmentUuid = null;
       _selectedNodeUuid = null;
@@ -815,6 +816,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _onLocationMarkerTap(SavedLocationResponse loc) {
+    _collapseSheet();
     setState(() {
       _selectedSegmentUuid = null;
       _selectedNodeUuid = null;
@@ -2066,6 +2068,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
     if (schematicHit != null) {
       HapticFeedback.selectionClick();
+      _collapseSheet();
       setState(() {
         _tappedItem = null;
         _tappedPosition = null;
@@ -2100,6 +2103,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   void _selectNetworkHit(NetworkHitCandidate hit) {
     HapticFeedback.selectionClick();
+    _collapseSheet();
     if (hit.kind == NetworkHitKind.node && hit.node != null) {
       setState(() {
         _tappedItem = null;
@@ -2768,7 +2772,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (_sheetController.isAttached && _sheetController.size > 0.01) {
       _sheetController.animateTo(
         _sheetCollapsedSize,
-        duration: const Duration(milliseconds: 280),
+        duration: const Duration(milliseconds: 340),
         curve: Curves.easeOutCubic,
       );
     }
@@ -3161,6 +3165,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 contourFilter: _networkContourFilter,
                                 onTapClamp: (inc) {
                                   HapticFeedback.selectionClick();
+                                  _collapseSheet();
                                   setState(() {
                                     _tappedItem = null;
                                     _tappedPosition = null;
