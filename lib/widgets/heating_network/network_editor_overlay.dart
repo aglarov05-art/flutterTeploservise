@@ -440,6 +440,8 @@ class NetworkEditorOverlay extends StatelessWidget {
   final VoidCallback onExecuteScissorsSplit;
   final ValueChanged<PipeBrushPreset> onSelectBrush;
   final VoidCallback onToggleBrushPicker;
+  final ValueChanged<double>? onSelectBuildingHeight;
+  final VoidCallback? onFinishBoilerBuilding;
   final Widget? floatingActionAbovePanel;
 
   const NetworkEditorOverlay({
@@ -460,6 +462,8 @@ class NetworkEditorOverlay extends StatelessWidget {
     required this.onExecuteScissorsSplit,
     required this.onSelectBrush,
     required this.onToggleBrushPicker,
+    this.onSelectBuildingHeight,
+    this.onFinishBoilerBuilding,
     this.floatingActionAbovePanel,
   });
 
@@ -491,8 +495,21 @@ class NetworkEditorOverlay extends StatelessWidget {
             : 'Отметьте 1–2 места разреза на трубе и нажмите «Разрезать»';
       case NetworkEditorTool.editVertices:
         return 'Тяните жёлтые углы • «+» добавит поворот • Удержание удалит угол';
+      case NetworkEditorTool.drawBoilerBuilding:
+        final targetTitle = state.editingBuildingBoilerHouseTitle;
+        final pts = state.draftBuildingPoints.length;
+        if (pts == 0) {
+          final prefix = targetTitle != null ? 'Контур для «$targetTitle»: ' : '';
+          return state.aimMode == AimInputMode.directTap
+              ? '$prefixКликайте углы здания котельной на карте (минимум 3 угла)'
+              : '$prefixНаведите прицел на первый угол здания → «Угол»';
+        }
+        if (pts < 3) {
+          return 'Отмечено углов: $pts/3 — добавьте ещё ${3 - pts} для объёмного 3D-контура';
+        }
+        return 'Клик по 1-му углу или «${targetTitle != null ? 'Сохранить 3D-контур' : 'Создать 3D-котельную'}» завершит здание';
       case NetworkEditorTool.idle:
-        return 'Выберите «Участок», «ТК» или «Ножницы» в верхней панели';
+        return 'Выберите «Участок», «ТК», «Ножницы» или «3D-котельная» в верхней панели';
     }
   }
 
@@ -505,7 +522,8 @@ class NetworkEditorOverlay extends StatelessWidget {
     final showCrosshair = state.aimMode == AimInputMode.centerCrosshair &&
         (state.tool == NetworkEditorTool.drawSegment ||
             state.tool == NetworkEditorTool.placeChamber ||
-            state.tool == NetworkEditorTool.splitScissors);
+            state.tool == NetworkEditorTool.splitScissors ||
+            state.tool == NetworkEditorTool.drawBoilerBuilding);
     final isNarrow = MediaQuery.sizeOf(context).width < 560;
 
     return Stack(
@@ -578,6 +596,16 @@ class NetworkEditorOverlay extends StatelessWidget {
                                       isDark: isDark,
                                       compact: isNarrow,
                                       onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
+                                    ),
+                                    _IosSegmentTab(
+                                      key: const ValueKey('editor_tool_3d_boiler_tab'),
+                                      icon: Icons.view_in_ar_rounded,
+                                      label: '3D-котельная',
+                                      selected: state.tool == NetworkEditorTool.drawBoilerBuilding,
+                                      isDark: isDark,
+                                      compact: isNarrow,
+                                      onTap: () =>
+                                          onSelectTool(NetworkEditorTool.drawBoilerBuilding),
                                     ),
                                   ],
                                 ),
@@ -1180,6 +1208,140 @@ class NetworkEditorOverlay extends StatelessWidget {
           ],
         );
 
+      case NetworkEditorTool.drawBoilerBuilding:
+        final pts = state.draftBuildingPoints;
+        final areaM2 = state.liveDraftBuildingAreaM2;
+        final isUpdatingExisting = state.editingBuildingBoilerHouseId != null;
+        final isNarrow = MediaQuery.sizeOf(context).width < 520;
+        const heightOptions = <double>[6.0, 9.0, 12.0];
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6.5),
+                    decoration: BoxDecoration(
+                      color: onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
+                      borderRadius: BorderRadius.circular(13),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.view_in_ar_rounded,
+                          size: 16,
+                          color: HeatingNetworkPalette.boiler3dNormal,
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            pts.isEmpty
+                                ? (isUpdatingExisting
+                                    ? 'Обведите 3D-контур здания'
+                                    : 'Нарисуйте контур 3D-котельной')
+                                : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.2,
+                              fontWeight: FontWeight.w600,
+                              color: onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                for (final h in heightOptions) ...[
+                  Padding(
+                    padding: const EdgeInsets.only(left: 3),
+                    child: InkWell(
+                      key: ValueKey('editor_3d_height_${h.round()}'),
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onSelectBuildingHeight?.call(h);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6.5),
+                        decoration: BoxDecoration(
+                          color: (state.draftBuildingHeightM - h).abs() < 1.0
+                              ? HeatingNetworkPalette.boiler3dNormal
+                              : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          '${h.round()}м',
+                          style: TextStyle(
+                            fontSize: 11.2,
+                            fontWeight: FontWeight.w700,
+                            color: (state.draftBuildingHeightM - h).abs() < 1.0
+                                ? Colors.white
+                                : onSurface.withValues(alpha: 0.78),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (state.aimMode == AimInputMode.centerCrosshair) ...[
+                  Expanded(
+                    flex: 4,
+                    child: _IosDockButton(
+                      icon: Icons.add_location_alt_outlined,
+                      label: 'Угол ${pts.length + 1}',
+                      backgroundColor: accent,
+                      foregroundColor: Colors.white,
+                      onTap: onAddPointAtCrosshair,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Expanded(
+                  flex: 6,
+                  child: _IosDockButton(
+                    key: const ValueKey('editor_finish_3d_boiler_btn'),
+                    icon: Icons.check_rounded,
+                    label: isUpdatingExisting
+                        ? (isNarrow ? 'Сохранить 3D' : 'Сохранить 3D-контур')
+                        : (isNarrow ? 'Создать 3D' : 'Создать 3D-котельную'),
+                    backgroundColor: green,
+                    foregroundColor: Colors.white,
+                    onTap: (pts.length >= 3 && !state.isSaving) ? onFinishBoilerBuilding : null,
+                  ),
+                ),
+                if (state.canUndo) ...[
+                  const SizedBox(width: 6),
+                  _IosDockIconButton(
+                    key: const ValueKey('editor_3d_undo_btn'),
+                    tooltip: 'Убрать угол',
+                    icon: Icons.undo_rounded,
+                    onTap: onUndo,
+                  ),
+                ],
+                if (pts.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  _IosDockIconButton(
+                    tooltip: 'Сбросить контур',
+                    icon: Icons.close_rounded,
+                    onTap: onCancelChain,
+                  ),
+                ],
+              ],
+            ),
+          ],
+        );
+
       case NetworkEditorTool.idle:
         return Text(
           'Выберите участок или ТК на карте для правки, либо «Участок» для прокладки',
@@ -1731,6 +1893,7 @@ class _IosSegmentTab extends StatelessWidget {
   final VoidCallback onTap;
 
   const _IosSegmentTab({
+    super.key,
     required this.icon,
     required this.label,
     required this.selected,

@@ -12,6 +12,7 @@ import 'package:flutter_map/flutter_map.dart';
 import '../models/heating_network_models.dart';
 
 enum NetworkColorMode {
+  supplyReturn('Подача / Обратка', Icons.compare_arrows_rounded),
   material('Материал', Icons.layers_rounded),
   diameter('Диаметр', Icons.straighten_rounded),
   conditionAge('Износ / возраст', Icons.schedule_rounded);
@@ -54,6 +55,12 @@ class HeatingNetworkPalette {
 
   // Временный ремонт (хомут / латка / времянка ОЗП) — строго янтарно-жёлтый (НЕ красный!)
   static const Color temporaryRepairClamp = Color(0xFFF59E0B);
+
+  // Режим «Подача / Обратка» (параллельные линии как на диспетчерской карте) + 3D-котельные
+  static const Color supplyPipe = Color(0xFFEF4444);              // Подача (горячая)
+  static const Color returnPipe = Color(0xFF2563EB);              // Обратка (обратный трубопровод)
+  static const Color boiler3dNormal = Color(0xFF0E7490);          // 3D-котельная (штатно, бирюза)
+  static const Color boiler3dConnectedHouse = Color(0xFF14B8A6);  // Подключённые дома (подсветка сети)
 
   // Зарезервированы ИСКЛЮЧИТЕЛЬНО под активные инциденты / порывы (Фаза 6)
   static const Color emergencyFull = Color(0xFFDC2626);
@@ -162,6 +169,11 @@ Color resolveNormalPipeColor(
   if (seg.isDraft) return HeatingNetworkPalette.draft;
 
   switch (mode) {
+    case NetworkColorMode.supplyReturn:
+      // Базовый цвет одиночного стиля (строго не красный); параллельная пара «Подача + Обратка»
+      // строится явно в `buildHeatingNetworkPolylines`.
+      return HeatingNetworkPalette.returnPipe;
+
     case NetworkColorMode.material:
       if (seg.material == PipeMaterial.pexFlex) {
         return HeatingNetworkPalette.pexFlex;
@@ -308,6 +320,12 @@ PipeVisualStyle resolvePipeStyle(
 /// Справочник элементов легенды для текущего режима раскраски.
 List<LegendSwatch> legendSwatchesForMode(NetworkColorMode mode) {
   return switch (mode) {
+    NetworkColorMode.supplyReturn => const [
+        LegendSwatch(HeatingNetworkPalette.supplyPipe, 'Подача (прямая труба)'),
+        LegendSwatch(HeatingNetworkPalette.returnPipe, 'Обратка (обратная труба)'),
+        LegendSwatch(HeatingNetworkPalette.boiler3dNormal, 'Котельные (3D-здания)'),
+        LegendSwatch(HeatingNetworkPalette.boiler3dConnectedHouse, 'Подключённые дома'),
+      ],
     NetworkColorMode.material => const [
         LegendSwatch(HeatingNetworkPalette.steelPpuPe, 'Сталь в ППУ-ПЭ (подземная)'),
         LegendSwatch(HeatingNetworkPalette.steelPpuOc, 'Сталь в ППУ-ОЦ (оцинковка)'),

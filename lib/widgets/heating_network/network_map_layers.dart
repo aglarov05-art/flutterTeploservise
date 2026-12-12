@@ -16,21 +16,28 @@ import '../../models/incident_models.dart';
 import '../../utils/heating_network_geometry.dart';
 import '../../utils/heating_network_styles.dart';
 
-/// Собирает полилинии теплосети (включая halo-свечение под выделенным и hover-сегментом).
+/// Собирает полилинии теплосети (включая параллельную пару «Подача / Обратка»,
+/// подсветку сети при наведении на 3D-котельную и halo-свечение выделения/hover).
 List<Polyline> buildHeatingNetworkPolylines({
   required List<PipeSegmentModel> segments,
   required NetworkColorMode colorMode,
   required Brightness brightness,
+  double currentZoom = 15.0,
   int? filterBoilerHouseId,
   PipeContour? contourFilter,
   String? selectedSegmentLocalUuid,
   String? hoveredSegmentLocalUuid,
+  int? hoveredBoilerHouseId,
+  Set<String> hoveredBoilerSegmentUuids = const {},
   Set<int> emergencySegmentIds = const {},
   Map<int, String> emergencySegmentColorStatuses = const {},
 }) {
   final hasSelection = selectedSegmentLocalUuid != null;
   final hasHover = hoveredSegmentLocalUuid != null;
+  final hasBoilerHover = hoveredBoilerHouseId != null;
   final normalPolylines = <Polyline>[];
+  final boilerHoverHaloPolylines = <Polyline>[];
+  final boilerHoverMainPolylines = <Polyline>[];
   final hoverHaloPolylines = <Polyline>[];
   final hoverMainPolylines = <Polyline>[];
   final selectedHaloPolylines = <Polyline>[];
@@ -50,6 +57,11 @@ List<Polyline> buildHeatingNetworkPolylines({
     final isEmergency = seg.backendId != null && emergencySegmentIds.contains(seg.backendId);
     final emergencySeverity =
         (seg.backendId != null ? emergencySegmentColorStatuses[seg.backendId!] : null) ?? 'full';
+    final belongsToHoveredBoiler = hasBoilerHover &&
+        (seg.boilerHouseId == hoveredBoilerHouseId ||
+            hoveredBoilerSegmentUuids.contains(seg.localUuid));
+    final isBoilerDimmed =
+        hasBoilerHover && !belongsToHoveredBoiler && !isSelected && !isHovered && !isEmergency;
 
     final style = resolvePipeStyle(
       seg,
@@ -62,6 +74,119 @@ List<Polyline> buildHeatingNetworkPolylines({
       emergencySeverity: emergencySeverity,
       brightness: brightness,
     );
+
+    final effectiveOpacity = isBoilerDimmed ? 0.20 : style.opacity;
+    final effectiveStrokeBoost =
+        (belongsToHoveredBoiler && !isSelected && !isHovered) ? 1.1 : 0.0;
+
+    if (colorMode == NetworkColorMode.supplyReturn) {
+      final dualPipe = seg.pipeCount >= 2;
+      final singleWidth = (style.strokeWidth + effectiveStrokeBoost);
+      final dualWidth = dualPipe
+          ? ((style.strokeWidth + effectiveStrokeBoost) * 0.76).clamp(2.2, 5.4)
+          : singleWidth;
+
+      if (style.selectionHaloColor != null) {
+        final haloPoly = Polyline(
+          points: seg.coordinates,
+          color: isSelected
+              ? style.selectionHaloColor!.withValues(alpha: 0.85)
+              : style.selectionHaloColor!,
+          strokeWidth: dualPipe ? (style.selectionHaloWidth + 4.5) : style.selectionHaloWidth,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+        );
+        if (isSelected) {
+          selectedHaloPolylines.add(haloPoly);
+        } else {
+          hoverHaloPolylines.add(haloPoly);
+        }
+      } else if (belongsToHoveredBoiler) {
+        boilerHoverHaloPolylines.add(
+          Polyline(
+            points: seg.coordinates,
+            color: HeatingNetworkPalette.boiler3dConnectedHouse
+                .withValues(alpha: brightness == Brightness.dark ? 0.42 : 0.30),
+            strokeWidth: (dualPipe ? dualWidth * 2.0 + 7.0 : singleWidth + 6.5),
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ),
+        );
+      }
+
+      final Color baseSupply = isEmergency
+          ? (emergencySeverity == 'partial'
+              ? HeatingNetworkPalette.emergencyPartial
+              : HeatingNetworkPalette.emergencyFull)
+          : (seg.isDraft
+              ? HeatingNetworkPalette.draft
+              : HeatingNetworkPalette.supplyPipe);
+      final Color baseReturn = isEmergency
+          ? (emergencySeverity == 'partial'
+              ? HeatingNetworkPalette.emergencyPartial
+              : HeatingNetworkPalette.emergencyFull)
+          : (seg.isDraft
+              ? HeatingNetworkPalette.draft
+              : HeatingNetworkPalette.returnPipe);
+
+      final supplyColor =
+          (isHovered && !isSelected && !isEmergency)
+              ? brightenPipeColorForHover(baseSupply).withValues(alpha: effectiveOpacity)
+              : baseSupply.withValues(alpha: effectiveOpacity);
+      final returnColor =
+          (isHovered && !isSelected && !isEmergency)
+              ? brightenPipeColorForHover(baseReturn).withValues(alpha: effectiveOpacity)
+              : baseReturn.withValues(alpha: effectiveOpacity);
+
+      final targetBucket = isSelected
+          ? selectedMainPolylines
+          : (isHovered
+              ? hoverMainPolylines
+              : (belongsToHoveredBoiler ? boilerHoverMainPolylines : normalPolylines));
+
+      if (dualPipe) {
+        final halfOffsetM = supplyReturnOffsetMetersForZoom(
+          currentZoom,
+          latitudeDeg: seg.coordinates.first.latitude,
+        );
+        final supplyPts = offsetPolylineMeters(seg.coordinates, halfOffsetM);
+        final returnPts = offsetPolylineMeters(seg.coordinates, -halfOffsetM);
+        targetBucket.add(
+          Polyline(
+            points: returnPts,
+            color: returnColor,
+            strokeWidth: dualWidth,
+            pattern: style.pattern,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ),
+        );
+        targetBucket.add(
+          Polyline(
+            points: supplyPts,
+            color: supplyColor,
+            strokeWidth: dualWidth,
+            pattern: style.pattern,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ),
+        );
+      } else {
+        targetBucket.add(
+          Polyline(
+            points: seg.coordinates,
+            color: supplyColor,
+            strokeWidth: singleWidth,
+            pattern: style.pattern,
+            borderStrokeWidth: style.borderStrokeWidth,
+            borderColor: style.borderColor,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ),
+        );
+      }
+      continue;
+    }
 
     if (style.selectionHaloColor != null) {
       final haloPoly = Polyline(
@@ -78,15 +203,30 @@ List<Polyline> buildHeatingNetworkPolylines({
       } else {
         hoverHaloPolylines.add(haloPoly);
       }
+    } else if (belongsToHoveredBoiler) {
+      boilerHoverHaloPolylines.add(
+        Polyline(
+          points: seg.coordinates,
+          color: HeatingNetworkPalette.boiler3dConnectedHouse
+              .withValues(alpha: brightness == Brightness.dark ? 0.45 : 0.32),
+          strokeWidth: style.strokeWidth + 7.5,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+        ),
+      );
     }
 
     final poly = Polyline(
       points: seg.coordinates,
-      color: style.color,
-      strokeWidth: style.strokeWidth,
+      color: isBoilerDimmed
+          ? style.color.withValues(alpha: effectiveOpacity)
+          : style.color,
+      strokeWidth: style.strokeWidth + effectiveStrokeBoost,
       pattern: style.pattern,
       borderStrokeWidth: style.borderStrokeWidth,
-      borderColor: style.borderColor,
+      borderColor: isBoilerDimmed && style.borderStrokeWidth > 0
+          ? style.borderColor.withValues(alpha: effectiveOpacity)
+          : style.borderColor,
       strokeCap: StrokeCap.round,
       strokeJoin: StrokeJoin.round,
     );
@@ -95,6 +235,8 @@ List<Polyline> buildHeatingNetworkPolylines({
       selectedMainPolylines.add(poly);
     } else if (isHovered) {
       hoverMainPolylines.add(poly);
+    } else if (belongsToHoveredBoiler) {
+      boilerHoverMainPolylines.add(poly);
     } else {
       normalPolylines.add(poly);
     }
@@ -102,6 +244,8 @@ List<Polyline> buildHeatingNetworkPolylines({
 
   return [
     ...normalPolylines,
+    ...boilerHoverHaloPolylines,
+    ...boilerHoverMainPolylines,
     ...hoverHaloPolylines,
     ...hoverMainPolylines,
     ...selectedHaloPolylines,

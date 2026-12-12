@@ -3456,6 +3456,17 @@ class $BoilerHousesTable extends BoilerHouses
     requiredDuringInsert: false,
     defaultValue: const Constant(1),
   );
+  static const VerificationMeta _additionalDataJsonMeta =
+      const VerificationMeta('additionalDataJson');
+  @override
+  late final GeneratedColumn<String> additionalDataJson =
+      GeneratedColumn<String>(
+        'additional_data_json',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   @override
   List<GeneratedColumn> get $columns => [
     backendId,
@@ -3468,6 +3479,7 @@ class $BoilerHousesTable extends BoilerHouses
     siteNumber,
     updatedAt,
     totalBoilersCount,
+    additionalDataJson,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -3553,6 +3565,15 @@ class $BoilerHousesTable extends BoilerHouses
         ),
       );
     }
+    if (data.containsKey('additional_data_json')) {
+      context.handle(
+        _additionalDataJsonMeta,
+        additionalDataJson.isAcceptableOrUnknown(
+          data['additional_data_json']!,
+          _additionalDataJsonMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -3602,6 +3623,10 @@ class $BoilerHousesTable extends BoilerHouses
         DriftSqlType.int,
         data['${effectivePrefix}total_boilers_count'],
       ),
+      additionalDataJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}additional_data_json'],
+      ),
     );
   }
 
@@ -3622,6 +3647,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
   final String? siteNumber;
   final DateTime? updatedAt;
   final int? totalBoilersCount;
+  final String? additionalDataJson;
   const BoilerHouseDb({
     required this.backendId,
     this.boilerHouseUUID,
@@ -3633,6 +3659,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     this.siteNumber,
     this.updatedAt,
     this.totalBoilersCount,
+    this.additionalDataJson,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -3665,6 +3692,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     if (!nullToAbsent || totalBoilersCount != null) {
       map['total_boilers_count'] = Variable<int>(totalBoilersCount);
     }
+    if (!nullToAbsent || additionalDataJson != null) {
+      map['additional_data_json'] = Variable<String>(additionalDataJson);
+    }
     return map;
   }
 
@@ -3696,6 +3726,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       totalBoilersCount: totalBoilersCount == null && nullToAbsent
           ? const Value.absent()
           : Value(totalBoilersCount),
+      additionalDataJson: additionalDataJson == null && nullToAbsent
+          ? const Value.absent()
+          : Value(additionalDataJson),
     );
   }
 
@@ -3715,6 +3748,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       siteNumber: serializer.fromJson<String?>(json['siteNumber']),
       updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),
       totalBoilersCount: serializer.fromJson<int?>(json['totalBoilersCount']),
+      additionalDataJson: serializer.fromJson<String?>(
+        json['additionalDataJson'],
+      ),
     );
   }
   @override
@@ -3731,6 +3767,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       'siteNumber': serializer.toJson<String?>(siteNumber),
       'updatedAt': serializer.toJson<DateTime?>(updatedAt),
       'totalBoilersCount': serializer.toJson<int?>(totalBoilersCount),
+      'additionalDataJson': serializer.toJson<String?>(additionalDataJson),
     };
   }
 
@@ -3745,6 +3782,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     Value<String?> siteNumber = const Value.absent(),
     Value<DateTime?> updatedAt = const Value.absent(),
     Value<int?> totalBoilersCount = const Value.absent(),
+    Value<String?> additionalDataJson = const Value.absent(),
   }) => BoilerHouseDb(
     backendId: backendId ?? this.backendId,
     boilerHouseUUID: boilerHouseUUID.present
@@ -3762,6 +3800,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     totalBoilersCount: totalBoilersCount.present
         ? totalBoilersCount.value
         : this.totalBoilersCount,
+    additionalDataJson: additionalDataJson.present
+        ? additionalDataJson.value
+        : this.additionalDataJson,
   );
   BoilerHouseDb copyWithCompanion(BoilerHousesCompanion data) {
     return BoilerHouseDb(
@@ -3785,6 +3826,9 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
       totalBoilersCount: data.totalBoilersCount.present
           ? data.totalBoilersCount.value
           : this.totalBoilersCount,
+      additionalDataJson: data.additionalDataJson.present
+          ? data.additionalDataJson.value
+          : this.additionalDataJson,
     );
   }
 
@@ -3800,7 +3844,8 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
           ..write('siteManagerId: $siteManagerId, ')
           ..write('siteNumber: $siteNumber, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('totalBoilersCount: $totalBoilersCount')
+          ..write('totalBoilersCount: $totalBoilersCount, ')
+          ..write('additionalDataJson: $additionalDataJson')
           ..write(')'))
         .toString();
   }
@@ -3817,6 +3862,7 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
     siteNumber,
     updatedAt,
     totalBoilersCount,
+    additionalDataJson,
   );
   @override
   bool operator ==(Object other) =>
@@ -3831,7 +3877,8 @@ class BoilerHouseDb extends DataClass implements Insertable<BoilerHouseDb> {
           other.siteManagerId == this.siteManagerId &&
           other.siteNumber == this.siteNumber &&
           other.updatedAt == this.updatedAt &&
-          other.totalBoilersCount == this.totalBoilersCount);
+          other.totalBoilersCount == this.totalBoilersCount &&
+          other.additionalDataJson == this.additionalDataJson);
 }
 
 class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
@@ -3845,6 +3892,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
   final Value<String?> siteNumber;
   final Value<DateTime?> updatedAt;
   final Value<int?> totalBoilersCount;
+  final Value<String?> additionalDataJson;
   const BoilerHousesCompanion({
     this.backendId = const Value.absent(),
     this.boilerHouseUUID = const Value.absent(),
@@ -3856,6 +3904,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     this.siteNumber = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.totalBoilersCount = const Value.absent(),
+    this.additionalDataJson = const Value.absent(),
   });
   BoilerHousesCompanion.insert({
     this.backendId = const Value.absent(),
@@ -3868,6 +3917,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     this.siteNumber = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.totalBoilersCount = const Value.absent(),
+    this.additionalDataJson = const Value.absent(),
   });
   static Insertable<BoilerHouseDb> custom({
     Expression<int>? backendId,
@@ -3880,6 +3930,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     Expression<String>? siteNumber,
     Expression<DateTime>? updatedAt,
     Expression<int>? totalBoilersCount,
+    Expression<String>? additionalDataJson,
   }) {
     return RawValuesInsertable({
       if (backendId != null) 'backend_id': backendId,
@@ -3892,6 +3943,8 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
       if (siteNumber != null) 'site_number': siteNumber,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (totalBoilersCount != null) 'total_boilers_count': totalBoilersCount,
+      if (additionalDataJson != null)
+        'additional_data_json': additionalDataJson,
     });
   }
 
@@ -3906,6 +3959,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     Value<String?>? siteNumber,
     Value<DateTime?>? updatedAt,
     Value<int?>? totalBoilersCount,
+    Value<String?>? additionalDataJson,
   }) {
     return BoilerHousesCompanion(
       backendId: backendId ?? this.backendId,
@@ -3918,6 +3972,7 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
       siteNumber: siteNumber ?? this.siteNumber,
       updatedAt: updatedAt ?? this.updatedAt,
       totalBoilersCount: totalBoilersCount ?? this.totalBoilersCount,
+      additionalDataJson: additionalDataJson ?? this.additionalDataJson,
     );
   }
 
@@ -3954,6 +4009,9 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
     if (totalBoilersCount.present) {
       map['total_boilers_count'] = Variable<int>(totalBoilersCount.value);
     }
+    if (additionalDataJson.present) {
+      map['additional_data_json'] = Variable<String>(additionalDataJson.value);
+    }
     return map;
   }
 
@@ -3969,7 +4027,8 @@ class BoilerHousesCompanion extends UpdateCompanion<BoilerHouseDb> {
           ..write('siteManagerId: $siteManagerId, ')
           ..write('siteNumber: $siteNumber, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('totalBoilersCount: $totalBoilersCount')
+          ..write('totalBoilersCount: $totalBoilersCount, ')
+          ..write('additionalDataJson: $additionalDataJson')
           ..write(')'))
         .toString();
   }
@@ -33825,6 +33884,764 @@ class EquipmentDocumentsLocalCompanion
   }
 }
 
+class $BoilerTelemetryLatestLocalTable extends BoilerTelemetryLatestLocal
+    with
+        TableInfo<
+          $BoilerTelemetryLatestLocalTable,
+          BoilerTelemetryLatestLocalData
+        > {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BoilerTelemetryLatestLocalTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _boilerHouseIdMeta = const VerificationMeta(
+    'boilerHouseId',
+  );
+  @override
+  late final GeneratedColumn<int> boilerHouseId = GeneratedColumn<int>(
+    'boiler_house_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('manual_shift'),
+  );
+  static const VerificationMeta _overallStatusMeta = const VerificationMeta(
+    'overallStatus',
+  );
+  @override
+  late final GeneratedColumn<String> overallStatus = GeneratedColumn<String>(
+    'overall_status',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('normal'),
+  );
+  static const VerificationMeta _statusHeadlineMeta = const VerificationMeta(
+    'statusHeadline',
+  );
+  @override
+  late final GeneratedColumn<String> statusHeadline = GeneratedColumn<String>(
+    'status_headline',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _thermalPowerGcalHMeta = const VerificationMeta(
+    'thermalPowerGcalH',
+  );
+  @override
+  late final GeneratedColumn<double> thermalPowerGcalH =
+      GeneratedColumn<double>(
+        'thermal_power_gcal_h',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _efficiencyPctMeta = const VerificationMeta(
+    'efficiencyPct',
+  );
+  @override
+  late final GeneratedColumn<double> efficiencyPct = GeneratedColumn<double>(
+    'efficiency_pct',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _supplyTempCMeta = const VerificationMeta(
+    'supplyTempC',
+  );
+  @override
+  late final GeneratedColumn<double> supplyTempC = GeneratedColumn<double>(
+    'supply_temp_c',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _returnTempCMeta = const VerificationMeta(
+    'returnTempC',
+  );
+  @override
+  late final GeneratedColumn<double> returnTempC = GeneratedColumn<double>(
+    'return_temp_c',
+    aliasedName,
+    true,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _activeAlertsCountMeta = const VerificationMeta(
+    'activeAlertsCount',
+  );
+  @override
+  late final GeneratedColumn<int> activeAlertsCount = GeneratedColumn<int>(
+    'active_alerts_count',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _payloadJsonMeta = const VerificationMeta(
+    'payloadJson',
+  );
+  @override
+  late final GeneratedColumn<String> payloadJson = GeneratedColumn<String>(
+    'payload_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _measuredAtMeta = const VerificationMeta(
+    'measuredAt',
+  );
+  @override
+  late final GeneratedColumn<String> measuredAt = GeneratedColumn<String>(
+    'measured_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _cachedAtMeta = const VerificationMeta(
+    'cachedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> cachedAt = GeneratedColumn<DateTime>(
+    'cached_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+    defaultValue: currentDateAndTime,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    boilerHouseId,
+    source,
+    overallStatus,
+    statusHeadline,
+    thermalPowerGcalH,
+    efficiencyPct,
+    supplyTempC,
+    returnTempC,
+    activeAlertsCount,
+    payloadJson,
+    measuredAt,
+    cachedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'boiler_telemetry_latest_local';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<BoilerTelemetryLatestLocalData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('boiler_house_id')) {
+      context.handle(
+        _boilerHouseIdMeta,
+        boilerHouseId.isAcceptableOrUnknown(
+          data['boiler_house_id']!,
+          _boilerHouseIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    }
+    if (data.containsKey('overall_status')) {
+      context.handle(
+        _overallStatusMeta,
+        overallStatus.isAcceptableOrUnknown(
+          data['overall_status']!,
+          _overallStatusMeta,
+        ),
+      );
+    }
+    if (data.containsKey('status_headline')) {
+      context.handle(
+        _statusHeadlineMeta,
+        statusHeadline.isAcceptableOrUnknown(
+          data['status_headline']!,
+          _statusHeadlineMeta,
+        ),
+      );
+    }
+    if (data.containsKey('thermal_power_gcal_h')) {
+      context.handle(
+        _thermalPowerGcalHMeta,
+        thermalPowerGcalH.isAcceptableOrUnknown(
+          data['thermal_power_gcal_h']!,
+          _thermalPowerGcalHMeta,
+        ),
+      );
+    }
+    if (data.containsKey('efficiency_pct')) {
+      context.handle(
+        _efficiencyPctMeta,
+        efficiencyPct.isAcceptableOrUnknown(
+          data['efficiency_pct']!,
+          _efficiencyPctMeta,
+        ),
+      );
+    }
+    if (data.containsKey('supply_temp_c')) {
+      context.handle(
+        _supplyTempCMeta,
+        supplyTempC.isAcceptableOrUnknown(
+          data['supply_temp_c']!,
+          _supplyTempCMeta,
+        ),
+      );
+    }
+    if (data.containsKey('return_temp_c')) {
+      context.handle(
+        _returnTempCMeta,
+        returnTempC.isAcceptableOrUnknown(
+          data['return_temp_c']!,
+          _returnTempCMeta,
+        ),
+      );
+    }
+    if (data.containsKey('active_alerts_count')) {
+      context.handle(
+        _activeAlertsCountMeta,
+        activeAlertsCount.isAcceptableOrUnknown(
+          data['active_alerts_count']!,
+          _activeAlertsCountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('payload_json')) {
+      context.handle(
+        _payloadJsonMeta,
+        payloadJson.isAcceptableOrUnknown(
+          data['payload_json']!,
+          _payloadJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadJsonMeta);
+    }
+    if (data.containsKey('measured_at')) {
+      context.handle(
+        _measuredAtMeta,
+        measuredAt.isAcceptableOrUnknown(data['measured_at']!, _measuredAtMeta),
+      );
+    }
+    if (data.containsKey('cached_at')) {
+      context.handle(
+        _cachedAtMeta,
+        cachedAt.isAcceptableOrUnknown(data['cached_at']!, _cachedAtMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {boilerHouseId};
+  @override
+  BoilerTelemetryLatestLocalData map(
+    Map<String, dynamic> data, {
+    String? tablePrefix,
+  }) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BoilerTelemetryLatestLocalData(
+      boilerHouseId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}boiler_house_id'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
+      overallStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}overall_status'],
+      )!,
+      statusHeadline: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}status_headline'],
+      ),
+      thermalPowerGcalH: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}thermal_power_gcal_h'],
+      ),
+      efficiencyPct: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}efficiency_pct'],
+      ),
+      supplyTempC: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}supply_temp_c'],
+      ),
+      returnTempC: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}return_temp_c'],
+      ),
+      activeAlertsCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}active_alerts_count'],
+      )!,
+      payloadJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload_json'],
+      )!,
+      measuredAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}measured_at'],
+      ),
+      cachedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}cached_at'],
+      )!,
+    );
+  }
+
+  @override
+  $BoilerTelemetryLatestLocalTable createAlias(String alias) {
+    return $BoilerTelemetryLatestLocalTable(attachedDatabase, alias);
+  }
+}
+
+class BoilerTelemetryLatestLocalData extends DataClass
+    implements Insertable<BoilerTelemetryLatestLocalData> {
+  final int boilerHouseId;
+  final String source;
+  final String overallStatus;
+  final String? statusHeadline;
+  final double? thermalPowerGcalH;
+  final double? efficiencyPct;
+  final double? supplyTempC;
+  final double? returnTempC;
+  final int activeAlertsCount;
+  final String payloadJson;
+  final String? measuredAt;
+  final DateTime cachedAt;
+  const BoilerTelemetryLatestLocalData({
+    required this.boilerHouseId,
+    required this.source,
+    required this.overallStatus,
+    this.statusHeadline,
+    this.thermalPowerGcalH,
+    this.efficiencyPct,
+    this.supplyTempC,
+    this.returnTempC,
+    required this.activeAlertsCount,
+    required this.payloadJson,
+    this.measuredAt,
+    required this.cachedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['boiler_house_id'] = Variable<int>(boilerHouseId);
+    map['source'] = Variable<String>(source);
+    map['overall_status'] = Variable<String>(overallStatus);
+    if (!nullToAbsent || statusHeadline != null) {
+      map['status_headline'] = Variable<String>(statusHeadline);
+    }
+    if (!nullToAbsent || thermalPowerGcalH != null) {
+      map['thermal_power_gcal_h'] = Variable<double>(thermalPowerGcalH);
+    }
+    if (!nullToAbsent || efficiencyPct != null) {
+      map['efficiency_pct'] = Variable<double>(efficiencyPct);
+    }
+    if (!nullToAbsent || supplyTempC != null) {
+      map['supply_temp_c'] = Variable<double>(supplyTempC);
+    }
+    if (!nullToAbsent || returnTempC != null) {
+      map['return_temp_c'] = Variable<double>(returnTempC);
+    }
+    map['active_alerts_count'] = Variable<int>(activeAlertsCount);
+    map['payload_json'] = Variable<String>(payloadJson);
+    if (!nullToAbsent || measuredAt != null) {
+      map['measured_at'] = Variable<String>(measuredAt);
+    }
+    map['cached_at'] = Variable<DateTime>(cachedAt);
+    return map;
+  }
+
+  BoilerTelemetryLatestLocalCompanion toCompanion(bool nullToAbsent) {
+    return BoilerTelemetryLatestLocalCompanion(
+      boilerHouseId: Value(boilerHouseId),
+      source: Value(source),
+      overallStatus: Value(overallStatus),
+      statusHeadline: statusHeadline == null && nullToAbsent
+          ? const Value.absent()
+          : Value(statusHeadline),
+      thermalPowerGcalH: thermalPowerGcalH == null && nullToAbsent
+          ? const Value.absent()
+          : Value(thermalPowerGcalH),
+      efficiencyPct: efficiencyPct == null && nullToAbsent
+          ? const Value.absent()
+          : Value(efficiencyPct),
+      supplyTempC: supplyTempC == null && nullToAbsent
+          ? const Value.absent()
+          : Value(supplyTempC),
+      returnTempC: returnTempC == null && nullToAbsent
+          ? const Value.absent()
+          : Value(returnTempC),
+      activeAlertsCount: Value(activeAlertsCount),
+      payloadJson: Value(payloadJson),
+      measuredAt: measuredAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(measuredAt),
+      cachedAt: Value(cachedAt),
+    );
+  }
+
+  factory BoilerTelemetryLatestLocalData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BoilerTelemetryLatestLocalData(
+      boilerHouseId: serializer.fromJson<int>(json['boilerHouseId']),
+      source: serializer.fromJson<String>(json['source']),
+      overallStatus: serializer.fromJson<String>(json['overallStatus']),
+      statusHeadline: serializer.fromJson<String?>(json['statusHeadline']),
+      thermalPowerGcalH: serializer.fromJson<double?>(
+        json['thermalPowerGcalH'],
+      ),
+      efficiencyPct: serializer.fromJson<double?>(json['efficiencyPct']),
+      supplyTempC: serializer.fromJson<double?>(json['supplyTempC']),
+      returnTempC: serializer.fromJson<double?>(json['returnTempC']),
+      activeAlertsCount: serializer.fromJson<int>(json['activeAlertsCount']),
+      payloadJson: serializer.fromJson<String>(json['payloadJson']),
+      measuredAt: serializer.fromJson<String?>(json['measuredAt']),
+      cachedAt: serializer.fromJson<DateTime>(json['cachedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'boilerHouseId': serializer.toJson<int>(boilerHouseId),
+      'source': serializer.toJson<String>(source),
+      'overallStatus': serializer.toJson<String>(overallStatus),
+      'statusHeadline': serializer.toJson<String?>(statusHeadline),
+      'thermalPowerGcalH': serializer.toJson<double?>(thermalPowerGcalH),
+      'efficiencyPct': serializer.toJson<double?>(efficiencyPct),
+      'supplyTempC': serializer.toJson<double?>(supplyTempC),
+      'returnTempC': serializer.toJson<double?>(returnTempC),
+      'activeAlertsCount': serializer.toJson<int>(activeAlertsCount),
+      'payloadJson': serializer.toJson<String>(payloadJson),
+      'measuredAt': serializer.toJson<String?>(measuredAt),
+      'cachedAt': serializer.toJson<DateTime>(cachedAt),
+    };
+  }
+
+  BoilerTelemetryLatestLocalData copyWith({
+    int? boilerHouseId,
+    String? source,
+    String? overallStatus,
+    Value<String?> statusHeadline = const Value.absent(),
+    Value<double?> thermalPowerGcalH = const Value.absent(),
+    Value<double?> efficiencyPct = const Value.absent(),
+    Value<double?> supplyTempC = const Value.absent(),
+    Value<double?> returnTempC = const Value.absent(),
+    int? activeAlertsCount,
+    String? payloadJson,
+    Value<String?> measuredAt = const Value.absent(),
+    DateTime? cachedAt,
+  }) => BoilerTelemetryLatestLocalData(
+    boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+    source: source ?? this.source,
+    overallStatus: overallStatus ?? this.overallStatus,
+    statusHeadline: statusHeadline.present
+        ? statusHeadline.value
+        : this.statusHeadline,
+    thermalPowerGcalH: thermalPowerGcalH.present
+        ? thermalPowerGcalH.value
+        : this.thermalPowerGcalH,
+    efficiencyPct: efficiencyPct.present
+        ? efficiencyPct.value
+        : this.efficiencyPct,
+    supplyTempC: supplyTempC.present ? supplyTempC.value : this.supplyTempC,
+    returnTempC: returnTempC.present ? returnTempC.value : this.returnTempC,
+    activeAlertsCount: activeAlertsCount ?? this.activeAlertsCount,
+    payloadJson: payloadJson ?? this.payloadJson,
+    measuredAt: measuredAt.present ? measuredAt.value : this.measuredAt,
+    cachedAt: cachedAt ?? this.cachedAt,
+  );
+  BoilerTelemetryLatestLocalData copyWithCompanion(
+    BoilerTelemetryLatestLocalCompanion data,
+  ) {
+    return BoilerTelemetryLatestLocalData(
+      boilerHouseId: data.boilerHouseId.present
+          ? data.boilerHouseId.value
+          : this.boilerHouseId,
+      source: data.source.present ? data.source.value : this.source,
+      overallStatus: data.overallStatus.present
+          ? data.overallStatus.value
+          : this.overallStatus,
+      statusHeadline: data.statusHeadline.present
+          ? data.statusHeadline.value
+          : this.statusHeadline,
+      thermalPowerGcalH: data.thermalPowerGcalH.present
+          ? data.thermalPowerGcalH.value
+          : this.thermalPowerGcalH,
+      efficiencyPct: data.efficiencyPct.present
+          ? data.efficiencyPct.value
+          : this.efficiencyPct,
+      supplyTempC: data.supplyTempC.present
+          ? data.supplyTempC.value
+          : this.supplyTempC,
+      returnTempC: data.returnTempC.present
+          ? data.returnTempC.value
+          : this.returnTempC,
+      activeAlertsCount: data.activeAlertsCount.present
+          ? data.activeAlertsCount.value
+          : this.activeAlertsCount,
+      payloadJson: data.payloadJson.present
+          ? data.payloadJson.value
+          : this.payloadJson,
+      measuredAt: data.measuredAt.present
+          ? data.measuredAt.value
+          : this.measuredAt,
+      cachedAt: data.cachedAt.present ? data.cachedAt.value : this.cachedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BoilerTelemetryLatestLocalData(')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('source: $source, ')
+          ..write('overallStatus: $overallStatus, ')
+          ..write('statusHeadline: $statusHeadline, ')
+          ..write('thermalPowerGcalH: $thermalPowerGcalH, ')
+          ..write('efficiencyPct: $efficiencyPct, ')
+          ..write('supplyTempC: $supplyTempC, ')
+          ..write('returnTempC: $returnTempC, ')
+          ..write('activeAlertsCount: $activeAlertsCount, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('measuredAt: $measuredAt, ')
+          ..write('cachedAt: $cachedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    boilerHouseId,
+    source,
+    overallStatus,
+    statusHeadline,
+    thermalPowerGcalH,
+    efficiencyPct,
+    supplyTempC,
+    returnTempC,
+    activeAlertsCount,
+    payloadJson,
+    measuredAt,
+    cachedAt,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BoilerTelemetryLatestLocalData &&
+          other.boilerHouseId == this.boilerHouseId &&
+          other.source == this.source &&
+          other.overallStatus == this.overallStatus &&
+          other.statusHeadline == this.statusHeadline &&
+          other.thermalPowerGcalH == this.thermalPowerGcalH &&
+          other.efficiencyPct == this.efficiencyPct &&
+          other.supplyTempC == this.supplyTempC &&
+          other.returnTempC == this.returnTempC &&
+          other.activeAlertsCount == this.activeAlertsCount &&
+          other.payloadJson == this.payloadJson &&
+          other.measuredAt == this.measuredAt &&
+          other.cachedAt == this.cachedAt);
+}
+
+class BoilerTelemetryLatestLocalCompanion
+    extends UpdateCompanion<BoilerTelemetryLatestLocalData> {
+  final Value<int> boilerHouseId;
+  final Value<String> source;
+  final Value<String> overallStatus;
+  final Value<String?> statusHeadline;
+  final Value<double?> thermalPowerGcalH;
+  final Value<double?> efficiencyPct;
+  final Value<double?> supplyTempC;
+  final Value<double?> returnTempC;
+  final Value<int> activeAlertsCount;
+  final Value<String> payloadJson;
+  final Value<String?> measuredAt;
+  final Value<DateTime> cachedAt;
+  const BoilerTelemetryLatestLocalCompanion({
+    this.boilerHouseId = const Value.absent(),
+    this.source = const Value.absent(),
+    this.overallStatus = const Value.absent(),
+    this.statusHeadline = const Value.absent(),
+    this.thermalPowerGcalH = const Value.absent(),
+    this.efficiencyPct = const Value.absent(),
+    this.supplyTempC = const Value.absent(),
+    this.returnTempC = const Value.absent(),
+    this.activeAlertsCount = const Value.absent(),
+    this.payloadJson = const Value.absent(),
+    this.measuredAt = const Value.absent(),
+    this.cachedAt = const Value.absent(),
+  });
+  BoilerTelemetryLatestLocalCompanion.insert({
+    this.boilerHouseId = const Value.absent(),
+    this.source = const Value.absent(),
+    this.overallStatus = const Value.absent(),
+    this.statusHeadline = const Value.absent(),
+    this.thermalPowerGcalH = const Value.absent(),
+    this.efficiencyPct = const Value.absent(),
+    this.supplyTempC = const Value.absent(),
+    this.returnTempC = const Value.absent(),
+    this.activeAlertsCount = const Value.absent(),
+    required String payloadJson,
+    this.measuredAt = const Value.absent(),
+    this.cachedAt = const Value.absent(),
+  }) : payloadJson = Value(payloadJson);
+  static Insertable<BoilerTelemetryLatestLocalData> custom({
+    Expression<int>? boilerHouseId,
+    Expression<String>? source,
+    Expression<String>? overallStatus,
+    Expression<String>? statusHeadline,
+    Expression<double>? thermalPowerGcalH,
+    Expression<double>? efficiencyPct,
+    Expression<double>? supplyTempC,
+    Expression<double>? returnTempC,
+    Expression<int>? activeAlertsCount,
+    Expression<String>? payloadJson,
+    Expression<String>? measuredAt,
+    Expression<DateTime>? cachedAt,
+  }) {
+    return RawValuesInsertable({
+      if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      if (source != null) 'source': source,
+      if (overallStatus != null) 'overall_status': overallStatus,
+      if (statusHeadline != null) 'status_headline': statusHeadline,
+      if (thermalPowerGcalH != null) 'thermal_power_gcal_h': thermalPowerGcalH,
+      if (efficiencyPct != null) 'efficiency_pct': efficiencyPct,
+      if (supplyTempC != null) 'supply_temp_c': supplyTempC,
+      if (returnTempC != null) 'return_temp_c': returnTempC,
+      if (activeAlertsCount != null) 'active_alerts_count': activeAlertsCount,
+      if (payloadJson != null) 'payload_json': payloadJson,
+      if (measuredAt != null) 'measured_at': measuredAt,
+      if (cachedAt != null) 'cached_at': cachedAt,
+    });
+  }
+
+  BoilerTelemetryLatestLocalCompanion copyWith({
+    Value<int>? boilerHouseId,
+    Value<String>? source,
+    Value<String>? overallStatus,
+    Value<String?>? statusHeadline,
+    Value<double?>? thermalPowerGcalH,
+    Value<double?>? efficiencyPct,
+    Value<double?>? supplyTempC,
+    Value<double?>? returnTempC,
+    Value<int>? activeAlertsCount,
+    Value<String>? payloadJson,
+    Value<String?>? measuredAt,
+    Value<DateTime>? cachedAt,
+  }) {
+    return BoilerTelemetryLatestLocalCompanion(
+      boilerHouseId: boilerHouseId ?? this.boilerHouseId,
+      source: source ?? this.source,
+      overallStatus: overallStatus ?? this.overallStatus,
+      statusHeadline: statusHeadline ?? this.statusHeadline,
+      thermalPowerGcalH: thermalPowerGcalH ?? this.thermalPowerGcalH,
+      efficiencyPct: efficiencyPct ?? this.efficiencyPct,
+      supplyTempC: supplyTempC ?? this.supplyTempC,
+      returnTempC: returnTempC ?? this.returnTempC,
+      activeAlertsCount: activeAlertsCount ?? this.activeAlertsCount,
+      payloadJson: payloadJson ?? this.payloadJson,
+      measuredAt: measuredAt ?? this.measuredAt,
+      cachedAt: cachedAt ?? this.cachedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (boilerHouseId.present) {
+      map['boiler_house_id'] = Variable<int>(boilerHouseId.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (overallStatus.present) {
+      map['overall_status'] = Variable<String>(overallStatus.value);
+    }
+    if (statusHeadline.present) {
+      map['status_headline'] = Variable<String>(statusHeadline.value);
+    }
+    if (thermalPowerGcalH.present) {
+      map['thermal_power_gcal_h'] = Variable<double>(thermalPowerGcalH.value);
+    }
+    if (efficiencyPct.present) {
+      map['efficiency_pct'] = Variable<double>(efficiencyPct.value);
+    }
+    if (supplyTempC.present) {
+      map['supply_temp_c'] = Variable<double>(supplyTempC.value);
+    }
+    if (returnTempC.present) {
+      map['return_temp_c'] = Variable<double>(returnTempC.value);
+    }
+    if (activeAlertsCount.present) {
+      map['active_alerts_count'] = Variable<int>(activeAlertsCount.value);
+    }
+    if (payloadJson.present) {
+      map['payload_json'] = Variable<String>(payloadJson.value);
+    }
+    if (measuredAt.present) {
+      map['measured_at'] = Variable<String>(measuredAt.value);
+    }
+    if (cachedAt.present) {
+      map['cached_at'] = Variable<DateTime>(cachedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BoilerTelemetryLatestLocalCompanion(')
+          ..write('boilerHouseId: $boilerHouseId, ')
+          ..write('source: $source, ')
+          ..write('overallStatus: $overallStatus, ')
+          ..write('statusHeadline: $statusHeadline, ')
+          ..write('thermalPowerGcalH: $thermalPowerGcalH, ')
+          ..write('efficiencyPct: $efficiencyPct, ')
+          ..write('supplyTempC: $supplyTempC, ')
+          ..write('returnTempC: $returnTempC, ')
+          ..write('activeAlertsCount: $activeAlertsCount, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('measuredAt: $measuredAt, ')
+          ..write('cachedAt: $cachedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -33866,6 +34683,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $EquipmentChangeLogsLocalTable(this);
   late final $EquipmentDocumentsLocalTable equipmentDocumentsLocal =
       $EquipmentDocumentsLocalTable(this);
+  late final $BoilerTelemetryLatestLocalTable boilerTelemetryLatestLocal =
+      $BoilerTelemetryLatestLocalTable(this);
   late final Index affectedHousesIncidentId = Index(
     'affected_houses_incident_id',
     'CREATE INDEX affected_houses_incident_id ON affected_houses (incident_id)',
@@ -33973,6 +34792,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     equipmentComponentsLocal,
     equipmentChangeLogsLocal,
     equipmentDocumentsLocal,
+    boilerTelemetryLatestLocal,
     affectedHousesIncidentId,
     incidentPhotosIncidentId,
     savedLocationsBackendId,
@@ -35401,6 +36221,7 @@ typedef $$BoilerHousesTableCreateCompanionBuilder =
       Value<String?> siteNumber,
       Value<DateTime?> updatedAt,
       Value<int?> totalBoilersCount,
+      Value<String?> additionalDataJson,
     });
 typedef $$BoilerHousesTableUpdateCompanionBuilder =
     BoilerHousesCompanion Function({
@@ -35414,6 +36235,7 @@ typedef $$BoilerHousesTableUpdateCompanionBuilder =
       Value<String?> siteNumber,
       Value<DateTime?> updatedAt,
       Value<int?> totalBoilersCount,
+      Value<String?> additionalDataJson,
     });
 
 final class $$BoilerHousesTableReferences
@@ -35544,6 +36366,11 @@ class $$BoilerHousesTableFilterComposer
 
   ColumnFilters<int> get totalBoilersCount => $composableBuilder(
     column: $table.totalBoilersCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get additionalDataJson => $composableBuilder(
+    column: $table.additionalDataJson,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -35681,6 +36508,11 @@ class $$BoilerHousesTableOrderingComposer
     column: $table.totalBoilersCount,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<String> get additionalDataJson => $composableBuilder(
+    column: $table.additionalDataJson,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$BoilerHousesTableAnnotationComposer
@@ -35729,6 +36561,11 @@ class $$BoilerHousesTableAnnotationComposer
 
   GeneratedColumn<int> get totalBoilersCount => $composableBuilder(
     column: $table.totalBoilersCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get additionalDataJson => $composableBuilder(
+    column: $table.additionalDataJson,
     builder: (column) => column,
   );
 
@@ -35850,6 +36687,7 @@ class $$BoilerHousesTableTableManager
                 Value<String?> siteNumber = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> totalBoilersCount = const Value.absent(),
+                Value<String?> additionalDataJson = const Value.absent(),
               }) => BoilerHousesCompanion(
                 backendId: backendId,
                 boilerHouseUUID: boilerHouseUUID,
@@ -35861,6 +36699,7 @@ class $$BoilerHousesTableTableManager
                 siteNumber: siteNumber,
                 updatedAt: updatedAt,
                 totalBoilersCount: totalBoilersCount,
+                additionalDataJson: additionalDataJson,
               ),
           createCompanionCallback:
               ({
@@ -35874,6 +36713,7 @@ class $$BoilerHousesTableTableManager
                 Value<String?> siteNumber = const Value.absent(),
                 Value<DateTime?> updatedAt = const Value.absent(),
                 Value<int?> totalBoilersCount = const Value.absent(),
+                Value<String?> additionalDataJson = const Value.absent(),
               }) => BoilerHousesCompanion.insert(
                 backendId: backendId,
                 boilerHouseUUID: boilerHouseUUID,
@@ -35885,6 +36725,7 @@ class $$BoilerHousesTableTableManager
                 siteNumber: siteNumber,
                 updatedAt: updatedAt,
                 totalBoilersCount: totalBoilersCount,
+                additionalDataJson: additionalDataJson,
               ),
           withReferenceMapper: (p0) => p0
               .map(
@@ -50515,6 +51356,372 @@ typedef $$EquipmentDocumentsLocalTableProcessedTableManager =
       EquipmentDocumentDb,
       PrefetchHooks Function()
     >;
+typedef $$BoilerTelemetryLatestLocalTableCreateCompanionBuilder =
+    BoilerTelemetryLatestLocalCompanion Function({
+      Value<int> boilerHouseId,
+      Value<String> source,
+      Value<String> overallStatus,
+      Value<String?> statusHeadline,
+      Value<double?> thermalPowerGcalH,
+      Value<double?> efficiencyPct,
+      Value<double?> supplyTempC,
+      Value<double?> returnTempC,
+      Value<int> activeAlertsCount,
+      required String payloadJson,
+      Value<String?> measuredAt,
+      Value<DateTime> cachedAt,
+    });
+typedef $$BoilerTelemetryLatestLocalTableUpdateCompanionBuilder =
+    BoilerTelemetryLatestLocalCompanion Function({
+      Value<int> boilerHouseId,
+      Value<String> source,
+      Value<String> overallStatus,
+      Value<String?> statusHeadline,
+      Value<double?> thermalPowerGcalH,
+      Value<double?> efficiencyPct,
+      Value<double?> supplyTempC,
+      Value<double?> returnTempC,
+      Value<int> activeAlertsCount,
+      Value<String> payloadJson,
+      Value<String?> measuredAt,
+      Value<DateTime> cachedAt,
+    });
+
+class $$BoilerTelemetryLatestLocalTableFilterComposer
+    extends Composer<_$AppDatabase, $BoilerTelemetryLatestLocalTable> {
+  $$BoilerTelemetryLatestLocalTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get overallStatus => $composableBuilder(
+    column: $table.overallStatus,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get statusHeadline => $composableBuilder(
+    column: $table.statusHeadline,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get thermalPowerGcalH => $composableBuilder(
+    column: $table.thermalPowerGcalH,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get efficiencyPct => $composableBuilder(
+    column: $table.efficiencyPct,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get supplyTempC => $composableBuilder(
+    column: $table.supplyTempC,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get returnTempC => $composableBuilder(
+    column: $table.returnTempC,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get activeAlertsCount => $composableBuilder(
+    column: $table.activeAlertsCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get measuredAt => $composableBuilder(
+    column: $table.measuredAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get cachedAt => $composableBuilder(
+    column: $table.cachedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$BoilerTelemetryLatestLocalTableOrderingComposer
+    extends Composer<_$AppDatabase, $BoilerTelemetryLatestLocalTable> {
+  $$BoilerTelemetryLatestLocalTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get overallStatus => $composableBuilder(
+    column: $table.overallStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get statusHeadline => $composableBuilder(
+    column: $table.statusHeadline,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get thermalPowerGcalH => $composableBuilder(
+    column: $table.thermalPowerGcalH,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get efficiencyPct => $composableBuilder(
+    column: $table.efficiencyPct,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get supplyTempC => $composableBuilder(
+    column: $table.supplyTempC,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get returnTempC => $composableBuilder(
+    column: $table.returnTempC,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get activeAlertsCount => $composableBuilder(
+    column: $table.activeAlertsCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get measuredAt => $composableBuilder(
+    column: $table.measuredAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get cachedAt => $composableBuilder(
+    column: $table.cachedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$BoilerTelemetryLatestLocalTableAnnotationComposer
+    extends Composer<_$AppDatabase, $BoilerTelemetryLatestLocalTable> {
+  $$BoilerTelemetryLatestLocalTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get boilerHouseId => $composableBuilder(
+    column: $table.boilerHouseId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<String> get overallStatus => $composableBuilder(
+    column: $table.overallStatus,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get statusHeadline => $composableBuilder(
+    column: $table.statusHeadline,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get thermalPowerGcalH => $composableBuilder(
+    column: $table.thermalPowerGcalH,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get efficiencyPct => $composableBuilder(
+    column: $table.efficiencyPct,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get supplyTempC => $composableBuilder(
+    column: $table.supplyTempC,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get returnTempC => $composableBuilder(
+    column: $table.returnTempC,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get activeAlertsCount => $composableBuilder(
+    column: $table.activeAlertsCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get measuredAt => $composableBuilder(
+    column: $table.measuredAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get cachedAt =>
+      $composableBuilder(column: $table.cachedAt, builder: (column) => column);
+}
+
+class $$BoilerTelemetryLatestLocalTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $BoilerTelemetryLatestLocalTable,
+          BoilerTelemetryLatestLocalData,
+          $$BoilerTelemetryLatestLocalTableFilterComposer,
+          $$BoilerTelemetryLatestLocalTableOrderingComposer,
+          $$BoilerTelemetryLatestLocalTableAnnotationComposer,
+          $$BoilerTelemetryLatestLocalTableCreateCompanionBuilder,
+          $$BoilerTelemetryLatestLocalTableUpdateCompanionBuilder,
+          (
+            BoilerTelemetryLatestLocalData,
+            BaseReferences<
+              _$AppDatabase,
+              $BoilerTelemetryLatestLocalTable,
+              BoilerTelemetryLatestLocalData
+            >,
+          ),
+          BoilerTelemetryLatestLocalData,
+          PrefetchHooks Function()
+        > {
+  $$BoilerTelemetryLatestLocalTableTableManager(
+    _$AppDatabase db,
+    $BoilerTelemetryLatestLocalTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BoilerTelemetryLatestLocalTableFilterComposer(
+                $db: db,
+                $table: table,
+              ),
+          createOrderingComposer: () =>
+              $$BoilerTelemetryLatestLocalTableOrderingComposer(
+                $db: db,
+                $table: table,
+              ),
+          createComputedFieldComposer: () =>
+              $$BoilerTelemetryLatestLocalTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> overallStatus = const Value.absent(),
+                Value<String?> statusHeadline = const Value.absent(),
+                Value<double?> thermalPowerGcalH = const Value.absent(),
+                Value<double?> efficiencyPct = const Value.absent(),
+                Value<double?> supplyTempC = const Value.absent(),
+                Value<double?> returnTempC = const Value.absent(),
+                Value<int> activeAlertsCount = const Value.absent(),
+                Value<String> payloadJson = const Value.absent(),
+                Value<String?> measuredAt = const Value.absent(),
+                Value<DateTime> cachedAt = const Value.absent(),
+              }) => BoilerTelemetryLatestLocalCompanion(
+                boilerHouseId: boilerHouseId,
+                source: source,
+                overallStatus: overallStatus,
+                statusHeadline: statusHeadline,
+                thermalPowerGcalH: thermalPowerGcalH,
+                efficiencyPct: efficiencyPct,
+                supplyTempC: supplyTempC,
+                returnTempC: returnTempC,
+                activeAlertsCount: activeAlertsCount,
+                payloadJson: payloadJson,
+                measuredAt: measuredAt,
+                cachedAt: cachedAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> boilerHouseId = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> overallStatus = const Value.absent(),
+                Value<String?> statusHeadline = const Value.absent(),
+                Value<double?> thermalPowerGcalH = const Value.absent(),
+                Value<double?> efficiencyPct = const Value.absent(),
+                Value<double?> supplyTempC = const Value.absent(),
+                Value<double?> returnTempC = const Value.absent(),
+                Value<int> activeAlertsCount = const Value.absent(),
+                required String payloadJson,
+                Value<String?> measuredAt = const Value.absent(),
+                Value<DateTime> cachedAt = const Value.absent(),
+              }) => BoilerTelemetryLatestLocalCompanion.insert(
+                boilerHouseId: boilerHouseId,
+                source: source,
+                overallStatus: overallStatus,
+                statusHeadline: statusHeadline,
+                thermalPowerGcalH: thermalPowerGcalH,
+                efficiencyPct: efficiencyPct,
+                supplyTempC: supplyTempC,
+                returnTempC: returnTempC,
+                activeAlertsCount: activeAlertsCount,
+                payloadJson: payloadJson,
+                measuredAt: measuredAt,
+                cachedAt: cachedAt,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$BoilerTelemetryLatestLocalTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $BoilerTelemetryLatestLocalTable,
+      BoilerTelemetryLatestLocalData,
+      $$BoilerTelemetryLatestLocalTableFilterComposer,
+      $$BoilerTelemetryLatestLocalTableOrderingComposer,
+      $$BoilerTelemetryLatestLocalTableAnnotationComposer,
+      $$BoilerTelemetryLatestLocalTableCreateCompanionBuilder,
+      $$BoilerTelemetryLatestLocalTableUpdateCompanionBuilder,
+      (
+        BoilerTelemetryLatestLocalData,
+        BaseReferences<
+          _$AppDatabase,
+          $BoilerTelemetryLatestLocalTable,
+          BoilerTelemetryLatestLocalData
+        >,
+      ),
+      BoilerTelemetryLatestLocalData,
+      PrefetchHooks Function()
+    >;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -50585,5 +51792,11 @@ class $AppDatabaseManager {
       $$EquipmentDocumentsLocalTableTableManager(
         _db,
         _db.equipmentDocumentsLocal,
+      );
+  $$BoilerTelemetryLatestLocalTableTableManager
+  get boilerTelemetryLatestLocal =>
+      $$BoilerTelemetryLatestLocalTableTableManager(
+        _db,
+        _db.boilerTelemetryLatestLocal,
       );
 }

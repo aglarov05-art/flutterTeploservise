@@ -741,6 +741,10 @@ class SyncWorker {
           siteNumber: payload['site_number'] as String?,
           siteManager: payload['site_manager'] as String?,
           siteManagerId: payload['site_manager_id'] as int?,
+          totalBoilersCount: (payload['total_boilers_count'] as num?)?.toInt(),
+          additionalData: payload['additional_data'] is Map
+              ? Map<String, dynamic>.from(payload['additional_data'] as Map)
+              : null,
         );
         final result = await _boilerHouseService.createBoilerHouse(create, idempotencyKey: _idemKey);
         logDebug('🔗 [SyncWorker] Created boiler house: ${result.id}');
@@ -754,6 +758,10 @@ class SyncWorker {
             siteNumber: payload['site_number'] as String?,
             siteManager: payload['site_manager'] as String?,
             siteManagerId: payload['site_manager_id'] as int?,
+            totalBoilersCount: (payload['total_boilers_count'] as num?)?.toInt(),
+            additionalData: payload['additional_data'] is Map
+                ? Map<String, dynamic>.from(payload['additional_data'] as Map)
+                : null,
           );
           final updated = await _boilerHouseService.updateBoilerHouse(
             change.entityId!,

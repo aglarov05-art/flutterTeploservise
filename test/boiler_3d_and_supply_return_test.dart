@@ -1,0 +1,361 @@
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/heating_network_models.dart';
+import 'package:teploservice_flutter/providers/network_editor_controller.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
+import 'package:teploservice_flutter/utils/heating_network_styles.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
+import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_editor_overlay.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_legend_pill.dart';
+import 'package:teploservice_flutter/widgets/heating_network/network_map_layers.dart';
+
+PipeSegmentModel _pipe({
+  required String uuid,
+  required int? boilerHouseId,
+  int pipeCount = 2,
+  int dn = 150,
+  List<LatLng>? coords,
+}) {
+  return PipeSegmentModel(
+    localUuid: uuid,
+    boilerHouseId: boilerHouseId,
+    startNodeLocalUuid: 'n1',
+    endNodeLocalUuid: 'n2',
+    coordinates: coords ??
+        const [
+          LatLng(42.9800, 47.5000),
+          LatLng(42.9800, 47.5020),
+          LatLng(42.9815, 47.5020),
+        ],
+    calculatedLengthM: 250.0,
+    dnSupplyMm: dn,
+    pipeCount: pipeCount,
+    material: PipeMaterial.steelWelded,
+    insulationType: InsulationType.ppuPe,
+    layingMethod: LayingMethod.channelless,
+    isDraft: false,
+  );
+}
+
+void main() {
+  group('1. Параллельные линии «Подача / Обратка» и геометрия 3D-полигона', () {
+    test('offsetPolylineMeters раздвигает подачу и обратку симметрично с miter-join на 90°', () {
+      const base = [
+        LatLng(42.9800, 47.5000),
+        LatLng(42.9800, 47.5015),
+        LatLng(42.9815, 47.5015),
+      ];
+      final left = offsetPolylineMeters(base, 3.0);
+      final right = offsetPolylineMeters(base, -3.0);
+
+      expect(left.length, base.length);
+      expect(right.length, base.length);
+
+      // На первом горизонтальном участке левый сдвиг уходит строго севернее, правый — южнее
+      expect(left.first.latitude, greaterThan(base.first.latitude));
+      expect(right.first.latitude, lessThan(base.first.latitude));
+      // Расстояние между парой труб в начале ≈ 6 м
+      expect(haversineDistanceM(left.first, right.first), closeTo(6.0, 0.35));
+      // На угловом стыке 90° miter-сдвиг = 3 * sqrt(2) ≈ 4.24 м в каждую сторону → ~8.48 м
+      expect(haversineDistanceM(left[1], right[1]), closeTo(6.0 * 1.4142, 0.6));
+      // Адаптивное смещение уменьшается при приближении
+      expect(
+        supplyReturnOffsetMetersForZoom(18.0),
+        lessThan(supplyReturnOffsetMetersForZoom(15.0)),
+      );
+    });
+
+    test('polygonCentroid, polygonAreaM2, pointInPolygon и parse/serialize 3D-контура', () {
+      const center = LatLng(42.9850, 47.5050);
+      final rect = defaultBoilerBuildingFootprint(center, widthM: 20.0, depthM: 12.0);
+      expect(rect.length, 4);
+
+      final area = polygonAreaM2(rect);
+      expect(area, closeTo(240.0, 3.0));
+
+      final c = polygonCentroid(rect);
+      expect(haversineDistanceM(c, center), lessThan(0.2));
+      expect(pointInPolygon(center, rect), isTrue);
+      expect(pointInPolygon(const LatLng(42.9900, 47.5100), rect), isFalse);
+
+      final data = <String, dynamic>{
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(rect),
+        kBoilerBuildingHeightMKey: 9.0,
+      };
+      final parsed = parseBoilerBuildingPolygon(data);
+      expect(parsed, isNotNull);
+      expect(parsed!.length, 4);
+      expect(parseBoilerBuildingHeightM(data), 9.0);
+    });
+
+    test('buildHeatingNetworkPolylines в режиме supplyReturn строит 2 параллельные линии и подсвечивает сеть котельной при hover', () {
+      final segBh1 = _pipe(uuid: 's1', boilerHouseId: 10, pipeCount: 2);
+      final segBh2 = _pipe(
+        uuid: 's2',
+        boilerHouseId: 20,
+        pipeCount: 2,
+        coords: const [LatLng(42.9700, 47.4900), LatLng(42.9710, 47.4910)],
+      );
+
+      final dualLines = buildHeatingNetworkPolylines(
+        segments: [segBh1],
+        colorMode: NetworkColorMode.supplyReturn,
+        brightness: Brightness.light,
+        currentZoom: 16.0,
+      );
+      expect(dualLines.length, 2);
+      expect(dualLines.any((p) => p.color == HeatingNetworkPalette.supplyPipe), isTrue);
+      expect(dualLines.any((p) => p.color == HeatingNetworkPalette.returnPipe), isTrue);
+      expect(dualLines[0].points.first, isNot(equals(dualLines[1].points.first)));
+
+      // При наведении на котельную #10 её сеть получает halo + полную яркость, а #20 приглушается до 0.20
+      final hoverLines = buildHeatingNetworkPolylines(
+        segments: [segBh1, segBh2],
+        colorMode: NetworkColorMode.supplyReturn,
+        brightness: Brightness.light,
+        currentZoom: 16.0,
+        hoveredBoilerHouseId: 10,
+      );
+      // 2 линии bh2 (dimmed) + 1 halo bh1 + 2 линии bh1 (full) = 5
+      expect(hoverLines.length, 5);
+      expect(hoverLines[0].color.a, closeTo(0.20, 0.03));
+      expect(hoverLines[1].color.a, closeTo(0.20, 0.03));
+      expect(hoverLines.last.color.a, closeTo(1.0, 0.01));
+    });
+  });
+
+  group('2. Рисование 3D-котельной в NetworkEditorController и Drift v33', () {
+    test('NetworkEditorController: старт, 4 угла, смена высоты, undo, сброс', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(networkEditorProvider.notifier);
+      ctrl.startDrawBoilerBuilding(initialHeightM: 9.0);
+
+      var st = container.read(networkEditorProvider);
+      expect(st.isActive, isTrue);
+      expect(st.tool, NetworkEditorTool.drawBoilerBuilding);
+      expect(st.orthoSnapEnabled, isTrue);
+      expect(st.draftBuildingHeightM, 9.0);
+
+      final rect = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
+      for (final p in rect) {
+        ctrl.addBuildingVertex(p);
+      }
+      st = container.read(networkEditorProvider);
+      expect(st.draftBuildingPoints.length, 4);
+      expect(st.canUndo, isTrue);
+      expect(st.liveDraftBuildingAreaM2, greaterThan(100.0));
+
+      ctrl.setBuildingHeightM(12.0);
+      expect(container.read(networkEditorProvider).draftBuildingHeightM, 12.0);
+
+      ctrl.undoLastStep();
+      expect(container.read(networkEditorProvider).draftBuildingPoints.length, 3);
+
+      ctrl.cancelCurrentChain();
+      expect(container.read(networkEditorProvider).draftBuildingPoints, isEmpty);
+    });
+
+    test('Drift v33 сохраняет и восстанавливает additionalData (building_polygon + building_height_m)', () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+
+      final rect = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
+      final bh = BoilerHouseResponse(
+        id: 101,
+        address: 'Котельная №101 (3D)',
+        latitude: 42.985,
+        longitude: 47.505,
+        siteNumber: '101',
+        totalBoilersCount: 3,
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(rect),
+          kBoilerBuildingHeightMKey: 12.0,
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+        updatedAt: '2026-12-12T10:00:00Z',
+      );
+
+      await repo.upsertBoilerHouses([bh]);
+      final list = await repo.watchAllBoilerHouses().first;
+      expect(list.length, 1);
+      final stored = list.first;
+      expect(parseBoilerBuildingHeightM(stored.additionalData), 12.0);
+      final parsedPoly = parseBoilerBuildingPolygon(stored.additionalData);
+      expect(parsedPoly, isNotNull);
+      expect(parsedPoly!.length, 4);
+    });
+  });
+
+  group('3. Виджет-тесты: Boiler3DBuildingLayer, NetworkLegendPill, NetworkEditorOverlay и форма 3D-котельной', () {
+    testWidgets('Boiler3DBuildingLayer рендерит кастомный и типовой 3D-контуры + живой черновик без ошибок', (tester) async {
+      final customRect = defaultBoilerBuildingFootprint(const LatLng(42.9850, 47.5050));
+      final bhCustom = BoilerHouseResponse(
+        id: 1,
+        address: 'Котельная №1',
+        latitude: 42.9850,
+        longitude: 47.5050,
+        siteNumber: '1',
+        additionalData: {
+          kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(customRect),
+          kBoilerBuildingHeightMKey: 9.0,
+        },
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final bhDefault = BoilerHouseResponse(
+        id: 2,
+        address: 'Котельная №2 (авария)',
+        latitude: 42.9862,
+        longitude: 47.5065,
+        siteNumber: '2',
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 800,
+              height: 600,
+              child: FlutterMap(
+                options: const MapOptions(
+                  initialCenter: LatLng(42.9855, 47.5055),
+                  initialZoom: 16.5,
+                ),
+                children: [
+                  Boiler3DBuildingLayer(
+                    boilerHouses: [bhCustom, bhDefault],
+                    colorStatuses: const {1: 'normal', 2: 'full'},
+                    hoveredBoilerHouseId: 1,
+                    draftBuildingPoints: defaultBoilerBuildingFootprint(
+                      const LatLng(42.9842, 47.5042),
+                    ).take(3).toList(),
+                    draftAimPoint: const LatLng(42.9843, 47.5040),
+                    draftBuildingHeightM: 12.0,
+                    isDrawingBuilding: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(Boiler3DBuildingLayer), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('NetworkLegendPill показывает режим «Подача / Обратка» с подсказкой о 3D-котельных', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topRight,
+              child: NetworkLegendPill(
+                mode: NetworkColorMode.supplyReturn,
+                segmentsCount: 4,
+                onModeChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Подача / Обратка'), findsOneWidget);
+      await tester.tap(find.text('Подача / Обратка'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Подача (прямая труба)'), findsOneWidget);
+      expect(find.text('Обратка (обратная труба)'), findsOneWidget);
+      expect(find.text('Котельные (3D-здания)'), findsOneWidget);
+      expect(find.textContaining('Наведите на 3D-котельную'), findsOneWidget);
+    });
+
+    testWidgets('NetworkEditorOverlay (Mobile 375×812) без переполнений отображает вкладку «3D-котельная» и кнопки высоты', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      double selectedHeight = 9.0;
+      var finished = false;
+      final pts = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: NetworkEditorOverlay(
+              state: NetworkEditorState(
+                isActive: true,
+                tool: NetworkEditorTool.drawBoilerBuilding,
+                aimMode: AimInputMode.directTap,
+                draftBuildingPoints: pts,
+                draftBuildingHeightM: selectedHeight,
+              ),
+              onExit: () {},
+              onSelectTool: (_) {},
+              onToggleAimMode: () {},
+              onToggleHideSchematicLines: () {},
+              onUndo: () {},
+              onCancelChain: () {},
+              onAddPointAtCrosshair: () {},
+              onCommitJunctionAndSwitchPipe: () {},
+              onFinishSegment: () {},
+              onPlaceChamberAtCrosshair: () {},
+              onCommitVertices: () {},
+              onExecuteScissorsSplit: () {},
+              onSelectBrush: (_) {},
+              onToggleBrushPicker: () {},
+              onSelectBuildingHeight: (h) => selectedHeight = h,
+              onFinishBoilerBuilding: () => finished = true,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('editor_tool_3d_boiler_tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_3d_height_12')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('editor_3d_height_12')));
+      expect(selectedHeight, 12.0);
+
+      await tester.tap(find.byKey(const ValueKey('editor_finish_3d_boiler_btn')));
+      expect(finished, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('BoilerHouseFormDialog отображает плашку прикреплённого 3D-контура', (tester) async {
+      final rect = defaultBoilerBuildingFootprint(const LatLng(42.985, 47.505));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            usersProvider.overrideWithValue(const AsyncData([])),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: BoilerHouseFormDialog(
+                position: const LatLng(42.985, 47.505),
+                initialAdditionalData: {
+                  kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(rect),
+                  kBoilerBuildingHeightMKey: 9.0,
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('boiler_form_3d_contour_banner')), findsOneWidget);
+      expect(find.textContaining('3D-контур котельной: 4 углов'), findsOneWidget);
+    });
+  });
+}

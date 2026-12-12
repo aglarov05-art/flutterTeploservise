@@ -215,7 +215,8 @@ enum NetworkEditorTool {
   drawSegment('Проложить участок'),
   placeChamber('Добавить ТК'),
   editVertices('Правка углов'),
-  splitScissors('Ножницы');
+  splitScissors('Ножницы'),
+  drawBoilerBuilding('3D-котельная');
 
   final String title;
   const NetworkEditorTool(this.title);
@@ -249,6 +250,10 @@ class NetworkEditorState {
   final int? activeOrthoAngleDeg;
   final bool showBrushPicker;
   final String? snapActionHint;
+  final List<LatLng> draftBuildingPoints;
+  final double draftBuildingHeightM;
+  final int? editingBuildingBoilerHouseId;
+  final String? editingBuildingBoilerHouseTitle;
   final bool isSaving;
   final String? errorMessage;
 
@@ -272,6 +277,10 @@ class NetworkEditorState {
     this.activeOrthoAngleDeg,
     this.showBrushPicker = false,
     this.snapActionHint,
+    this.draftBuildingPoints = const [],
+    this.draftBuildingHeightM = kDefaultBoilerBuildingHeightM,
+    this.editingBuildingBoilerHouseId,
+    this.editingBuildingBoilerHouseTitle,
     this.isSaving = false,
     this.errorMessage,
   });
@@ -303,9 +312,21 @@ class NetworkEditorState {
 
   bool get canUndo {
     if (tool == NetworkEditorTool.drawSegment) return draftPoints.isNotEmpty;
+    if (tool == NetworkEditorTool.drawBoilerBuilding) return draftBuildingPoints.isNotEmpty;
     if (tool == NetworkEditorTool.splitScissors) return scissorsCuts.isNotEmpty;
     if (tool == NetworkEditorTool.editVertices) return vertexUndoStack.isNotEmpty;
     return false;
+  }
+
+  /// Живая площадь рисуемого 3D-контура котельной в м² (с учётом курсора).
+  double get liveDraftBuildingAreaM2 {
+    if (tool != NetworkEditorTool.drawBoilerBuilding) return 0.0;
+    final pts = <LatLng>[...draftBuildingPoints];
+    if (aimCoordinate != null &&
+        (pts.isEmpty || haversineDistanceM(pts.last, aimCoordinate!) >= 0.3)) {
+      pts.add(aimCoordinate!);
+    }
+    return pts.length >= 3 ? polygonAreaM2(pts) : 0.0;
   }
 
   /// Предпросмотр разреза «Ножницами» (показывает длину вырезаемого среднего куска при 2 точках).
@@ -349,6 +370,11 @@ class NetworkEditorState {
     bool? showBrushPicker,
     String? snapActionHint,
     bool clearSnapActionHint = false,
+    List<LatLng>? draftBuildingPoints,
+    double? draftBuildingHeightM,
+    int? editingBuildingBoilerHouseId,
+    bool clearEditingBuildingBoilerHouse = false,
+    String? editingBuildingBoilerHouseTitle,
     bool? isSaving,
     String? errorMessage,
     bool clearError = false,
@@ -375,6 +401,14 @@ class NetworkEditorState {
           : (activeOrthoAngleDeg ?? this.activeOrthoAngleDeg),
       showBrushPicker: showBrushPicker ?? this.showBrushPicker,
       snapActionHint: clearSnapActionHint ? null : (snapActionHint ?? this.snapActionHint),
+      draftBuildingPoints: draftBuildingPoints ?? this.draftBuildingPoints,
+      draftBuildingHeightM: draftBuildingHeightM ?? this.draftBuildingHeightM,
+      editingBuildingBoilerHouseId: clearEditingBuildingBoilerHouse
+          ? null
+          : (editingBuildingBoilerHouseId ?? this.editingBuildingBoilerHouseId),
+      editingBuildingBoilerHouseTitle: clearEditingBuildingBoilerHouse
+          ? null
+          : (editingBuildingBoilerHouseTitle ?? this.editingBuildingBoilerHouseTitle),
       isSaving: isSaving ?? this.isSaving,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
@@ -496,6 +530,15 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
 
   /// Отменяет текущую незавершённую цепочку (`Esc` / кнопка сброса) без выхода из конструктора.
   void cancelCurrentChain() {
+    if (state.draftBuildingPoints.isNotEmpty) {
+      state = state.copyWith(
+        draftBuildingPoints: const [],
+        clearAimCoordinate: true,
+        clearActiveOrthoAngle: true,
+        clearError: true,
+      );
+      return;
+    }
     if (state.draftPoints.isNotEmpty || state.scissorsCuts.isNotEmpty) {
       state = state.copyWith(
         draftPoints: const [],
@@ -539,11 +582,68 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearStartNode: true,
       clearStartSnap: true,
       draftPoints: const [],
+      draftBuildingPoints: const [],
+      clearEditingBuildingBoilerHouse: tool != NetworkEditorTool.drawBoilerBuilding,
       clearEditingSegment: tool != NetworkEditorTool.editVertices &&
           tool != NetworkEditorTool.splitScissors,
       editingVertices: const [],
       vertexUndoStack: const [],
       scissorsCuts: const [],
+      clearCurrentSnap: true,
+      clearSnapActionHint: true,
+      clearError: true,
+    );
+  }
+
+  /// Запускает режим рисования 3D-здания котельной (новой или для существующей `forBoilerHouseId`).
+  void startDrawBoilerBuilding({
+    int? forBoilerHouseId,
+    String? boilerHouseTitle,
+    double? initialHeightM,
+    AimInputMode? initialAimMode,
+  }) {
+    state = NetworkEditorState(
+      isActive: true,
+      tool: NetworkEditorTool.drawBoilerBuilding,
+      aimMode: initialAimMode ?? state.aimMode,
+      lastSavedTemplate: state.lastSavedTemplate,
+      activeBrush: state.activeBrush,
+      hideSchematicLines: state.hideSchematicLines,
+      orthoSnapEnabled: true,
+      draftBuildingPoints: const [],
+      draftBuildingHeightM: (initialHeightM ?? kDefaultBoilerBuildingHeightM).clamp(3.0, 35.0),
+      editingBuildingBoilerHouseId: forBoilerHouseId,
+      editingBuildingBoilerHouseTitle: boilerHouseTitle,
+    );
+  }
+
+  /// Добавляет угол основания рисуемой 3D-котельной (игнорирует дубликаты < 0.2 м).
+  void addBuildingVertex(LatLng point) {
+    if (state.draftBuildingPoints.isNotEmpty &&
+        haversineDistanceM(state.draftBuildingPoints.last, point) < 0.2) {
+      return;
+    }
+    state = state.copyWith(
+      tool: NetworkEditorTool.drawBoilerBuilding,
+      draftBuildingPoints: [...state.draftBuildingPoints, point],
+      clearError: true,
+    );
+  }
+
+  /// Задаёт высоту (в метрах) рисуемого 3D-здания котельной.
+  void setBuildingHeightM(double heightM) {
+    state = state.copyWith(
+      draftBuildingHeightM: heightM.clamp(3.0, 35.0),
+    );
+  }
+
+  /// Сбрасывает черновик полигона 3D-здания котельной.
+  void clearBuildingDraft() {
+    state = state.copyWith(
+      draftBuildingPoints: const [],
+      clearEditingBuildingBoilerHouse: true,
+      clearAimCoordinate: true,
+      clearActiveOrthoAngle: true,
       clearError: true,
     );
   }
@@ -652,6 +752,15 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
 
   /// Откат последнего действия (вершины рисования / разреза «Ножниц» / шага правки углов).
   void undoLastStep() {
+    if (state.tool == NetworkEditorTool.drawBoilerBuilding) {
+      if (state.draftBuildingPoints.isEmpty) return;
+      state = state.copyWith(
+        draftBuildingPoints:
+            state.draftBuildingPoints.sublist(0, state.draftBuildingPoints.length - 1),
+        clearError: true,
+      );
+      return;
+    }
     if (state.tool == NetworkEditorTool.drawSegment) {
       if (state.draftPoints.isEmpty) return;
       final next = state.draftPoints.sublist(0, state.draftPoints.length - 1);

@@ -99,6 +99,8 @@ class BoilerHouses extends Table {
   DateTimeColumn get updatedAt => dateTime().nullable()();
   // Количество котлов у котельной (для секции котлов в форме инцидента)
   IntColumn get totalBoilersCount => integer().nullable().withDefault(const Constant(1))();
+  // Произвольные доп. поля котельной (JSON: 3D-полигон здания building_polygon, высота building_height_m и др.)
+  TextColumn get additionalDataJson => text().nullable()();
 
   @override
   Set<Column> get primaryKey => {backendId};
@@ -892,6 +894,25 @@ class EquipmentDocumentsLocal extends Table {
   Set<Column> get primaryKey => {localUuid};
 }
 
+/// Локальный Offline-First кэш последних снимков Цифрового двойника и телеметрии котельных.
+class BoilerTelemetryLatestLocal extends Table {
+  IntColumn get boilerHouseId => integer()();
+  TextColumn get source => text().withDefault(const Constant('manual_shift'))();
+  TextColumn get overallStatus => text().withDefault(const Constant('normal'))();
+  TextColumn get statusHeadline => text().nullable()();
+  RealColumn get thermalPowerGcalH => real().nullable()();
+  RealColumn get efficiencyPct => real().nullable()();
+  RealColumn get supplyTempC => real().nullable()();
+  RealColumn get returnTempC => real().nullable()();
+  IntColumn get activeAlertsCount => integer().withDefault(const Constant(0))();
+  TextColumn get payloadJson => text()();
+  TextColumn get measuredAt => text().nullable()();
+  DateTimeColumn get cachedAt => dateTime().withDefault(currentDateAndTime)();
+
+  @override
+  Set<Column> get primaryKey => {boilerHouseId};
+}
+
 // ----------------------------------------------------------------------
 // Database Definition
 // ----------------------------------------------------------------------
@@ -922,6 +943,7 @@ class EquipmentDocumentsLocal extends Table {
   EquipmentComponentsLocal,
   EquipmentChangeLogsLocal,
   EquipmentDocumentsLocal,
+  BoilerTelemetryLatestLocal,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(_openConnection());
@@ -955,16 +977,18 @@ class AppDatabase extends _$AppDatabase {
   //     equipment_change_logs_local, equipment_documents_local + поля дефектов котла в incidents.
   // 30: INCIDENT POWER LOSS & BOILER MODE: поля power_loss_percent/mw/gcal_h, boiler_operating_mode, root_cause_summary в incidents.
   // 31: INCIDENT MULTI-BOILER UNIT IMPACTS: поле equipment_unit_impacts_json в incidents.
-  int get schemaVersion => 31;
+  // 32: BOILER DIGITAL TWIN & TELEMETRY: локальный кэш boiler_telemetry_latest_local.
+  // 33: 3D BOILER BUILDING FOOTPRINT: колонка additional_data_json в boiler_houses.
+  int get schemaVersion => 33;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
     onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24..v30 -> v31:
+      // Инкрементальная неразрушающая миграция v24..v32 -> v33:
       // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
       // теплосети, оборудование, лицевые счета и очереди).
-      if (from >= 24 && from < 31) {
+      if (from >= 24 && from < 33) {
         if (from < 25) {
           await m.createTable(networkNodes);
           await m.createTable(pipeSegments);
@@ -979,6 +1003,10 @@ class AppDatabase extends _$AppDatabase {
           await m.createTable(equipmentChangeLogsLocal);
           await m.createTable(equipmentDocumentsLocal);
         }
+        if (from < 32) {
+          await m.createTable(boilerTelemetryLatestLocal);
+        }
+        await _upgradeTableColumns(m, boilerHouses);
         await _upgradeTableColumns(m, savedLocations);
         await _upgradeTableColumns(m, networkNodes);
         await _upgradeTableColumns(m, pipeSegments);

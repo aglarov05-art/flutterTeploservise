@@ -11,6 +11,7 @@ import '../../models/equipment_models.dart';
 import '../../models/heating_network_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
+import '../../models/telemetry_models.dart';
 import '../../providers/map_providers.dart';
 import '../../providers/network_editor_controller.dart';
 import '../../utils/app_theme.dart';
@@ -173,22 +174,26 @@ class BoilerHouseMiniCard extends StatelessWidget {
   final BoilerHouseResponse boilerHouse;
   final BoilerHouseMetrics metrics;
   final BoilerHouseEquipmentSummaryModel? equipmentSummary;
+  final TelemetryOverviewModel? telemetryOverview;
   final VoidCallback onOpenFullCard;
   final VoidCallback onClose;
   final bool isFilteredToThisBoiler;
   final VoidCallback? onToggleFilterNetwork;
   final VoidCallback? onShowHouses;
+  final VoidCallback? onOpenDigitalTwin;
 
   const BoilerHouseMiniCard({
     super.key,
     required this.boilerHouse,
     required this.metrics,
     this.equipmentSummary,
+    this.telemetryOverview,
     required this.onOpenFullCard,
     required this.onClose,
     this.isFilteredToThisBoiler = false,
     this.onToggleFilterNetwork,
     this.onShowHouses,
+    this.onOpenDigitalTwin,
   });
 
   @override
@@ -399,6 +404,12 @@ class BoilerHouseMiniCard extends StatelessWidget {
                       ],
                     ),
 
+                    // Живая сводка онлайн-телеметрии (если есть)
+                    if (telemetryOverview != null) ...[
+                      const SizedBox(height: 7),
+                      _MiniTelemetryStrip(overview: telemetryOverview!),
+                    ],
+
                     // Сводка по котлам и мощности (живая / из Drift)
                     if (equipmentSummary != null &&
                         (equipmentSummary!.boilersTotal > 0 ||
@@ -437,6 +448,39 @@ class BoilerHouseMiniCard extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                    ],
+
+                    if (onOpenDigitalTwin != null) ...[
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const ValueKey('boiler_mini_card_digital_twin_btn'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            minimumSize: const Size(0, 36),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            backgroundColor: const Color(0xFF0D9488),
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: onOpenDigitalTwin,
+                          icon: const Icon(Icons.hub_rounded, size: 16),
+                          label: const Text(
+                            'Цифровой двойник · Live',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ),
                       ),
                     ],
@@ -667,6 +711,61 @@ class _MiniBoilerEquipmentStrip extends StatelessWidget {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniTelemetryStrip extends StatelessWidget {
+  final TelemetryOverviewModel overview;
+
+  const _MiniTelemetryStrip({required this.overview});
+
+  @override
+  Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final color = TelemetryFormat.statusColor(overview.overallStatus, brightness);
+    final parts = <String>[
+      if (overview.supplyTempC != null || overview.returnTempC != null)
+        '${TelemetryFormat.numRu(overview.supplyTempC)}° / ${TelemetryFormat.numRu(overview.returnTempC)}°C',
+      if (overview.thermalPowerGcalH != null)
+        '${TelemetryFormat.numRu(overview.thermalPowerGcalH)} Гкал/ч',
+      if (overview.efficiencyPct != null)
+        'КПД ${TelemetryFormat.numRu(overview.efficiencyPct, decimals: 0)}%',
+    ];
+
+    return Container(
+      key: const ValueKey('boiler_mini_card_telemetry_strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.11),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.35), width: 0.8),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              parts.isNotEmpty
+                  ? '${overview.isOnline ? 'LIVE' : 'Телеметрия'} · ${parts.join(' · ')}'
+                  : (overview.statusHeadline ?? 'Телеметрия активна'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.2,
+                fontWeight: FontWeight.w700,
+                color: color,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
         ],
       ),
     );

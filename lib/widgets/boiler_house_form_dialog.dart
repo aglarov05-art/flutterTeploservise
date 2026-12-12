@@ -14,6 +14,8 @@ import '../services/boiler_house_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/heating_network_geometry.dart';
+import '../utils/heating_network_styles.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/network_errors.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -24,8 +26,14 @@ import 'live_conflict_guard.dart';
 class BoilerHouseFormDialog extends ConsumerStatefulWidget {
   final LatLng position;
   final BoilerHouseResponse? initialBoilerHouse;
+  final Map<String, dynamic>? initialAdditionalData;
 
-  const BoilerHouseFormDialog({super.key, required this.position, this.initialBoilerHouse});
+  const BoilerHouseFormDialog({
+    super.key,
+    required this.position,
+    this.initialBoilerHouse,
+    this.initialAdditionalData,
+  });
 
   @override
   ConsumerState<BoilerHouseFormDialog> createState() => _BoilerHouseFormDialogState();
@@ -409,6 +417,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
 
     try {
       final isEditing = widget.initialBoilerHouse != null;
+      final mergedAdditionalData = _buildMergedAdditionalData();
 
       // OFFLINE: связь пропала в момент сохранения — не теряем введённое,
       // а кладём в очередь так же, как без сети.
@@ -425,6 +434,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
               totalBoilersCount: _totalBoilersCount,
+              additionalData: mergedAdditionalData,
             );
             result = await ref.read(boilerHouseServiceProvider).updateBoilerHouse(
               widget.initialBoilerHouse!.id,
@@ -440,6 +450,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
               totalBoilersCount: _totalBoilersCount,
+              additionalData: mergedAdditionalData,
             );
             result = await ref.read(boilerHouseServiceProvider).createBoilerHouse(boilerHouse);
           }
@@ -463,6 +474,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           'site_manager': _selectedSiteManager,
           'site_manager_id': _selectedSiteManagerId,
           'total_boilers_count': _totalBoilersCount,
+          'additional_data': ?mergedAdditionalData,
         };
 
         final syncRepo = ref.read(syncRepositoryProvider);
@@ -488,6 +500,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
               siteManager: _selectedSiteManager,
               siteManagerId: _selectedSiteManagerId,
               boilerHouseUUID: bh.boilerHouseUUID,
+              additionalData: mergedAdditionalData,
               createdAt: bh.createdAt,
               updatedAt: DateTime.now().toIso8601String(),
               totalBoilersCount: _totalBoilersCount,
@@ -576,11 +589,66 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
                       ),
                     ),
                   ),
+                  if (_build3DBuildingPreviewBanner() case final banner?) ...[
+                    const SizedBox(height: 12),
+                    banner,
+                  ],
                   if (widget.initialBoilerHouse != null) ...[
                     const SizedBox(height: 16),
                     _buildPhotosSection(),
                   ],
                 ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Map<String, dynamic>? _buildMergedAdditionalData() {
+    final existing = widget.initialBoilerHouse?.additionalData;
+    final incoming = widget.initialAdditionalData;
+    if ((existing == null || existing.isEmpty) && (incoming == null || incoming.isEmpty)) {
+      return null;
+    }
+    return <String, dynamic>{
+      if (existing != null) ...existing,
+      if (incoming != null) ...incoming,
+    };
+  }
+
+  Widget? _build3DBuildingPreviewBanner() {
+    final merged = _buildMergedAdditionalData();
+    final poly = parseBoilerBuildingPolygon(merged);
+    if (poly == null) return null;
+    final areaM2 = polygonAreaM2(poly);
+    final heightM = parseBoilerBuildingHeightM(merged);
+    return Container(
+      key: const ValueKey('boiler_form_3d_contour_banner'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: HeatingNetworkPalette.boiler3dNormal.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: HeatingNetworkPalette.boiler3dNormal.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.view_in_ar_rounded,
+            size: 19,
+            color: HeatingNetworkPalette.boiler3dNormal,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '3D-контур котельной: ${poly.length} углов · ${areaM2.round()} м² · высота ${heightM.toStringAsFixed(heightM % 1 == 0 ? 0 : 1)} м',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Theme.of(context).colorScheme.onSurface,
               ),
             ),
           ),

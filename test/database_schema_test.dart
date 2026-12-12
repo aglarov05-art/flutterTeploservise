@@ -79,6 +79,7 @@ void main() {
         'equipment_components_local',
         'equipment_change_logs_local',
         'equipment_documents_local',
+        'boiler_telemetry_latest_local',
       ]),
     );
   });
@@ -147,6 +148,7 @@ void main() {
           'equipment_components_local',
           'equipment_change_logs_local',
           'equipment_documents_local',
+          'boiler_telemetry_latest_local',
         ]),
       );
 

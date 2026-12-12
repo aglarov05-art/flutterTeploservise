@@ -15,11 +15,15 @@ import '../../models/equipment_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
+import '../../models/telemetry_models.dart';
+import '../../providers/boiler_digital_twin_provider.dart';
 import '../../providers/map_providers.dart';
+import '../../screens/boiler_digital_twin_screen.dart';
 import '../../services/equipment_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/heating_network_geometry.dart';
 import '../../utils/heating_network_styles.dart';
 import '../base_card.dart';
 import '../equipment/equipment_unit_detail_sheet.dart';
@@ -36,6 +40,8 @@ Future<void> showBoilerHouseDetailSheet(
   required void Function(BoilerHouseResponse bh) onDeleteBoilerHouse,
   required void Function(BoilerHouseResponse bh) onShowNetworkOnMap,
   void Function(BoilerHouseResponse bh)? onOpenNetworkEditor,
+  void Function(BoilerHouseResponse bh)? onDraw3DBuilding,
+  void Function(BoilerHouseResponse bh)? onOpenDigitalTwin,
   void Function(BoilerHouseResponse bh)? onCreateIncident,
   void Function(IncidentResponse incident)? onOpenIncident,
   void Function(BoilerHouseResponse bh)? onOpenAllIncidents,
@@ -53,6 +59,8 @@ Future<void> showBoilerHouseDetailSheet(
       onDeleteBoilerHouse: onDeleteBoilerHouse,
       onShowNetworkOnMap: onShowNetworkOnMap,
       onOpenNetworkEditor: onOpenNetworkEditor,
+      onDraw3DBuilding: onDraw3DBuilding,
+      onOpenDigitalTwin: onOpenDigitalTwin,
       onCreateIncident: onCreateIncident,
       onOpenIncident: onOpenIncident,
       onOpenAllIncidents: onOpenAllIncidents,
@@ -67,6 +75,8 @@ class BoilerHouseDetailSheet extends ConsumerStatefulWidget {
   final void Function(BoilerHouseResponse bh) onDeleteBoilerHouse;
   final void Function(BoilerHouseResponse bh) onShowNetworkOnMap;
   final void Function(BoilerHouseResponse bh)? onOpenNetworkEditor;
+  final void Function(BoilerHouseResponse bh)? onDraw3DBuilding;
+  final void Function(BoilerHouseResponse bh)? onOpenDigitalTwin;
   final void Function(BoilerHouseResponse bh)? onCreateIncident;
   final void Function(IncidentResponse incident)? onOpenIncident;
   final void Function(BoilerHouseResponse bh)? onOpenAllIncidents;
@@ -79,6 +89,8 @@ class BoilerHouseDetailSheet extends ConsumerStatefulWidget {
     required this.onDeleteBoilerHouse,
     required this.onShowNetworkOnMap,
     this.onOpenNetworkEditor,
+    this.onDraw3DBuilding,
+    this.onOpenDigitalTwin,
     this.onCreateIncident,
     this.onOpenIncident,
     this.onOpenAllIncidents,
@@ -214,6 +226,9 @@ class _BoilerHouseDetailSheetState
         ? ref.watch(boilerHouseEquipmentSummaryProvider(bh.id))
         : const AsyncValue<BoilerHouseEquipmentSummaryModel>.loading();
     final eqSummary = eqSummaryAsync.asData?.value;
+    final liveOverview = canReadEquipment
+        ? ref.watch(telemetryOverviewProvider)[bh.id]
+        : null;
 
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
@@ -391,6 +406,112 @@ class _BoilerHouseDetailSheetState
                       ],
                     ),
                     const SizedBox(height: 14),
+
+                    // ── 1.5. Вход в Цифровой двойник и онлайн-телеметрию ──
+                    if (canReadEquipment) ...[
+                      IosGlassCard(
+                        key: const ValueKey('boiler_detail_digital_twin_card'),
+                        tintColor: liveOverview != null
+                            ? TelemetryFormat.statusColor(
+                                liveOverview.overallStatus,
+                                theme.brightness,
+                              )
+                            : const Color(0xFF0D9488),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        onTap: () {
+                          final nav = Navigator.of(context);
+                          nav.pop();
+                          if (widget.onOpenDigitalTwin != null) {
+                            widget.onOpenDigitalTwin!(bh);
+                          } else {
+                            nav.push(
+                              MaterialPageRoute(
+                                builder: (_) => BoilerDigitalTwinScreen(
+                                  boilerHouseId: bh.id,
+                                  initialTitle: boilerHouseDisplayTitle(bh),
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        child: Row(
+                          children: [
+                            IosSquircleIcon(
+                              icon: Icons.hub_rounded,
+                              color: liveOverview != null
+                                  ? TelemetryFormat.statusColor(
+                                      liveOverview.overallStatus,
+                                      theme.brightness,
+                                    )
+                                  : const Color(0xFF0D9488),
+                              size: 38,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Flexible(
+                                        child: Text(
+                                          'Цифровой двойник · Live',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                      ),
+                                      if (liveOverview?.isOnline == true) ...[
+                                        const SizedBox(width: 6),
+                                        IosStatusPill(
+                                          showDot: true,
+                                          color: TelemetryFormat.statusColor(
+                                            liveOverview!.overallStatus,
+                                            theme.brightness,
+                                          ),
+                                          label: 'ONLINE',
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    liveOverview != null
+                                        ? [
+                                            if (liveOverview.supplyTempC != null)
+                                              'Подача ${TelemetryFormat.numRu(liveOverview.supplyTempC)}°C',
+                                            if (liveOverview.returnTempC != null)
+                                              'Обратка ${TelemetryFormat.numRu(liveOverview.returnTempC)}°C',
+                                            if (liveOverview.thermalPowerGcalH != null)
+                                              '${TelemetryFormat.numRu(liveOverview.thermalPowerGcalH)} Гкал/ч',
+                                            if (liveOverview.efficiencyPct != null)
+                                              'КПД ${TelemetryFormat.numRu(liveOverview.efficiencyPct, decimals: 0)}%',
+                                          ].join(' • ')
+                                        : 'Схема котлов (1..N, Н, П, Г, Э), телеметрия, тренды и тренажёр',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11.8,
+                                      color: cs.onSurface.withAlpha(175),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 20,
+                              color: cs.onSurface.withAlpha(140),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                    ],
 
                     // Предупреждение по отключённым жильцам при активной аварии
                     if (metrics.residentsWithoutHeating > 0 ||
@@ -719,6 +840,25 @@ class _BoilerHouseDetailSheetState
                                           },
                                           icon: const Icon(Icons.edit_road_rounded, size: 17),
                                           label: const Text('Редактировать сеть'),
+                                        ),
+                                      if ((canEditBh || canWriteNetwork) &&
+                                          widget.onDraw3DBuilding != null)
+                                        OutlinedButton.icon(
+                                          key: const ValueKey('boiler_detail_draw_3d_btn'),
+                                          onPressed: () {
+                                            Navigator.of(context).pop();
+                                            widget.onDraw3DBuilding!(bh);
+                                          },
+                                          icon: const Icon(
+                                            Icons.view_in_ar_rounded,
+                                            size: 17,
+                                            color: HeatingNetworkPalette.boiler3dNormal,
+                                          ),
+                                          label: Text(
+                                            parseBoilerBuildingPolygon(bh.additionalData) != null
+                                                ? 'Обновить 3D-здание'
+                                                : 'Нарисовать 3D-здание',
+                                          ),
                                         ),
                                     ],
                                   ),

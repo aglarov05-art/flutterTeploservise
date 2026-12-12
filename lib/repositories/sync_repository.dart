@@ -969,6 +969,11 @@ class SyncRepository {
             siteManagerId: Value(bh.siteManagerId),
             updatedAt: Value(bh.updatedAt != null ? DateTime.parse(bh.updatedAt!) : null),
             totalBoilersCount: Value(bh.totalBoilersCount),
+            additionalDataJson: Value(
+              bh.additionalData != null && bh.additionalData!.isNotEmpty
+                  ? jsonEncode(bh.additionalData)
+                  : null,
+            ),
           ),
           mode: InsertMode.insertOrReplace,
         );
@@ -2001,6 +2006,16 @@ class SyncRepository {
 
 
   BoilerHouseResponse _mapBoilerHouseToResponse(BoilerHouseDb bh) {
+    Map<String, dynamic>? parsedAdditional;
+    final rawJson = bh.additionalDataJson;
+    if (rawJson != null && rawJson.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is Map) {
+          parsedAdditional = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
+    }
     return BoilerHouseResponse(
       id: bh.backendId,
       address: bh.name ?? '',
@@ -2010,6 +2025,7 @@ class SyncRepository {
       siteManager: bh.siteManager,
       siteManagerId: bh.siteManagerId,
       boilerHouseUUID: bh.boilerHouseUUID,
+      additionalData: parsedAdditional,
       createdAt: bh.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
       updatedAt: bh.updatedAt?.toIso8601String(),
       totalBoilersCount: bh.totalBoilersCount,

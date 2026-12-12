@@ -111,7 +111,7 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const _LegendColorDots(),
+                        _LegendColorDots(mode: widget.mode),
                         const SizedBox(width: 6),
                         Text(
                           widget.contourFilter != null
@@ -315,6 +315,17 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
                       ),
                     ),
                   ),
+                  if (widget.mode == NetworkColorMode.supplyReturn) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'Наведите на 3D-котельную — подсветится её сеть и подключённые дома · аварии отмечаются прямо на котельных',
+                      style: TextStyle(
+                        fontSize: 10.6,
+                        color: onSurface.withValues(alpha: 0.68),
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
                   Divider(
                     height: 14,
                     color: onSurface.withValues(alpha: isDark ? 0.14 : 0.12),
@@ -367,18 +378,26 @@ class _NetworkLegendPillState extends State<NetworkLegendPill> {
 }
 
 class _LegendColorDots extends StatelessWidget {
-  const _LegendColorDots();
+  final NetworkColorMode mode;
+  const _LegendColorDots({required this.mode});
 
   @override
   Widget build(BuildContext context) {
+    final colors = mode == NetworkColorMode.supplyReturn
+        ? const [
+            HeatingNetworkPalette.supplyPipe,
+            HeatingNetworkPalette.returnPipe,
+            HeatingNetworkPalette.boiler3dNormal,
+          ]
+        : const [
+            HeatingNetworkPalette.steelPpuPe,
+            HeatingNetworkPalette.pexFlex,
+            HeatingNetworkPalette.steelMineralWool,
+          ];
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final c in const [
-          HeatingNetworkPalette.steelPpuPe,
-          HeatingNetworkPalette.pexFlex,
-          HeatingNetworkPalette.steelMineralWool,
-        ])
+        for (final c in colors)
           Container(
             width: 7,
             height: 7,

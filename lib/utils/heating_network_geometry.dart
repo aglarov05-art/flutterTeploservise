@@ -815,3 +815,298 @@ double metersToScreenPixels({
   if (metersPerPixel <= 1e-9) return 0.0;
   return meters / metersPerPixel;
 }
+
+/// Ключи хранения геометрии 3D-здания котельной внутри `BoilerHouse.additionalData`.
+const String kBoilerBuildingPolygonKey = 'building_polygon';
+const String kBoilerBuildingHeightMKey = 'building_height_m';
+const double kDefaultBoilerBuildingHeightM = 7.5;
+
+/// Адаптивное полусмещение (в метрах) между параллельными линиями «Подача» и «Обратка»
+/// для текущего зума карты: держит визуальный зазор ~2.7 px в обе стороны от оси трассы.
+double supplyReturnOffsetMetersForZoom(
+  double zoom, {
+  double latitudeDeg = 43.0,
+  double halfGapPx = 2.7,
+}) {
+  final clampedLat = latitudeDeg.clamp(-85.05112878, 85.05112878);
+  final cosLat = math.cos(clampedLat * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final metersPerPixel = 156543.03392 * cosLat / math.pow(2.0, zoom);
+  return (halfGapPx * metersPerPixel).clamp(0.85, 22.0);
+}
+
+/// Строит параллельно смещённую полилинию на `offsetMeters` метров по нормали
+/// (положительное значение — влево по ходу линии, отрицательное — вправо)
+/// с аккуратными угловыми стыками (miter join с ограничением `miterLimit = 2.0`).
+List<LatLng> offsetPolylineMeters(
+  List<LatLng> points,
+  double offsetMeters, {
+  double miterLimit = 2.0,
+}) {
+  if (points.length < 2 || offsetMeters.abs() < 1e-6) {
+    return List<LatLng>.from(points);
+  }
+
+  final origin = points.first;
+  final mPerLat = 111320.0;
+  final cosLat = math.cos(origin.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final mPerLon = 111320.0 * cosLat;
+
+  // Переводим в локальную метрическую плоскость и схлопываем совпадающие вершины.
+  final local = <Offset>[];
+  for (final p in points) {
+    final pt = Offset(
+      (p.longitude - origin.longitude) * mPerLon,
+      (p.latitude - origin.latitude) * mPerLat,
+    );
+    if (local.isEmpty || (pt - local.last).distance > 1e-4) {
+      local.add(pt);
+    }
+  }
+  if (local.length < 2) {
+    return List<LatLng>.from(points);
+  }
+
+  // Единичные левые нормали для каждого ребра.
+  final normals = <Offset>[];
+  for (int i = 0; i < local.length - 1; i++) {
+    final dx = local[i + 1].dx - local[i].dx;
+    final dy = local[i + 1].dy - local[i].dy;
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 1e-6) {
+      normals.add(const Offset(0, 1));
+    } else {
+      normals.add(Offset(-dy / len, dx / len));
+    }
+  }
+
+  final shifted = <LatLng>[];
+  for (int i = 0; i < local.length; i++) {
+    Offset shift;
+    if (i == 0) {
+      shift = normals.first * offsetMeters;
+    } else if (i == local.length - 1) {
+      shift = normals.last * offsetMeters;
+    } else {
+      final nPrev = normals[i - 1];
+      final nNext = normals[i];
+      final miter = Offset(nPrev.dx + nNext.dx, nPrev.dy + nNext.dy);
+      final miterLen = miter.distance;
+      if (miterLen < 1e-4) {
+        shift = nNext * offsetMeters;
+      } else {
+        final unitMiter = Offset(miter.dx / miterLen, miter.dy / miterLen);
+        final dot = (unitMiter.dx * nNext.dx + unitMiter.dy * nNext.dy).abs();
+        final scale = dot < 1e-3 ? miterLimit : (1.0 / dot).clamp(1.0, miterLimit);
+        shift = unitMiter * (offsetMeters * scale);
+      }
+    }
+
+    final x = local[i].dx + shift.dx;
+    final y = local[i].dy + shift.dy;
+    shifted.add(
+      LatLng(
+        origin.latitude + y / mPerLat,
+        origin.longitude + x / mPerLon,
+      ),
+    );
+  }
+
+  return shifted;
+}
+
+/// Читает полигон контура 3D-здания котельной из `additionalData['building_polygon']`.
+/// Возвращает `null`, если контур не задан или содержит меньше 3 валидных вершин.
+List<LatLng>? parseBoilerBuildingPolygon(Map<String, dynamic>? additionalData) {
+  if (additionalData == null) return null;
+  final raw = additionalData[kBoilerBuildingPolygonKey];
+  if (raw is! List || raw.length < 3) return null;
+
+  final pts = <LatLng>[];
+  for (final item in raw) {
+    double? lat;
+    double? lon;
+    if (item is List && item.length >= 2) {
+      final a = item[0];
+      final b = item[1];
+      if (a is num && b is num) {
+        lat = a.toDouble();
+        lon = b.toDouble();
+      }
+    } else if (item is Map) {
+      final a = item['lat'] ?? item['latitude'];
+      final b = item['lng'] ?? item['lon'] ?? item['longitude'];
+      if (a is num && b is num) {
+        lat = a.toDouble();
+        lon = b.toDouble();
+      }
+    }
+    if (lat == null || lon == null) continue;
+    if (!lat.isFinite || !lon.isFinite) continue;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    pts.add(LatLng(lat, lon));
+  }
+
+  // Убираем замыкающий дубликат последней точки, если он совпадает с первой.
+  if (pts.length >= 4 && haversineDistanceM(pts.first, pts.last) < 0.05) {
+    pts.removeLast();
+  }
+  return pts.length >= 3 ? pts : null;
+}
+
+/// Читает высоту 3D-здания котельной (в метрах) из `additionalData['building_height_m']`.
+double parseBoilerBuildingHeightM(Map<String, dynamic>? additionalData) {
+  final raw = additionalData?[kBoilerBuildingHeightMKey];
+  if (raw is num && raw.isFinite) {
+    return raw.toDouble().clamp(3.0, 35.0);
+  }
+  if (raw is String) {
+    final parsed = double.tryParse(raw.replaceAll(',', '.'));
+    if (parsed != null && parsed.isFinite) {
+      return parsed.clamp(3.0, 35.0);
+    }
+  }
+  return kDefaultBoilerBuildingHeightM;
+}
+
+/// Сериализует полигон 3D-здания в компактный JSON-массив `[[lat, lon], ...]`.
+List<List<double>> serializeBoilerBuildingPolygon(List<LatLng> ring) {
+  double round7(double v) => (v * 1e7).roundToDouble() / 1e7;
+  return [
+    for (final p in ring) [round7(p.latitude), round7(p.longitude)],
+  ];
+}
+
+/// Геометрический центроид полигона (формула шнуровки в локальной плоскости).
+LatLng polygonCentroid(List<LatLng> ring) {
+  if (ring.isEmpty) return const LatLng(0, 0);
+  if (ring.length < 3) {
+    double sumLat = 0;
+    double sumLon = 0;
+    for (final p in ring) {
+      sumLat += p.latitude;
+      sumLon += p.longitude;
+    }
+    return LatLng(sumLat / ring.length, sumLon / ring.length);
+  }
+
+  final origin = ring.first;
+  final mPerLat = 111320.0;
+  final cosLat = math.cos(origin.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final mPerLon = 111320.0 * cosLat;
+
+  final pts = ring
+      .map(
+        (p) => Offset(
+          (p.longitude - origin.longitude) * mPerLon,
+          (p.latitude - origin.latitude) * mPerLat,
+        ),
+      )
+      .toList();
+
+  double area2 = 0.0;
+  double cx = 0.0;
+  double cy = 0.0;
+  for (int i = 0; i < pts.length; i++) {
+    final p0 = pts[i];
+    final p1 = pts[(i + 1) % pts.length];
+    final cross = p0.dx * p1.dy - p1.dx * p0.dy;
+    area2 += cross;
+    cx += (p0.dx + p1.dx) * cross;
+    cy += (p0.dy + p1.dy) * cross;
+  }
+
+  if (area2.abs() < 1e-5) {
+    double sumLat = 0;
+    double sumLon = 0;
+    for (final p in ring) {
+      sumLat += p.latitude;
+      sumLon += p.longitude;
+    }
+    return LatLng(sumLat / ring.length, sumLon / ring.length);
+  }
+
+  final fx = cx / (3.0 * area2);
+  final fy = cy / (3.0 * area2);
+  return LatLng(
+    origin.latitude + fy / mPerLat,
+    origin.longitude + fx / mPerLon,
+  );
+}
+
+/// Площадь полигона основания/кровли здания на местности (в м²).
+double polygonAreaM2(List<LatLng> ring) {
+  if (ring.length < 3) return 0.0;
+  final origin = ring.first;
+  final mPerLat = 111320.0;
+  final cosLat = math.cos(origin.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final mPerLon = 111320.0 * cosLat;
+
+  double sum = 0.0;
+  for (int i = 0; i < ring.length; i++) {
+    final a = ring[i];
+    final b = ring[(i + 1) % ring.length];
+    final x1 = (a.longitude - origin.longitude) * mPerLon;
+    final y1 = (a.latitude - origin.latitude) * mPerLat;
+    final x2 = (b.longitude - origin.longitude) * mPerLon;
+    final y2 = (b.latitude - origin.latitude) * mPerLat;
+    sum += (x1 * y2 - x2 * y1);
+  }
+  return sum.abs() * 0.5;
+}
+
+/// Проверяет попадание географической точки `point` внутрь полигона `ring` (ray casting).
+bool pointInPolygon(LatLng point, List<LatLng> ring) {
+  if (ring.length < 3) return false;
+  var inside = false;
+  for (int i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    final xi = ring[i].longitude;
+    final yi = ring[i].latitude;
+    final xj = ring[j].longitude;
+    final yj = ring[j].latitude;
+
+    final intersects = ((yi > point.latitude) != (yj > point.latitude)) &&
+        (point.longitude <
+            (xj - xi) * (point.latitude - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) + xi);
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+/// Проверяет попадание экранной точки `point` внутрь экранного многоугольника `polygon`.
+bool pointInScreenPolygon(Offset point, List<Offset> polygon) {
+  if (polygon.length < 3) return false;
+  var inside = false;
+  for (int i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    final xi = polygon[i].dx;
+    final yi = polygon[i].dy;
+    final xj = polygon[j].dx;
+    final yj = polygon[j].dy;
+
+    final intersects = ((yi > point.dy) != (yj > point.dy)) &&
+        (point.dx <
+            (xj - xi) * (point.dy - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) + xi);
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+/// Типовой прямоугольный 3D-контур котельной (`widthM × depthM`, по умолчанию 16×11 м)
+/// вокруг точки `center`, когда свой контур ещё не обведён инженером на карте.
+List<LatLng> defaultBoilerBuildingFootprint(
+  LatLng center, {
+  double widthM = 16.0,
+  double depthM = 11.0,
+}) {
+  final mPerLat = 111320.0;
+  final cosLat = math.cos(center.latitude * math.pi / 180.0).abs().clamp(0.15, 1.0);
+  final mPerLon = 111320.0 * cosLat;
+  final dLat = (depthM / 2.0) / mPerLat;
+  final dLon = (widthM / 2.0) / mPerLon;
+
+  return [
+    LatLng(center.latitude - dLat, center.longitude - dLon),
+    LatLng(center.latitude - dLat, center.longitude + dLon),
+    LatLng(center.latitude + dLat, center.longitude + dLon),
+    LatLng(center.latitude + dLat, center.longitude - dLon),
+  ];
+}

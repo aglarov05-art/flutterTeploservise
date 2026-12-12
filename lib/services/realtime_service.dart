@@ -82,6 +82,14 @@ class RealtimeService {
   final _userLocationController = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onUserLocation => _userLocationController.stream;
 
+  /// Stream that emits live ephemeral boiler house telemetry (`type == 'boiler_telemetry'`).
+  final _boilerTelemetryController = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onBoilerTelemetry => _boilerTelemetryController.stream;
+
+  /// Stream that emits guaranteed boiler telemetry alerts (`type == 'boiler_telemetry_alert'`).
+  final _boilerTelemetryAlertController = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get onBoilerTelemetryAlert => _boilerTelemetryAlertController.stream;
+
   /// 100ms batch ACK buffer — reduces per-message ACK traffic during bulk ops.
   final Set<String> _pendingAckIds = {};
   Timer? _ackFlushTimer;
@@ -587,6 +595,27 @@ class RealtimeService {
           _emit(_messageController, decoded);
           return;
         }
+        // Ephemeral live-телеметрия котельной (без ACK и без засорения serial sync queue)
+        if (decoded['type'] == 'boiler_telemetry') {
+          final payload = decoded['data'] as Map<String, dynamic>? ?? decoded;
+          final eventOrg = decoded['organization_id'] ?? payload['organization_id'];
+          if (!TenantService.belongsToCurrentOrg(eventOrg)) {
+            return;
+          }
+          _emit(_boilerTelemetryController, payload);
+          return;
+        }
+        // Гарантированные события тревог / восстановления телеметрии
+        if (decoded['type'] == 'boiler_telemetry_alert') {
+          _enqueueAck(msgId);
+          final payload = decoded['data'] as Map<String, dynamic>? ?? decoded;
+          final eventOrg = decoded['organization_id'] ?? payload['organization_id'];
+          if (!TenantService.belongsToCurrentOrg(eventOrg)) {
+            return;
+          }
+          _emit(_boilerTelemetryAlertController, payload);
+          return;
+        }
         // MULTI-TENANCY: отбрасываем события чужой организации.
         //
         // Сервер рассылает только своим, но клиент обязан проверять сам:
@@ -872,6 +901,8 @@ class RealtimeService {
     _permissionUpdateController.close();
     _chatReadController.close();
     _userLocationController.close();
+    _boilerTelemetryController.close();
+    _boilerTelemetryAlertController.close();
     _connectionStateController.close();
     _diagnosticsController.close();
   }
