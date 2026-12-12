@@ -6,11 +6,19 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/telemetry_models.dart';
 import 'package:teploservice_flutter/providers/boiler_digital_twin_provider.dart';
 import 'package:teploservice_flutter/screens/boiler_digital_twin_screen.dart';
+import 'package:teploservice_flutter/screens/boiler_houses_comparison_screen.dart';
+import 'package:teploservice_flutter/screens/digital_twin_pilot_kpi_screen.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/utils/boiler_thermal_math.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_efficiency_tab.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_equipment_tab.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_events_journal_tab.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_maintenance_tab.dart';
 
 BoilerTelemetryLatestModel _sampleLatest({int boilersCount = 3, bool faultLast = true}) {
   final units = <UnitTelemetryModel>[
@@ -634,5 +642,1083 @@ void main() {
     await tester.pump();
     expect(openedTwin, isTrue);
     expect(openedFull, isFalse);
+  });
+
+  test('BoilerThermalMath obeys ГОСТ 5542-2014, ПП РФ №1034, ГОСТ 32144 and temp curves parity', () {
+    // 1. Температурные графики (паритет с backend temp_curves.py)
+    expect(BoilerThermalMath.computeTargetTemperatures(-25.0, curveCode: '95_70'), (95.0, 70.0));
+    expect(BoilerThermalMath.computeTargetTemperatures(0.0, curveCode: '95_70'), (62.0, 48.0));
+    expect(BoilerThermalMath.computeTargetTemperatures(7.0, curveCode: '95_70'), (60.0, 46.2));
+    expect(BoilerThermalMath.computeTargetTemperatures(-12.5, curveCode: '95_70'), (77.5, 58.8));
+    expect(BoilerThermalMath.computeTargetTemperatures(-25.0, curveCode: '115_70'), (115.0, 70.0));
+
+    final dev = BoilerThermalMath.computeCurveDeviation(
+      supplyTempC: 61.0,
+      outdoorTempC: 7.0,
+      curveCode: '95_70',
+      warnLimitC: 3.5,
+    );
+    expect(dev.targetSupplyC, 60.0);
+    expect(dev.deviationC, 1.0);
+    expect(dev.isExceedingLimit, isFalse);
+
+    // 2. Прямой тепловой баланс по ГОСТ 5542-2014 (Qнр = 0.0080 Гкал/м³) и Q = G·ΔT/1000
+    final hb = BoilerThermalMath.computeDirectBalance(
+      thermalPowerGcalH: 2.90,
+      gasFlowM3H: 397.5,
+      supplyFlowTH: 235.8,
+      supplyTempC: 61.0,
+      returnTempC: 48.7,
+      reportedEfficiencyPct: 60.8,
+      boilers: const [
+        UnitTelemetryModel(
+          nodeKey: 'boiler_1',
+          kind: 'boiler',
+          badge: '1',
+          label: 'Котёл №1',
+          boilerNumber: 1,
+          state: 'running',
+          flameOn: true,
+          powerGcalH: 1.45,
+          efficiencyPct: 91.4,
+        ),
+        UnitTelemetryModel(
+          nodeKey: 'boiler_2',
+          kind: 'boiler',
+          badge: '2',
+          label: 'Котёл №2',
+          boilerNumber: 2,
+          state: 'running',
+          flameOn: true,
+          powerGcalH: 1.45,
+          efficiencyPct: 91.0,
+        ),
+        UnitTelemetryModel(
+          nodeKey: 'boiler_3',
+          kind: 'boiler',
+          badge: '3',
+          label: 'Котёл №3',
+          boilerNumber: 3,
+          state: 'stopped_fault',
+          flameOn: false,
+          powerGcalH: 0.0,
+          efficiencyPct: 0.0,
+        ),
+      ],
+    );
+    expect(hb.gasHeatInputGcalH, 3.18);
+    expect(hb.networkThermalOutputGcalH, 2.90);
+    expect(hb.directBalanceEfficiencyPct, 91.2);
+    expect(hb.isBalanceAnomaly, isFalse);
+    expect(hb.runningBoilersAvgEfficiencyPct, 91.2);
+    expect(hb.boilerHouseAvgEfficiencyPct, 60.8);
+    expect(hb.runningBoilersCount, 2);
+    expect(hb.totalBoilersCount, 3);
+
+    // Аномалия счётчика газа (Q_выр > Q_газ -> η > 100%) честно помечается
+    final anomaly = BoilerThermalMath.computeDirectBalance(
+      thermalPowerGcalH: 3.0,
+      gasFlowM3H: 300.0, // 2.40 Гкал/ч < 3.0
+    );
+    expect(anomaly.isBalanceAnomaly, isTrue);
+
+    // 3. Гидравлический баланс и невязка
+    final hyd = BoilerThermalMath.computeHydraulicBalance(
+      supplyFlowTH: 235.4,
+      returnFlowTH: 233.6,
+      makeupFlowTH: 1.8,
+      maxMakeupFlowTH: 3.5,
+      makeupPump: const UnitTelemetryModel(
+        nodeKey: 'pump_makeup',
+        kind: 'makeup_pump',
+        badge: 'П',
+        label: 'ПН-1',
+        vfdHz: 28.0,
+        headM: 35.0,
+      ),
+    );
+    expect(hyd.imbalanceTH, 0.0);
+    expect(hyd.isLeakExceeded, isFalse);
+    expect(hyd.makeupPressureKgf, 3.5);
+    expect(hyd.makeupPumpLoadPct, 56.0);
+    expect(
+      BoilerThermalMath.formatHydraulicBalanceLine(hyd),
+      'Баланс: подача 235,4 т/ч = обратка 233,6 т/ч + подпитка 1,8 т/ч (невязка 0,0 т/ч)',
+    );
+
+    // 4. 3-фазный баланс ГРЩ-0,4 кВ (основной ввод + АВР + отсутствие датчиков)
+    final elMain = BoilerThermalMath.computeElectricalBalance(
+      electricPowerKw: 65.0,
+      gridVoltageV: 398.0,
+      avrOnReserve: false,
+    );
+    expect(elMain.hasData, isTrue);
+    expect(elMain.totalCurrentA, closeTo(102.5, 0.2));
+    expect((elMain.input1.powerKw! + elMain.input2.powerKw! - elMain.totalPowerKw!).abs(), lessThan(1e-6));
+    expect((elMain.input1.currentA! + elMain.input2.currentA! - elMain.totalCurrentA!).abs(), lessThan(1e-6));
+    expect(elMain.input1.isActiveLoad, isTrue);
+    expect(elMain.input2.isActiveLoad, isFalse);
+
+    final elAvr = BoilerThermalMath.computeElectricalBalance(
+      electricPowerKw: 65.0,
+      gridVoltageV: 386.0,
+      avrOnReserve: true,
+    );
+    expect(elAvr.input1.isFault, isTrue);
+    expect(elAvr.input1.powerKw, 0.0);
+    expect(elAvr.input2.isActiveLoad, isTrue);
+    expect(elAvr.input2.powerKw, 65.0);
+
+    final elEmpty = BoilerThermalMath.computeElectricalBalance();
+    expect(elEmpty.hasData, isFalse);
+    expect(elEmpty.totalCurrentA, isNull);
+  });
+
+  testWidgets(
+      'Full Parameters & Trends dashboard renders all 4 sections, dual charts and exact math on Desktop 1440×900 and Mobile 375×812',
+      (tester) async {
+    final base = DateTime(2026, 12, 13, 1, 10);
+    final samples = List.generate(
+      14,
+      (i) => BoilerTelemetrySampleModel(
+        recordedAt: base.add(Duration(minutes: i * 2)),
+        thermalPowerGcalH: 2.90,
+        efficiencyPct: 60.8,
+        outdoorTempC: 7.0,
+        supplyTempC: 61.0 + (i % 2) * 0.1,
+        supplyTempTargetC: 60.0,
+        returnTempC: 48.7,
+        supplyPressureKgf: 6.33,
+        returnPressureKgf: 4.85,
+        supplyFlowTH: 235.4,
+        returnFlowTH: 233.6,
+        makeupFlowTH: 1.8,
+        gasPressureKgf: 1.82,
+        gasFlowM3H: 397.5,
+        electricPowerKw: 65.0,
+      ),
+    );
+    final latest = BoilerTelemetryLatestModel(
+      boilerHouseId: 14,
+      source: 'simulator',
+      scenarioCode: 'boiler_flame_out',
+      measuredAt: DateTime(2026, 12, 13, 1, 36),
+      isOnline: true,
+      overallStatus: 'critical',
+      thermalPowerGcalH: 2.90,
+      thermalPowerMw: 3.37,
+      efficiencyPct: 60.8,
+      outdoorTempC: 7.0,
+      supplyTempC: 61.0,
+      supplyTempTargetC: 60.0,
+      supplyPressureKgf: 6.33,
+      supplyFlowTH: 235.4,
+      returnTempC: 48.7,
+      returnPressureKgf: 4.85,
+      returnFlowTH: 233.6,
+      gasPressureKgf: 1.82,
+      gasFlowM3H: 397.5,
+      gasValveOpen: true,
+      makeupFlowTH: 1.8,
+      deltaTC: 12.3,
+      deltaPKgf: 1.48,
+      electricPowerKw: 65.0,
+      gridVoltageV: 398.0,
+      units: _sampleLatest(boilersCount: 3, faultLast: true).units,
+    );
+
+    // 1. Desktop 1440×900 (Light)
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: IosTelemetryTrendSheet(
+              boilerHouseId: 14,
+              title: 'Котёл №3',
+              boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+              initialLatest: latest,
+              initialConfig: const BoilerTelemetryConfigModel(
+                boilerHouseId: 14,
+                tempCurveCode: '95_70',
+                maxMakeupFlowTH: 2.0,
+              ),
+              initialSamples: samples,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('trend_section_io_params')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_section_water_makeup')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_section_charts')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_section_electrical')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_dual_temp_chart')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_dual_flow_chart')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_math_verification_strip')), findsOneWidget);
+    expect(find.textContaining('Параметры и тренды · просп. Имама Шамиля, 14А/1'), findsOneWidget);
+    expect(find.text('КПД по прямому балансу'), findsOneWidget);
+    expect(find.text('3,18 Гкал/ч'), findsOneWidget);
+    expect(find.text('Штатный режим: утечки трассы восполняются'), findsOneWidget);
+    expect(
+      find.textContaining('Баланс: подача 235,4 т/ч = обратка 233,6 т/ч + подпитка 1,8 т/ч (невязка 0,0 т/ч)'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('График 95/70:'), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_grsh_input_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_grsh_input_2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trend_grsh_total')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 2. Mobile 375×812 (Dark + сценарий превышения подпитки -> красная тревога утечки)
+    tester.view.physicalSize = const Size(375, 812);
+    final leakSamples = samples
+        .map(
+          (s) => BoilerTelemetrySampleModel(
+            recordedAt: s.recordedAt,
+            thermalPowerGcalH: s.thermalPowerGcalH,
+            efficiencyPct: s.efficiencyPct,
+            outdoorTempC: s.outdoorTempC,
+            supplyTempC: s.supplyTempC,
+            supplyTempTargetC: s.supplyTempTargetC,
+            returnTempC: s.returnTempC,
+            supplyPressureKgf: s.supplyPressureKgf,
+            returnPressureKgf: 1.45,
+            supplyFlowTH: 235.4,
+            returnFlowTH: 229.0,
+            makeupFlowTH: 6.4,
+            gasPressureKgf: s.gasPressureKgf,
+            gasFlowM3H: s.gasFlowM3H,
+            electricPowerKw: 70.0,
+          ),
+        )
+        .toList();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: IosTelemetryTrendSheet(
+              boilerHouseId: 14,
+              title: 'Подпитка ПН-1',
+              boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+              initialConfig: const BoilerTelemetryConfigModel(
+                boilerHouseId: 14,
+                tempCurveCode: '95_70',
+                maxMakeupFlowTH: 3.5,
+              ),
+              initialSamples: leakSamples,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('trend_leak_status_banner')), findsOneWidget);
+    expect(find.textContaining('Авария подпитки (6,4 > 3,5 т/ч)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('TelemetryFormat pressure conversion (kgf | bar | mpa) and direct 2-input GRSh math', () {
+    expect(TelemetryFormat.formatPressure(6.33, unit: 'kgf'), '6,33 кгс/см²');
+    expect(TelemetryFormat.formatPressure(6.33, unit: 'bar'), '6,21 бар');
+    expect(TelemetryFormat.formatPressure(6.33, unit: 'mpa'), '0,621 МПа');
+
+    final el2 = BoilerThermalMath.computeElectricalBalance(
+      input1VoltageV: 386.0,
+      input1CurrentA: 174.0,
+      input1PowerKw: 109.0,
+      input2VoltageV: 384.0,
+      input2CurrentA: 161.0,
+      input2PowerKw: 101.0,
+      cosPhi: 0.94,
+      gridFrequencyHz: 50.0,
+    );
+    expect(el2.hasData, isTrue);
+    expect(el2.totalPowerKw, 210.0);
+    expect(el2.totalCurrentA, 335.0);
+    expect(el2.input1.isActiveLoad, isTrue);
+    expect(el2.input2.isActiveLoad, isTrue);
+    expect(el2.cosPhi, 0.94);
+  });
+
+  testWidgets('Phase 1: 7-section desktop shell (single-window Overview) and Comparison screen',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final fixedTwin = _sampleTwin(boilersCount: 3);
+    final fixedState = BoilerDigitalTwinState(twin: fixedTwin, isLoading: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          boilerDigitalTwinProvider(14).overrideWith(() => _StubTwinNotifier(14, fixedState)),
+          permissionStateProvider.overrideWith(
+            () => _StubPermissionNotifier(
+              const PermissionSnapshot(
+                permissions: {
+                  PermissionKey.boilerHouseRead: true,
+                  PermissionKey.equipmentRead: true,
+                  PermissionKey.equipmentWrite: true,
+                  PermissionKey.incidentCreate: true,
+                },
+                isLoaded: true,
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const BoilerDigitalTwinScreen(boilerHouseId: 14),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Desktop сайдбар + однооконная правая панель Сл. 6
+    expect(find.byKey(const ValueKey('twin_desktop_sidebar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_desktop_summary_panel')), findsOneWidget);
+
+    // Переключение по вкладкам: Оборудование -> Эффективность -> Обслуживание -> Заявки -> Журнал
+    await tester.tap(find.byKey(const ValueKey('twin_nav_equipment')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_equipment_body')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('twin_nav_efficiency')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_efficiency_body')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('twin_nav_maintenance')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_maintenance_body')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('twin_nav_appeals')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_appeals_body')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('twin_nav_journal')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_journal_body')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Phase 1: BoilerHousesComparisonScreen filters, sorts and renders on Desktop & Mobile',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    BoilerHouseComparisonItemModel? tapped;
+    const cmpItems = [
+      BoilerHouseComparisonItemModel(
+        boilerHouseId: 14,
+        address: 'просп. Имама Шамиля, 14А/1',
+        isOnline: true,
+        source: 'iot_push',
+        overallStatus: 'critical',
+        totalBoilersCount: 3,
+        runningBoilersCount: 2,
+        faultyBoilersCount: 1,
+        connectedHousesCount: 12,
+        thermalPowerGcalH: 2.9,
+        efficiencyPct: 60.8,
+        supplyTempC: 61.0,
+        supplyTempTargetC: 68.0,
+        tempDeviationC: -7.0,
+        makeupFlowTH: 1.8,
+        specificGasM3PerGcal: 137.1,
+        activeAlertsCount: 1,
+      ),
+      BoilerHouseComparisonItemModel(
+        boilerHouseId: 15,
+        address: 'ул. Гамидова, 45Б',
+        isOnline: true,
+        source: 'iot_push',
+        overallStatus: 'normal',
+        totalBoilersCount: 2,
+        runningBoilersCount: 2,
+        faultyBoilersCount: 0,
+        connectedHousesCount: 8,
+        thermalPowerGcalH: 3.4,
+        efficiencyPct: 91.8,
+        supplyTempC: 60.5,
+        supplyTempTargetC: 60.0,
+        tempDeviationC: 0.5,
+        makeupFlowTH: 1.1,
+        specificGasM3PerGcal: 136.0,
+        activeAlertsCount: 0,
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: BoilerHousesComparisonScreen(
+            initialItems: cmpItems,
+            onSelectBoilerHouse: (it) => tapped = it,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('boiler_houses_comparison_screen')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cmp_row_14')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cmp_row_15')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('cmp_filter_deviation')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cmp_row_14')), findsOneWidget);
+    expect(find.byKey(const ValueKey('cmp_row_15')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('cmp_row_14')));
+    await tester.pump();
+    expect(tapped?.boilerHouseId, 14);
+
+    // Mobile 375×812
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('cmp_row_14')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Phase 2: TwinEventsJournalTab shows 3 severity levels, SLA MTTA/MTTR, filters and escalates without overflow',
+      (tester) async {
+    expect(TelemetryFormat.durationRu(45), '45 с');
+    expect(TelemetryFormat.durationRu(252), '4 мин 12 с');
+    expect(TelemetryFormat.durationRu(4680), '1 ч 18 мин');
+
+    final journal = TelemetryEventsJournalModel(
+      total: 3,
+      warningCount: 1,
+      alarmCount: 1,
+      criticalCount: 1,
+      activeCount: 2,
+      escalatedCount: 1,
+      avgMttaSeconds: 185,
+      avgMttrSeconds: 640,
+      items: [
+        BoilerTelemetryEventModel(
+          id: 1,
+          boilerHouseId: 14,
+          boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+          eventCode: 'gas_leak_alarm',
+          severity: 'critical',
+          status: 'active',
+          title: 'Авария загазованности: метан CH₄',
+          description: 'Сработал сигнализатор в котельном зале',
+          recommendation: 'Проверить клапан ГРУ и эвакуировать персонал',
+          source: 'iot_push',
+          triggeredAt: DateTime(2026, 12, 13, 1, 10),
+          escalationLevel: 1,
+          escalatedAt: DateTime(2026, 12, 13, 1, 15),
+        ),
+        BoilerTelemetryEventModel(
+          id: 2,
+          boilerHouseId: 14,
+          boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+          eventCode: 'boiler_flame_out',
+          severity: 'alarm',
+          status: 'acknowledged',
+          title: 'Остановка Котёл №3',
+          source: 'iot_push',
+          triggeredAt: DateTime(2026, 12, 13, 1, 5),
+          mttaSeconds: 185,
+          ackComment: 'Бригада выехала',
+        ),
+        BoilerTelemetryEventModel(
+          id: 3,
+          boilerHouseId: 14,
+          boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+          eventCode: 'supply_temp_undercool',
+          severity: 'warning',
+          status: 'resolved',
+          title: 'Недотоп подачи: 68,5°C',
+          source: 'iot_push',
+          triggeredAt: DateTime(2026, 12, 13, 0, 40),
+          mttrSeconds: 640,
+        ),
+      ],
+    );
+
+    int? escalatedId;
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: TwinEventsJournalTab(
+                boilerHouseId: 14,
+                boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+                initialJournal: journal,
+                canAck: true,
+                canCreateIncident: true,
+                onEscalate: (ev) async => escalatedId = ev.id,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('journal_level_warning')), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_level_alarm')), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_level_critical')), findsOneWidget);
+    expect(find.text('3 мин 5 с'), findsWidgets);
+    expect(find.text('Эскалация ур. 1'), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_event_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_event_2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_event_3')), findsOneWidget);
+
+    // Фильтр по уровню «Критическая» оставляет только событие #1
+    await tester.tap(find.byKey(const ValueKey('journal_level_critical')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('journal_event_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('journal_event_2')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('journal_escalate_1')));
+    await tester.pump();
+    expect(escalatedId, 1);
+
+    // Mobile 375×812 — 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('journal_event_1')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('Phase 3: BoilerThermalMath efficiency parity (kgce/Gcal, integral efficiency, RUB overrun)', () {
+    expect(BoilerThermalMath.gasM3ToKgce(137.5, gasLhvKcalM3: 8000.0), 157.1);
+    expect(
+      BoilerThermalMath.computeIntegralEfficiencyPct(totalHeatGcal: 4.0, totalGasM3: 550.0),
+      90.9,
+    );
+    expect(
+      BoilerThermalMath.computeResourceOverrunRub(
+        totalHeatGcal: 4.0,
+        specificGasM3PerGcal: 137.5,
+        normGasM3PerGcal: 139.0,
+        gasTariffRubM3: 7.5,
+        specificElectricKwhPerGcal: 20.0,
+        normElectricKwhPerGcal: 22.0,
+        electricTariffRubKwh: 6.8,
+        specificWaterM3PerGcal: 0.5,
+        normWaterM3PerGcal: 0.6,
+        waterTariffRubM3: 45.0,
+      ),
+      -117.0,
+    );
+  });
+
+  testWidgets(
+      'Phase 3: TwinEfficiencyTab renders 4 KPI cards, RUB balance, daily chart on Desktop & Mobile without overflow',
+      (tester) async {
+    final now = DateTime.utc(2026, 12, 13, 10, 0);
+    final report = BoilerEfficiencyReportModel(
+      boilerHouseId: 14,
+      boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+      period: '7d',
+      dateFrom: now.subtract(const Duration(days: 7)),
+      dateTo: now,
+      hasData: true,
+      sourceMode: 'real',
+      samplesCount: 48,
+      coveredHours: 24.0,
+      totalHeatGcal: 60.0,
+      totalGasM3: 8250.0,
+      totalElectricKwh: 1200.0,
+      totalWaterM3: 30.0,
+      efficiencyPct: 90.9,
+      specificGasM3PerGcal: 137.5,
+      specificGasKgcePerGcal: 157.1,
+      specificElectricKwhPerGcal: 20.0,
+      specificWaterM3PerGcal: 0.5,
+      efficiencyDeltaPct: 0.9,
+      gasDeltaM3PerGcal: -1.5,
+      electricDeltaKwhPerGcal: -2.0,
+      waterDeltaM3PerGcal: -0.1,
+      gasCostRub: 61875,
+      electricCostRub: 8160,
+      waterCostRub: 1350,
+      totalCostRub: 71385,
+      gasOverrunRub: -675,
+      electricOverrunRub: -816,
+      waterOverrunRub: -270,
+      totalOverrunRub: -1761,
+      benchmark: const BoilerEfficiencyBenchmarkModel(boilerHouseId: 14),
+      dailySeries: const [
+        EfficiencyDailyPointModel(
+          date: '2026-12-11',
+          heatGcal: 28.0,
+          gasM3: 3850.0,
+          electricKwh: 560.0,
+          waterM3: 14.0,
+          efficiencyPct: 90.9,
+          specificGasM3Gcal: 137.5,
+          specificGasKgceGcal: 157.1,
+          specificElectricKwhGcal: 20.0,
+          specificWaterM3Gcal: 0.5,
+          overrunRub: -822,
+          samplesCount: 24,
+          coveredHours: 12.0,
+        ),
+        EfficiencyDailyPointModel(
+          date: '2026-12-12',
+          heatGcal: 32.0,
+          gasM3: 4400.0,
+          electricKwh: 640.0,
+          waterM3: 16.0,
+          efficiencyPct: 91.2,
+          specificGasM3Gcal: 137.5,
+          specificGasKgceGcal: 157.1,
+          specificElectricKwhGcal: 20.0,
+          specificWaterM3Gcal: 0.5,
+          overrunRub: -939,
+          samplesCount: 24,
+          coveredHours: 12.0,
+        ),
+      ],
+    );
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: TwinEfficiencyTab(
+                boilerHouseId: 14,
+                boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+                canWrite: true,
+                initialReport: report,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('eff_kpi_eta')), findsOneWidget);
+    expect(find.byKey(const ValueKey('eff_kpi_gas')), findsOneWidget);
+    expect(find.byKey(const ValueKey('eff_kpi_electric')), findsOneWidget);
+    expect(find.byKey(const ValueKey('eff_kpi_water')), findsOneWidget);
+    expect(find.byKey(const ValueKey('eff_financial_badge')), findsOneWidget);
+    expect(find.textContaining('157,1 кг у.т./Гкал'), findsOneWidget);
+
+    // Переключение графика на Газ
+    await tester.tap(find.byKey(const ValueKey('eff_chart_gas')));
+    await tester.pumpAndSettle();
+
+    // Проверка на Mobile 375×812 — 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('eff_kpi_gas')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Phase 4: TwinEquipmentTab & TwinMaintenanceTab render grouped catalog, runtime bars, verifications and complete task without overflow',
+      (tester) async {
+    final latest = _sampleLatest(boilersCount: 3, faultLast: true);
+    final twin = BoilerDigitalTwinModel(
+      boilerHouseId: 14,
+      boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+      config: const BoilerTelemetryConfigModel(boilerHouseId: 14),
+      latest: latest,
+      equipmentSummary: const {
+        'installed_thermal_power_gcal_h': 9.0,
+        'available_thermal_power_gcal_h': 6.0,
+        'houses_total_heat_load_gcal_h': 5.2,
+      },
+    );
+
+    final now = DateTime.utc(2026, 12, 13, 12, 0);
+    final overview = BoilerHouseMaintenanceOverviewModel(
+      boilerHouseId: 14,
+      overdueCount: 1,
+      dueSoonCount: 1,
+      scheduledCount: 1,
+      completedCount: 3,
+      verificationsOverdueCount: 1,
+      verificationsDue30dCount: 0,
+      tasks: [
+        MaintenanceTaskModel(
+          id: 10,
+          boilerHouseId: 14,
+          equipmentUnitId: 101,
+          equipmentUnitName: 'Котёл №1',
+          taskType: 'to_hours',
+          title: 'ТО-1 котла (чистка горелки)',
+          intervalHours: 500,
+          dueAtHours: 1500,
+          currentOperatingHours: 1540,
+          hoursRemaining: -40,
+          progressPct: 100.0,
+          status: 'overdue',
+          createdAt: now,
+        ),
+        MaintenanceTaskModel(
+          id: 11,
+          boilerHouseId: 14,
+          equipmentUnitId: 102,
+          equipmentUnitName: 'Котёл №2',
+          taskType: 'to_hours',
+          title: 'ТО-2 котла',
+          intervalHours: 1000,
+          dueAtHours: 2000,
+          currentOperatingHours: 1900,
+          hoursRemaining: 100,
+          progressPct: 90.0,
+          status: 'due_soon',
+          createdAt: now,
+        ),
+      ],
+      unitProgress: const [
+        MaintenanceUnitProgressModel(
+          unitId: 101,
+          unitName: 'Котёл №1',
+          unitType: 'boiler',
+          boilerNumber: 1,
+          operatingHours: 1540,
+          nextTaskId: 10,
+          nextTaskTitle: 'ТО-1 котла',
+          nextDueHours: 1500,
+          hoursRemaining: -40,
+          progressPct: 100.0,
+          healthStatus: 'overdue',
+        ),
+      ],
+      verificationsDue: [
+        VerificationDueModel(
+          componentId: 501,
+          boilerHouseId: 14,
+          equipmentUnitId: 101,
+          equipmentUnitName: 'Котёл №1',
+          slotName: 'Датчик газа CH4',
+          category: 'instrumentation',
+          model: 'СИГМА-03',
+          nextVerificationAt: now.subtract(const Duration(days: 5)),
+          daysLeft: -5,
+          isOverdue: true,
+        ),
+      ],
+      recentHistory: [
+        MaintenanceHistoryItemModel(
+          id: 90,
+          eventType: 'maintenance',
+          equipmentUnitName: 'Котёл №1',
+          notes: 'Плановая ревизия арматуры',
+          performedAt: now.subtract(const Duration(days: 10)),
+        ),
+      ],
+    );
+
+    int? completedTaskId;
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  TwinEquipmentTab(
+                    twin: twin,
+                    latest: latest,
+                    onOpenUnit: (_) {},
+                  ),
+                  const SizedBox(height: 16),
+                  TwinMaintenanceTab(
+                    boilerHouseId: 14,
+                    canWrite: true,
+                    initialOverview: overview,
+                    onCompleteTaskOverride: (task, _) async => completedTaskId = task.id,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('twin_tab_equipment_body')), findsOneWidget);
+    expect(find.byKey(const ValueKey('equip_unit_card_boiler_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_tab_maintenance_body')), findsOneWidget);
+    expect(find.byKey(const ValueKey('maint_cnt_overdue')), findsOneWidget);
+    expect(find.text('Датчик газа CH4'), findsOneWidget);
+
+    // Фильтрация аварийных агрегатов
+    await tester.tap(find.byKey(const ValueKey('equip_filter_alert')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('equip_unit_card_boiler_3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('equip_unit_card_boiler_1')), findsNothing);
+
+    // Выполнение задачи ТО через диалог подтверждения
+    await tester.ensureVisible(find.byKey(const ValueKey('maint_complete_btn_10')));
+    await tester.tap(find.byKey(const ValueKey('maint_complete_btn_10')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('maint_confirm_complete_btn')));
+    await tester.pumpAndSettle();
+    expect(completedTaskId, 10);
+
+    // Mobile 375×812 — 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('twin_tab_maintenance_body')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Phase 5: TwinAppealsTab and IncidentTelemetryVerificationCard render verdicts, disclaimer, recovery and filters without overflow',
+      (tester) async {
+    final now = DateTime.utc(2026, 12, 13, 12, 0);
+    final vConf = IncidentTelemetryVerificationModel(
+      id: 1,
+      incidentId: 501,
+      boilerHouseId: 14,
+      analysisWindowMinutes: 120,
+      checkedFromAt: now.subtract(const Duration(hours: 2)),
+      checkedToAt: now,
+      verdict: 'confirmed',
+      verdictSummary: 'Подтверждено данными: подача 59,0°C при графике 70,0°C.',
+      telemetryEvidence: const {
+        'avg_supply_temp_c': 59.0,
+        'avg_supply_temp_target_c': 70.0,
+        'min_delta_p_kgf': 0.9,
+      },
+      disclaimerText: 'Предварительная диагностика по данным котельной.',
+      draftResidentReply: 'По обращению №ГИС-501 подтверждено отклонение...',
+      responseSlaMinutes: 14,
+      resolutionSlaMinutes: 95,
+      recoveryStatus: 'verified',
+    );
+    final vRelapse = IncidentTelemetryVerificationModel(
+      id: 2,
+      incidentId: 502,
+      boilerHouseId: 14,
+      verdict: 'not_confirmed',
+      verdictSummary: 'Не подтверждено на котельной: параметры в норме.',
+      disclaimerText: 'Нормальные параметры на источнике не исключают проблем внутри дома.',
+      recoveryStatus: 'relapse',
+    );
+
+    final appeals = BoilerHouseAppealsModel(
+      boilerHouseId: 14,
+      total: 2,
+      confirmedCount: 1,
+      notConfirmedCount: 1,
+      inProgressCount: 1,
+      resolvedCount: 1,
+      verifiedRecoveryCount: 1,
+      relapseCount: 1,
+      avgResponseSlaMinutes: 14,
+      avgResolutionSlaMinutes: 95,
+      items: [
+        AppealVerificationItemModel(
+          incidentId: 501,
+          title: 'Холодные батареи в кв. 12',
+          description: 'Стояк еле тёплый',
+          status: 'resolved',
+          createdAt: now.subtract(const Duration(hours: 3)),
+          isGisAppeal: true,
+          gisAppealNumber: 'ГИС-501',
+          gisPremisesNumber: '12',
+          houseAddresses: const ['ул. Дахадаева, 29'],
+          verification: vConf,
+        ),
+        AppealVerificationItemModel(
+          incidentId: 502,
+          title: 'Слабый нагрев полотенцесушителя',
+          status: 'open',
+          createdAt: now.subtract(const Duration(hours: 1)),
+          houseAddresses: const ['ул. Дахадаева, 31'],
+          verification: vRelapse,
+        ),
+      ],
+    );
+
+    int? reverifiedId;
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  TwinAppealsTab(
+                    boilerHouseId: 14,
+                    canWrite: true,
+                    initialAppeals: appeals,
+                    onReverifyOverride: (id) async => reverifiedId = id,
+                  ),
+                  const SizedBox(height: 16),
+                  IncidentTelemetryVerificationCard(
+                    incidentId: 501,
+                    isGisAppeal: true,
+                    canEdit: true,
+                    initialVerification: vConf,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('twin_tab_appeals_body')), findsOneWidget);
+    expect(find.byKey(const ValueKey('appeal_card_501')), findsOneWidget);
+    expect(find.byKey(const ValueKey('appeal_card_502')), findsOneWidget);
+    expect(find.byKey(const ValueKey('incident_telemetry_verification_card')), findsOneWidget);
+    expect(find.textContaining('Восстановление подтверждено'), findsWidgets);
+
+    // Фильтр «Подтверждено данными» оставляет только #501
+    await tester.tap(find.byKey(const ValueKey('appeals_cnt_confirmed')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('appeal_card_501')), findsOneWidget);
+    expect(find.byKey(const ValueKey('appeal_card_502')), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey('appeal_reverify_501')));
+    await tester.pump();
+    expect(reverifiedId, 501);
+
+    // Mobile 375×812 — 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('incident_telemetry_verification_card')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Phase 6: DigitalTwinPilotKpiScreen renders 4 KPI blocks and boiler house rows on Desktop & Mobile without overflow',
+      (tester) async {
+    final now = DateTime.utc(2026, 12, 13, 12, 0);
+    final kpi = PilotKpiReportModel(
+      period: '30d',
+      dateFrom: now.subtract(const Duration(days: 30)),
+      dateTo: now,
+      boilerHousesCount: 2,
+      connectedBoilerHousesCount: 1,
+      monitoring: const PilotKpiMonitoringModel(
+        totalEvents: 14,
+        earlyWarningsCount: 9,
+        alarmsCount: 4,
+        criticalsCount: 1,
+        escalatedCount: 2,
+        avgMttaSeconds: 185,
+        avgMttrSeconds: 1420,
+        avgDataQualityScore: 92.5,
+      ),
+      appeals: const PilotKpiAppealsModel(
+        totalAppeals: 10,
+        confirmedCount: 6,
+        confirmedPct: 60.0,
+        notConfirmedCount: 3,
+        notConfirmedPct: 30.0,
+        insufficientCount: 1,
+        insufficientPct: 10.0,
+        verifiedRecoveryCount: 5,
+        verifiedRecoveryPct: 83.3,
+        relapseCount: 1,
+        avgResponseSlaMinutes: 14,
+        avgResolutionSlaMinutes: 88,
+      ),
+      operations: const PilotKpiOperationsModel(
+        confirmedNetworkDispatches: 6,
+        inHouseUkDispatches: 3,
+        falseCallsCount: 1,
+        pendingDispatches: 0,
+        avoidedFalseVisitsPct: 40.0,
+      ),
+      efficiency: const PilotKpiEfficiencyModel(
+        totalHeatGcal: 420.5,
+        weightedEfficiencyPct: 91.2,
+        avgSpecificGasM3Gcal: 137.0,
+        avgSpecificGasKgceGcal: 156.6,
+        avgSpecificElectricKwhGcal: 19.8,
+        avgSpecificWaterM3Gcal: 0.48,
+        totalOverrunRub: -12450,
+        estimatedSavingsRub: 12450,
+      ),
+      byBoilerHouse: const [
+        PilotKpiBoilerHouseRowModel(
+          boilerHouseId: 14,
+          address: 'просп. Имама Шамиля, 14А/1',
+          commissioningStage: 4,
+          dataQualityScore: 93,
+          eventsCount: 8,
+          avgMttaSeconds: 160,
+          appealsCount: 6,
+          appealsConfirmedPct: 66.7,
+          efficiencyPct: 91.2,
+          specificGasM3Gcal: 137.0,
+          overrunRub: -12450,
+        ),
+      ],
+    );
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: DigitalTwinPilotKpiScreen(initialReport: kpi),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('pilot_block_monitoring')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pilot_block_appeals')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pilot_block_operations')), findsOneWidget);
+    expect(find.byKey(const ValueKey('pilot_block_efficiency')), findsOneWidget);
+    expect(find.textContaining('просп. Имама Шамиля, 14А/1'), findsOneWidget);
+
+    // Mobile 375×812 — 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pilot_block_efficiency')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

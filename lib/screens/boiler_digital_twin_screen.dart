@@ -21,24 +21,57 @@ import '../utils/app_theme.dart';
 import '../widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
 import '../widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
 import '../widgets/boiler_house/digital_twin/telemetry_settings_sheet.dart';
+import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
+import '../widgets/boiler_house/digital_twin/twin_efficiency_tab.dart';
+import '../widgets/boiler_house/digital_twin/twin_equipment_tab.dart';
+import '../widgets/boiler_house/digital_twin/twin_events_journal_tab.dart';
+import '../widgets/boiler_house/digital_twin/twin_maintenance_tab.dart';
 import '../widgets/boiler_house/digital_twin/twin_object_detail_dialog.dart';
+import '../widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import '../widgets/equipment/equipment_unit_detail_sheet.dart';
 import '../widgets/ios_ui.dart';
+import 'boiler_houses_comparison_screen.dart';
+import 'digital_twin_pilot_kpi_screen.dart';
 
-class BoilerDigitalTwinScreen extends ConsumerWidget {
+class BoilerDigitalTwinScreen extends ConsumerStatefulWidget {
   final int boilerHouseId;
   final String? initialTitle;
+  final TwinSection initialSection;
   final void Function(int incidentId)? onOpenIncidentById;
 
   const BoilerDigitalTwinScreen({
     super.key,
     required this.boilerHouseId,
     this.initialTitle,
+    this.initialSection = TwinSection.overview,
     this.onOpenIncidentById,
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<BoilerDigitalTwinScreen> createState() => _BoilerDigitalTwinScreenState();
+}
+
+class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScreen> {
+  late TwinSection _activeSection;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeSection = widget.initialSection;
+  }
+
+  void _openComparison() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const BoilerHousesComparisonScreen(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final boilerHouseId = widget.boilerHouseId;
+    final initialTitle = widget.initialTitle;
     final state = ref.watch(boilerDigitalTwinProvider(boilerHouseId));
     final notifier = ref.read(boilerDigitalTwinProvider(boilerHouseId).notifier);
     final perms = ref.watch(permissionStateProvider);
@@ -53,12 +86,50 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
     final latest = twin?.latest;
     final screenW = MediaQuery.sizeOf(context).width;
     final isCompact = screenW < 640;
+    final showDesktopSidebar = screenW >= 960;
+    final useSingleWindowOverview = screenW >= 1180;
     final hPad = AppTheme.pageHorizontalPadding(screenW);
 
     final statusColor = TelemetryFormat.statusColor(
       latest?.overallStatus ?? 'normal',
       brightness,
     );
+
+    void openUnitObject(UnitTelemetryModel unit) {
+      if (twin == null || latest == null) return;
+      showTwinObjectDetailDialog(
+        context,
+        boilerHouseId: boilerHouseId,
+        boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+            ? twin.boilerHouseAddress
+            : (initialTitle ?? 'Котельная #$boilerHouseId'),
+        initialUnit: unit,
+        initialLatest: latest,
+        initialActiveEvents: twin.activeEvents,
+        onShowTrend: (nodeKey, title) => showIosTelemetryTrendSheet(
+          context,
+          boilerHouseId: boilerHouseId,
+          nodeKey: nodeKey,
+          title: title,
+          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+              ? twin.boilerHouseAddress
+              : initialTitle,
+          initialLatest: latest,
+          initialConfig: twin.config,
+        ),
+        onOpenFullEquipmentPassport: (eqUnitId) {
+          showEquipmentUnitDetailSheet(
+            context,
+            unitId: eqUnitId,
+            boilerHouseId: boilerHouseId,
+            onChanged: notifier.refresh,
+          );
+        },
+        onCreateOrOpenIncident: canCreateIncident
+            ? (ev) => _handleEventIncidentAction(context, notifier, ev)
+            : null,
+      );
+    }
 
     return Scaffold(
       key: const ValueKey('boiler_digital_twin_screen'),
@@ -185,6 +256,34 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
                     ),
                     const SizedBox(width: 6),
                     Tooltip(
+                      message: 'Эффекты и KPI пилота',
+                      child: IosMapLiquidGlass(
+                        borderRadius: BorderRadius.circular(18),
+                        inkWellKey: const ValueKey('twin_pilot_kpi_btn'),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => DigitalTwinPilotKpiScreen(
+                              onOpenBoilerHouse: (bhId, addr) {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => BoilerDigitalTwinScreen(
+                                      boilerHouseId: bhId,
+                                      initialTitle: addr,
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(7.5),
+                          child: Icon(Icons.analytics_outlined, size: 17, color: onSurface),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
                       message: 'Настройки датчиков, графика и замера смены',
                       child: IosMapLiquidGlass(
                         borderRadius: BorderRadius.circular(18),
@@ -220,7 +319,17 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
               ),
             ),
 
-            // ── Прокручиваемое тело экрана ──
+            // Компактная полоса 7 разделов для Mobile / Tablet (< 960px)
+            if (!showDesktopSidebar && twin != null)
+              TwinCompactNavBar(
+                active: _activeSection,
+                activeAlertsCount: twin.activeEvents.length,
+                activeIncidentsCount: twin.activeIncidentsCount,
+                onSelect: (s) => setState(() => _activeSection = s),
+                onOpenComparison: _openComparison,
+              ),
+
+            // ── Основная рабочая область (сайдбар на Desktop + активный раздел) ──
             Expanded(
               child: state.isLoading && twin == null
                   ? const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
@@ -244,274 +353,397 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
                             ),
                           ),
                         )
-                      : RefreshIndicator(
-                          onRefresh: notifier.refresh,
-                          child: SingleChildScrollView(
-                            physics: const AlwaysScrollableScrollPhysics(),
-                            padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 28),
-                            child: Center(
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(maxWidth: 1180),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    // Статус-строка + плашка активного сценария
-                                    _StatusAndScenarioBar(
-                                      twin: twin,
-                                      latest: latest,
-                                      scenarios: state.scenarios,
-                                      statusColor: statusColor,
-                                      autoTick: state.simulatorAutoTick,
-                                      canWrite: canWrite,
-                                      onToggleAutoTick: notifier.toggleAutoTick,
-                                      onStopScenario: notifier.stopScenario,
-                                    ),
-                                    const SizedBox(height: 10),
-
-                                    // 1. Интерактивная 2.5D / 3D технологическая схема котельной
-                                    BoilerDigitalTwinCanvas(
-                                      latest: latest,
-                                      config: twin.config,
-                                      activeEvents: twin.activeEvents,
-                                      onShowTrend: (nodeKey, title) => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: nodeKey,
-                                        title: title,
-                                      ),
-                                      onOpenUnitPassport: (unit) {
-                                        showTwinObjectDetailDialog(
-                                          context,
-                                          boilerHouseId: boilerHouseId,
-                                          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
-                                              ? twin.boilerHouseAddress
-                                              : (initialTitle ?? 'Котельная #$boilerHouseId'),
-                                          initialUnit: unit,
-                                          initialLatest: latest,
-                                          initialActiveEvents: twin.activeEvents,
-                                          onShowTrend: (nodeKey, title) =>
-                                              showIosTelemetryTrendSheet(
-                                            context,
-                                            boilerHouseId: boilerHouseId,
-                                            nodeKey: nodeKey,
-                                            title: title,
-                                          ),
-                                          onOpenFullEquipmentPassport: (eqUnitId) {
-                                            showEquipmentUnitDetailSheet(
-                                              context,
-                                              unitId: eqUnitId,
-                                              boilerHouseId: boilerHouseId,
-                                              onChanged: notifier.refresh,
-                                            );
-                                          },
-                                          onCreateOrOpenIncident: canCreateIncident
-                                              ? (ev) => _handleEventIncidentAction(
-                                                    context,
-                                                    notifier,
-                                                    ev,
-                                                  )
-                                              : null,
-                                        );
-                                      },
-                                      onCreateOrOpenIncident: canCreateIncident
-                                          ? (ev) => _handleEventIncidentAction(
-                                                context,
-                                                notifier,
-                                                ev,
-                                              )
-                                          : null,
-                                    ),
-                                    const SizedBox(height: 12),
-
-                                    // 2. Три KPI-карточки (Мощность, КПД, Наружная температура)
-                                    _TopKpiCardsRow(
-                                      twin: twin,
-                                      latest: latest,
-                                      isCompact: isCompact,
-                                      onOpenTrend: (nodeKey, title) => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: nodeKey,
-                                        title: title,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 10),
-
-                                    // 3. Контурные полосы: Подача, Обратка, Газ, Подпитка/Электрика
-                                    _PipelineStripCard(
-                                      key: const ValueKey('twin_strip_supply'),
-                                      icon: Icons.arrow_upward_rounded,
-                                      iconColor: AppTheme.green(context),
-                                      title: 'ПОДАЧА',
-                                      metrics: [
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.supplyTempC),
-                                          caption: latest.supplyTempTargetC != null
-                                              ? 'температура, °C (норма ${TelemetryFormat.numRu(latest.supplyTempTargetC)})'
-                                              : 'температура, °C',
-                                          accentColor: _supplyTempColor(context, latest, twin.config),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(
-                                            latest.supplyPressureKgf,
-                                            decimals: 2,
-                                          ),
-                                          caption: 'давление, кгс/см²',
-                                          accentColor: AppTheme.green(context),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.supplyFlowTH),
-                                          caption: 'расход, т/ч',
-                                          accentColor: AppTheme.green(context),
-                                        ),
-                                      ],
-                                      onTap: () => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: 'pipe_supply',
-                                        title: 'Подающий трубопровод',
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-
-                                    _PipelineStripCard(
-                                      key: const ValueKey('twin_strip_return'),
-                                      icon: Icons.arrow_downward_rounded,
-                                      iconColor: AppTheme.accent(context),
-                                      title: 'ОБРАТКА',
-                                      metrics: [
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.returnTempC),
-                                          caption: latest.deltaTC != null
-                                              ? 'температура, °C (ΔT ${TelemetryFormat.numRu(latest.deltaTC)}°)'
-                                              : 'температура, °C',
-                                          accentColor: AppTheme.accent(context),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(
-                                            latest.returnPressureKgf,
-                                            decimals: 2,
-                                          ),
-                                          caption: latest.deltaPKgf != null
-                                              ? 'давление, кгс/см² (ΔP ${TelemetryFormat.numRu(latest.deltaPKgf, decimals: 2)})'
-                                              : 'давление, кгс/см²',
-                                          accentColor: AppTheme.accent(context),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.returnFlowTH),
-                                          caption: 'расход, т/ч',
-                                          accentColor: AppTheme.accent(context),
-                                        ),
-                                      ],
-                                      onTap: () => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: 'pipe_return',
-                                        title: 'Обратный трубопровод',
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-
-                                    _PipelineStripCard(
-                                      key: const ValueKey('twin_strip_gas'),
-                                      icon: Icons.local_fire_department_rounded,
-                                      iconColor: AppTheme.orange(context),
-                                      title: 'ГАЗ',
-                                      metrics: [
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(
-                                            latest.gasPressureKgf,
-                                            decimals: 2,
-                                          ),
-                                          caption: 'давление, кгс/см²',
-                                          accentColor: AppTheme.orange(context),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.gasFlowM3H),
-                                          caption: 'расход, м³/ч',
-                                          accentColor: AppTheme.orange(context),
-                                        ),
-                                        _StripMetric(
-                                          value: (latest.gasCh4Alarm || latest.gasCoAlarm)
-                                              ? 'ТРЕВОГА'
-                                              : (latest.gasValveOpen == false ? 'Закрыт' : 'Норма'),
-                                          caption: 'ГРУ · CH₄ / CO',
-                                          accentColor: (latest.gasCh4Alarm || latest.gasCoAlarm)
-                                              ? AppTheme.red(context)
-                                              : AppTheme.green(context),
-                                        ),
-                                      ],
-                                      onTap: () => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: 'pipe_gas',
-                                        title: 'Газовый контур (ГРУ)',
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-
-                                    _PipelineStripCard(
-                                      key: const ValueKey('twin_strip_aux'),
-                                      icon: Icons.electric_bolt_rounded,
-                                      iconColor: const Color(0xFF0D9488),
-                                      title: 'ПОДПИТКА И ЭЛЕКТРОСНАБЖЕНИЕ',
-                                      metrics: [
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.makeupFlowTH),
-                                          caption: 'подпитка ΔG, т/ч',
-                                          accentColor: (latest.makeupFlowTH != null &&
-                                                  latest.makeupFlowTH! >
-                                                      twin.config.maxMakeupFlowTH)
-                                              ? AppTheme.red(context)
-                                              : const Color(0xFF0D9488),
-                                        ),
-                                        _StripMetric(
-                                          value: TelemetryFormat.numRu(latest.electricPowerKw),
-                                          caption: 'электричество, кВт',
-                                          accentColor: AppTheme.systemIndigo,
-                                        ),
-                                        _StripMetric(
-                                          value: latest.avrOnReserve
-                                              ? 'АВР (резерв)'
-                                              : (latest.gridVoltageV != null
-                                                  ? '${TelemetryFormat.numRu(latest.gridVoltageV, decimals: 0)} В'
-                                                  : 'Основной'),
-                                          caption: 'ввод ГРЩ-0,4 кВ',
-                                          accentColor: latest.avrOnReserve
-                                              ? AppTheme.orange(context)
-                                              : AppTheme.green(context),
-                                        ),
-                                      ],
-                                      onTap: () => showIosTelemetryTrendSheet(
-                                        context,
-                                        boilerHouseId: boilerHouseId,
-                                        nodeKey: 'pipe_makeup',
-                                        title: 'Подпитка и электроснабжение',
-                                      ),
-                                    ),
-                                    const SizedBox(height: 14),
-
-                                    // 4. Журнал «Последние события» с рекомендациями и 1-тап инцидентом
-                                    _RecentEventsCard(
-                                      events: twin.recentEvents,
-                                      activeCount: twin.activeEvents.length,
-                                      canAck: canWrite || canCreateIncident,
-                                      canCreateIncident: canCreateIncident,
-                                      onAck: (ev) => notifier.acknowledgeEvent(ev.id),
-                                      onCreateOrOpenIncident: (ev) =>
-                                          _handleEventIncidentAction(context, notifier, ev),
-                                    ),
-                                  ],
-                                ),
+                      : Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (showDesktopSidebar)
+                              TwinNavigationRail(
+                                active: _activeSection,
+                                activeAlertsCount: twin.activeEvents.length,
+                                activeIncidentsCount: twin.activeIncidentsCount,
+                                onSelect: (s) => setState(() => _activeSection = s),
+                                onOpenComparison: _openComparison,
                               ),
+                            Expanded(
+                              child: _activeSection == TwinSection.params
+                                  ? Padding(
+                                      padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 0),
+                                      child: IosTelemetryTrendSheet(
+                                        key: const ValueKey('twin_embedded_params_tab'),
+                                        boilerHouseId: boilerHouseId,
+                                        title: 'Параметры котельной',
+                                        boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                                            ? twin.boilerHouseAddress
+                                            : initialTitle,
+                                        initialLatest: latest,
+                                        initialConfig: twin.config,
+                                        embedded: true,
+                                      ),
+                                    )
+                                  : RefreshIndicator(
+                                      onRefresh: notifier.refresh,
+                                      child: SingleChildScrollView(
+                                        physics: const AlwaysScrollableScrollPhysics(),
+                                        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 28),
+                                        child: Center(
+                                          child: ConstrainedBox(
+                                            constraints: const BoxConstraints(maxWidth: 1240),
+                                            child: _buildActiveScrollableSection(
+                                              context: context,
+                                              twin: twin,
+                                              latest: latest,
+                                              state: state,
+                                              notifier: notifier,
+                                              statusColor: statusColor,
+                                              canWrite: canWrite,
+                                              canCreateIncident: canCreateIncident,
+                                              isCompact: isCompact,
+                                              useSingleWindowOverview: useSingleWindowOverview,
+                                              openUnitObject: openUnitObject,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                             ),
-                          ),
+                          ],
                         ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _buildActiveScrollableSection({
+    required BuildContext context,
+    required BoilerDigitalTwinModel twin,
+    required BoilerTelemetryLatestModel latest,
+    required BoilerDigitalTwinState state,
+    required BoilerDigitalTwinNotifier notifier,
+    required Color statusColor,
+    required bool canWrite,
+    required bool canCreateIncident,
+    required bool isCompact,
+    required bool useSingleWindowOverview,
+    required ValueChanged<UnitTelemetryModel> openUnitObject,
+  }) {
+    final boilerHouseId = widget.boilerHouseId;
+    final initialTitle = widget.initialTitle;
+
+    switch (_activeSection) {
+      case TwinSection.equipment:
+        return TwinEquipmentTab(
+          twin: twin,
+          latest: latest,
+          onOpenUnit: openUnitObject,
+          onOpenFullPassport: (u) {
+            if (u.equipmentUnitId != null) {
+              showEquipmentUnitDetailSheet(
+                context,
+                unitId: u.equipmentUnitId!,
+                boilerHouseId: boilerHouseId,
+                onChanged: notifier.refresh,
+              );
+            }
+          },
+        );
+      case TwinSection.journal:
+        return TwinEventsJournalTab(
+          boilerHouseId: boilerHouseId,
+          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+              ? twin.boilerHouseAddress
+              : (initialTitle ?? 'Котельная #$boilerHouseId'),
+          fallbackEvents: twin.recentEvents,
+          canAck: canWrite || canCreateIncident,
+          canCreateIncident: canCreateIncident,
+          onAck: (ev, comment) => notifier.acknowledgeEvent(ev.id, comment: comment),
+          onEscalate: (ev) => notifier.escalateEvent(ev.id),
+          onCreateOrOpenIncident: (ev) =>
+              _handleEventIncidentAction(context, notifier, ev),
+        );
+      case TwinSection.efficiency:
+        return TwinEfficiencyTab(
+          boilerHouseId: boilerHouseId,
+          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+              ? twin.boilerHouseAddress
+              : (initialTitle ?? 'Котельная #$boilerHouseId'),
+          canWrite: canWrite,
+          onOpenTrends: () => setState(() => _activeSection = TwinSection.params),
+        );
+      case TwinSection.maintenance:
+        return TwinMaintenanceTab(
+          boilerHouseId: boilerHouseId,
+          canWrite: canWrite,
+        );
+      case TwinSection.appeals:
+        return TwinAppealsTab(
+          boilerHouseId: boilerHouseId,
+          canWrite: canWrite || canCreateIncident,
+          onOpenIncidentById: widget.onOpenIncidentById,
+        );
+      case TwinSection.params:
+      case TwinSection.overview:
+        final canvasWidget = BoilerDigitalTwinCanvas(
+          latest: latest,
+          config: twin.config,
+          activeEvents: twin.activeEvents,
+          onShowTrend: (nodeKey, title) => showIosTelemetryTrendSheet(
+            context,
+            boilerHouseId: boilerHouseId,
+            nodeKey: nodeKey,
+            title: title,
+            boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                ? twin.boilerHouseAddress
+                : initialTitle,
+            initialLatest: latest,
+            initialConfig: twin.config,
+          ),
+          onOpenUnitPassport: openUnitObject,
+          onCreateOrOpenIncident: canCreateIncident
+              ? (ev) => _handleEventIncidentAction(context, notifier, ev)
+              : null,
+        );
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _StatusAndScenarioBar(
+              twin: twin,
+              latest: latest,
+              scenarios: state.scenarios,
+              statusColor: statusColor,
+              autoTick: state.simulatorAutoTick,
+              canWrite: canWrite,
+              onToggleAutoTick: notifier.toggleAutoTick,
+              onStopScenario: notifier.stopScenario,
+            ),
+            const SizedBox(height: 10),
+
+            if (useSingleWindowOverview) ...[
+              // Компоновка «в одном окне» по Сл. 6 PDF: 3D-сцена слева + живые KPI справа
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: 13, child: canvasWidget),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 7,
+                    child: TwinDesktopSummaryPanel(
+                      twin: twin,
+                      latest: latest,
+                      autoTick: state.simulatorAutoTick,
+                      onOpenParamsTab: () => setState(() => _activeSection = TwinSection.params),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+            ] else ...[
+              canvasWidget,
+              const SizedBox(height: 12),
+              _TopKpiCardsRow(
+                twin: twin,
+                latest: latest,
+                isCompact: isCompact,
+                onOpenTrend: (nodeKey, title) => showIosTelemetryTrendSheet(
+                  context,
+                  boilerHouseId: boilerHouseId,
+                  nodeKey: nodeKey,
+                  title: title,
+                  boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                      ? twin.boilerHouseAddress
+                      : initialTitle,
+                  initialLatest: latest,
+                  initialConfig: twin.config,
+                ),
+              ),
+              const SizedBox(height: 10),
+              _PipelineStripCard(
+                key: const ValueKey('twin_strip_supply'),
+                icon: Icons.arrow_upward_rounded,
+                iconColor: AppTheme.green(context),
+                title: 'ПОДАЧА',
+                metrics: [
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.supplyTempC),
+                    caption: latest.supplyTempTargetC != null
+                        ? 'температура, °C (норма ${TelemetryFormat.numRu(latest.supplyTempTargetC)})'
+                        : 'температура, °C',
+                    accentColor: _supplyTempColor(context, latest, twin.config),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.formatPressure(
+                      latest.supplyPressureKgf,
+                      unit: twin.config.pressureUnit,
+                      includeUnit: false,
+                    ),
+                    caption: 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
+                    accentColor: AppTheme.green(context),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.supplyFlowTH),
+                    caption: 'расход, т/ч',
+                    accentColor: AppTheme.green(context),
+                  ),
+                ],
+                onTap: () => showIosTelemetryTrendSheet(
+                  context,
+                  boilerHouseId: boilerHouseId,
+                  nodeKey: 'pipe_supply',
+                  title: 'Подающий трубопровод',
+                  boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                      ? twin.boilerHouseAddress
+                      : initialTitle,
+                  initialLatest: latest,
+                  initialConfig: twin.config,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _PipelineStripCard(
+                key: const ValueKey('twin_strip_return'),
+                icon: Icons.arrow_downward_rounded,
+                iconColor: AppTheme.accent(context),
+                title: 'ОБРАТКА',
+                metrics: [
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.returnTempC),
+                    caption: latest.deltaTC != null
+                        ? 'температура, °C (ΔT ${TelemetryFormat.numRu(latest.deltaTC)}°)'
+                        : 'температура, °C',
+                    accentColor: AppTheme.accent(context),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.formatPressure(
+                      latest.returnPressureKgf,
+                      unit: twin.config.pressureUnit,
+                      includeUnit: false,
+                    ),
+                    caption: latest.deltaPKgf != null
+                        ? 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)} (ΔP ${TelemetryFormat.formatPressure(latest.deltaPKgf, unit: twin.config.pressureUnit, includeUnit: false)})'
+                        : 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
+                    accentColor: AppTheme.accent(context),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.returnFlowTH),
+                    caption: 'расход, т/ч',
+                    accentColor: AppTheme.accent(context),
+                  ),
+                ],
+                onTap: () => showIosTelemetryTrendSheet(
+                  context,
+                  boilerHouseId: boilerHouseId,
+                  nodeKey: 'pipe_return',
+                  title: 'Обратный трубопровод',
+                  boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                      ? twin.boilerHouseAddress
+                      : initialTitle,
+                  initialLatest: latest,
+                  initialConfig: twin.config,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _PipelineStripCard(
+                key: const ValueKey('twin_strip_gas'),
+                icon: Icons.local_fire_department_rounded,
+                iconColor: AppTheme.orange(context),
+                title: 'ГАЗ',
+                metrics: [
+                  _StripMetric(
+                    value: TelemetryFormat.formatPressure(
+                      latest.gasPressureKgf,
+                      unit: twin.config.pressureUnit,
+                      includeUnit: false,
+                    ),
+                    caption: 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
+                    accentColor: AppTheme.orange(context),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.gasFlowM3H),
+                    caption: 'расход, м³/ч',
+                    accentColor: AppTheme.orange(context),
+                  ),
+                  _StripMetric(
+                    value: (latest.gasCh4Alarm || latest.gasCoAlarm)
+                        ? 'ТРЕВОГА'
+                        : (latest.gasValveOpen == false ? 'Закрыт' : 'Норма'),
+                    caption: 'ГРУ · CH₄ / CO',
+                    accentColor: (latest.gasCh4Alarm || latest.gasCoAlarm)
+                        ? AppTheme.red(context)
+                        : AppTheme.green(context),
+                  ),
+                ],
+                onTap: () => showIosTelemetryTrendSheet(
+                  context,
+                  boilerHouseId: boilerHouseId,
+                  nodeKey: 'pipe_gas',
+                  title: 'Газовый контур (ГРУ)',
+                  boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                      ? twin.boilerHouseAddress
+                      : initialTitle,
+                  initialLatest: latest,
+                  initialConfig: twin.config,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _PipelineStripCard(
+                key: const ValueKey('twin_strip_aux'),
+                icon: Icons.electric_bolt_rounded,
+                iconColor: const Color(0xFF0D9488),
+                title: 'ПОДПИТКА И ЭЛЕКТРОСНАБЖЕНИЕ',
+                metrics: [
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.makeupFlowTH),
+                    caption: 'подпитка ΔG, т/ч',
+                    accentColor: (latest.makeupFlowTH != null &&
+                            latest.makeupFlowTH! > twin.config.maxMakeupFlowTH)
+                        ? AppTheme.red(context)
+                        : const Color(0xFF0D9488),
+                  ),
+                  _StripMetric(
+                    value: TelemetryFormat.numRu(latest.electricPowerKw),
+                    caption: 'электричество, кВт',
+                    accentColor: AppTheme.systemIndigo,
+                  ),
+                  _StripMetric(
+                    value: latest.avrOnReserve
+                        ? 'АВР (резерв)'
+                        : (latest.gridVoltageV != null
+                            ? '${TelemetryFormat.numRu(latest.gridVoltageV, decimals: 0)} В'
+                            : 'Основной'),
+                    caption: 'ввод ГРЩ-0,4 кВ',
+                    accentColor: latest.avrOnReserve
+                        ? AppTheme.orange(context)
+                        : AppTheme.green(context),
+                  ),
+                ],
+                onTap: () => showIosTelemetryTrendSheet(
+                  context,
+                  boilerHouseId: boilerHouseId,
+                  nodeKey: 'pipe_makeup',
+                  title: 'Подпитка и электроснабжение',
+                  boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                      ? twin.boilerHouseAddress
+                      : initialTitle,
+                  initialLatest: latest,
+                  initialConfig: twin.config,
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+
+            _RecentEventsCard(
+              events: twin.recentEvents,
+              activeCount: twin.activeEvents.length,
+              canAck: canWrite || canCreateIncident,
+              canCreateIncident: canCreateIncident,
+              onAck: (ev) => notifier.acknowledgeEvent(ev.id),
+              onCreateOrOpenIncident: (ev) =>
+                  _handleEventIncidentAction(context, notifier, ev),
+            ),
+          ],
+        );
+    }
   }
 
   Color _supplyTempColor(
@@ -532,7 +764,7 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
     BoilerTelemetryEventModel ev,
   ) async {
     if (ev.linkedIncidentId != null) {
-      onOpenIncidentById?.call(ev.linkedIncidentId!);
+      widget.onOpenIncidentById?.call(ev.linkedIncidentId!);
       return;
     }
     final incId = await notifier.createIncidentFromEvent(ev.id);
@@ -541,7 +773,7 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Создан инцидент #$incId по событию телеметрии')),
       );
-      onOpenIncidentById?.call(incId);
+      widget.onOpenIncidentById?.call(incId);
     }
   }
 
@@ -1259,7 +1491,7 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
                         spacing: 8,
                         runSpacing: 6,
                         children: [
-                          if (widget.canAck && ev.status == 'active')
+                          if (widget.canAck && ev.status == 'active' && ev.id > 0 && ev.source != 'incident')
                             OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
                                 visualDensity: VisualDensity.compact,

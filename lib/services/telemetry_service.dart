@@ -4,6 +4,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
@@ -56,6 +57,13 @@ class TelemetryService {
         );
   }
 
+  /// Удаляет локальный кэш телеметрии котельной (например, при остановке тренажёра).
+  Future<void> clearCachedLatest(int boilerHouseId) async {
+    await (_db.delete(_db.boilerTelemetryLatestLocal)
+          ..where((t) => t.boilerHouseId.equals(boilerHouseId)))
+        .go();
+  }
+
   /// Читает последний локальный снимок котельной из Drift (для мгновенного офлайн-старта).
   Future<BoilerTelemetryLatestModel?> getCachedLatest(int boilerHouseId) async {
     final row = await (_db.select(_db.boilerTelemetryLatestLocal)
@@ -98,6 +106,15 @@ class TelemetryService {
     return list
         .whereType<Map<String, dynamic>>()
         .map(TelemetryOverviewModel.fromJson)
+        .toList();
+  }
+
+  Future<List<BoilerHouseComparisonItemModel>> fetchComparison() async {
+    final resp = await _dio.get<dynamic>('/telemetry/comparison');
+    final list = resp.data as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(BoilerHouseComparisonItemModel.fromJson)
         .toList();
   }
 
@@ -214,12 +231,73 @@ class TelemetryService {
         .toList();
   }
 
+  Future<TelemetryEventsJournalModel> fetchEventsJournal({
+    int? boilerHouseId,
+    String? severity,
+    String? status,
+    bool escalatedOnly = false,
+    String? search,
+    int limit = 100,
+    int offset = 0,
+  }) async {
+    final resp = await _dio.get<dynamic>(
+      '/telemetry/events',
+      queryParameters: {
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        if (severity != null && severity.isNotEmpty) 'severity': severity,
+        if (status != null && status.isNotEmpty) 'status': status,
+        if (escalatedOnly) 'escalated_only': true,
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'limit': limit,
+        'offset': offset,
+      },
+    );
+    return TelemetryEventsJournalModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<Uint8List> downloadEventsJournalXlsx({
+    int? boilerHouseId,
+    String? severity,
+    String? status,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/telemetry/events/export.xlsx',
+      queryParameters: {
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        if (severity != null && severity.isNotEmpty) 'severity': severity,
+        if (status != null && status.isNotEmpty) 'status': status,
+      },
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
   Future<BoilerTelemetryEventModel> acknowledgeEvent(
     int boilerHouseId,
-    int eventId,
-  ) async {
+    int eventId, {
+    String? comment,
+  }) async {
     final resp = await _dio.post<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/events/$eventId/ack',
+      data: (comment != null && comment.trim().isNotEmpty)
+          ? {'comment': comment.trim()}
+          : null,
+    );
+    return BoilerTelemetryEventModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<BoilerTelemetryEventModel> escalateEvent(
+    int boilerHouseId,
+    int eventId, {
+    int? targetUserId,
+  }) async {
+    final resp = await _dio.post<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/events/$eventId/escalate',
+      data: targetUserId != null ? {'target_user_id': targetUserId} : const <String, dynamic>{},
     );
     return BoilerTelemetryEventModel.fromJson(
       Map<String, dynamic>.from(resp.data as Map),
@@ -296,5 +374,289 @@ class TelemetryService {
     await _dio.delete<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/devices/$deviceId',
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фаза 3: Энергоэффективность и удельные расходы на 1 Гкал
+  // ---------------------------------------------------------------------------
+
+  Future<BoilerEfficiencyReportModel> fetchEfficiencyReport(
+    int boilerHouseId, {
+    String period = '7d',
+  }) async {
+    final resp = await _dio.get<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/efficiency',
+      queryParameters: {'period': period},
+    );
+    return BoilerEfficiencyReportModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<BoilerEfficiencyBenchmarkModel> updateEfficiencyBenchmarks(
+    int boilerHouseId,
+    BoilerEfficiencyBenchmarkModel benchmark,
+  ) async {
+    final resp = await _dio.put<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/efficiency/benchmarks',
+      data: benchmark.toUpdateJson(),
+    );
+    return BoilerEfficiencyBenchmarkModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<Uint8List> downloadEfficiencyXlsx(
+    int boilerHouseId, {
+    String period = '7d',
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/boiler-houses/$boilerHouseId/telemetry/efficiency/export.xlsx',
+      queryParameters: {'period': period},
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<List<BoilerEfficiencySummaryItemModel>> fetchEfficiencySummary({
+    String period = '7d',
+  }) async {
+    final resp = await _dio.get<dynamic>(
+      '/telemetry/efficiency/summary',
+      queryParameters: {'period': period},
+    );
+    final list = resp.data as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(BoilerEfficiencySummaryItemModel.fromJson)
+        .toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фаза 4: Регламентное обслуживание ТО/ППР по моточасам и поверки КИПиА
+  // ---------------------------------------------------------------------------
+
+  Future<BoilerHouseMaintenanceOverviewModel> fetchMaintenanceOverview(
+    int boilerHouseId,
+  ) async {
+    final resp = await _dio.get<dynamic>(
+      '/boiler-houses/$boilerHouseId/maintenance/overview',
+    );
+    return BoilerHouseMaintenanceOverviewModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<MaintenanceTaskModel> createMaintenanceTask(
+    int boilerHouseId, {
+    int? equipmentUnitId,
+    int? componentId,
+    required String taskType,
+    required String title,
+    int? intervalHours,
+    int? intervalDays,
+    int? dueAtHours,
+    DateTime? dueAtDate,
+    String? notes,
+  }) async {
+    final resp = await _dio.post<dynamic>(
+      '/boiler-houses/$boilerHouseId/maintenance/tasks',
+      data: {
+        if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
+        if (componentId != null) 'component_id': componentId,
+        'task_type': taskType,
+        'title': title,
+        if (intervalHours != null) 'interval_hours': intervalHours,
+        if (intervalDays != null) 'interval_days': intervalDays,
+        if (dueAtHours != null) 'due_at_hours': dueAtHours,
+        if (dueAtDate != null) 'due_at_date': dueAtDate.toUtc().toIso8601String(),
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      },
+    );
+    return MaintenanceTaskModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<void> completeMaintenanceTask(
+    int boilerHouseId,
+    int taskId, {
+    String? notes,
+    bool createNext = true,
+    int? actualOperatingHours,
+  }) async {
+    await _dio.post<dynamic>(
+      '/boiler-houses/$boilerHouseId/maintenance/tasks/$taskId/complete',
+      data: {
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+        'create_next': createNext,
+        if (actualOperatingHours != null) 'actual_operating_hours': actualOperatingHours,
+      },
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фаза 5: 5-шаговый замкнутый контур «Обращения жителей ↔ Телеметрия»
+  // ---------------------------------------------------------------------------
+
+  Future<BoilerHouseAppealsModel> fetchBoilerHouseAppeals(
+    int boilerHouseId, {
+    String? verdict,
+    String? status,
+  }) async {
+    final resp = await _dio.get<dynamic>(
+      '/boiler-houses/$boilerHouseId/appeals',
+      queryParameters: {
+        if (verdict != null && verdict.isNotEmpty) 'verdict': verdict,
+        if (status != null && status.isNotEmpty) 'status': status,
+      },
+    );
+    return BoilerHouseAppealsModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<IncidentTelemetryVerificationModel?> fetchIncidentTelemetryVerification(
+    int incidentId,
+  ) async {
+    final resp = await _dio.get<dynamic>(
+      '/incidents/$incidentId/telemetry-verification',
+    );
+    if (resp.data == null) return null;
+    return IncidentTelemetryVerificationModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<IncidentTelemetryVerificationModel> verifyIncidentTelemetry(
+    int incidentId, {
+    int? windowMinutes,
+    bool includeSimulator = false,
+  }) async {
+    final resp = await _dio.post<dynamic>(
+      '/incidents/$incidentId/verify-telemetry',
+      data: {
+        if (windowMinutes != null) 'window_minutes': windowMinutes,
+        'include_simulator': includeSimulator,
+      },
+    );
+    return IncidentTelemetryVerificationModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<IncidentTelemetryVerificationModel> updateAppealTelemetryDecision(
+    int incidentId, {
+    String? dispatchDecision,
+    String? dispatchJustification,
+    bool applyDraftToGisAnswer = false,
+  }) async {
+    final resp = await _dio.patch<dynamic>(
+      '/incidents/$incidentId/telemetry-decision',
+      data: {
+        if (dispatchDecision != null) 'dispatch_decision': dispatchDecision,
+        if (dispatchJustification != null) 'dispatch_justification': dispatchJustification,
+        'apply_draft_to_gis_answer': applyDraftToGisAnswer,
+      },
+    );
+    return IncidentTelemetryVerificationModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Фаза 6: Дооснащение (4 этапа), Качество данных и Пилотные KPI
+  // ---------------------------------------------------------------------------
+
+  Future<BoilerTelemetryCommissioningModel> fetchCommissioning(int boilerHouseId) async {
+    final resp = await _dio.get<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/commissioning',
+    );
+    return BoilerTelemetryCommissioningModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<BoilerTelemetryCommissioningModel> updateCommissioning(
+    int boilerHouseId, {
+    int? currentStage,
+    List<CommissioningPointModel>? points,
+    String? hardwareSpecNotes,
+  }) async {
+    final resp = await _dio.put<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/commissioning',
+      data: {
+        if (currentStage != null) 'current_stage': currentStage,
+        if (points != null) 'points': points.map((p) => p.toJson()).toList(),
+        if (hardwareSpecNotes != null) 'hardware_spec_notes': hardwareSpecNotes,
+      },
+    );
+    return BoilerTelemetryCommissioningModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<TelemetryDataQualityModel> fetchDataQuality(int boilerHouseId) async {
+    final resp = await _dio.get<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/data-quality',
+    );
+    return TelemetryDataQualityModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<BoilerTelemetryLatestModel> sendTestPacket(int boilerHouseId) async {
+    final resp = await _dio.post<dynamic>(
+      '/boiler-houses/$boilerHouseId/telemetry/test-packet',
+    );
+    return BoilerTelemetryLatestModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<PilotKpiReportModel> fetchPilotKpi({
+    String period = '30d',
+    int? boilerHouseId,
+  }) async {
+    final resp = await _dio.get<dynamic>(
+      '/telemetry/pilot-kpi',
+      queryParameters: {
+        'period': period,
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      },
+    );
+    return PilotKpiReportModel.fromJson(
+      Map<String, dynamic>.from(resp.data as Map),
+    );
+  }
+
+  Future<Uint8List> downloadPilotKpiXlsx({
+    String period = '30d',
+    int? boilerHouseId,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/telemetry/pilot-kpi/export.xlsx',
+      queryParameters: {
+        'period': period,
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      },
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
+  }
+
+  Future<Uint8List> downloadPilotKpiPdf({
+    String period = '30d',
+    int? boilerHouseId,
+  }) async {
+    final resp = await _dio.get<List<int>>(
+      '/telemetry/pilot-kpi/export.pdf',
+      queryParameters: {
+        'period': period,
+        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+      },
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
   }
 }

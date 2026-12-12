@@ -18,6 +18,7 @@ import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
+import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
 import '../widgets/equipment/incident_equipment_defects_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
@@ -815,6 +816,16 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                               ),
                             ],
                           ),
+                        ),
+                      ],
+                      if (incident.id > 0 &&
+                          (incident.boilerHouseId != null || incident.isGisAppeal)) ...[
+                        const SizedBox(height: 14),
+                        IncidentTelemetryVerificationCard(
+                          incidentId: incident.id,
+                          isGisAppeal: incident.isGisAppeal,
+                          canEdit: canEdit,
+                          onAppliedToGis: _refresh,
                         ),
                       ],
                       if (incident.equipmentUnit != null ||

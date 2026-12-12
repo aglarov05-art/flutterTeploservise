@@ -273,11 +273,19 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     _simTimer?.cancel();
     state = state.copyWith(simulatorAutoTick: false, isSubmitting: true);
     try {
-      await ref.read(telemetryServiceProvider).runScenario(
-            boilerHouseId,
-            scenarioCode: 'stop',
-          );
-      if (!_disposed) await refresh();
+      final service = ref.read(telemetryServiceProvider);
+      await service.runScenario(
+        boilerHouseId,
+        scenarioCode: 'stop',
+      );
+      try {
+        await service.clearCachedLatest(boilerHouseId);
+      } catch (_) {}
+      if (!_disposed) {
+        await refresh();
+        // Обновляем сводку на карте, чтобы убрать старые симуляторные показатели с мини-карточки
+        ref.read(telemetryOverviewProvider.notifier).refresh();
+      }
     } finally {
       if (!_disposed) state = state.copyWith(isSubmitting: false);
     }
@@ -295,7 +303,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
 
   void _ensureSimTimer() {
     _simTimer?.cancel();
-    _simTimer = Timer.periodic(const Duration(seconds: 4), (_) async {
+    _simTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       if (_disposed || !state.simulatorAutoTick) {
         _simTimer?.cancel();
         return;
@@ -358,9 +366,18 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     }
   }
 
-  Future<void> acknowledgeEvent(int eventId) async {
+  Future<void> acknowledgeEvent(int eventId, {String? comment}) async {
     try {
-      await ref.read(telemetryServiceProvider).acknowledgeEvent(boilerHouseId, eventId);
+      await ref
+          .read(telemetryServiceProvider)
+          .acknowledgeEvent(boilerHouseId, eventId, comment: comment);
+      if (!_disposed) await refresh();
+    } catch (_) {}
+  }
+
+  Future<void> escalateEvent(int eventId) async {
+    try {
+      await ref.read(telemetryServiceProvider).escalateEvent(boilerHouseId, eventId);
       if (!_disposed) await refresh();
     } catch (_) {}
   }

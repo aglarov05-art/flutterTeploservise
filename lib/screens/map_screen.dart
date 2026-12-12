@@ -68,6 +68,8 @@ import '../utils/offline_write.dart';
 import '../widgets/sync_status_badge.dart';
 import '../widgets/offline_guard.dart';
 import '../widgets/map_floating_menu.dart';
+import 'boiler_houses_comparison_screen.dart';
+import 'digital_twin_pilot_kpi_screen.dart';
 
 class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
@@ -178,6 +180,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   bool _loggedMissingNetworkPerm = false;
   int _lastEditorTapMs = 0;
   Offset? _lastEditorTapScreenPt;
+  bool _liveNetworkTelemetryOverlay = false;
 
   static int _computeZoomBucket(double zoom) {
     if (zoom < 13.0) return 0;
@@ -212,6 +215,97 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (a[key] != b[key]) return false;
     }
     return true;
+  }
+
+  void _openDigitalTwinHubMenu(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final orange = AppTheme.orange(context);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 480),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) => Container(
+          decoration: BoxDecoration(
+            color: Theme.of(ctx).scaffoldBackgroundColor,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'Цифровой двойник котельных',
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 10),
+                ListTile(
+                  leading: Icon(Icons.compare_arrows_rounded, color: accent),
+                  title: const Text('Сравнение котельных', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Единая витрина режимов, КПД и аварий'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const BoilerHousesComparisonScreen(),
+                      ),
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: Icon(Icons.analytics_outlined, color: accent),
+                  title: const Text('Эффекты и KPI (Пилот)', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Мониторинг, обращения, выезды, энергоэффективность + Excel/PDF'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => DigitalTwinPilotKpiScreen(
+                          onOpenBoilerHouse: (bhId, addr) {
+                            Navigator.of(context).push(
+                              MaterialPageRoute<void>(
+                                builder: (_) => BoilerDigitalTwinScreen(
+                                  boilerHouseId: bhId,
+                                  initialTitle: addr,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                SwitchListTile(
+                  secondary: Icon(Icons.sensors_rounded, color: orange),
+                  title: const Text('Живой режим теплосети', style: TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: const Text('Подсвечивать ветки от котельных в аварии или недотопе'),
+                  value: _liveNetworkTelemetryOverlay,
+                  onChanged: (v) {
+                    setState(() => _liveNetworkTelemetryOverlay = v);
+                    setSheetState(() {});
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _onBoilerHouseMarkerTap(BoilerHouseResponse bh) {
@@ -3575,6 +3669,34 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if (_cachedNetworkPolylines.isNotEmpty)
                           PolylineLayer(polylines: _cachedNetworkPolylines),
+                        if (_liveNetworkTelemetryOverlay && mapVisualData.pipeSegments.isNotEmpty)
+                          Consumer(
+                            builder: (ctx, ref, _) {
+                              final telMap = ref.watch(telemetryOverviewProvider);
+                              final liveLines = <Polyline>[];
+                              for (final seg in mapVisualData.pipeSegments) {
+                                final bhId = seg.boilerHouseId;
+                                if (bhId == null || seg.coordinates.length < 2) continue;
+                                final ov = telMap[bhId];
+                                if (ov == null) continue;
+                                final isCrit = ov.overallStatus == 'critical';
+                                final isWarn = ov.overallStatus == 'warning';
+                                if (!isCrit && !isWarn) continue;
+                                liveLines.add(
+                                  Polyline(
+                                    points: seg.coordinates,
+                                    strokeWidth: isCrit ? 9.0 : 7.0,
+                                    color: (isCrit
+                                            ? AppTheme.red(ctx)
+                                            : AppTheme.orange(ctx))
+                                        .withValues(alpha: 0.45),
+                                  ),
+                                );
+                              }
+                              if (liveLines.isEmpty) return const SizedBox.shrink();
+                              return PolylineLayer(polylines: liveLines);
+                            },
+                          ),
                         if (mapVisualData.pipeSegments.isNotEmpty &&
                             (_zoomBucket >= 3 ||
                                 _selectedSegmentUuid != null ||
@@ -3838,6 +3960,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         return button;
                       },
                     ),
+                    if (ref
+                            .watch(permissionStateProvider)
+                            .hasPermission(PermissionKey.boilerHouseRead) ||
+                        ref
+                            .watch(permissionStateProvider)
+                            .hasPermission(PermissionKey.equipmentRead)) ...[
+                      const SizedBox(height: 8),
+                      _buildTopButton(
+                        label: 'Двойник',
+                        icon: Icons.hub_outlined,
+                        iconColor: _liveNetworkTelemetryOverlay ? AppTheme.orange(context) : null,
+                        glassTint: _liveNetworkTelemetryOverlay ? AppTheme.orange(context) : null,
+                        onTap: () => _openDigitalTwinHubMenu(context),
+                      ),
+                    ],
                     // OFFLINE: очередь неотправленных изменений (скрыт, если пуста).
                     const Padding(
                       padding: EdgeInsets.only(top: 8),

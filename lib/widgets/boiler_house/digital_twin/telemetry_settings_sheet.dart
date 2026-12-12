@@ -5,6 +5,8 @@
 /// 4) «Схема 2.5D/3D» — переключение авто-мнемосхемы и кастомной 3D-подложки.
 library;
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -68,11 +70,15 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
 
   // Вкладка 2: Уставки и график
   late String _curveCode;
+  late String _pressureUnit;
   late final TextEditingController _minGasCtrl;
   late final TextEditingController _maxMakeupCtrl;
   late final TextEditingController _targetEffCtrl;
   late final TextEditingController _tempDevCtrl;
+  late final TextEditingController _escalationMinCtrl;
   late bool _autoIncident;
+  late bool _pushOnAlarm;
+  late bool _pushOnCritical;
 
   // Вкладка 3: Контроллеры
   List<BoilerTelemetryDeviceModel> _devices = const [];
@@ -85,12 +91,24 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   late String _visualMode;
   late final TextEditingController _customUrlCtrl;
 
+  // Вкладка 5: Дооснащение (4 этапа)
+  BoilerTelemetryCommissioningModel? _commissioning;
+  int _commStage = 1;
+  List<CommissioningPointModel> _commPoints = const [];
+  final _commNotesCtrl = TextEditingController();
+  bool _loadingComm = true;
+
+  // Вкладка 6: Качество данных (Data Quality)
+  TelemetryDataQualityModel? _dataQuality;
+  bool _loadingDq = true;
+  bool _sendingTestPacket = false;
+
   bool _saving = false;
 
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this, initialIndex: widget.initialTab.clamp(0, 3));
+    _tabs = TabController(length: 6, vsync: this, initialIndex: widget.initialTab.clamp(0, 5));
     final l = widget.twin.latest;
     final c = widget.twin.config;
 
@@ -105,16 +123,23 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     _tOutCtrl = TextEditingController(text: l?.outdoorTempC?.toStringAsFixed(1) ?? '5.0');
 
     _curveCode = c.tempCurveCode;
+    _pressureUnit = c.pressureUnit;
     _minGasCtrl = TextEditingController(text: c.minGasPressureKgf.toStringAsFixed(2));
     _maxMakeupCtrl = TextEditingController(text: c.maxMakeupFlowTH.toStringAsFixed(1));
     _targetEffCtrl = TextEditingController(text: c.targetEfficiencyPct.toStringAsFixed(0));
     _tempDevCtrl = TextEditingController(text: c.tempDeviationWarnC.toStringAsFixed(1));
+    _escalationMinCtrl =
+        TextEditingController(text: (c.escalationDelaySec / 60.0).round().clamp(1, 120).toString());
     _autoIncident = c.autoCreateIncident;
+    _pushOnAlarm = c.pushOnAlarm;
+    _pushOnCritical = c.pushOnCritical;
 
     _visualMode = c.twinVisualMode;
     _customUrlCtrl = TextEditingController(text: c.customSchematicUrl ?? '');
 
     _loadDevices();
+    _loadCommissioning();
+    _loadDataQuality();
   }
 
   @override
@@ -134,8 +159,10 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       _maxMakeupCtrl,
       _targetEffCtrl,
       _tempDevCtrl,
+      _escalationMinCtrl,
       _devNameCtrl,
       _customUrlCtrl,
+      _commNotesCtrl,
     ]) {
       ctrl.dispose();
     }
@@ -193,11 +220,16 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
         .read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier)
         .updateConfig({
       'temp_curve_code': _curveCode,
+      'pressure_unit': _pressureUnit,
       if (_parseNum(_minGasCtrl) != null) 'min_gas_pressure_kgf': _parseNum(_minGasCtrl),
       if (_parseNum(_maxMakeupCtrl) != null) 'max_makeup_flow_t_h': _parseNum(_maxMakeupCtrl),
       if (_parseNum(_targetEffCtrl) != null) 'target_efficiency_pct': _parseNum(_targetEffCtrl),
       if (_parseNum(_tempDevCtrl) != null) 'temp_deviation_warn_c': _parseNum(_tempDevCtrl),
+      if (_parseNum(_escalationMinCtrl) != null)
+        'escalation_delay_sec': ((_parseNum(_escalationMinCtrl)! * 60).round()).clamp(30, 7200),
       'auto_create_incident': _autoIncident,
+      'push_on_alarm': _pushOnAlarm,
+      'push_on_critical': _pushOnCritical,
     });
     if (mounted) {
       setState(() => _saving = false);
@@ -318,6 +350,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 Tab(text: 'Уставки и график'),
                 Tab(text: 'Контроллеры (API)'),
                 Tab(text: 'Схема 2.5D/3D'),
+                Tab(text: 'Дооснащение (4 этапа)'),
+                Tab(text: 'Качество данных'),
               ],
             ),
             Expanded(
@@ -328,6 +362,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   _buildThresholdsTab(accent),
                   _buildDevicesTab(accent, onSurface),
                   _buildVisualTab(accent, onSurface),
+                  _buildCommissioningTab(accent, onSurface),
+                  _buildDataQualityTab(accent, onSurface),
                 ],
               ),
             ),
@@ -446,6 +482,24 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 },
               ),
               const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                key: const ValueKey('settings_pressure_unit_dropdown'),
+                initialValue: _pressureUnit,
+                decoration: InputDecoration(
+                  labelText: 'Единицы отображения давления',
+                  isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                items: const [
+                  DropdownMenuItem(value: 'kgf', child: Text('кгс/см² (по умолчанию РСО)')),
+                  DropdownMenuItem(value: 'bar', child: Text('бар (1 кгс/см² = 0,981 бар)')),
+                  DropdownMenuItem(value: 'mpa', child: Text('МПа (1 кгс/см² = 0,098 МПа)')),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _pressureUnit = v);
+                },
+              ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(child: _numField(_tempDevCtrl, 'Допуск T подачи', '±°C')),
@@ -474,6 +528,29 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 ),
                 value: _autoIncident,
                 onChanged: (v) => setState(() => _autoIncident = v),
+              ),
+              const SizedBox(height: 8),
+              _numField(_escalationMinCtrl, 'SLA-эскалация без квитирования', 'мин'),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  'Push-уведомления при Аварии (останов котла / утечка)',
+                  style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
+                ),
+                value: _pushOnAlarm,
+                onChanged: (v) => setState(() => _pushOnAlarm = v),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  'Push-уведомления при Критической (загазованность / питание)',
+                  style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
+                ),
+                value: _pushOnCritical,
+                onChanged: (v) => setState(() => _pushOnCritical = v),
               ),
             ],
           ),
@@ -682,6 +759,401 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             label: const Text('Применить режим схемы', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
         ),
+      ],
+    );
+  }
+
+  Future<void> _loadCommissioning() async {
+    try {
+      final c = await ref.read(telemetryServiceProvider).fetchCommissioning(widget.boilerHouseId);
+      if (mounted) {
+        setState(() {
+          _commissioning = c;
+          _commStage = c.currentStage;
+          _commPoints = c.points;
+          _commNotesCtrl.text = c.hardwareSpecNotes ?? '';
+          _loadingComm = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingComm = false);
+    }
+  }
+
+  Future<void> _saveCommissioning() async {
+    setState(() => _saving = true);
+    try {
+      final updated = await ref.read(telemetryServiceProvider).updateCommissioning(
+            widget.boilerHouseId,
+            currentStage: _commStage,
+            points: _commPoints,
+            hardwareSpecNotes: _commNotesCtrl.text.trim(),
+          );
+      if (mounted) {
+        setState(() {
+          _commissioning = updated;
+          _commStage = updated.currentStage;
+          _commPoints = updated.points;
+          _saving = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Паспорт дооснащения сохранён')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _saving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка сохранения дооснащения: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadDataQuality() async {
+    try {
+      final dq = await ref.read(telemetryServiceProvider).fetchDataQuality(widget.boilerHouseId);
+      if (mounted) {
+        setState(() {
+          _dataQuality = dq;
+          _loadingDq = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingDq = false);
+    }
+  }
+
+  Future<void> _sendTestPacket() async {
+    if (_sendingTestPacket) return;
+    setState(() => _sendingTestPacket = true);
+    try {
+      await ref.read(telemetryServiceProvider).sendTestPacket(widget.boilerHouseId);
+      await ref.read(boilerDigitalTwinProvider(widget.boilerHouseId).notifier).refresh();
+      await _loadDataQuality();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Тестовый пакет успешно принят и обработан')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка отправки тестового пакета: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sendingTestPacket = false);
+    }
+  }
+
+  String _nextPointStatus(String current) {
+    switch (current) {
+      case 'missing':
+        return 'planned';
+      case 'planned':
+        return 'installed';
+      case 'installed':
+        return 'verified';
+      default:
+        return 'missing';
+    }
+  }
+
+  (String, Color) _pointStatusMeta(BuildContext ctx, String st) {
+    switch (st) {
+      case 'verified':
+        return ('Проверен', AppTheme.green(ctx));
+      case 'installed':
+        return ('Смонтирован', AppTheme.accent(ctx));
+      case 'planned':
+        return ('В плане', AppTheme.orange(ctx));
+      default:
+        return ('Нет датчика', Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.45));
+    }
+  }
+
+  Widget _buildCommissioningTab(Color accent, Color onSurface) {
+    if (_loadingComm) {
+      return const Center(child: CircularProgressIndicator.adaptive());
+    }
+    const stages = <(int, String)>[
+      (1, '01 Обследование'),
+      (2, '02 Подбор'),
+      (3, '03 Монтаж'),
+      (4, '04 Подключена'),
+    ];
+    final readiness = _commissioning?.readinessPct ?? 0.0;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const IosSectionHeader('4 этапа дооснащения котельной'),
+        IosGlassCard(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final (num, title) in stages)
+                    ChoiceChip(
+                      label: Text(title, style: const TextStyle(fontSize: 11.5)),
+                      selected: _commStage == num,
+                      onSelected: (_) => setState(() => _commStage = num),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Готовность точек измерения',
+                    style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.7)),
+                  ),
+                  Text(
+                    '${TelemetryFormat.numRu(readiness)}%',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: accent),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  minHeight: 7,
+                  value: (readiness / 100.0).clamp(0.0, 1.0),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        const IosSectionHeader('Чек-лист точек измерения (тап — сменить статус)'),
+        IosGlassCard(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Column(
+            children: [
+              for (int i = 0; i < _commPoints.length; i++) ...[
+                if (i > 0) Divider(height: 1, color: onSurface.withValues(alpha: 0.08)),
+                Builder(
+                  builder: (ctx) {
+                    final pt = _commPoints[i];
+                    final (stLabel, stCol) = _pointStatusMeta(ctx, pt.status);
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(pt.label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                      subtitle: Text(pt.group, style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.55))),
+                      trailing: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: stCol.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          stLabel,
+                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: stCol),
+                        ),
+                      ),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          final next = List<CommissioningPointModel>.from(_commPoints);
+                          next[i] = pt.copyWith(status: _nextPointStatus(pt.status));
+                          _commPoints = next;
+                        });
+                      },
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _commNotesCtrl,
+          maxLines: 3,
+          decoration: InputDecoration(
+            labelText: 'Спецификация шкафа, датчиков и линии связи',
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        const SizedBox(height: 14),
+        SizedBox(
+          height: 46,
+          child: FilledButton.icon(
+            style: FilledButton.styleFrom(
+              backgroundColor: accent,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            ),
+            onPressed: _saving ? null : _saveCommissioning,
+            icon: const Icon(Icons.save_rounded),
+            label: const Text('Сохранить паспорт дооснащения', style: TextStyle(fontWeight: FontWeight.w600)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDataQualityTab(Color accent, Color onSurface) {
+    if (_loadingDq) {
+      return const Center(child: CircularProgressIndicator.adaptive());
+    }
+    final dq = _dataQuality;
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+    final score = dq?.score ?? 0;
+    final scoreColor = score >= 85 ? green : (score >= 65 ? orange : red);
+    final owenJson = dq != null && dq.gatewayConfigs['owen_plc210'] != null
+        ? const JsonEncoder.withIndent('  ').convert(dq.gatewayConfigs['owen_plc210'])
+        : '';
+    final curlCmd = dq?.gatewayConfigs['curl_example']?.toString() ?? '';
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const IosSectionHeader('Индекс достоверности телеметрии (24 ч)'),
+        IosGlassCard(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    '$score%',
+                    style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.w900,
+                      color: scoreColor,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Аптайм пакетов: ${TelemetryFormat.numRu(dq?.packetsUptimePct ?? 0)}%',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          'Реальных точек за 24 ч: ${dq?.samples24h ?? 0}',
+                          style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.65)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  FilledButton.tonalIcon(
+                    onPressed: _sendingTestPacket ? null : _sendTestPacket,
+                    icon: _sendingTestPacket
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.send_rounded, size: 15),
+                    label: const Text('Отправить тестовый пакет', style: TextStyle(fontSize: 12)),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _loadDataQuality,
+                    icon: const Icon(Icons.refresh_rounded, size: 15),
+                    label: const Text('Пересчитать', style: TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (dq != null && dq.issues.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const IosSectionHeader('Выявленные замечания по датчикам'),
+          for (final iss in dq.issues) ...[
+            IosGlassCard(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    iss.message,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: iss.severity == 'critical' ? red : orange,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    iss.recommendation,
+                    style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.7)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ],
+        if (owenJson.isNotEmpty || curlCmd.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          const IosSectionHeader('Готовый шаблон интеграции ОВЕН ПЛК210 / ЛЭРС'),
+          IosGlassCard(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (owenJson.isNotEmpty) ...[
+                  SelectableText(
+                    owenJson,
+                    style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    if (owenJson.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: owenJson));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('JSON-маппинг ОВЕН скопирован')),
+                          );
+                        },
+                        icon: const Icon(Icons.copy_rounded, size: 14),
+                        label: const Text('Копировать ОВЕН JSON', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    if (curlCmd.isNotEmpty)
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: curlCmd));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('curl-пример скопирован')),
+                          );
+                        },
+                        icon: const Icon(Icons.terminal_rounded, size: 14),
+                        label: const Text('Копировать curl', style: TextStyle(fontSize: 11.5)),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ],
     );
   }
