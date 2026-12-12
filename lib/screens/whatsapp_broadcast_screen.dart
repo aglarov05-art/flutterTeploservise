@@ -16,6 +16,7 @@ import '../utils/network_errors.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/whatsapp_groups_widgets.dart';
 import 'whatsapp_dialog_chat_sheet.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
@@ -141,6 +142,13 @@ class _WhatsappBroadcastScreenState
   Timer? _dialogsPollTimer;
   bool _togglingBot = false;
 
+  // ── Групповые чаты WhatsApp (мониторинг 24/7) ──
+  WhatsappGroupsPage? _groupsPage;
+  bool _groupsLoading = false;
+  bool _groupsSyncing = false;
+  bool _groupsExpanded = true;
+  final Set<int> _togglingGroupIds = {};
+
   // ── Запомненный черновик сообщения ──
   String? _draftTitle;
   String? _draftMessage;
@@ -237,6 +245,7 @@ class _WhatsappBroadcastScreenState
         _dialogsError = null;
       });
     }
+    _loadGroupsSilent();
     try {
       final page =
           await ref.read(whatsappBroadcastServiceProvider).listDialogs(
@@ -3297,6 +3306,429 @@ class _WhatsappBroadcastScreenState
       ),
     );
   }
+  Future<void> _loadGroupsSilent({bool showSpinner = false}) async {
+    if (showSpinner && mounted) {
+      setState(() => _groupsLoading = true);
+    }
+    try {
+      final page =
+          await ref.read(whatsappBroadcastServiceProvider).listGroups();
+      if (!mounted) return;
+      setState(() {
+        _groupsPage = page;
+        _groupsLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _groupsLoading = false);
+    }
+  }
+
+  Future<void> _syncGroupsFromWhatsapp() async {
+    if (_groupsSyncing) return;
+    setState(() => _groupsSyncing = true);
+    try {
+      final page =
+          await ref.read(whatsappBroadcastServiceProvider).syncGroups();
+      if (!mounted) return;
+      setState(() {
+        _groupsPage = page;
+        _groupsSyncing = false;
+        _groupsExpanded = true;
+      });
+      await _loadBotSummarySilent();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Синхронизировано групп WhatsApp: ${page.syncedCount ?? page.total}',
+          ),
+          backgroundColor: _kWaDarkGreen,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _groupsSyncing = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _formatWaNetworkError(e, prefix: 'Не удалось загрузить группы'),
+          ),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  Future<void> _toggleGroupMonitoring(
+    WhatsappGroupChatItem g,
+    bool nextVal,
+  ) async {
+    if (_togglingGroupIds.contains(g.id)) return;
+    setState(() => _togglingGroupIds.add(g.id));
+    try {
+      final updated = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .updateGroupSettings(g.id, monitoringEnabled: nextVal);
+      if (!mounted) return;
+      setState(() {
+        _togglingGroupIds.remove(g.id);
+        final cur = _groupsPage;
+        if (cur != null) {
+          final nextItems = cur.items
+              .map((item) => item.id == updated.id ? updated : item)
+              .toList();
+          _groupsPage = WhatsappGroupsPage(
+            items: nextItems,
+            total: nextItems.length,
+            monitoredCount:
+                nextItems.where((x) => x.monitoringEnabled).length,
+            totalIncidentsCreated: nextItems.fold(
+              0,
+              (acc, x) => acc + x.incidentsCreatedCount,
+            ),
+            totalSpamWarnings: nextItems.fold(
+              0,
+              (acc, x) => acc + x.spamWarningsCount,
+            ),
+            defaultRulesText: cur.defaultRulesText,
+          );
+        }
+      });
+      await _loadBotSummarySilent();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _togglingGroupIds.remove(g.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _formatWaNetworkError(e, prefix: 'Не удалось обновить группу'),
+          ),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
+  Future<void> _openGroupSettingsSheet(WhatsappGroupChatItem g) async {
+    final updated = await showModalBottomSheet<WhatsappGroupChatItem>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WhatsappGroupSettingsSheet(
+        group: g,
+        locations: _locations,
+        defaultRulesText: _groupsPage?.defaultRulesText ?? '',
+      ),
+    );
+    if (updated != null && mounted) {
+      await _loadGroupsSilent();
+      await _loadBotSummarySilent();
+    }
+  }
+
+  Future<void> _openGroupActivitySheet(
+    WhatsappGroupChatItem g, {
+    required bool canCreate,
+  }) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WhatsappGroupActivitySheet(
+        group: g,
+        canSend: canCreate,
+      ),
+    );
+    if (mounted) {
+      await _loadGroupsSilent();
+    }
+  }
+
+  Widget _buildGroupsCard({required bool canCreate}) {
+    final cs = Theme.of(context).colorScheme;
+    final successClr = _waSuccessColor(context);
+    final infoClr = _waInfoColor(context);
+    final page = _groupsPage;
+    final items = page?.items ?? const <WhatsappGroupChatItem>[];
+    final monitoredCnt = page?.monitoredCount ?? _botSummary.monitoredGroupsCount;
+    final incCnt =
+        page?.totalIncidentsCreated ?? _botSummary.groupIncidentsCount;
+    final spamCnt =
+        page?.totalSpamWarnings ?? _botSummary.groupSpamWarningsCount;
+
+    return IosGlassCard(
+      key: const Key('wa_groups_card'),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: (monitoredCnt > 0 ? successClr : infoClr)
+                      .withAlpha(26),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(
+                  Icons.groups_rounded,
+                  color: monitoredCnt > 0 ? successClr : infoClr,
+                  size: 20,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Групповые чаты WhatsApp (24/7)',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Бот читает выбранные группы 24/7, уточняет жалобы ЖКХ, создаёт инциденты с датой и выдержками и напоминает правила при спаме.',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withAlpha(155),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: _groupsExpanded ? 'Свернуть' : 'Развернуть',
+                onPressed: () =>
+                    setState(() => _groupsExpanded = !_groupsExpanded),
+                icon: Icon(
+                  _groupsExpanded
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _buildCampaignStatPill(
+                label: 'На мониторинге: $monitoredCnt',
+                color: monitoredCnt > 0
+                    ? successClr
+                    : cs.onSurface.withAlpha(155),
+                bold: monitoredCnt > 0,
+              ),
+              _buildCampaignStatPill(
+                label: 'Инцидентов: $incCnt',
+                color: incCnt > 0
+                    ? AppTheme.orange(context)
+                    : cs.onSurface.withAlpha(155),
+                bold: incCnt > 0,
+              ),
+              _buildCampaignStatPill(
+                label: 'Антиспам: $spamCnt',
+                color: spamCnt > 0
+                    ? infoClr
+                    : cs.onSurface.withAlpha(155),
+              ),
+              if (canCreate)
+                OutlinedButton.icon(
+                  key: const Key('wa_groups_sync_btn'),
+                  onPressed: _groupsSyncing ? null : _syncGroupsFromWhatsapp,
+                  icon: _groupsSyncing
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.sync_rounded, size: 15),
+                  label: Text(
+                    _groupsSyncing ? 'Поиск групп...' : 'Найти группы в WA',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (_groupsExpanded) ...[
+            const SizedBox(height: 10),
+            if (_groupsLoading && items.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 12),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else if (items.isEmpty)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withAlpha(75),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  'Группы ещё не загружены. Нажмите «Найти группы в WA», чтобы определить все групповые чаты подключённого WhatsApp и включить мониторинг 24/7.',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: cs.onSurface.withAlpha(155),
+                  ),
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (final g in items)
+                    Container(
+                      key: Key('wa_group_row_${g.id}'),
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: cs.surfaceContainerHighest.withAlpha(70),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: g.monitoringEnabled
+                              ? _kWaGreen.withAlpha(110)
+                              : cs.outline.withAlpha(35),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      g.subject,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      [
+                                        'Участников: ${g.participantsCount}',
+                                        if (g.savedLocationName != null)
+                                          'Дом: ${g.savedLocationName}',
+                                        if (g.monitoringEnabled) '24/7 активен',
+                                      ].join(' · '),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: cs.onSurface.withAlpha(150),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (canCreate)
+                                Switch.adaptive(
+                                  key: Key('wa_group_monitor_switch_${g.id}'),
+                                  value: g.monitoringEnabled,
+                                  activeTrackColor: _kWaGreen,
+                                  onChanged: _togglingGroupIds.contains(g.id)
+                                      ? null
+                                      : (v) => _toggleGroupMonitoring(g, v),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              _buildCampaignStatPill(
+                                label: 'Сообщ.: ${g.messagesCount}',
+                                color: cs.onSurface.withAlpha(155),
+                              ),
+                              _buildCampaignStatPill(
+                                label: 'Инцидентов: ${g.incidentsCreatedCount}',
+                                color: g.incidentsCreatedCount > 0
+                                    ? AppTheme.orange(context)
+                                    : cs.onSurface.withAlpha(155),
+                              ),
+                              _buildCampaignStatPill(
+                                label: 'Правила/спам: ${g.spamWarningsCount}',
+                                color: g.spamWarningsCount > 0
+                                    ? infoClr
+                                    : cs.onSurface.withAlpha(155),
+                              ),
+                              if (canCreate)
+                                TextButton.icon(
+                                  key: Key('wa_group_settings_btn_${g.id}'),
+                                  onPressed: () => _openGroupSettingsSheet(g),
+                                  icon: const Icon(Icons.tune_rounded, size: 15),
+                                  label: const Text(
+                                    'Настройки',
+                                    style: TextStyle(fontSize: 12),
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                  ),
+                                ),
+                              TextButton.icon(
+                                key: Key('wa_group_log_btn_${g.id}'),
+                                onPressed: () => _openGroupActivitySheet(
+                                  g,
+                                  canCreate: canCreate,
+                                ),
+                                icon: const Icon(
+                                  Icons.receipt_long_rounded,
+                                  size: 15,
+                                ),
+                                label: const Text(
+                                  'Журнал 24/7',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
   // ── Вкладка «Диалоги и встроенный бот» ───────────────────────────────────
 
   Widget _buildDialogsTab({required bool canCreate}) {
@@ -3398,6 +3830,10 @@ class _WhatsappBroadcastScreenState
               ],
             ),
           ),
+          const SizedBox(height: 10),
+
+          // ── Групповые чаты WhatsApp (мониторинг 24/7, авто-инциденты ЖКХ и антиспам) ──
+          _buildGroupsCard(canCreate: canCreate),
           const SizedBox(height: 10),
 
           // ── Поиск и фильтры диалогов ──

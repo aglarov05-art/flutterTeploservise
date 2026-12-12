@@ -1025,6 +1025,10 @@ class WhatsappBotSummary {
   final int ownerPhonesPendingCount;
   final int botActiveCount;
   final int totalUnreadCount;
+  final int totalGroupsCount;
+  final int monitoredGroupsCount;
+  final int groupIncidentsCount;
+  final int groupSpamWarningsCount;
 
   const WhatsappBotSummary({
     this.botEnabled = true,
@@ -1033,6 +1037,10 @@ class WhatsappBotSummary {
     this.ownerPhonesPendingCount = 0,
     this.botActiveCount = 0,
     this.totalUnreadCount = 0,
+    this.totalGroupsCount = 0,
+    this.monitoredGroupsCount = 0,
+    this.groupIncidentsCount = 0,
+    this.groupSpamWarningsCount = 0,
   });
 
   int get attentionCount =>
@@ -1048,6 +1056,10 @@ class WhatsappBotSummary {
         ownerPhonesPendingCount: _toInt(j['owner_phones_pending_count']),
         botActiveCount: _toInt(j['bot_active_count']),
         totalUnreadCount: _toInt(j['total_unread_count']),
+        totalGroupsCount: _toInt(j['total_groups_count']),
+        monitoredGroupsCount: _toInt(j['monitored_groups_count']),
+        groupIncidentsCount: _toInt(j['group_incidents_count']),
+        groupSpamWarningsCount: _toInt(j['group_spam_warnings_count']),
       );
 }
 
@@ -1236,6 +1248,286 @@ class WhatsappDialogsPage {
               Map<String, dynamic>.from(j['summary'] as Map),
             )
           : const WhatsappBotSummary(),
+    );
+  }
+}
+
+class WhatsappGroupChatItem {
+  final int id;
+  final String groupJid;
+  final String subject;
+  final String? description;
+  final int participantsCount;
+  final bool announceOnly;
+  final bool monitoringEnabled;
+  final bool autoCreateIncidents;
+  final bool spamModerationEnabled;
+  final String groupRulesText;
+  final bool hasCustomRules;
+  final int spamCooldownMinutes;
+  final int autoCreateTimeoutMinutes;
+  final int? savedLocationId;
+  final String? savedLocationName;
+  final int? boilerHouseId;
+  final int messagesCount;
+  final int incidentsCreatedCount;
+  final int spamWarningsCount;
+  final int activeSessionsCount;
+  final String? lastMessageAt;
+  final String? lastSpamWarningAt;
+
+  const WhatsappGroupChatItem({
+    required this.id,
+    required this.groupJid,
+    required this.subject,
+    this.description,
+    this.participantsCount = 0,
+    this.announceOnly = false,
+    this.monitoringEnabled = false,
+    this.autoCreateIncidents = true,
+    this.spamModerationEnabled = true,
+    this.groupRulesText = '',
+    this.hasCustomRules = false,
+    this.spamCooldownMinutes = 10,
+    this.autoCreateTimeoutMinutes = 15,
+    this.savedLocationId,
+    this.savedLocationName,
+    this.boilerHouseId,
+    this.messagesCount = 0,
+    this.incidentsCreatedCount = 0,
+    this.spamWarningsCount = 0,
+    this.activeSessionsCount = 0,
+    this.lastMessageAt,
+    this.lastSpamWarningAt,
+  });
+
+  factory WhatsappGroupChatItem.fromJson(Map<String, dynamic> j) =>
+      WhatsappGroupChatItem(
+        id: _toInt(j['id']),
+        groupJid: (j['group_jid'] ?? '').toString(),
+        subject: (j['subject'] ?? '').toString(),
+        description: j['description']?.toString(),
+        participantsCount: _toInt(j['participants_count']),
+        announceOnly: j['announce_only'] == true,
+        monitoringEnabled: j['monitoring_enabled'] == true,
+        autoCreateIncidents: j['auto_create_incidents'] != false,
+        spamModerationEnabled: j['spam_moderation_enabled'] != false,
+        groupRulesText: (j['group_rules_text'] ?? '').toString(),
+        hasCustomRules: j['has_custom_rules'] == true,
+        spamCooldownMinutes: _toInt(j['spam_cooldown_minutes'], 10),
+        autoCreateTimeoutMinutes: _toInt(j['auto_create_timeout_minutes'], 15),
+        savedLocationId:
+            j['saved_location_id'] == null ? null : _toInt(j['saved_location_id']),
+        savedLocationName: j['saved_location_name']?.toString(),
+        boilerHouseId:
+            j['boiler_house_id'] == null ? null : _toInt(j['boiler_house_id']),
+        messagesCount: _toInt(j['messages_count']),
+        incidentsCreatedCount: _toInt(j['incidents_created_count']),
+        spamWarningsCount: _toInt(j['spam_warnings_count']),
+        activeSessionsCount: _toInt(j['active_sessions_count']),
+        lastMessageAt: j['last_message_at']?.toString(),
+        lastSpamWarningAt: j['last_spam_warning_at']?.toString(),
+      );
+}
+
+class WhatsappGroupsPage {
+  final List<WhatsappGroupChatItem> items;
+  final int total;
+  final int monitoredCount;
+  final int totalIncidentsCreated;
+  final int totalSpamWarnings;
+  final String defaultRulesText;
+  final int? syncedCount;
+  final int? createdCount;
+
+  const WhatsappGroupsPage({
+    this.items = const [],
+    this.total = 0,
+    this.monitoredCount = 0,
+    this.totalIncidentsCreated = 0,
+    this.totalSpamWarnings = 0,
+    this.defaultRulesText = '',
+    this.syncedCount,
+    this.createdCount,
+  });
+
+  factory WhatsappGroupsPage.fromJson(Map<String, dynamic> j) {
+    final raw = (j['items'] as List?) ?? const [];
+    return WhatsappGroupsPage(
+      items: raw
+          .whereType<Map>()
+          .map(
+            (e) => WhatsappGroupChatItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+      total: _toInt(j['total'], raw.length),
+      monitoredCount: _toInt(j['monitored_count']),
+      totalIncidentsCreated: _toInt(j['total_incidents_created']),
+      totalSpamWarnings: _toInt(j['total_spam_warnings']),
+      defaultRulesText: (j['default_rules_text'] ?? '').toString(),
+      syncedCount:
+          j['synced_count'] == null ? null : _toInt(j['synced_count']),
+      createdCount:
+          j['created_count'] == null ? null : _toInt(j['created_count']),
+    );
+  }
+}
+
+class WhatsappGroupMessageItem {
+  final int id;
+  final int groupChatId;
+  final int? complaintSessionId;
+  final int? incidentId;
+  final String direction;
+  final String senderType;
+  final String? senderPhone;
+  final String? senderPhoneDisplay;
+  final String? senderName;
+  final String text;
+  final String classification;
+  final String deliveryStatus;
+  final String? errorMessage;
+  final String? createdAt;
+
+  const WhatsappGroupMessageItem({
+    required this.id,
+    required this.groupChatId,
+    this.complaintSessionId,
+    this.incidentId,
+    required this.direction,
+    required this.senderType,
+    this.senderPhone,
+    this.senderPhoneDisplay,
+    this.senderName,
+    required this.text,
+    this.classification = 'normal',
+    this.deliveryStatus = 'received',
+    this.errorMessage,
+    this.createdAt,
+  });
+
+  bool get isBot => senderType == 'bot';
+  bool get isOutgoing => direction == 'out';
+
+  factory WhatsappGroupMessageItem.fromJson(Map<String, dynamic> j) =>
+      WhatsappGroupMessageItem(
+        id: _toInt(j['id']),
+        groupChatId: _toInt(j['group_chat_id']),
+        complaintSessionId: j['complaint_session_id'] == null
+            ? null
+            : _toInt(j['complaint_session_id']),
+        incidentId:
+            j['incident_id'] == null ? null : _toInt(j['incident_id']),
+        direction: (j['direction'] ?? 'in').toString(),
+        senderType: (j['sender_type'] ?? 'resident').toString(),
+        senderPhone: j['sender_phone']?.toString(),
+        senderPhoneDisplay: j['sender_phone_display']?.toString(),
+        senderName: j['sender_name']?.toString(),
+        text: (j['text'] ?? '').toString(),
+        classification: (j['classification'] ?? 'normal').toString(),
+        deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
+        errorMessage: j['error_message']?.toString(),
+        createdAt: j['created_at']?.toString(),
+      );
+}
+
+class WhatsappGroupSessionItem {
+  final int id;
+  final int groupChatId;
+  final String? senderPhoneDisplay;
+  final String? senderName;
+  final String status;
+  final String category;
+  final String categoryLabel;
+  final String severity;
+  final String severityLabel;
+  final String? extractedAddress;
+  final String? extractedEntrance;
+  final String? extractedFloor;
+  final String? extractedApartment;
+  final String? extractedSince;
+  final String? extractedSummary;
+  final int clarificationRounds;
+  final int? incidentId;
+  final String? firstComplaintAt;
+
+  const WhatsappGroupSessionItem({
+    required this.id,
+    required this.groupChatId,
+    this.senderPhoneDisplay,
+    this.senderName,
+    required this.status,
+    required this.category,
+    required this.categoryLabel,
+    required this.severity,
+    required this.severityLabel,
+    this.extractedAddress,
+    this.extractedEntrance,
+    this.extractedFloor,
+    this.extractedApartment,
+    this.extractedSince,
+    this.extractedSummary,
+    this.clarificationRounds = 0,
+    this.incidentId,
+    this.firstComplaintAt,
+  });
+
+  factory WhatsappGroupSessionItem.fromJson(Map<String, dynamic> j) =>
+      WhatsappGroupSessionItem(
+        id: _toInt(j['id']),
+        groupChatId: _toInt(j['group_chat_id']),
+        senderPhoneDisplay: j['sender_phone_display']?.toString(),
+        senderName: j['sender_name']?.toString(),
+        status: (j['status'] ?? 'gathering').toString(),
+        category: (j['category'] ?? 'other_jkh').toString(),
+        categoryLabel: (j['category_label'] ?? 'Вопрос ЖКХ').toString(),
+        severity: (j['severity'] ?? 'medium').toString(),
+        severityLabel: (j['severity_label'] ?? 'Средний').toString(),
+        extractedAddress: j['extracted_address']?.toString(),
+        extractedEntrance: j['extracted_entrance']?.toString(),
+        extractedFloor: j['extracted_floor']?.toString(),
+        extractedApartment: j['extracted_apartment']?.toString(),
+        extractedSince: j['extracted_since']?.toString(),
+        extractedSummary: j['extracted_summary']?.toString(),
+        clarificationRounds: _toInt(j['clarification_rounds']),
+        incidentId:
+            j['incident_id'] == null ? null : _toInt(j['incident_id']),
+        firstComplaintAt: j['first_complaint_at']?.toString(),
+      );
+}
+
+class WhatsappGroupActivity {
+  final WhatsappGroupChatItem group;
+  final List<WhatsappGroupMessageItem> messages;
+  final List<WhatsappGroupSessionItem> sessions;
+
+  const WhatsappGroupActivity({
+    required this.group,
+    this.messages = const [],
+    this.sessions = const [],
+  });
+
+  factory WhatsappGroupActivity.fromJson(Map<String, dynamic> j) {
+    final rawMsgs = (j['messages'] as List?) ?? const [];
+    final rawSess = (j['sessions'] as List?) ?? const [];
+    return WhatsappGroupActivity(
+      group: WhatsappGroupChatItem.fromJson(
+        Map<String, dynamic>.from((j['group'] as Map?) ?? const {}),
+      ),
+      messages: rawMsgs
+          .whereType<Map>()
+          .map(
+            (e) =>
+                WhatsappGroupMessageItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
+      sessions: rawSess
+          .whereType<Map>()
+          .map(
+            (e) =>
+                WhatsappGroupSessionItem.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .toList(),
     );
   }
 }

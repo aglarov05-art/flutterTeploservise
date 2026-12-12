@@ -631,6 +631,83 @@ class WhatsappBroadcastService {
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
+
+  // ── Групповые чаты WhatsApp (мониторинг 24/7, авто-инциденты ЖКХ и антиспам) ──
+
+  Future<WhatsappGroupsPage> listGroups() async {
+    final resp = await _dio.get('/whatsapp/groups');
+    return WhatsappGroupsPage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappGroupsPage> syncGroups() async {
+    final resp = await _dio.post(
+      '/whatsapp/groups/sync',
+      options: _retryableOptions(),
+    );
+    return WhatsappGroupsPage.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappGroupChatItem> updateGroupSettings(
+    int groupId, {
+    bool? monitoringEnabled,
+    bool? autoCreateIncidents,
+    bool? spamModerationEnabled,
+    String? groupRulesText,
+    bool updateGroupRulesText = false,
+    int? spamCooldownMinutes,
+    int? autoCreateTimeoutMinutes,
+    int? savedLocationId,
+    bool updateSavedLocationId = false,
+  }) async {
+    final data = <String, dynamic>{
+      'monitoring_enabled': ?monitoringEnabled,
+      'auto_create_incidents': ?autoCreateIncidents,
+      'spam_moderation_enabled': ?spamModerationEnabled,
+      if (updateGroupRulesText) 'group_rules_text': groupRulesText,
+      'spam_cooldown_minutes': ?spamCooldownMinutes,
+      'auto_create_timeout_minutes': ?autoCreateTimeoutMinutes,
+      if (updateSavedLocationId) 'saved_location_id': savedLocationId,
+    };
+    final resp = await _dio.patch(
+      '/whatsapp/groups/$groupId',
+      data: data,
+      options: _retryableOptions(),
+    );
+    return WhatsappGroupChatItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappGroupActivity> getGroupActivity(
+    int groupId, {
+    int limit = 100,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/groups/$groupId/messages',
+      queryParameters: {'limit': limit},
+    );
+    return WhatsappGroupActivity.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
+
+  Future<WhatsappGroupMessageItem> sendGroupMessage(
+    int groupId,
+    String text,
+  ) async {
+    final resp = await _dio.post(
+      '/whatsapp/groups/$groupId/send',
+      data: {'text': text.trim()},
+      options: _retryableOptions(),
+    );
+    return WhatsappGroupMessageItem.fromJson(
+      (resp.data as Map).cast<String, dynamic>(),
+    );
+  }
 }
 
 final whatsappBroadcastServiceProvider =

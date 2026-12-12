@@ -1667,4 +1667,219 @@ void main() {
       expect(find.byKey(const Key('wa_open_dossier_btn')), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'WhatsappBroadcastScreen: групповые чаты 24/7 (синхронизация, мониторинг, правила и журнал инцидентов)',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      bool monitoringEnabled = false;
+      String rulesText = 'Уважаемые участники! Только вопросы ЖКХ.';
+      bool synced = false;
+      Map<String, dynamic>? lastPatchedGroup;
+
+      Map<String, dynamic> buildGroupJson() => {
+            'id': 10,
+            'group_jid': '120363000111222@g.us',
+            'subject': 'Чат дома ул. Ленина 15',
+            'participants_count': 84,
+            'monitoring_enabled': monitoringEnabled,
+            'auto_create_incidents': true,
+            'spam_moderation_enabled': true,
+            'group_rules_text': rulesText,
+            'has_custom_rules': true,
+            'spam_cooldown_minutes': 10,
+            'auto_create_timeout_minutes': 15,
+            'saved_location_id': 5,
+            'saved_location_name': 'ул. Ленина, 15',
+            'messages_count': 12,
+            'incidents_created_count': 1,
+            'spam_warnings_count': 2,
+            'active_sessions_count': 0,
+          };
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/')) return const [];
+        if (opts.path.contains('/locations/')) {
+          return [
+            {'id': 5, 'name': 'ул. Ленина, 15'},
+          ];
+        }
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/bot/settings')) {
+          return {
+            'bot_enabled': true,
+            'total_dialogs': 0,
+            'needs_operator_count': 0,
+            'owner_phones_pending_count': 0,
+            'bot_active_count': 0,
+            'total_unread_count': 0,
+            'total_groups_count': synced ? 1 : 0,
+            'monitored_groups_count': (synced && monitoringEnabled) ? 1 : 0,
+            'group_incidents_count': synced ? 1 : 0,
+            'group_spam_warnings_count': synced ? 2 : 0,
+          };
+        }
+        if (opts.path.contains('/whatsapp/dialogs')) {
+          return {
+            'items': const [],
+            'total': 0,
+            'summary': {'bot_enabled': true},
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups/sync')) {
+          synced = true;
+          return {
+            'items': [buildGroupJson()],
+            'total': 1,
+            'monitored_count': monitoringEnabled ? 1 : 0,
+            'total_incidents_created': 1,
+            'total_spam_warnings': 2,
+            'synced_count': 1,
+            'created_count': 1,
+            'default_rules_text': rulesText,
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups/10/messages')) {
+          return {
+            'group': buildGroupJson(),
+            'sessions': [
+              {
+                'id': 1,
+                'group_chat_id': 10,
+                'sender_name': 'Магомед',
+                'sender_phone_display': '+7 (928) 123-45-67',
+                'status': 'created',
+                'category': 'heating',
+                'category_label': 'Отопление',
+                'severity': 'high',
+                'severity_label': 'Высокий',
+                'extracted_summary': 'Нет отопления — ул. Ленина, 15 (подъезд 2, кв. 45)',
+                'incident_id': 42,
+              },
+            ],
+            'messages': [
+              {
+                'id': 101,
+                'group_chat_id': 10,
+                'direction': 'in',
+                'sender_type': 'resident',
+                'sender_name': 'Магомед',
+                'text': 'Нет отопления во 2 подъезде!',
+                'classification': 'jkh_complaint',
+                'delivery_status': 'received',
+              },
+              {
+                'id': 102,
+                'group_chat_id': 10,
+                'direction': 'out',
+                'sender_type': 'bot',
+                'text': 'Инцидент №42 зарегистрирован',
+                'classification': 'incident_created',
+                'incident_id': 42,
+                'delivery_status': 'sent',
+              },
+            ],
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups/10') && opts.method == 'PATCH') {
+          final body = Map<String, dynamic>.from(opts.data as Map);
+          lastPatchedGroup = body;
+          if (body.containsKey('monitoring_enabled')) {
+            monitoringEnabled = body['monitoring_enabled'] == true;
+          }
+          if (body.containsKey('group_rules_text')) {
+            rulesText = (body['group_rules_text'] ?? '').toString();
+          }
+          return buildGroupJson();
+        }
+        if (opts.path.endsWith('/whatsapp/groups')) {
+          return {
+            'items': synced ? [buildGroupJson()] : const [],
+            'total': synced ? 1 : 0,
+            'monitored_count': (synced && monitoringEnabled) ? 1 : 0,
+            'total_incidents_created': synced ? 1 : 0,
+            'total_spam_warnings': synced ? 2 : 0,
+            'default_rules_text': rulesText,
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Переходим во вкладку «Диалоги» -> видим карточку групп 24/7 без overflow на 390px
+      await tester.tap(find.text('Диалоги'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_groups_card')), findsOneWidget);
+
+      // 2. Нажимаем «Найти группы в WA» -> появляется группа «Чат дома ул. Ленина 15»
+      await tester.ensureVisible(find.byKey(const Key('wa_groups_sync_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_groups_sync_btn')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('wa_group_row_10')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_group_row_10')), findsOneWidget);
+      expect(find.text('Чат дома ул. Ленина 15'), findsOneWidget);
+
+      // 3. Включаем тумблер мониторинга 24/7
+      await tester.ensureVisible(find.byKey(const Key('wa_group_monitor_switch_10')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_monitor_switch_10')));
+      await tester.pumpAndSettle();
+      expect(monitoringEnabled, isTrue);
+
+      // 4. Открываем «Настройки» группы, обновляем текст правил и сохраняем
+      await tester.ensureVisible(find.byKey(const Key('wa_group_settings_btn_10')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_settings_btn_10')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(const Key('wa_group_sheet_rules_input')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('wa_group_sheet_rules_input')),
+        'В чате строго без продаж и спама.',
+      );
+      await tester.ensureVisible(find.byKey(const Key('wa_group_save_settings_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_save_settings_btn')));
+      await tester.pumpAndSettle();
+      expect(lastPatchedGroup?['group_rules_text'], 'В чате строго без продаж и спама.');
+
+      // 5. Открываем «Журнал 24/7» и проверяем отображение созданного инцидента #42 и ленты
+      await tester.ensureVisible(find.byKey(const Key('wa_group_log_btn_10')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_group_log_btn_10')));
+      await tester.pumpAndSettle();
+      expect(find.text('Инцидент #42'), findsWidgets);
+      expect(find.text('Нет отопления во 2 подъезде!'), findsOneWidget);
+    },
+  );
 }
