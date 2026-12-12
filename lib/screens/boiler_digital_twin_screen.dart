@@ -21,6 +21,7 @@ import '../utils/app_theme.dart';
 import '../widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
 import '../widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
 import '../widgets/boiler_house/digital_twin/telemetry_settings_sheet.dart';
+import '../widgets/boiler_house/digital_twin/twin_object_detail_dialog.dart';
 import '../widgets/equipment/equipment_unit_detail_sheet.dart';
 import '../widgets/ios_ui.dart';
 
@@ -279,12 +280,37 @@ class BoilerDigitalTwinScreen extends ConsumerWidget {
                                         title: title,
                                       ),
                                       onOpenUnitPassport: (unit) {
-                                        if (unit.equipmentUnitId == null) return;
-                                        showEquipmentUnitDetailSheet(
+                                        showTwinObjectDetailDialog(
                                           context,
-                                          unitId: unit.equipmentUnitId!,
                                           boilerHouseId: boilerHouseId,
-                                          onChanged: notifier.refresh,
+                                          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+                                              ? twin.boilerHouseAddress
+                                              : (initialTitle ?? 'Котельная #$boilerHouseId'),
+                                          initialUnit: unit,
+                                          initialLatest: latest,
+                                          initialActiveEvents: twin.activeEvents,
+                                          onShowTrend: (nodeKey, title) =>
+                                              showIosTelemetryTrendSheet(
+                                            context,
+                                            boilerHouseId: boilerHouseId,
+                                            nodeKey: nodeKey,
+                                            title: title,
+                                          ),
+                                          onOpenFullEquipmentPassport: (eqUnitId) {
+                                            showEquipmentUnitDetailSheet(
+                                              context,
+                                              unitId: eqUnitId,
+                                              boilerHouseId: boilerHouseId,
+                                              onChanged: notifier.refresh,
+                                            );
+                                          },
+                                          onCreateOrOpenIncident: canCreateIncident
+                                              ? (ev) => _handleEventIncidentAction(
+                                                    context,
+                                                    notifier,
+                                                    ev,
+                                                  )
+                                              : null,
                                         );
                                       },
                                       onCreateOrOpenIncident: canCreateIncident

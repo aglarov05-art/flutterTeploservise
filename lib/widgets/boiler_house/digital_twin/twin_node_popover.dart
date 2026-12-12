@@ -1,6 +1,8 @@
-/// Плавающие стеклянные поповеры (`IosMapLiquidGlass`) для узлов (`1..N`, `Н`, `П`, `Г`, `Э`)
-/// и трубопроводов (`Подача`, `Обратка`, `Газ`, `Подпитка`) на схеме Цифрового двойника котельной.
+/// Плавающие стеклянные мини-карточки (поповеры) для узлов (`1..N`, `Н`, `П`, `Г`, `Э`)
+/// и трубопроводов (`Подача`, `Обратка`, `Газ`, `Подпитка`) на 3D-сцене Цифрового двойника котельной.
 library;
+
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -55,7 +57,9 @@ enum TwinPipeKind {
   }
 }
 
-/// Поповер узла схемы (Котёл 1..N, Сетевой насос Н, Подпитка П, Газ Г, Электрощит Э).
+/// Тёмная стеклянная мини-карточка узла при клике по котлу/агрегату на 3D-разрезе
+/// (название, статус, причина аварии, 3 живых показателя, сетка 2×2 «Инвентарный № / Наработка / ТО»,
+/// кнопки «Показать тренд» и «Карточка объекта»).
 class TwinNodePopoverCard extends StatelessWidget {
   final UnitTelemetryModel unit;
   final VoidCallback onClose;
@@ -70,242 +74,289 @@ class TwinNodePopoverCard extends StatelessWidget {
     this.onOpenPassport,
   });
 
-  String _formatDate(DateTime? dt) {
+  static String formatDateRu(DateTime? dt) {
     if (dt == null) return '—';
     final l = dt.toLocal();
     String two(int v) => v.toString().padLeft(2, '0');
     return '${two(l.day)}.${two(l.month)}.${l.year}';
   }
 
+  static String fallbackInventoryNumber(UnitTelemetryModel unit) {
+    if (unit.inventoryNumber != null && unit.inventoryNumber!.trim().isNotEmpty) {
+      return unit.inventoryNumber!.trim();
+    }
+    switch (unit.kind) {
+      case 'boiler':
+        final n = (unit.boilerNumber ?? 1).toString().padLeft(3, '0');
+        return 'КОТ-$n';
+      case 'network_pump':
+        return 'НАС-${unit.nodeKey.endsWith('2') ? '02' : '01'}';
+      case 'makeup_pump':
+        return 'ПДП-01';
+      case 'gas_unit':
+        return 'ГРУ-01';
+      case 'electrical_panel':
+        return 'ГРЩ-01';
+      default:
+        return '—';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    final isDark = brightness == Brightness.dark;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final stateColor = TelemetryFormat.statusColor(
-      unit.isFault ? 'critical' : (unit.isWarning ? 'warning' : unit.state),
-      brightness,
-    );
+    final isFault = unit.isFault;
+    final isWarning = unit.isWarning;
+    final statusColor = isFault
+        ? const Color(0xFFFF453A)
+        : (isWarning
+            ? const Color(0xFFFFB340)
+            : (unit.state == 'running'
+                ? const Color(0xFF2DD4BF)
+                : const Color(0xFF94A3B8)));
+
+    const surfaceBg = Color(0xFF17222D);
+    const mutedText = Color(0xFFA7B5C4);
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 360),
-      child: IosMapLiquidGlass(
+      constraints: const BoxConstraints(maxWidth: 382),
+      child: ClipRRect(
         key: ValueKey('twin_node_popover_${unit.nodeKey}'),
         borderRadius: BorderRadius.circular(20),
-        tint: unit.isFault ? AppTheme.red(context) : null,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Заголовок + крестик закрытия
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 30,
-                    height: 30,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: stateColor,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: stateColor.withValues(alpha: 0.35),
-                          blurRadius: 8,
-                        ),
-                      ],
-                    ),
-                    child: Text(
-                      unit.badge,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          unit.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w700,
-                            color: onSurface,
-                            letterSpacing: -0.2,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          '${unit.kindSubtitle} · ${unit.stateLabel}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: onSurface.withValues(alpha: 0.65),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  _GlassCloseButton(onTap: onClose),
-                ],
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            decoration: BoxDecoration(
+              color: surfaceBg.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: isFault
+                    ? const Color(0xFFEF4444).withValues(alpha: 0.36)
+                    : Colors.white.withValues(alpha: 0.14),
+                width: 1.0,
               ),
-
-              // Статус-бейдж причины аварии/предупреждения
-              if (unit.isFault || unit.isWarning) ...[
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: IosStatusPill(
-                    showDot: true,
-                    color: stateColor,
-                    label: unit.faultText != null && unit.faultText!.isNotEmpty
-                        ? '${unit.isFault ? 'Аварийная остановка' : 'Внимание'} — ${unit.faultText}'
-                        : unit.stateLabel,
-                  ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.42),
+                  blurRadius: 28,
+                  offset: const Offset(0, 10),
                 ),
               ],
-
-              const SizedBox(height: 10),
-              // 3 главных живых показателя в зависимости от типа узла
-              _buildMetricCells(context, stateColor, isDark, onSurface),
-
-              // Паспортно-эксплуатационная сетка 2×2 (как на референсе)
-              if (_hasPassportRows()) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: onSurface.withValues(alpha: isDark ? 0.06 : 0.045),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _InfoPair(
-                              label: 'Инвентарный №',
-                              value: unit.inventoryNumber ?? '—',
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _InfoPair(
-                              label: 'Наработка',
-                              value: TelemetryFormat.hoursRu(unit.operatingHours),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _InfoPair(
-                              label: 'Последнее ТО',
-                              value: _formatDate(unit.lastMaintenanceAt),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: _InfoPair(
-                              label: 'Следующее ТО',
-                              value: unit.nextMaintenanceHoursLeft != null
-                                  ? 'через ${unit.nextMaintenanceHoursLeft} ч'
-                                  : _formatDate(unit.nextInspectionAt),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-
-              const SizedBox(height: 10),
-              // Две iOS-кнопки: «Показать тренд» и «Карточка объекта»
-              Row(
-                children: [
-                  if (onShowTrend != null)
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 14, 14, 15),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // ── Заголовок + подзаголовок + кнопка закрытия × ──
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Expanded(
-                      child: _GlassActionButton(
-                        key: ValueKey('twin_popover_trend_${unit.nodeKey}'),
-                        icon: Icons.show_chart_rounded,
-                        label: 'Показать тренд',
-                        primary: onOpenPassport == null,
-                        color: AppTheme.accent(context),
-                        onTap: onShowTrend!,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            unit.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 18.5,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.white,
+                              letterSpacing: -0.3,
+                              height: 1.15,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '${unit.kindSubtitle} · ${unit.stateLabel}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.2,
+                              color: mutedText,
+                              height: 1.25,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  if (onShowTrend != null && onOpenPassport != null)
                     const SizedBox(width: 8),
-                  if (onOpenPassport != null)
-                    Expanded(
-                      child: _GlassActionButton(
-                        key: ValueKey('twin_popover_passport_${unit.nodeKey}'),
-                        icon: Icons.badge_outlined,
-                        label: 'Карточка объекта',
-                        primary: true,
-                        color: const Color(0xFF0D9488),
-                        onTap: onOpenPassport!,
+                    _DarkGlassCloseButton(onTap: onClose),
+                  ],
+                ),
+
+                // ── Статус-пилюля причины аварии / режима ──
+                if (isFault || isWarning || unit.state == 'running') ...[
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: isFault ? 0.22 : 0.16),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: statusColor.withValues(alpha: isFault ? 0.34 : 0.28),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6.5,
+                            height: 6.5,
+                            decoration: BoxDecoration(
+                              color: statusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              isFault
+                                  ? (unit.faultText != null && unit.faultText!.isNotEmpty
+                                      ? 'Аварийная остановка — ${unit.faultText}'
+                                      : 'Аварийная остановка')
+                                  : (isWarning
+                                      ? (unit.faultText != null && unit.faultText!.isNotEmpty
+                                          ? 'Внимание — ${unit.faultText}'
+                                          : unit.stateLabel)
+                                      : 'В работе · параметры в норме'),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.6,
+                                fontWeight: FontWeight.w700,
+                                color: isFault
+                                    ? const Color(0xFFFF8A80)
+                                    : (isWarning
+                                        ? const Color(0xFFFDE047)
+                                        : const Color(0xFF5EEAD4)),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                  ),
                 ],
-              ),
-            ],
+
+                const SizedBox(height: 12),
+
+                // ── 3 главных живых показателя в тёмных рамках ──
+                _buildMetricCells(isFault: isFault, isWarning: isWarning),
+
+                const SizedBox(height: 12),
+                Divider(height: 1, color: Colors.white.withValues(alpha: 0.12)),
+                const SizedBox(height: 11),
+
+                // ── Паспортная сетка 2×2 (всегда отображается аккуратно) ──
+                Row(
+                  children: [
+                    Expanded(
+                      child: _DarkInfoPair(
+                        label: 'Инвентарный №',
+                        value: fallbackInventoryNumber(unit),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _DarkInfoPair(
+                        label: 'Наработка',
+                        value: TelemetryFormat.hoursRu(unit.operatingHours),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 9),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _DarkInfoPair(
+                        label: 'Последнее ТО',
+                        value: formatDateRu(unit.lastMaintenanceAt),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _DarkInfoPair(
+                        label: 'Следующее ТО',
+                        value: unit.nextMaintenanceHoursLeft != null
+                            ? 'через ${unit.nextMaintenanceHoursLeft} ч'
+                            : formatDateRu(unit.nextInspectionAt),
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 14),
+
+                // ── Две кнопки действий: «Показать тренд» и «Карточка объекта» ──
+                Row(
+                  children: [
+                    if (onShowTrend != null)
+                      Expanded(
+                        child: _DarkActionButton(
+                          key: ValueKey('twin_popover_trend_${unit.nodeKey}'),
+                          label: 'Показать тренд',
+                          primary: onOpenPassport == null,
+                          onTap: onShowTrend!,
+                        ),
+                      ),
+                    if (onShowTrend != null && onOpenPassport != null)
+                      const SizedBox(width: 10),
+                    if (onOpenPassport != null)
+                      Expanded(
+                        child: _DarkActionButton(
+                          key: ValueKey('twin_popover_passport_${unit.nodeKey}'),
+                          label: 'Карточка объекта',
+                          primary: true,
+                          onTap: onOpenPassport!,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  bool _hasPassportRows() =>
-      unit.inventoryNumber != null ||
-      unit.operatingHours != null ||
-      unit.lastMaintenanceAt != null ||
-      unit.nextMaintenanceHoursLeft != null ||
-      unit.nextInspectionAt != null;
-
-  Widget _buildMetricCells(
-    BuildContext context,
-    Color stateColor,
-    bool isDark,
-    Color onSurface,
-  ) {
-    List<({String label, String value, Color? accent})> cells;
+  Widget _buildMetricCells({
+    required bool isFault,
+    required bool isWarning,
+  }) {
+    List<({String label, String value, bool alert, Color? valueColor})> cells;
     switch (unit.kind) {
       case 'boiler':
         cells = [
           (
             label: 'Нагрузка',
             value: unit.loadPct != null ? '${TelemetryFormat.numRu(unit.loadPct, decimals: 0)}%' : '—',
-            accent: unit.isFault ? AppTheme.red(context) : null,
+            alert: isFault,
+            valueColor: isFault ? const Color(0xFFFF453A) : Colors.white,
           ),
           (
             label: 'Мощность',
             value: unit.powerGcalH != null
                 ? '${TelemetryFormat.numRu(unit.powerGcalH, decimals: 1)} Гкал/ч'
                 : '—',
-            accent: unit.isFault ? AppTheme.red(context) : null,
+            alert: isFault,
+            valueColor: isFault ? const Color(0xFFFF453A) : Colors.white,
           ),
           (
             label: 'КПД',
             value: unit.efficiencyPct != null
                 ? '${TelemetryFormat.numRu(unit.efficiencyPct, decimals: 1)}%'
                 : '—',
-            accent: (unit.efficiencyPct != null && unit.efficiencyPct! < 85)
-                ? AppTheme.red(context)
-                : AppTheme.green(context),
+            alert: isFault || (unit.efficiencyPct != null && unit.efficiencyPct! < 85),
+            valueColor: (isFault || (unit.efficiencyPct != null && unit.efficiencyPct! < 85))
+                ? const Color(0xFFFF453A)
+                : const Color(0xFF34D399),
           ),
         ];
         break;
@@ -315,17 +366,20 @@ class TwinNodePopoverCard extends StatelessWidget {
           (
             label: 'Частота ПЧ',
             value: unit.vfdHz != null ? '${TelemetryFormat.numRu(unit.vfdHz)} Гц' : '—',
-            accent: stateColor,
+            alert: isFault,
+            valueColor: isFault ? const Color(0xFFFF453A) : const Color(0xFF5EEAD4),
           ),
           (
             label: 'Подача',
             value: unit.flowM3H != null ? '${TelemetryFormat.numRu(unit.flowM3H)} м³/ч' : '—',
-            accent: null,
+            alert: isFault,
+            valueColor: Colors.white,
           ),
           (
             label: 'Мощность',
             value: unit.powerKw != null ? '${TelemetryFormat.numRu(unit.powerKw)} кВт' : '—',
-            accent: null,
+            alert: isFault,
+            valueColor: Colors.white,
           ),
         ];
         break;
@@ -334,21 +388,24 @@ class TwinNodePopoverCard extends StatelessWidget {
           (
             label: 'Давление',
             value: unit.gasPressureKgf != null
-                ? '${TelemetryFormat.numRu(unit.gasPressureKgf, decimals: 2)} кгс/см²'
+                ? '${TelemetryFormat.numRu(unit.gasPressureKgf, decimals: 2)} кгс'
                 : '—',
-            accent: AppTheme.orange(context),
+            alert: isFault || isWarning,
+            valueColor: const Color(0xFFFBBF24),
           ),
           (
             label: 'Расход',
-            value: unit.gasFlowM3H != null
-                ? '${TelemetryFormat.numRu(unit.gasFlowM3H)} м³/ч'
-                : '—',
-            accent: null,
+            value: unit.gasFlowM3H != null ? '${TelemetryFormat.numRu(unit.gasFlowM3H)} м³/ч' : '—',
+            alert: false,
+            valueColor: Colors.white,
           ),
           (
             label: 'Клапан ГРУ',
             value: unit.valveOpen == false ? 'Перекрыт' : 'Открыт',
-            accent: unit.valveOpen == false ? AppTheme.red(context) : AppTheme.green(context),
+            alert: unit.valveOpen == false,
+            valueColor: unit.valveOpen == false
+                ? const Color(0xFFFF453A)
+                : const Color(0xFF34D399),
           ),
         ];
         break;
@@ -362,43 +419,55 @@ class TwinNodePopoverCard extends StatelessWidget {
               'off' => 'Отключён',
               _ => 'Основной',
             },
-            accent: unit.inputSource == 'reserve_avr'
-                ? AppTheme.orange(context)
-                : (unit.inputSource == 'off' ? AppTheme.red(context) : AppTheme.green(context)),
+            alert: unit.inputSource == 'off',
+            valueColor: unit.inputSource == 'reserve_avr'
+                ? const Color(0xFFFBBF24)
+                : (unit.inputSource == 'off'
+                    ? const Color(0xFFFF453A)
+                    : const Color(0xFF34D399)),
           ),
           (
             label: 'Напряжение',
             value: unit.voltageV != null ? '${TelemetryFormat.numRu(unit.voltageV, decimals: 0)} В' : '—',
-            accent: null,
+            alert: isFault,
+            valueColor: Colors.white,
           ),
           (
             label: 'Нагрузка',
             value: unit.powerKw != null ? '${TelemetryFormat.numRu(unit.powerKw)} кВт' : '—',
-            accent: null,
+            alert: false,
+            valueColor: Colors.white,
           ),
         ];
         break;
       default:
         cells = [
-          (label: 'Состояние', value: unit.stateLabel, accent: stateColor),
+          (
+            label: 'Состояние',
+            value: unit.stateLabel,
+            alert: isFault,
+            valueColor: isFault ? const Color(0xFFFF453A) : Colors.white,
+          ),
         ];
     }
 
     return Row(
       children: [
         for (int i = 0; i < cells.length; i++) ...[
-          if (i > 0) const SizedBox(width: 6),
+          if (i > 0) const SizedBox(width: 8),
           Expanded(
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
               decoration: BoxDecoration(
-                color: (cells[i].accent ?? onSurface)
-                    .withValues(alpha: isDark ? 0.14 : 0.08),
-                borderRadius: BorderRadius.circular(11),
+                color: cells[i].alert
+                    ? const Color(0xFF7F1D1D).withValues(alpha: 0.42)
+                    : Colors.white.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: (cells[i].accent ?? onSurface)
-                      .withValues(alpha: isDark ? 0.28 : 0.16),
-                  width: 0.7,
+                  color: cells[i].alert
+                      ? const Color(0xFFEF4444).withValues(alpha: 0.78)
+                      : Colors.white.withValues(alpha: 0.14),
+                  width: 1.1,
                 ),
               ),
               child: Column(
@@ -408,21 +477,22 @@ class TwinNodePopoverCard extends StatelessWidget {
                     cells[i].label,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.2,
-                      color: onSurface.withValues(alpha: 0.62),
+                    style: const TextStyle(
+                      fontSize: 10.6,
+                      color: Color(0xFFA7B5C4),
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
                       cells[i].value,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 15,
                         fontWeight: FontWeight.w800,
-                        color: cells[i].accent ?? onSurface,
+                        color: cells[i].valueColor ?? Colors.white,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -674,15 +744,14 @@ class TwinPipePopoverCard extends StatelessWidget {
   }
 }
 
-class _InfoPair extends StatelessWidget {
+class _DarkInfoPair extends StatelessWidget {
   final String label;
   final String value;
 
-  const _InfoPair({required this.label, required this.value});
+  const _DarkInfoPair({required this.label, required this.value});
 
   @override
   Widget build(BuildContext context) {
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -690,24 +759,105 @@ class _InfoPair extends StatelessWidget {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 10.2,
-            color: onSurface.withValues(alpha: 0.56),
+          style: const TextStyle(
+            fontSize: 11,
+            color: Color(0xFF94A3B8),
+            fontWeight: FontWeight.w500,
           ),
         ),
-        const SizedBox(height: 1),
+        const SizedBox(height: 2),
         Text(
           value,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 12.2,
-            fontWeight: FontWeight.w700,
-            color: onSurface,
-            fontFeatures: const [FontFeature.tabularFigures()],
+          style: const TextStyle(
+            fontSize: 13.5,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            fontFeatures: [FontFeature.tabularFigures()],
           ),
         ),
       ],
+    );
+  }
+}
+
+class _DarkGlassCloseButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _DarkGlassCloseButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: const SizedBox(
+          width: 28,
+          height: 28,
+          child: Icon(Icons.close_rounded, size: 16, color: Colors.white70),
+        ),
+      ),
+    );
+  }
+}
+
+class _DarkActionButton extends StatelessWidget {
+  final String label;
+  final bool primary;
+  final VoidCallback onTap;
+
+  const _DarkActionButton({
+    super.key,
+    required this.label,
+    required this.primary,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Container(
+          height: 40,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: primary
+                ? const Color(0xFF28A99E)
+                : Colors.white.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(12),
+            border: primary
+                ? null
+                : Border.all(
+                    color: Colors.white.withValues(alpha: 0.22),
+                    width: 1.0,
+                  ),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

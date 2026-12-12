@@ -353,6 +353,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'Two-step flow: tapping boiler or pump on 3D scene opens mini-card and then detailed TwinObjectDetailView',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final fixedTwin = _sampleTwin(boilersCount: 3);
+    final fixedState = BoilerDigitalTwinState(
+      twin: fixedTwin,
+      isLoading: false,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          boilerDigitalTwinProvider(14).overrideWith(
+            () => _StubTwinNotifier(14, fixedState),
+          ),
+          permissionStateProvider.overrideWith(
+            () => _StubPermissionNotifier(
+              const PermissionSnapshot(
+                permissions: {
+                  PermissionKey.boilerHouseRead: true,
+                  PermissionKey.equipmentRead: true,
+                  PermissionKey.equipmentWrite: true,
+                  PermissionKey.incidentCreate: true,
+                },
+                isLoaded: true,
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const BoilerDigitalTwinScreen(boilerHouseId: 14),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Шаг 1: клик по Котлу №3 -> открывается тёмная мини-карточка
+    await tester.tap(find.byKey(const ValueKey('twin_pin_boiler_3')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('twin_node_popover_boiler_3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_popover_passport_boiler_3')), findsOneWidget);
+
+    // Шаг 2: клик «Карточка объекта» -> открывается подробная карточка «Цифровой паспорт | Текущие параметры | Диагностика»
+    await tester.tap(find.byKey(const ValueKey('twin_popover_passport_boiler_3')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('twin_object_detail_dialog_boiler_3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_object_passport_card')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_object_params_card')), findsOneWidget);
+    expect(find.text('Цифровой паспорт'), findsOneWidget);
+    expect(find.text('Текущие параметры'), findsOneWidget);
+    expect(find.text('Диагностика'), findsOneWidget);
+    expect(find.text('Погашена'), findsOneWidget);
+    expect(find.text('Доступен'), findsOneWidget);
+
+    // Возврат по кнопке «К оборудованию»
+    await tester.tap(find.byKey(const ValueKey('twin_object_back_btn')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('twin_object_detail_dialog_boiler_3')), findsNothing);
+
+    // Узел без equipmentUnitId (насос Н-1) тоже имеет «Карточка объекта» и открывает подробную карточку
+    await tester.tap(find.byKey(const ValueKey('twin_pin_pump_h1')));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('twin_popover_passport_pump_h1')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('twin_popover_passport_pump_h1')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byKey(const ValueKey('twin_object_detail_dialog_pump_h1')), findsOneWidget);
+    expect(find.text('Частота ПЧ'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('IosTelemetryTrendSheet renders time series and switches metrics', (tester) async {
     final base = DateTime(2026, 12, 12, 16, 0);
     final samples = List.generate(

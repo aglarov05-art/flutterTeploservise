@@ -269,6 +269,66 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     };
   }
 
+  /// Hit-test прямо по 3D-корпусам оборудования на фотореалистичном разрезе
+  /// (барабаны и горелки котлов 1..N, насосы Н/П, ГРУ, электрощит Э) —
+  /// чтобы клик по самому котлу на 3D-рисунке (а не только по круглому пину)
+  /// сразу открывал мини-карточку этого агрегата.
+  String? _hitTest3DUnitBody(
+    Offset localPos,
+    Size size,
+    Boiler3DSceneLayout layout,
+    Map<String, Offset> pins,
+  ) {
+    if (size.width <= 0 || size.height <= 0) return null;
+    final nx = localPos.dx / size.width;
+    final ny = localPos.dy / size.height;
+
+    // 1. Котлы 1..N (эллипс корпуса барабана + зона горелки спереди)
+    final boilers = widget.latest.boilers;
+    for (int i = 0; i < boilers.length; i++) {
+      final slot = layout.slotForBoiler(i, boilers.length);
+      final dx = nx - slot.drumCenter.dx;
+      final dy = ny - slot.drumCenter.dy;
+      final rx = slot.glowSize.width * 0.56;
+      final ry = slot.glowSize.height * 0.58;
+      final inDrum = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0;
+
+      final bdx = nx - slot.burnerCenter.dx;
+      final bdy = ny - slot.burnerCenter.dy;
+      final inBurner = (bdx * bdx + bdy * bdy) <= (0.044 * 0.044);
+
+      if (inDrum || inBurner) {
+        return boilers[i].nodeKey;
+      }
+    }
+
+    // 2. Электрощит Э (прямоугольник корпуса у правой стены)
+    final elec = widget.latest.electricalPanel;
+    if (elec != null && nx >= 0.760 && nx <= 0.835 && ny >= 0.505 && ny <= 0.650) {
+      return elec.nodeKey;
+    }
+
+    // 3. Сетевые насосы Н-1..Н-K, подпитка П, ГРУ Г
+    for (final u in widget.latest.units) {
+      if (u.kind == 'boiler' || u.kind == 'electrical_panel') continue;
+      final p = pins[u.nodeKey];
+      if (p == null) continue;
+      final radius = switch (u.kind) {
+        'network_pump' => 0.052,
+        'makeup_pump' => 0.044,
+        'gas_unit' => 0.046,
+        'heat_exchanger' || 'water_treatment' => 0.052,
+        _ => 0.040,
+      };
+      final dx = nx - p.dx;
+      final dy = ny - p.dy;
+      if (dx * dx + dy * dy <= radius * radius) {
+        return u.nodeKey;
+      }
+    }
+    return null;
+  }
+
   TwinPipeKind? _hitTestPipes(
     Offset localPos,
     Size size,
@@ -413,21 +473,41 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                           _selectedPipe == null;
 
                       return MouseRegion(
-                        cursor: _hoveredPipe != null
+                        cursor: (_hoveredPipe != null || _hoveredNodeKey != null)
                             ? SystemMouseCursors.click
                             : SystemMouseCursors.basic,
                         onHover: (ev) {
-                          final pipeHit = _hitTestPipes(ev.localPosition, size, pipeGroups);
-                          if (pipeHit != _hoveredPipe) {
-                            setState(() => _hoveredPipe = pipeHit);
+                          final bodyHit = use3DCutaway
+                              ? _hitTest3DUnitBody(ev.localPosition, size, layout3d, pins)
+                              : null;
+                          final pipeHit = bodyHit == null
+                              ? _hitTestPipes(ev.localPosition, size, pipeGroups)
+                              : null;
+                          if (bodyHit != _hoveredNodeKey || pipeHit != _hoveredPipe) {
+                            setState(() {
+                              _hoveredNodeKey = bodyHit;
+                              _hoveredPipe = pipeHit;
+                            });
                           }
                         },
                         onExit: (_) {
-                          if (_hoveredPipe != null) setState(() => _hoveredPipe = null);
+                          if (_hoveredPipe != null || _hoveredNodeKey != null) {
+                            setState(() {
+                              _hoveredPipe = null;
+                              _hoveredNodeKey = null;
+                            });
+                          }
                         },
                         child: GestureDetector(
                           behavior: HitTestBehavior.opaque,
                           onTapUp: (details) {
+                            final bodyHit = use3DCutaway
+                                ? _hitTest3DUnitBody(details.localPosition, size, layout3d, pins)
+                                : null;
+                            if (bodyHit != null) {
+                              _selectNode(bodyHit);
+                              return;
+                            }
                             final pipeHit = _hitTestPipes(details.localPosition, size, pipeGroups);
                             if (pipeHit != null) {
                               _selectPipe(pipeHit);
@@ -500,18 +580,22 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                   Positioned(
                                     left: 12,
                                     bottom: 12,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth: (size.width * 0.41).clamp(240.0, 380.0),
-                                        maxHeight: (size.height * 0.56).clamp(150.0, 260.0),
-                                      ),
-                                      child: _TwinAlertGlassBanner(
-                                        event: alertEvent,
-                                        overlayOnPhoto: use3DCutaway,
-                                        onDismiss: () => setState(() => _alertCollapsed = true),
-                                        onAction: widget.onCreateOrOpenIncident == null
-                                            ? null
-                                            : () => widget.onCreateOrOpenIncident!(alertEvent),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {},
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: (size.width * 0.41).clamp(240.0, 380.0),
+                                          maxHeight: (size.height * 0.56).clamp(150.0, 260.0),
+                                        ),
+                                        child: _TwinAlertGlassBanner(
+                                          event: alertEvent,
+                                          overlayOnPhoto: use3DCutaway,
+                                          onDismiss: () => setState(() => _alertCollapsed = true),
+                                          onAction: widget.onCreateOrOpenIncident == null
+                                              ? null
+                                              : () => widget.onCreateOrOpenIncident!(alertEvent),
+                                        ),
                                       ),
                                     ),
                                   )
@@ -530,23 +614,26 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                   Positioned(
                                     left: _popoverLeft(pins[_selectedUnit!.nodeKey], size.width),
                                     top: 12,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth: math.min(356.0, size.width - 24),
-                                      ),
-                                      child: TwinNodePopoverCard(
-                                        unit: _selectedUnit!,
-                                        onClose: _clearSelection,
-                                        onShowTrend: widget.onShowTrend == null
-                                            ? null
-                                            : () => widget.onShowTrend!(
-                                                  _selectedUnit!.nodeKey,
-                                                  _selectedUnit!.label,
-                                                ),
-                                        onOpenPassport: (_selectedUnit!.equipmentUnitId != null &&
-                                                widget.onOpenUnitPassport != null)
-                                            ? () => widget.onOpenUnitPassport!(_selectedUnit!)
-                                            : null,
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {},
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: math.min(382.0, size.width - 24),
+                                        ),
+                                        child: TwinNodePopoverCard(
+                                          unit: _selectedUnit!,
+                                          onClose: _clearSelection,
+                                          onShowTrend: widget.onShowTrend == null
+                                              ? null
+                                              : () => widget.onShowTrend!(
+                                                    _selectedUnit!.nodeKey,
+                                                    _selectedUnit!.label,
+                                                  ),
+                                          onOpenPassport: widget.onOpenUnitPassport == null
+                                              ? null
+                                              : () => widget.onOpenUnitPassport!(_selectedUnit!),
+                                        ),
                                       ),
                                     ),
                                   )
@@ -555,20 +642,24 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                     left: ((size.width - math.min(360.0, size.width - 24)) / 2)
                                         .clamp(12.0, math.max(12.0, size.width - 24)),
                                     top: 14,
-                                    child: ConstrainedBox(
-                                      constraints: BoxConstraints(
-                                        maxWidth: math.min(360.0, size.width - 24),
-                                      ),
-                                      child: TwinPipePopoverCard(
-                                        pipe: _selectedPipe!,
-                                        latest: widget.latest,
-                                        onClose: _clearSelection,
-                                        onShowTrend: widget.onShowTrend == null
-                                            ? null
-                                            : () => widget.onShowTrend!(
-                                                  _selectedPipe!.trendNodeKey,
-                                                  _selectedPipe!.title,
-                                                ),
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () {},
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(
+                                          maxWidth: math.min(360.0, size.width - 24),
+                                        ),
+                                        child: TwinPipePopoverCard(
+                                          pipe: _selectedPipe!,
+                                          latest: widget.latest,
+                                          onClose: _clearSelection,
+                                          onShowTrend: widget.onShowTrend == null
+                                              ? null
+                                              : () => widget.onShowTrend!(
+                                                    _selectedPipe!.trendNodeKey,
+                                                    _selectedPipe!.title,
+                                                  ),
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -610,10 +701,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
               onShowTrend: widget.onShowTrend == null
                   ? null
                   : () => widget.onShowTrend!(_selectedUnit!.nodeKey, _selectedUnit!.label),
-              onOpenPassport: (_selectedUnit!.equipmentUnitId != null &&
-                      widget.onOpenUnitPassport != null)
-                  ? () => widget.onOpenUnitPassport!(_selectedUnit!)
-                  : null,
+              onOpenPassport: widget.onOpenUnitPassport == null
+                  ? null
+                  : () => widget.onOpenUnitPassport!(_selectedUnit!),
             ),
           ),
         ] else if (isCompact && _selectedPipe != null) ...[
@@ -645,7 +735,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
   }
 
   double _popoverLeft(Offset? pinNorm, double canvasWidth) {
-    final maxPopW = math.min(356.0, canvasWidth - 24);
+    final maxPopW = math.min(382.0, canvasWidth - 24);
     if (pinNorm == null) return 12;
     if (pinNorm.dx >= 0.5) {
       return 12;
