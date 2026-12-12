@@ -428,6 +428,94 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+      'Pin colors react to ALL alarm types: boiler fault (red), makeup leak (П red), gas drop (Г amber), pump trip (Н red), AVR (Э amber)',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    // 1. Сценарий «Повышенная подпитка — возможна утечка» (как на скрине пользователя):
+    //    котлы в работе, но критическая утечка подсвечивает пин П красным!
+    final leakEvent = BoilerTelemetryEventModel(
+      id: 88,
+      boilerHouseId: 14,
+      nodeKey: 'pipe_return',
+      eventCode: 'network_leak_suspected',
+      severity: 'critical',
+      status: 'active',
+      title: 'Повышенная подпитка (6,4 т/ч) — возможна утечка',
+      description: 'Расход подпитки 6,4 т/ч превысил норму (3,5 т/ч).',
+      source: 'simulator',
+      triggeredAt: DateTime(2026, 12, 12, 17, 3),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: BoilerDigitalTwinCanvas(
+              latest: _sampleLatest(boilersCount: 3, faultLast: false),
+              config: const BoilerTelemetryConfigModel(boilerHouseId: 14),
+              activeEvents: [leakEvent],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(find.byKey(const ValueKey('twin_pin_circle_pump_makeup_critical')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_1_running')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_2_running')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_3_running')), findsOneWidget);
+
+    // 2. Авария Котла №2 + отказ насоса Н-1 + просадка газа Г + АВР на ГРЩ Э
+    final multiLatest = BoilerTelemetryLatestModel(
+      boilerHouseId: 14,
+      source: 'simulator',
+      measuredAt: DateTime(2026, 12, 12, 17, 5),
+      isOnline: true,
+      overallStatus: 'critical',
+      units: const [
+        UnitTelemetryModel(nodeKey: 'boiler_1', kind: 'boiler', badge: '1', label: 'Котёл №1', boilerNumber: 1, state: 'running', flameOn: true),
+        UnitTelemetryModel(nodeKey: 'boiler_2', kind: 'boiler', badge: '2', label: 'Котёл №2', boilerNumber: 2, state: 'running', flameOn: false, faultText: 'погас факел'),
+        UnitTelemetryModel(nodeKey: 'boiler_3', kind: 'boiler', badge: '3', label: 'Котёл №3', boilerNumber: 3, state: 'standby', flameOn: false),
+        UnitTelemetryModel(nodeKey: 'pump_h1', kind: 'network_pump', badge: 'Н', label: 'Сетевой насос Н-1', state: 'stopped_fault', faultCode: 'vfd_trip'),
+        UnitTelemetryModel(nodeKey: 'pump_h2', kind: 'network_pump', badge: 'Н', label: 'Сетевой насос Н-2', state: 'running'),
+        UnitTelemetryModel(nodeKey: 'pump_makeup', kind: 'makeup_pump', badge: 'П', label: 'Подпиточный насос П-1', state: 'running'),
+        UnitTelemetryModel(nodeKey: 'gas_unit', kind: 'gas_unit', badge: 'Г', label: 'Газовый узел ГРУ', state: 'running', valveOpen: true, faultCode: 'gas_pressure_low'),
+        UnitTelemetryModel(nodeKey: 'electrical', kind: 'electrical_panel', badge: 'Э', label: 'Электрощит ГРЩ-0,4 кВ', state: 'running', inputSource: 'reserve_avr'),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme,
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: BoilerDigitalTwinCanvas(
+              latest: multiLatest,
+              config: const BoilerTelemetryConfigModel(boilerHouseId: 14),
+              activeEvents: const [],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_1_running')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_2_critical')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_boiler_3_standby')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_pump_h1_critical')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_pump_h2_running')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_gas_unit_warning')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_circle_electrical_warning')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('IosTelemetryTrendSheet renders time series and switches metrics', (tester) async {
     final base = DateTime(2026, 12, 12, 16, 0);
     final samples = List.generate(

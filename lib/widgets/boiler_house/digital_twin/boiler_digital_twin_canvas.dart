@@ -623,6 +623,10 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                         ),
                                         child: TwinNodePopoverCard(
                                           unit: _selectedUnit!,
+                                          activeEvent: TelemetryAlertResolver.matchEventForUnit(
+                                            _selectedUnit!,
+                                            widget.activeEvents,
+                                          ),
                                           onClose: _clearSelection,
                                           onShowTrend: widget.onShowTrend == null
                                               ? null
@@ -697,6 +701,10 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
           Center(
             child: TwinNodePopoverCard(
               unit: _selectedUnit!,
+              activeEvent: TelemetryAlertResolver.matchEventForUnit(
+                _selectedUnit!,
+                widget.activeEvents,
+              ),
               onClose: _clearSelection,
               onShowTrend: widget.onShowTrend == null
                   ? null
@@ -797,7 +805,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                 size: size,
                 painter: _Boiler3DLiveOverlayPainter(
                   latest: widget.latest,
+                  activeEvents: widget.activeEvents,
                   layout: layout,
+                  pins: layout.computePins(widget.latest.units, customPins: _extractCustomPins()),
                   flowPhase: _flowCtrl.value,
                   pulsePhase: _pulseCtrl.value,
                   selectedPipe: _selectedPipe,
@@ -850,11 +860,14 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     final brightness = Theme.of(context).brightness;
     final isSelected = _selectedNodeKey == unit.nodeKey;
     final isHovered = _hoveredNodeKey == unit.nodeKey;
+    final alertSeverity = TelemetryAlertResolver.resolveUnitSeverity(unit, widget.activeEvents);
+    final isAlertCritical = alertSeverity == 'critical';
+    final isAlertWarning = alertSeverity == 'warning';
 
     final Color pinColor;
-    if (unit.isFault) {
+    if (isAlertCritical) {
       pinColor = const Color(0xFFEF4444);
-    } else if (unit.isWarning) {
+    } else if (isAlertWarning) {
       pinColor = const Color(0xFFF59E0B);
     } else if (unit.state == 'running') {
       pinColor = on3DPhoto
@@ -868,7 +881,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
 
     final cx = normPos.dx * canvasSize.width;
     final cy = normPos.dy * canvasSize.height;
-    final ringSize = pinSize + (unit.isFault || isSelected ? 18 : 12);
+    final ringSize = pinSize + (isAlertCritical || isAlertWarning || isSelected ? 18 : 12);
 
     return Positioned(
       left: (cx - ringSize / 2).clamp(0.0, math.max(0.0, canvasSize.width - ringSize)),
@@ -889,7 +902,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
           child: AnimatedBuilder(
             animation: _pulseCtrl,
             builder: (ctx, child) {
-              final shouldPulse = unit.isFault || unit.isWarning || isSelected;
+              final shouldPulse = isAlertCritical || isAlertWarning || isSelected;
               final scale = shouldPulse ? (0.85 + 0.25 * _pulseCtrl.value) : 1.0;
               return Stack(
                 alignment: Alignment.center,
@@ -903,13 +916,13 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: pinColor.withValues(
-                            alpha: unit.isFault ? 0.28 : (isSelected ? 0.22 : 0.14),
+                            alpha: isAlertCritical ? 0.30 : (isAlertWarning || isSelected ? 0.22 : 0.14),
                           ),
                           border: Border.all(
                             color: pinColor.withValues(
-                              alpha: unit.isFault ? 0.72 : 0.42,
+                              alpha: isAlertCritical ? 0.78 : (isAlertWarning ? 0.62 : 0.42),
                             ),
-                            width: unit.isFault ? 1.8 : 1.2,
+                            width: isAlertCritical ? 2.0 : 1.3,
                           ),
                         ),
                       ),
@@ -922,6 +935,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
               duration: const Duration(milliseconds: 140),
               scale: (isSelected || isHovered) ? 1.13 : 1.0,
               child: Container(
+                key: ValueKey('twin_pin_circle_${unit.nodeKey}_${alertSeverity ?? unit.state}'),
                 width: pinSize,
                 height: pinSize,
                 alignment: Alignment.center,
@@ -946,9 +960,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                       blurRadius: isSelected ? 12 : 7,
                       offset: const Offset(0, 2.5),
                     ),
-                    if (unit.isFault || isSelected)
+                    if (isAlertCritical || isAlertWarning || isSelected)
                       BoxShadow(
-                        color: pinColor.withValues(alpha: 0.52),
+                        color: pinColor.withValues(alpha: 0.56),
                         blurRadius: 12,
                         spreadRadius: 1,
                       ),
@@ -1035,7 +1049,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
 /// - Яркая неоновая подсветка контура при наведении/клике по трубе.
 class _Boiler3DLiveOverlayPainter extends CustomPainter {
   final BoilerTelemetryLatestModel latest;
+  final List<BoilerTelemetryEventModel> activeEvents;
   final Boiler3DSceneLayout layout;
+  final Map<String, Offset> pins;
   final double flowPhase;
   final double pulsePhase;
   final TwinPipeKind? selectedPipe;
@@ -1044,13 +1060,45 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
 
   const _Boiler3DLiveOverlayPainter({
     required this.latest,
+    required this.activeEvents,
     required this.layout,
+    required this.pins,
     required this.flowPhase,
     required this.pulsePhase,
     required this.selectedPipe,
     required this.hoveredPipe,
     required this.selectedNodeKey,
   });
+
+  String? _resolvePipeAlert(TwinPipeKind kind) {
+    String? best;
+    for (final ev in activeEvents) {
+      if (!ev.isActive) continue;
+      final matches = switch (kind) {
+        TwinPipeKind.returnPipe || TwinPipeKind.makeup =>
+          ev.eventCode == 'network_leak_suspected' ||
+              ev.nodeKey == 'pipe_return' ||
+              ev.nodeKey == 'pipe_makeup',
+        TwinPipeKind.supply =>
+          ev.nodeKey == 'pipe_supply' ||
+              ev.eventCode == 'low_delta_p' ||
+              ev.eventCode == 'supply_temp_undercool' ||
+              ev.eventCode == 'supply_temp_overheat',
+        TwinPipeKind.gas =>
+          ev.nodeKey == 'gas_unit' ||
+              ev.nodeKey == 'pipe_gas' ||
+              ev.eventCode == 'gas_pressure_low' ||
+              ev.eventCode == 'gas_pressure_high' ||
+              ev.eventCode == 'gas_leak_alarm',
+      };
+      if (matches) {
+        if (best == null || (ev.severity == 'critical' && best != 'critical')) {
+          best = ev.severity;
+        }
+      }
+    }
+    return best;
+  }
 
   Offset _pt(Offset norm, Size s) => Offset(norm.dx * s.width, norm.dy * s.height);
 
@@ -1075,7 +1123,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
         boilers.any((b) => b.flameOn == true);
     final hasMakeupFlow = (latest.makeupFlowTH ?? 0.0) > 0.3;
 
-    // 1. Подсветка и мягкий поток по 3D-трубопроводам
+    // 1. Подсветка, аварийное свечение и мягкий поток по 3D-трубопроводам
     _paintPipeOverlay(
       canvas,
       size,
@@ -1083,6 +1131,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       const Color(0xFFFF3B30),
       flowing: hasAnyFlow,
       pulseColor: const Color(0xFFFFE4E2),
+      alertSeverity: _resolvePipeAlert(TwinPipeKind.supply),
     );
     _paintPipeOverlay(
       canvas,
@@ -1091,6 +1140,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       const Color(0xFF38BDF8),
       flowing: hasAnyFlow,
       pulseColor: const Color(0xFFE0F2FE),
+      alertSeverity: _resolvePipeAlert(TwinPipeKind.returnPipe),
     );
     _paintPipeOverlay(
       canvas,
@@ -1099,6 +1149,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       const Color(0xFFFACC15),
       flowing: hasGasFlow,
       pulseColor: const Color(0xFFFEF9C3),
+      alertSeverity: _resolvePipeAlert(TwinPipeKind.gas),
     );
     _paintPipeOverlay(
       canvas,
@@ -1107,24 +1158,24 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       const Color(0xFF2DD4BF),
       flowing: hasMakeupFlow,
       pulseColor: const Color(0xFFCCFBF1),
+      alertSeverity: _resolvePipeAlert(TwinPipeKind.makeup),
     );
 
-    // 2. Аварийное красное свечение / янтарное предупреждение на барабане котла
-    //    и тёплое дыхание факела на работающих горелках
+    // 2. Аварийное красное / янтарное свечение на барабане котла и факелы горелок
     for (int i = 0; i < boilers.length; i++) {
       final boiler = boilers[i];
       final slot = layout.slotForBoiler(i, boilers.length);
       final drum = _pt(slot.drumCenter, size);
+      final sev = TelemetryAlertResolver.resolveUnitSeverity(boiler, activeEvents);
 
-      if (boiler.isFault || boiler.isWarning) {
-        final glowColor = boiler.isFault
+      if (sev != null) {
+        final glowColor = sev == 'critical'
             ? const Color(0xFFEF4444)
             : const Color(0xFFF59E0B);
-        final rw = slot.glowSize.width * size.width * (0.94 + 0.10 * pulsePhase);
-        final rh = slot.glowSize.height * size.height * (0.94 + 0.10 * pulsePhase);
+        final rw = slot.glowSize.width * size.width * (0.94 + 0.12 * pulsePhase);
+        final rh = slot.glowSize.height * size.height * (0.94 + 0.12 * pulsePhase);
         canvas.save();
         canvas.translate(drum.dx, drum.dy);
-        // Изометрический угол наклона барабанов на рендере (~+32°)
         canvas.rotate(0.56);
         final rect = Rect.fromCenter(center: Offset.zero, width: rw, height: rh * 0.72);
         canvas.drawOval(
@@ -1132,8 +1183,8 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
           Paint()
             ..shader = RadialGradient(
               colors: [
-                glowColor.withValues(alpha: 0.42 + 0.16 * pulsePhase),
-                glowColor.withValues(alpha: 0.18 + 0.08 * pulsePhase),
+                glowColor.withValues(alpha: 0.48 + 0.18 * pulsePhase),
+                glowColor.withValues(alpha: 0.22 + 0.08 * pulsePhase),
                 glowColor.withValues(alpha: 0.0),
               ],
               stops: const [0.0, 0.58, 1.0],
@@ -1141,7 +1192,6 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
         );
         canvas.restore();
       } else if (boiler.isRunning && boiler.flameOn == true) {
-        // Живой тёплый отблеск пламени на красной горелке работающего котла
         final burner = _pt(slot.burnerCenter, size);
         final r = (size.width * 0.022).clamp(10.0, 26.0) * (0.9 + 0.18 * pulsePhase);
         final burnerRect = Rect.fromCircle(center: burner, radius: r);
@@ -1159,7 +1209,6 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
         );
       }
 
-      // Лёгкое выделение при выборе конкретного котла
       if (selectedNodeKey == boiler.nodeKey) {
         final r = (size.width * 0.068).clamp(28.0, 66.0);
         canvas.drawCircle(
@@ -1173,6 +1222,33 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
         );
       }
     }
+
+    // 3. Аварийное красное/янтарное объёмное свечение на вспомогательных узлах (П, Н, Г, Э)
+    for (final unit in latest.units) {
+      if (unit.kind == 'boiler') continue;
+      final sev = TelemetryAlertResolver.resolveUnitSeverity(unit, activeEvents);
+      if (sev == null) continue;
+      final norm = pins[unit.nodeKey];
+      if (norm == null) continue;
+      final center = _pt(norm, size);
+      final glowColor = sev == 'critical'
+          ? const Color(0xFFEF4444)
+          : const Color(0xFFF59E0B);
+      final radius = (size.width * 0.056).clamp(24.0, 64.0) * (0.90 + 0.16 * pulsePhase);
+      final rect = Rect.fromCircle(center: center, radius: radius);
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              glowColor.withValues(alpha: 0.44 + 0.18 * pulsePhase),
+              glowColor.withValues(alpha: 0.18 + 0.08 * pulsePhase),
+              glowColor.withValues(alpha: 0.0),
+            ],
+          ).createShader(rect),
+      );
+    }
   }
 
   void _paintPipeOverlay(
@@ -1182,6 +1258,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
     Color glowColor, {
     required bool flowing,
     required Color pulseColor,
+    String? alertSeverity,
   }) {
     final groups = layout.pipePaths[kind];
     if (groups == null || groups.isEmpty) return;
@@ -1192,8 +1269,23 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       if (normPts.length < 2) continue;
       final path = _buildPath(normPts, size);
 
+      if (alertSeverity != null) {
+        final alertColor = alertSeverity == 'critical'
+            ? const Color(0xFFEF4444)
+            : const Color(0xFFF59E0B);
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = alertColor.withValues(alpha: 0.30 + 0.24 * pulsePhase)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (15.0 + 3.0 * pulsePhase) * scale
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
+        );
+      }
+
       if (isHighlighted) {
-        // Яркое стеклянное подсвечивание всей траектории выбранного контура
         canvas.drawPath(
           path,
           Paint()
@@ -1215,7 +1307,6 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
         );
       }
 
-      // Мягкие бегущие импульсы потока прямо внутри 3D-труб
       if (flowing) {
         final dashPaint = Paint()
           ..color = pulseColor.withValues(alpha: isHighlighted ? 0.92 : 0.54)
@@ -1244,6 +1335,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       oldDelegate.flowPhase != flowPhase ||
       oldDelegate.pulsePhase != pulsePhase ||
       oldDelegate.latest != latest ||
+      oldDelegate.activeEvents != activeEvents ||
       oldDelegate.layout != layout ||
       oldDelegate.selectedPipe != selectedPipe ||
       oldDelegate.hoveredPipe != hoveredPipe ||

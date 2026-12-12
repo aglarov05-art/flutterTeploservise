@@ -114,6 +114,8 @@ class UnitTelemetryModel {
 
   bool get isFault =>
       state == 'stopped_fault' ||
+      (kind == 'boiler' && state == 'running' && flameOn == false) ||
+      (kind == 'gas_unit' && valveOpen == false) ||
       ch4Alarm == true ||
       coAlarm == true ||
       inputSource == 'off';
@@ -910,5 +912,68 @@ class TelemetryFormat {
       default:
         return isDark ? const Color(0xFF30D158) : const Color(0xFF14B8A6);
     }
+  }
+}
+
+/// Единый резолвер активных аварий/предупреждений по узлам (`1..N`, `Н`, `П`, `Г`, `Э`)
+/// и контурам труб — гарантирует, что пины, 3D-свечение, мини-карточка и карточка объекта
+/// всегда синхронно подсвечивают нужный агрегат красным (`critical`) или янтарным (`warning`).
+class TelemetryAlertResolver {
+  static bool eventMatchesUnit(
+    BoilerTelemetryEventModel ev,
+    UnitTelemetryModel unit,
+  ) {
+    if (!ev.isActive) return false;
+    if (ev.nodeKey != null && ev.nodeKey == unit.nodeKey) return true;
+    if (unit.equipmentUnitId != null && ev.equipmentUnitId == unit.equipmentUnitId) {
+      return true;
+    }
+    switch (unit.kind) {
+      case 'makeup_pump':
+        return ev.eventCode == 'network_leak_suspected' ||
+            ev.nodeKey == 'pipe_return' ||
+            ev.nodeKey == 'pipe_makeup';
+      case 'gas_unit':
+        return ev.eventCode == 'gas_pressure_low' ||
+            ev.eventCode == 'gas_pressure_high' ||
+            ev.eventCode == 'gas_leak_alarm' ||
+            ev.nodeKey == 'pipe_gas';
+      case 'electrical_panel':
+        return ev.eventCode == 'power_avr_reserve' || ev.nodeKey == 'electrical';
+      case 'network_pump':
+        return ev.eventCode == 'low_delta_p';
+      default:
+        return false;
+    }
+  }
+
+  /// Возвращает самое серьёзное активное событие для данного узла (critical приоритетнее warning).
+  static BoilerTelemetryEventModel? matchEventForUnit(
+    UnitTelemetryModel unit,
+    List<BoilerTelemetryEventModel> activeEvents,
+  ) {
+    BoilerTelemetryEventModel? best;
+    for (final ev in activeEvents) {
+      if (!eventMatchesUnit(ev, unit)) continue;
+      if (best == null || (ev.severity == 'critical' && best.severity != 'critical')) {
+        best = ev;
+      }
+    }
+    return best;
+  }
+
+  /// Итоговая серьёзность узла: `'critical'` (красный), `'warning'` (янтарный) или `null` (штатно).
+  static String? resolveUnitSeverity(
+    UnitTelemetryModel unit,
+    List<BoilerTelemetryEventModel> activeEvents,
+  ) {
+    if (unit.isFault) return 'critical';
+    final ev = matchEventForUnit(unit, activeEvents);
+    if (ev != null) {
+      if (ev.severity == 'critical') return 'critical';
+      if (ev.severity == 'warning') return 'warning';
+    }
+    if (unit.isWarning) return 'warning';
+    return null;
   }
 }

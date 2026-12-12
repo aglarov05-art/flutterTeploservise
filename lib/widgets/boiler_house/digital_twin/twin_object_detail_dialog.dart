@@ -127,13 +127,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     List<BoilerTelemetryEventModel> events,
     UnitTelemetryModel unit,
   ) {
-    for (final e in events) {
-      if (e.nodeKey == unit.nodeKey) return e;
-      if (unit.equipmentUnitId != null && e.equipmentUnitId == unit.equipmentUnitId) {
-        return e;
-      }
-    }
-    return null;
+    return TelemetryAlertResolver.matchEventForUnit(unit, events);
   }
 
   IconData _unitIcon(String kind) {
@@ -274,23 +268,29 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     final techCondition = _resolveTechnicalCondition(unit);
     final lastMaintDate = _resolveLastMaintenanceDate(unit);
     final nextMaintLabel = _resolveNextMaintenanceLabel(unit);
-    final nextMaintUrgent = unit.isFault ||
+    final effectiveSev = TelemetryAlertResolver.resolveUnitSeverity(unit, activeEvents);
+    final isEffectiveFault = effectiveSev == 'critical';
+    final isEffectiveWarning = effectiveSev == 'warning';
+    final nextMaintUrgent = isEffectiveFault ||
         (unit.nextMaintenanceHoursLeft != null && unit.nextMaintenanceHoursLeft! <= 1000);
 
-    final statusBg = unit.isFault
+    final statusBg = isEffectiveFault
         ? (isDark ? const Color(0xFF451A1D) : const Color(0xFFFEE2E2))
-        : (unit.isWarning
+        : (isEffectiveWarning
             ? (isDark ? const Color(0xFF422A11) : const Color(0xFFFEF3C7))
             : (unit.state == 'running'
                 ? (isDark ? const Color(0xFF0F3530) : const Color(0xFFD1FAE5))
                 : (isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0))));
-    final statusFg = unit.isFault
+    final statusFg = isEffectiveFault
         ? (isDark ? const Color(0xFFFF8A80) : const Color(0xFFDC2626))
-        : (unit.isWarning
+        : (isEffectiveWarning
             ? (isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309))
             : (unit.state == 'running'
                 ? (isDark ? const Color(0xFF34D399) : const Color(0xFF047857))
                 : onSurface.withValues(alpha: 0.72)));
+    final statusBadgeText = isEffectiveFault && !unit.isFault
+        ? 'Авария'
+        : (isEffectiveWarning && !unit.isWarning ? 'Внимание' : unit.stateLabel);
 
     final passportCard = _buildPassportCard(
       cardBg: cardBg,
@@ -491,7 +491,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
                                       borderRadius: BorderRadius.circular(10),
                                     ),
                                     child: Text(
-                                      unit.stateLabel,
+                                      statusBadgeText,
                                       style: TextStyle(
                                         fontSize: 12,
                                         fontWeight: FontWeight.w700,
@@ -732,24 +732,34 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     required BoilerTelemetryLatestModel latest,
     required BoilerTelemetryEventModel? matchedEvent,
   }) {
-    final rows = _buildParameterRows(unit, latest, isDark);
+    final isEffectiveFault = unit.isFault ||
+        (matchedEvent != null && matchedEvent.severity == 'critical');
+    final isEffectiveWarning = !isEffectiveFault &&
+        (unit.isWarning || (matchedEvent != null && matchedEvent.severity == 'warning'));
+    final rows = _buildParameterRows(unit, latest, isDark, isEffectiveFault: isEffectiveFault);
 
     final String diagnosticVerdict;
     final Color diagBar;
     final Color diagBg;
     final Color diagText;
-    if (unit.isFault) {
-      diagnosticVerdict = (unit.faultText != null && unit.faultText!.isNotEmpty)
-          ? 'Аварийная остановка — ${unit.faultText}'
+    if (isEffectiveFault) {
+      final reason = (unit.faultText != null && unit.faultText!.isNotEmpty)
+          ? unit.faultText!
+          : (matchedEvent?.title ?? '');
+      diagnosticVerdict = reason.isNotEmpty
+          ? '${unit.isFault ? 'Аварийная остановка' : 'Авария'} — $reason'
           : 'Аварийная остановка агрегата';
       diagBar = const Color(0xFFDC2626);
       diagBg = isDark
           ? const Color(0xFFDC2626).withValues(alpha: 0.16)
           : const Color(0xFFFEF2F2);
       diagText = isDark ? const Color(0xFFFF8A80) : const Color(0xFFB91C1C);
-    } else if (unit.isWarning) {
-      diagnosticVerdict = (unit.faultText != null && unit.faultText!.isNotEmpty)
-          ? 'Отклонение от нормы — ${unit.faultText}'
+    } else if (isEffectiveWarning) {
+      final reason = (unit.faultText != null && unit.faultText!.isNotEmpty)
+          ? unit.faultText!
+          : (matchedEvent?.title ?? '');
+      diagnosticVerdict = reason.isNotEmpty
+          ? 'Отклонение от нормы — $reason'
           : 'Зафиксировано предупреждение по режиму работы';
       diagBar = const Color(0xFFD97706);
       diagBg = isDark
@@ -898,9 +908,10 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
   List<({String label, String value, bool alert, bool positive})> _buildParameterRows(
     UnitTelemetryModel unit,
     BoilerTelemetryLatestModel latest,
-    bool isDark,
-  ) {
-    final isFault = unit.isFault;
+    bool isDark, {
+    bool isEffectiveFault = false,
+  }) {
+    final isFault = unit.isFault || isEffectiveFault;
     final channelRow = (
       label: 'Состояние канала данных',
       value: latest.isOnline ? 'Доступен' : 'Нет связи',

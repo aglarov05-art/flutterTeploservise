@@ -62,6 +62,7 @@ enum TwinPipeKind {
 /// кнопки «Показать тренд» и «Карточка объекта»).
 class TwinNodePopoverCard extends StatelessWidget {
   final UnitTelemetryModel unit;
+  final BoilerTelemetryEventModel? activeEvent;
   final VoidCallback onClose;
   final VoidCallback? onShowTrend;
   final VoidCallback? onOpenPassport;
@@ -69,6 +70,7 @@ class TwinNodePopoverCard extends StatelessWidget {
   const TwinNodePopoverCard({
     super.key,
     required this.unit,
+    this.activeEvent,
     required this.onClose,
     this.onShowTrend,
     this.onOpenPassport,
@@ -104,8 +106,11 @@ class TwinNodePopoverCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isFault = unit.isFault;
-    final isWarning = unit.isWarning;
+    final isFault = unit.isFault || (activeEvent != null && activeEvent!.severity == 'critical');
+    final isWarning = !isFault && (unit.isWarning || (activeEvent != null && activeEvent!.severity == 'warning'));
+    final alertReason = (unit.faultText != null && unit.faultText!.isNotEmpty)
+        ? unit.faultText!
+        : (activeEvent?.title ?? '');
     final statusColor = isFault
         ? const Color(0xFFFF453A)
         : (isWarning
@@ -216,12 +221,12 @@ class TwinNodePopoverCard extends StatelessWidget {
                           Flexible(
                             child: Text(
                               isFault
-                                  ? (unit.faultText != null && unit.faultText!.isNotEmpty
-                                      ? 'Аварийная остановка — ${unit.faultText}'
+                                  ? (alertReason.isNotEmpty
+                                      ? '${unit.isFault ? 'Аварийная остановка' : 'Авария'} — $alertReason'
                                       : 'Аварийная остановка')
                                   : (isWarning
-                                      ? (unit.faultText != null && unit.faultText!.isNotEmpty
-                                          ? 'Внимание — ${unit.faultText}'
+                                      ? (alertReason.isNotEmpty
+                                          ? 'Внимание — $alertReason'
                                           : unit.stateLabel)
                                       : 'В работе · параметры в норме'),
                               maxLines: 2,
