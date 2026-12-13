@@ -1972,7 +1972,13 @@ class _HouseIncidentFormDialogState
         ? mapData.locations
             .where((loc) => loc.boilerHouseId == state.boilerHouseId)
             .toList()
-        : List<SavedLocationResponse>.from(mapData.locations);
+        : mapData.locations
+            .where(
+              (loc) =>
+                  (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
+                  state.affectedHouseIds.contains(loc.id),
+            )
+            .toList();
 
     if (relevantHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1980,7 +1986,7 @@ class _HouseIncidentFormDialogState
           content: Text(
             state.boilerHouseId != null
                 ? 'Нет домов привязанных к этой котельной'
-                : 'Список домов пуст',
+                : 'Нет домов, привязанных к котельным',
           ),
         ),
       );

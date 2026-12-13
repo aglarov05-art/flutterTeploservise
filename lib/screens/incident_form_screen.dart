@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
-import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/incident_form_controller.dart';
@@ -1814,11 +1813,20 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     IncidentFormController controller,
   ) {
     final mapData = ref.read(mapDataProvider);
+    final boilerHouseById = {
+      for (final bh in mapData.boilerHouses) bh.id: bh.address,
+    };
     final baseHouses = state.boilerHouseId != null
         ? mapData.locations
             .where((loc) => loc.boilerHouseId == state.boilerHouseId)
             .toList()
-        : List<SavedLocationResponse>.from(mapData.locations);
+        : mapData.locations
+            .where(
+              (loc) =>
+                  (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
+                  state.affectedHouseIds.contains(loc.id),
+            )
+            .toList();
 
     if (baseHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1826,7 +1834,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           content: Text(
             state.boilerHouseId != null
                 ? 'У выбранной котельной нет привязанных домов'
-                : 'Список домов пуст',
+                : 'Нет домов, привязанных к котельным',
           ),
         ),
       );
@@ -1868,7 +1876,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   final mcMatch = (h.managementCompanyName ?? '')
                       .toLowerCase()
                       .contains(q);
-                  return nameMatch || mcMatch;
+                  final bhAddr = h.boilerHouseId != null
+                      ? (boilerHouseById[h.boilerHouseId!] ?? '')
+                      : '';
+                  final bhMatch = bhAddr.toLowerCase().contains(q);
+                  return nameMatch || mcMatch || bhMatch;
                 }).toList();
                 final allSelected = filteredHouses.isNotEmpty &&
                     filteredHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
@@ -1880,7 +1892,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                       children: [
                         IosSheetHeader(
                           title: state.boilerHouseId == null
-                              ? 'Выбор домов (УК / все дома)'
+                              ? 'Выбор домов (по котельным)'
                               : 'Выбор домов',
                           subtitle:
                               'Выбрано ${modalState.affectedHouseIds.length} · показано ${filteredHouses.length}',
@@ -1900,28 +1912,12 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           ],
                         ),
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                          child: TextField(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
+                          child: IosSearchBar(
                             controller: searchCtrl,
-                            decoration: InputDecoration(
-                              hintText: 'Поиск по адресу или УК...',
-                              prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                              suffixIcon: searchQuery.isNotEmpty
-                                  ? IconButton(
-                                      icon: const Icon(Icons.close_rounded, size: 18),
-                                      onPressed: () {
-                                        searchCtrl.clear();
-                                        setSheetState(() => searchQuery = '');
-                                      },
-                                    )
-                                  : null,
-                              isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                            ),
+                            hintText: 'Поиск по адресу, котельной или УК...',
                             onChanged: (v) => setSheetState(() => searchQuery = v),
+                            onClear: () => setSheetState(() => searchQuery = ''),
                           ),
                         ),
                         if (mcNames.isNotEmpty)
@@ -1976,6 +1972,15 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                         modalState.affectedHouseIds.contains(house.id);
                                     final mc =
                                         (house.managementCompanyName ?? '').trim();
+                                    final bhAddr = state.boilerHouseId == null &&
+                                            house.boilerHouseId != null
+                                        ? (boilerHouseById[house.boilerHouseId!] ?? '')
+                                            .trim()
+                                        : '';
+                                    final subParts = <String>[
+                                      if (bhAddr.isNotEmpty) 'Котельная: $bhAddr',
+                                      if (mc.isNotEmpty) 'УК: $mc',
+                                    ];
                                     return SwitchListTile.adaptive(
                                       title: Text(
                                         house.name,
@@ -1983,9 +1988,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                           color: Theme.of(context).colorScheme.onSurface,
                                         ),
                                       ),
-                                      subtitle: mc.isNotEmpty
+                                      subtitle: subParts.isNotEmpty
                                           ? Text(
-                                              'УК: $mc',
+                                              subParts.join(' · '),
                                               style: TextStyle(
                                                 fontSize: 12,
                                                 color: Theme.of(context)
