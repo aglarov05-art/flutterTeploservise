@@ -531,8 +531,15 @@ class WhatsappBroadcastService {
 
   // ── Встроенный WhatsApp-бот и вкладка «Диалоги» ──
 
-  Future<WhatsappBotSummary> getBotSettings() async {
-    final resp = await _dio.get('/whatsapp/bot/settings');
+  Future<WhatsappBotSummary> getBotSettings({
+    bool residentsOnly = false,
+  }) async {
+    final resp = await _dio.get(
+      '/whatsapp/bot/settings',
+      queryParameters: {
+        if (residentsOnly) 'residents_only': true,
+      },
+    );
     return WhatsappBotSummary.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );
@@ -540,9 +547,13 @@ class WhatsappBroadcastService {
 
   Future<WhatsappBotSummary> updateBotSettings({
     required bool botEnabled,
+    bool residentsOnly = false,
   }) async {
     final resp = await _dio.patch(
       '/whatsapp/bot/settings',
+      queryParameters: {
+        if (residentsOnly) 'residents_only': true,
+      },
       data: {'bot_enabled': botEnabled},
       options: _retryableOptions(),
     );
@@ -552,7 +563,8 @@ class WhatsappBroadcastService {
   }
 
   Future<WhatsappDialogsPage> listDialogs({
-    String filter = 'all',
+    String filter = 'active',
+    bool residentsOnly = false,
     String? search,
     int limit = 100,
   }) async {
@@ -560,6 +572,7 @@ class WhatsappBroadcastService {
       '/whatsapp/dialogs',
       queryParameters: {
         'filter': filter,
+        'residents_only': residentsOnly,
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         'limit': limit,
       },

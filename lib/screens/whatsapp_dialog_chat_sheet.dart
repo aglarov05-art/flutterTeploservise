@@ -436,6 +436,48 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
                 ),
               ),
 
+              // ── Подсказка статуса авто-закрытого диалога ──
+              if (d != null && d.state == 'closed')
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerHighest.withAlpha(isDark ? 95 : 130),
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          d.botPaused
+                              ? Icons.lock_outline_rounded
+                              : Icons.mark_chat_read_rounded,
+                          size: 16,
+                          color: d.botPaused
+                              ? cs.onSurface.withAlpha(155)
+                              : _kDialogWaDarkGreen,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            d.botPaused
+                                ? 'Диалог закрыт вручную (бот на паузе).'
+                                : 'Диалог закрыт после уведомления. Если жилец задаст вопрос — бот автоматически ответит и поднимет чат вверх.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: cs.onSurface.withAlpha(175),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // ── Быстрые действия оператора ──
               if (d != null && widget.canCreate)
                 Padding(

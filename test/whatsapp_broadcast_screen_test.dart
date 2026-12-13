@@ -2076,4 +2076,252 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'Диалоги: группы свёрнуты по умолчанию, тумблер «Только жильцы» включён по умолчанию, сортировка WhatsApp и вкладка «Закрытые»',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 1280);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      final recordedDialogQueries = <Map<String, dynamic>>[];
+
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.contains('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready', 'phone_number': '+79001112233'};
+        }
+        if (opts.path.contains('/boiler-houses/')) return const [];
+        if (opts.path.contains('/locations/')) return const [];
+        if (opts.path.contains('/whatsapp/recipients')) {
+          return {
+            'items': const [],
+            'total': 0,
+            'with_phone_count': 0,
+            'debtors_count': 0,
+            'total_debt': 0.0,
+          };
+        }
+        if (opts.path.contains('/whatsapp/campaigns')) {
+          return {'items': const [], 'total': 0};
+        }
+        if (opts.path.contains('/whatsapp/bot/settings')) {
+          return {
+            'bot_enabled': true,
+            'total_dialogs': 3,
+            'active_dialogs_count': 2,
+            'closed_dialogs_count': 1,
+            'non_residents_count': 1,
+            'needs_operator_count': 1,
+            'owner_phones_pending_count': 0,
+            'bot_active_count': 1,
+            'total_unread_count': 1,
+            'total_groups_count': 1,
+            'monitored_groups_count': 1,
+          };
+        }
+        if (opts.path.contains('/whatsapp/dialogs')) {
+          final qp = Map<String, dynamic>.from(opts.queryParameters);
+          recordedDialogQueries.add(qp);
+          final filter = qp['filter']?.toString() ?? 'active';
+          final residentsOnly = qp['residents_only'] == true ||
+              qp['residents_only']?.toString() == 'true';
+
+          final allDialogs = <Map<String, dynamic>>[
+            // Старый needs_operator — намеренно стоит первым в ответе, чтобы проверить WhatsApp-сортировку
+            {
+              'id': 901,
+              'account_id': 11,
+              'phone': '+79281110001',
+              'phone_display': '+7 (928) 111-00-01',
+              'canonical_phone': '79281110001',
+              'contact_name': 'Старый Диалог',
+              'account_number': 'A001',
+              'state': 'needs_operator',
+              'needs_operator': true,
+              'bot_paused': true,
+              'unread_count': 1,
+              'last_message_text': 'Вопрос 2 часа назад',
+              'last_message_direction': 'in',
+              'last_message_at': '2026-12-13T10:00:00+00:00',
+            },
+            // Свежий диалог жильца — обязан подняться на самый верх!
+            {
+              'id': 902,
+              'account_id': 12,
+              'phone': '+79281110002',
+              'phone_display': '+7 (928) 111-00-02',
+              'canonical_phone': '79281110002',
+              'contact_name': 'Свежий Жилец',
+              'account_number': 'A002',
+              'state': 'bot_active',
+              'needs_operator': false,
+              'bot_paused': false,
+              'unread_count': 0,
+              'last_message_text': 'Только что ответил',
+              'last_message_direction': 'in',
+              'last_message_at': '2026-12-13T13:55:00+00:00',
+            },
+            // Уведомлённый и автоматически закрытый жилец — во вкладке «Закрытые»
+            {
+              'id': 903,
+              'account_id': 13,
+              'phone': '+79281110003',
+              'phone_display': '+7 (928) 111-00-03',
+              'canonical_phone': '79281110003',
+              'contact_name': 'Уведомлённый Жилец',
+              'account_number': 'A003',
+              'state': 'closed',
+              'needs_operator': false,
+              'bot_paused': false,
+              'unread_count': 0,
+              'last_message_text': 'Хотели сообщить вам о задолженности',
+              'last_message_direction': 'out',
+              'last_message_at': '2026-12-13T12:30:00+00:00',
+            },
+            // Посторонний личный контакт (не жилец)
+            {
+              'id': 904,
+              'account_id': null,
+              'phone': '+79257650240',
+              'phone_display': '+7 (925) 765-02-40',
+              'canonical_phone': '79257650240',
+              'contact_name': 'Посторонний Контакт',
+              'state': 'bot_active',
+              'needs_operator': false,
+              'bot_paused': true,
+              'unread_count': 0,
+              'last_message_text': 'Личная переписка',
+              'last_message_direction': 'out',
+              'last_message_at': '2026-12-13T14:00:00+00:00',
+            },
+          ];
+
+          final filtered = allDialogs.where((m) {
+            if (residentsOnly && m['account_id'] == null) return false;
+            if (filter == 'active') return m['state'] != 'closed';
+            if (filter == 'closed') return m['state'] == 'closed';
+            return true;
+          }).toList();
+
+          return {
+            'items': filtered,
+            'total': filtered.length,
+            'summary': {
+              'bot_enabled': true,
+              'total_dialogs': residentsOnly ? 3 : 4,
+              'active_dialogs_count': residentsOnly ? 2 : 3,
+              'closed_dialogs_count': 1,
+              'non_residents_count': 1,
+              'needs_operator_count': 1,
+              'owner_phones_pending_count': 0,
+              'bot_active_count': 1,
+              'total_unread_count': 1,
+              'total_groups_count': 1,
+              'monitored_groups_count': 1,
+            },
+          };
+        }
+        if (opts.path.endsWith('/whatsapp/groups')) {
+          return {
+            'items': [
+              {
+                'id': 30,
+                'group_jid': '79281110000-1700@g.us',
+                'subject': 'Красноярская 27',
+                'participants_count': 42,
+                'monitoring_enabled': true,
+              },
+            ],
+            'total': 1,
+            'monitored_count': 1,
+            'total_incidents_created': 0,
+            'total_spam_warnings': 0,
+          };
+        }
+        return const {};
+      });
+
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Переходим во вкладку «Диалоги»
+      await tester.tap(find.textContaining('Диалоги').first);
+      await tester.pumpAndSettle();
+
+      // 2. Карточка групповых чатов СВЕРНУТА по умолчанию (строка группы не видна)
+      expect(find.byKey(const Key('wa_groups_card')), findsOneWidget);
+      expect(find.byKey(const Key('wa_group_row_30')), findsNothing);
+
+      // Разворачиваем группы по клику на шапку -> строка группы появляется
+      await tester.tap(find.byKey(const Key('wa_groups_toggle_header')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_group_row_30')), findsOneWidget);
+
+      // Сворачиваем обратно
+      await tester.tap(find.byKey(const Key('wa_groups_toggle_header')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_group_row_30')), findsNothing);
+
+      // 3. По умолчанию: filter=active + residents_only=true (посторонний скрыт, закрытый во вкладке «Закрытые»)
+      expect(recordedDialogQueries.last['filter'], 'active');
+      expect(recordedDialogQueries.last['residents_only'], true);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -420));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_dialog_902')), findsOneWidget);
+      expect(find.byKey(const Key('wa_dialog_901')), findsOneWidget);
+      expect(find.byKey(const Key('wa_dialog_903')), findsNothing);
+      expect(find.byKey(const Key('wa_dialog_904')), findsNothing);
+
+      // 4. Сортировка как в WhatsApp: «Свежий Жилец» (902) строго ВЫШЕ «Старый Диалог» (901)
+      final yFresh = tester.getTopLeft(find.byKey(const Key('wa_dialog_902'))).dy;
+      final yOld = tester.getTopLeft(find.byKey(const Key('wa_dialog_901'))).dy;
+      expect(yFresh, lessThan(yOld));
+
+      // 5. Выключаем тумблер «Скрыть всех, кроме жильцов дома» -> появляется посторонний (904) сверху
+      await tester.drag(find.byType(ListView).first, const Offset(0, 420));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const Key('wa_dialogs_residents_only_switch')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_dialogs_residents_only_switch')));
+      await tester.pumpAndSettle();
+      expect(recordedDialogQueries.last['residents_only'], false);
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_dialog_904')), findsOneWidget);
+      expect(find.textContaining('Не жилец'), findsOneWidget);
+
+      // Включаем обратно
+      await tester.drag(find.byType(ListView).first, const Offset(0, 300));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_dialogs_residents_only_switch')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_dialog_904')), findsNothing);
+
+      // 6. Переключаемся на вкладку «Закрытые» -> видим уведомлённого жильца (903)
+      await tester.ensureVisible(find.byKey(const Key('wa_dialog_filter_closed')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_dialog_filter_closed')));
+      await tester.pumpAndSettle();
+      expect(recordedDialogQueries.last['filter'], 'closed');
+      await tester.drag(find.byType(ListView).first, const Offset(0, -250));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('wa_dialog_903')), findsOneWidget);
+    },
+  );
 }

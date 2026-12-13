@@ -1021,6 +1021,9 @@ class WhatsappMonthlyReport {
 class WhatsappBotSummary {
   final bool botEnabled;
   final int totalDialogs;
+  final int activeDialogsCount;
+  final int closedDialogsCount;
+  final int nonResidentsCount;
   final int needsOperatorCount;
   final int ownerPhonesPendingCount;
   final int botActiveCount;
@@ -1033,6 +1036,9 @@ class WhatsappBotSummary {
   const WhatsappBotSummary({
     this.botEnabled = true,
     this.totalDialogs = 0,
+    this.activeDialogsCount = 0,
+    this.closedDialogsCount = 0,
+    this.nonResidentsCount = 0,
     this.needsOperatorCount = 0,
     this.ownerPhonesPendingCount = 0,
     this.botActiveCount = 0,
@@ -1052,6 +1058,9 @@ class WhatsappBotSummary {
       WhatsappBotSummary(
         botEnabled: j['bot_enabled'] != false,
         totalDialogs: _toInt(j['total_dialogs']),
+        activeDialogsCount: _toInt(j['active_dialogs_count']),
+        closedDialogsCount: _toInt(j['closed_dialogs_count']),
+        nonResidentsCount: _toInt(j['non_residents_count']),
         needsOperatorCount: _toInt(j['needs_operator_count']),
         ownerPhonesPendingCount: _toInt(j['owner_phones_pending_count']),
         botActiveCount: _toInt(j['bot_active_count']),

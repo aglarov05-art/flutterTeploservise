@@ -136,7 +136,8 @@ class _WhatsappBroadcastScreenState
   WhatsappBotSummary _botSummary = const WhatsappBotSummary();
   bool _dialogsLoading = false;
   String? _dialogsError;
-  String _dialogsFilter = 'all'; // all | needs_operator | owner_phone | bot_active | closed
+  String _dialogsFilter = 'active'; // active | needs_operator | owner_phone | bot_active | closed | all
+  bool _onlyResidents = true; // По умолчанию скрываем всех, кроме жильцов дома (привязанных к Л/С)
   final TextEditingController _dialogsSearchCtrl = TextEditingController();
   Timer? _dialogsSearchDebounce;
   Timer? _dialogsPollTimer;
@@ -146,7 +147,7 @@ class _WhatsappBroadcastScreenState
   WhatsappGroupsPage? _groupsPage;
   bool _groupsLoading = false;
   bool _groupsSyncing = false;
-  bool _groupsExpanded = true;
+  bool _groupsExpanded = false; // По умолчанию свёрнуто — разворачивается по клику
   final Set<int> _togglingGroupIds = {};
   final TextEditingController _groupsSearchCtrl = TextEditingController();
   String _groupsSearchQuery = '';
@@ -191,6 +192,10 @@ class _WhatsappBroadcastScreenState
           _loadRecipients(silent: true);
           if (_activeTab == 'monthly') {
             _loadMonthlyReport(silent: true);
+          } else if (_activeTab == 'dialogs') {
+            _loadDialogs(silent: true);
+          } else {
+            _loadBotSummarySilent();
           }
         }
         if (events.any((e) => e.entityType == 'account')) {
@@ -232,8 +237,9 @@ class _WhatsappBroadcastScreenState
 
   Future<void> _loadBotSummarySilent() async {
     try {
-      final sum =
-          await ref.read(whatsappBroadcastServiceProvider).getBotSettings();
+      final sum = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .getBotSettings(residentsOnly: _onlyResidents);
       if (!mounted) return;
       setState(() => _botSummary = sum);
     } catch (_) {
@@ -253,6 +259,7 @@ class _WhatsappBroadcastScreenState
       final page =
           await ref.read(whatsappBroadcastServiceProvider).listDialogs(
                 filter: _dialogsFilter,
+                residentsOnly: _onlyResidents,
                 search: _dialogsSearchCtrl.text,
               );
       if (!mounted) return;
@@ -298,7 +305,10 @@ class _WhatsappBroadcastScreenState
     try {
       final sum = await ref
           .read(whatsappBroadcastServiceProvider)
-          .updateBotSettings(botEnabled: nextVal);
+          .updateBotSettings(
+            botEnabled: nextVal,
+            residentsOnly: _onlyResidents,
+          );
       if (!mounted) return;
       setState(() {
         _botSummary = sum;
@@ -3479,56 +3489,83 @@ class _WhatsappBroadcastScreenState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: (monitoredCnt > 0 ? successClr : infoClr)
-                      .withAlpha(26),
-                  borderRadius: BorderRadius.circular(11),
+          InkWell(
+            key: const Key('wa_groups_toggle_header'),
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(() => _groupsExpanded = !_groupsExpanded),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: (monitoredCnt > 0 ? successClr : infoClr)
+                        .withAlpha(26),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Icon(
+                    Icons.groups_rounded,
+                    color: monitoredCnt > 0 ? successClr : infoClr,
+                    size: 20,
+                  ),
                 ),
-                child: Icon(
-                  Icons.groups_rounded,
-                  color: monitoredCnt > 0 ? successClr : infoClr,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Групповые чаты WhatsApp (24/7)',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Flexible(
+                            child: Text(
+                              'Групповые чаты WhatsApp (24/7)',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (allItems.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '(${allItems.length})',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: cs.onSurface.withAlpha(140),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Бот читает выбранные группы 24/7, уточняет жалобы ЖКХ, создаёт инциденты с датой и выдержками и напоминает правила при спаме.',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(155),
+                      const SizedBox(height: 2),
+                      Text(
+                        _groupsExpanded
+                            ? 'Бот читает выбранные группы 24/7, уточняет жалобы ЖКХ, создаёт инциденты с датой и выдержками и напоминает правила при спаме.'
+                            : 'Нажмите, чтобы развернуть список групп и настройки мониторинга 24/7',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(155),
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              IconButton(
-                tooltip: _groupsExpanded ? 'Свернуть' : 'Развернуть',
-                onPressed: () =>
-                    setState(() => _groupsExpanded = !_groupsExpanded),
-                icon: Icon(
-                  _groupsExpanded
-                      ? Icons.expand_less_rounded
-                      : Icons.expand_more_rounded,
+                IconButton(
+                  key: const Key('wa_groups_expand_btn'),
+                  tooltip: _groupsExpanded ? 'Свернуть' : 'Развернуть',
+                  onPressed: () =>
+                      setState(() => _groupsExpanded = !_groupsExpanded),
+                  icon: Icon(
+                    _groupsExpanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -3808,7 +3845,22 @@ class _WhatsappBroadcastScreenState
     final successClr = _waSuccessColor(context);
     final infoClr = _waInfoColor(context);
     final page = _dialogsPage;
-    final items = page?.items ?? const <WhatsappDialogItem>[];
+    // Страхуем порядок как в оригинальном WhatsApp (свежие сообщения всегда сверху)
+    // и клиентскую фильтрацию жильцов при включённом тумблере.
+    final rawItems = page?.items ?? const <WhatsappDialogItem>[];
+    final items = (_onlyResidents
+            ? rawItems.where((d) => d.accountId != null).toList()
+            : List<WhatsappDialogItem>.from(rawItems))
+      ..sort((a, b) {
+        final ta = DateTime.tryParse(a.lastMessageAt ?? a.createdAt ?? '')
+                ?.millisecondsSinceEpoch ??
+            0;
+        final tb = DateTime.tryParse(b.lastMessageAt ?? b.createdAt ?? '')
+                ?.millisecondsSinceEpoch ??
+            0;
+        if (tb != ta) return tb.compareTo(ta);
+        return b.id.compareTo(a.id);
+      });
     final sum = _botSummary;
 
     return RefreshIndicator(
@@ -3916,6 +3968,7 @@ class _WhatsappBroadcastScreenState
                 TextField(
                   controller: _dialogsSearchCtrl,
                   onChanged: (_) {
+                    setState(() {});
                     _dialogsSearchDebounce?.cancel();
                     _dialogsSearchDebounce = Timer(
                       const Duration(milliseconds: 300),
@@ -3930,6 +3983,7 @@ class _WhatsappBroadcastScreenState
                             icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () {
                               _dialogsSearchCtrl.clear();
+                              setState(() {});
                               _loadDialogs();
                             },
                           )
@@ -3949,25 +4003,85 @@ class _WhatsappBroadcastScreenState
                   ),
                 ),
                 const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.surfaceContainerHighest
+                        .withAlpha(isDark ? 70 : 100),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _onlyResidents
+                            ? Icons.home_rounded
+                            : Icons.people_outline_rounded,
+                        size: 18,
+                        color: _onlyResidents
+                            ? _kWaDarkGreen
+                            : cs.onSurface.withAlpha(155),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Скрыть всех, кроме жильцов дома',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              _onlyResidents && sum.nonResidentsCount > 0
+                                  ? 'Показаны только привязанные к Л/С · скрыто посторонних: ${sum.nonResidentsCount}'
+                                  : 'Показываются только чаты привязанных к Л/С жильцов',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: cs.onSurface.withAlpha(150),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch.adaptive(
+                        key: const Key('wa_dialogs_residents_only_switch'),
+                        value: _onlyResidents,
+                        activeTrackColor: _kWaGreen,
+                        onChanged: (v) {
+                          setState(() => _onlyResidents = v);
+                          _loadDialogs();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
                   children: [
-                    for (final (code, lbl, clr) in [
-                      ('all', 'Все', cs.onSurface),
-                      ('needs_operator', 'Нужен оператор', AppTheme.red(context)),
+                    for (final (code, lbl, cnt, clr) in [
+                      ('active', 'Активные', sum.activeDialogsCount, _kWaDarkGreen),
+                      ('needs_operator', 'Нужен оператор', sum.needsOperatorCount, AppTheme.red(context)),
                       (
                         'owner_phone',
                         'Номера собств.',
+                        sum.ownerPhonesPendingCount,
                         AppTheme.orange(context)
                       ),
-                      ('bot_active', 'Ведёт бот', successClr),
-                      ('closed', 'Закрытые', infoClr),
+                      ('bot_active', 'Ведёт бот', sum.botActiveCount, successClr),
+                      ('closed', 'Закрытые', sum.closedDialogsCount, infoClr),
+                      ('all', 'Все', sum.totalDialogs, cs.onSurface),
                     ])
                       ChoiceChip(
                         key: Key('wa_dialog_filter_$code'),
                         label: Text(
-                          lbl,
+                          cnt > 0 ? '$lbl · $cnt' : lbl,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: _dialogsFilter == code
@@ -4016,14 +4130,19 @@ class _WhatsappBroadcastScreenState
               ),
             )
           else if (items.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 28),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
               child: IosEmptyState(
                 icon: Icons.forum_outlined,
                 iconColor: _kWaDarkGreen,
-                title: 'Диалогов пока нет',
-                subtitle:
-                    'Здесь появятся переписки бота с жильцами, присланные номера собственников и обращения к оператору.',
+                title: _dialogsFilter == 'closed'
+                    ? 'Закрытых диалогов пока нет'
+                    : 'Диалогов пока нет',
+                subtitle: _dialogsFilter == 'active' && sum.closedDialogsCount > 0
+                    ? 'Все уведомлённые жильцы перенесены во вкладку «Закрытые» (${sum.closedDialogsCount}). Новые ответы поднимутся сюда автоматически.'
+                    : (_onlyResidents && sum.nonResidentsCount > 0
+                        ? 'Среди жильцов дома диалогов в этом разделе нет (скрыто посторонних контактов: ${sum.nonResidentsCount}).'
+                        : 'Здесь появятся переписки бота с жильцами, присланные номера собственников и обращения к оператору.'),
               ),
             )
           else
@@ -4057,7 +4176,7 @@ class _WhatsappBroadcastScreenState
           d.ownerPhoneApplied ? successClr : AppTheme.orange(context),
         );
       }
-      if (d.needsOperator || d.state == 'needs_operator') {
+      if (d.needsOperator) {
         return ('Нужен оператор', AppTheme.red(context));
       }
       if (d.botPaused) {
@@ -4166,6 +4285,7 @@ class _WhatsappBroadcastScreenState
                       const SizedBox(height: 3),
                       Text(
                         [
+                          if (d.accountId == null) 'Не жилец',
                           if (d.accountNumber != null &&
                               d.accountNumber!.isNotEmpty)
                             'Л/С ${d.accountNumber}',
@@ -4201,7 +4321,7 @@ class _WhatsappBroadcastScreenState
                           d.lastMessageText!.isNotEmpty) ...[
                         const SizedBox(height: 4),
                         Text(
-                          '${d.lastMessageDirection == 'in' ? 'Жилец: ' : 'Вы: '}${d.lastMessageText}',
+                          '${d.lastMessageDirection == 'in' ? (d.accountId == null ? 'Контакт: ' : 'Жилец: ') : 'Вы: '}${d.lastMessageText}',
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
