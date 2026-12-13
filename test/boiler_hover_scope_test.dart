@@ -696,4 +696,110 @@ void main() {
       expect(find.text('Подаётся'), findsNWidgets(2));
     });
   });
+
+  group('Защита 3D-котельной от перекрытия домом с общим OSM-полигоном', () {
+    test('doBuildingFootprintsOverlapSameBuilding отличает общий контур от соседнего дома', () {
+      const sharedPoly = [
+        Offset(100, 100),
+        Offset(140, 100),
+        Offset(140, 130),
+        Offset(100, 130),
+      ];
+      const sharedCenter = Offset(120, 115);
+
+      // Идентичный полигон (как у котельной #2570 и дома #38756 в проде)
+      expect(
+        doBuildingFootprintsOverlapSameBuilding(
+          sharedPoly,
+          sharedCenter,
+          sharedPoly,
+          sharedCenter,
+        ),
+        isTrue,
+      );
+
+      // Соседний дом в 50 px
+      const neighborPoly = [
+        Offset(160, 100),
+        Offset(200, 100),
+        Offset(200, 130),
+        Offset(160, 130),
+      ];
+      const neighborCenter = Offset(180, 115);
+      expect(
+        doBuildingFootprintsOverlapSameBuilding(
+          sharedPoly,
+          sharedCenter,
+          neighborPoly,
+          neighborCenter,
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets('аварийная котельная с общим 3D-полигоном не перекрывается зелёным домом', (tester) async {
+      const sharedGeoPoly = [
+        [42.9970533, 47.4727781],
+        [42.9971777, 47.4727857],
+        [42.9971727, 47.4729389],
+        [42.9972684, 47.4729448],
+        [42.9972729, 47.4728087],
+        [42.9972303, 47.4728061],
+        [42.9972378, 47.4725787],
+        [42.9970602, 47.4725678],
+      ];
+      final bh = BoilerHouseResponse(
+        id: 2570,
+        address: 'Мирзабекова, 169 (Орджоникидзе 169)',
+        latitude: 42.997212,
+        longitude: 47.473133,
+        additionalData: const {
+          'building_polygon': sharedGeoPoly,
+          'building_height_m': 9.0,
+        },
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final sameFootprintHouse = SavedLocationResponse(
+        id: 38756,
+        name: 'Мизабекова, д.171а',
+        latitude: 42.997219,
+        longitude: 47.472995,
+        boilerHouseId: 2570,
+        additionalData: const {
+          'building_polygon': sharedGeoPoly,
+          'building_height_m': 9.0,
+        },
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FlutterMap(
+              options: const MapOptions(
+                initialCenter: LatLng(42.997212, 47.472800),
+                initialZoom: 18.0,
+              ),
+              children: [
+                Boiler3DBuildingLayer(
+                  boilerHouses: [bh],
+                  colorStatuses: const {2570: 'full'},
+                  houses: [sameFootprintHouse],
+                  houseColorStatuses: const {38756: 'normal'},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.byType(Boiler3DBuildingLayer), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }

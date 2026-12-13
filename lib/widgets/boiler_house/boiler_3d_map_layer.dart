@@ -79,6 +79,38 @@ String formatMapBoilerRoofLabel(BoilerHouseResponse bh) {
   return '$prefix · $cleanAddr';
 }
 
+/// Проверяет, описывают ли два экранных 3D-полигона одно и то же здание
+/// (например, встроенная/пристроенная котельная и МКД/школа/детсад с общим OSM-контуром).
+bool doBuildingFootprintsOverlapSameBuilding(
+  List<Offset> polyA,
+  Offset centerA,
+  List<Offset> polyB,
+  Offset centerB,
+) {
+  if (polyA.length < 3 || polyB.length < 3) return false;
+  final centerDist = (centerA - centerB).distance;
+  if (centerDist > 10.0) return false;
+  if (polyA.length == polyB.length) {
+    var allClose = true;
+    for (int i = 0; i < polyA.length; i++) {
+      if ((polyA[i] - polyB[i]).distance > 2.5) {
+        allClose = false;
+        break;
+      }
+    }
+    if (allClose) return true;
+  }
+  return centerDist <= 6.0 &&
+      pointInScreenPolygon(centerA, polyB) &&
+      pointInScreenPolygon(centerB, polyA);
+}
+
+int _buildingStatusPriority(String status) => switch (status) {
+      'full' => 2,
+      'partial' => 1,
+      _ => 0,
+    };
+
 /// Экранная геометрия 3D-здания котельной (общая для рендера и pixel-accurate hit-test).
 class Boiler3DScreenGeometry {
   final BoilerHouseResponse boilerHouse;
@@ -809,9 +841,13 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     // исключает визуальное перекрытие дальних зданий поверх ближних!
     // При hover на котельную приглушённые здания рисуются первыми (layerRank = 0),
     // а наведённая котельная и её дома — строго поверх (layerRank = 1).
+    // Если дом и котельная делят один и тот же 3D-контур (встроенная/пристроенная
+    // котельная, одинаковый OSM-полигон), дом не закрашивает котельную поверх.
     final items = <({
       int layerRank,
       double sortY,
+      int statusRank,
+      int typeRank,
       Boiler3DScreenGeometry? boiler,
       House3DScreenGeometry? house,
     })>[];
@@ -822,10 +858,18 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           hoveredConnectedHouseIds.contains(loc.id);
     }
 
+    final visibleBoilers = <({
+      Boiler3DScreenGeometry geom,
+      String status,
+      int statusRank,
+    })>[];
+
     for (final bh in boilerHouses) {
       if (filterBoilerHouseId != null && bh.id != filterBoilerHouseId) continue;
       if (isDrawingBuilding && !isDrawingHouse && editingBoilerHouseId == bh.id) continue;
       if (bh.latitude == 0 && bh.longitude == 0) continue;
+      final status = colorStatuses[bh.id] ?? 'normal';
+      final statusRank = _buildingStatusPriority(status);
       final isSelected = bh.id == selectedBoilerHouseId;
       final isHovered = bh.id == hoveredBoilerHouseId;
       final isDimmed = hoveredBoilerHouseId != null && !isHovered && !isSelected;
@@ -840,9 +884,12 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
         continue;
       }
+      visibleBoilers.add((geom: g, status: status, statusRank: statusRank));
       items.add((
         layerRank: isDimmed ? 0 : 1,
         sortY: g.baseCenter.dy,
+        statusRank: statusRank,
+        typeRank: 1,
         boiler: g,
         house: null,
       ));
@@ -855,9 +902,11 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (filterBoilerHouseId != null && loc.boilerHouseId != filterBoilerHouseId) continue;
       if (isDrawingBuilding && isDrawingHouse && editingHouseId == loc.id) continue;
       if (loc.latitude == 0 && loc.longitude == 0) continue;
+      final status = houseColorStatuses[loc.id] ?? 'normal';
+      final statusRank = _buildingStatusPriority(status);
       final isSelected = loc.id == selectedHouseId;
-      final isHovered =
-          loc.id == hoveredHouseId || houseBelongsToHoveredBoiler(loc);
+      final isDirectHover = loc.id == hoveredHouseId;
+      final isHovered = isDirectHover || houseBelongsToHoveredBoiler(loc);
       final isDimmed = hoveredBoilerHouseId != null && !isHovered && !isSelected;
       final lift = isSelected ? 2.2 : (isHovered ? 1.8 : 0.0);
       final g = computeHouse3DScreenGeometry(
@@ -870,9 +919,32 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
         continue;
       }
+
+      // Защита от перекрытия котельной домом с тем же 3D-полигоном (OSM):
+      // если дом не выделен напрямую и его статус не тяжелее статуса котельной,
+      // пропускаем дубликат, чтобы зелёный дом не закрашивал красную/оранжевую котельную.
+      if (!isSelected && !isDirectHover) {
+        var occludedByBoiler = false;
+        for (final vb in visibleBoilers) {
+          if (vb.statusRank >= statusRank &&
+              doBuildingFootprintsOverlapSameBuilding(
+                vb.geom.basePolygon,
+                vb.geom.baseCenter,
+                g.basePolygon,
+                g.baseCenter,
+              )) {
+            occludedByBoiler = true;
+            break;
+          }
+        }
+        if (occludedByBoiler) continue;
+      }
+
       items.add((
         layerRank: isDimmed ? 0 : 1,
         sortY: g.baseCenter.dy,
+        statusRank: statusRank,
+        typeRank: 0,
         boiler: null,
         house: g,
       ));
@@ -881,7 +953,11 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     items.sort((a, b) {
       final rankCmp = a.layerRank.compareTo(b.layerRank);
       if (rankCmp != 0) return rankCmp;
-      return a.sortY.compareTo(b.sortY);
+      final dy = a.sortY - b.sortY;
+      if (dy.abs() > 1.5) return dy < 0 ? -1 : 1;
+      final statusCmp = a.statusRank.compareTo(b.statusRank);
+      if (statusCmp != 0) return statusCmp;
+      return a.typeRank.compareTo(b.typeRank);
     });
 
     for (final it in items) {
