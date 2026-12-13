@@ -98,6 +98,7 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
 
   String _range = '1h';
   String _metric = 'temp'; // temp | power | pressure | flow | gas | efficiency
+  String _resolution = 'raw';
   bool _loading = true;
   String? _error;
   List<BoilerTelemetrySampleModel> _samples = const [];
@@ -151,14 +152,15 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
     });
     try {
       final isUnitNode = widget.nodeKey != null && !widget.nodeKey!.startsWith('pipe_');
-      final list = await ref.read(telemetryServiceProvider).fetchTrends(
+      final res = await ref.read(telemetryServiceProvider).fetchTrendsWithMeta(
             widget.boilerHouseId,
             range: _range,
             nodeKey: isUnitNode ? widget.nodeKey : null,
           );
       if (mounted) {
         setState(() {
-          _samples = list;
+          _samples = res.points;
+          _resolution = res.resolution;
           _loading = false;
         });
       }
@@ -232,18 +234,24 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
           ),
         ];
       case 'pressure':
+        final pUnit = config.pressureUnit;
+        final pLabel = TelemetryFormat.pressureUnitLabel(pUnit);
         return [
           _TrendSeries(
             label: 'P подачи',
-            unit: 'кгс/см²',
+            unit: pLabel,
             color: red,
-            values: _samples.map((s) => s.supplyPressureKgf).toList(),
+            values: _samples
+                .map((s) => TelemetryFormat.convertPressure(s.supplyPressureKgf, unit: pUnit))
+                .toList(),
           ),
           _TrendSeries(
             label: 'P обратки',
-            unit: 'кгс/см²',
+            unit: pLabel,
             color: blue,
-            values: _samples.map((s) => s.returnPressureKgf).toList(),
+            values: _samples
+                .map((s) => TelemetryFormat.convertPressure(s.returnPressureKgf, unit: pUnit))
+                .toList(),
           ),
         ];
       case 'flow':
@@ -269,12 +277,16 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
           ),
         ];
       case 'gas':
+        final gpUnit = config.pressureUnit;
+        final gpLabel = TelemetryFormat.pressureUnitLabel(gpUnit);
         return [
           _TrendSeries(
             label: 'Давление газа',
-            unit: 'кгс/см²',
+            unit: gpLabel,
             color: orange,
-            values: _samples.map((s) => s.gasPressureKgf).toList(),
+            values: _samples
+                .map((s) => TelemetryFormat.convertPressure(s.gasPressureKgf, unit: gpUnit))
+                .toList(),
           ),
           _TrendSeries(
             label: 'Расход газа / 100',
@@ -500,11 +512,13 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
       decoration: widget.embedded
           ? null
           : BoxDecoration(
-              color: isDark ? const Color(0xFF121519) : const Color(0xFFF2F5F7),
+              color: theme.scaffoldBackgroundColor,
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(AppTheme.sheetCornerRadius),
               ),
+              border: Border.all(color: AppTheme.glassBorder(context), width: 0.8),
             ),
+      clipBehavior: widget.embedded ? Clip.none : Clip.antiAlias,
       child: SafeArea(
         top: false,
         bottom: !widget.embedded,
@@ -608,6 +622,11 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                                           isScrubbingHistory ? FontWeight.w700 : FontWeight.w500,
                                       fontFeatures: const [FontFeature.tabularFigures()],
                                     ),
+                                  ),
+                                if (_resolution != 'raw' && _samples.isNotEmpty)
+                                  IosStatusPill(
+                                    label: 'шаг $_resolution · ${_samples.length} т.',
+                                    color: accent,
                                   ),
                               ],
                             ),
@@ -1446,18 +1465,21 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
                   }
                 }
 
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapDown: (d) => updateScrub(d.localPosition.dx),
-                  onHorizontalDragUpdate: (d) => updateScrub(d.localPosition.dx),
-                  child: CustomPaint(
-                    size: Size(box.maxWidth, box.maxHeight),
-                    painter: _IosTrendChartPainter(
-                      series: series,
-                      timestamps: _samples.map((e) => e.recordedAt).toList(),
-                      scrubIndex: activeIdx,
-                      isDark: isDark,
-                      onSurface: onSurface,
+                return MouseRegion(
+                  onHover: (e) => updateScrub(e.localPosition.dx),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (d) => updateScrub(d.localPosition.dx),
+                    onHorizontalDragUpdate: (d) => updateScrub(d.localPosition.dx),
+                    child: CustomPaint(
+                      size: Size(box.maxWidth, box.maxHeight),
+                      painter: _IosTrendChartPainter(
+                        series: series,
+                        timestamps: _samples.map((e) => e.recordedAt).toList(),
+                        scrubIndex: activeIdx,
+                        isDark: isDark,
+                        onSurface: onSurface,
+                      ),
                     ),
                   ),
                 );
@@ -1505,26 +1527,9 @@ class _SurfaceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    return Container(
+    return IosGlassCard(
       padding: padding,
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1C2026) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: onSurface.withValues(alpha: isDark ? 0.09 : 0.07),
-        ),
-        boxShadow: isDark
-            ? null
-            : [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.03),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
-      ),
+      borderRadius: AppTheme.cardCornerRadius,
       child: child,
     );
   }

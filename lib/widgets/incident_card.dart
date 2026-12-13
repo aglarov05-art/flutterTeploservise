@@ -30,6 +30,10 @@ class IncidentCard extends StatefulWidget {
   final String? lastChatMessageText;
   final String? lastChatMessageAuthor;
   final String? lastChatMessageTime;
+  /// Результат сопоставления с телеметрией: "confirmed" | "not_confirmed" | "insufficient_data"
+  final String? telemetryVerdict;
+  /// Статус пост-контроля: "verified" | "relapse" | "pending" | "not_started"
+  final String? telemetryRecoveryStatus;
 
   /// Какие поля показывать — ключи из `kIncidentCardFields`.
   /// Отсутствующий ключ = показывать: скрыто только то, что пользователь
@@ -66,6 +70,8 @@ class IncidentCard extends StatefulWidget {
     this.lastChatMessageText,
     this.lastChatMessageAuthor,
     this.lastChatMessageTime,
+    this.telemetryVerdict,
+    this.telemetryRecoveryStatus,
     this.fieldVisibility = const {},
     this.onTap,
     this.margin,
@@ -270,6 +276,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                       ),
                                     ),
                                   if (widget.isOverdue) _buildOverdueBadge(context),
+                                  if (_shows('telemetryVerification'))
+                                    ..._buildTelemetryBadges(context),
                                   if (widget.isUnsynced)
                                     Tooltip(
                                       message: 'Ожидает отправки на сервер',
@@ -648,6 +656,59 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       color: AppTheme.orange(context),
       icon: Icons.schedule_rounded,
     );
+  }
+
+  List<Widget> _buildTelemetryBadges(BuildContext context) {
+    final badges = <Widget>[];
+    if (widget.telemetryVerdict == 'confirmed') {
+      badges.add(
+        IosStatusPill(
+          key: ValueKey('incident_card_verdict_${widget.incidentId}'),
+          label: 'Подтв. телем.',
+          color: AppTheme.red(context),
+          icon: Icons.sensors_rounded,
+        ),
+      );
+    } else if (widget.telemetryVerdict == 'not_confirmed') {
+      badges.add(
+        IosStatusPill(
+          key: ValueKey('incident_card_verdict_${widget.incidentId}'),
+          label: 'Норма на кот.',
+          color: AppTheme.green(context),
+          icon: Icons.verified_outlined,
+        ),
+      );
+    }
+
+    if (widget.telemetryRecoveryStatus == 'relapse') {
+      badges.add(
+        IosStatusPill(
+          key: ValueKey('incident_card_recovery_${widget.incidentId}'),
+          label: 'Рецидив!',
+          color: AppTheme.red(context),
+          icon: Icons.warning_amber_rounded,
+        ),
+      );
+    } else if (widget.telemetryRecoveryStatus == 'verified') {
+      badges.add(
+        IosStatusPill(
+          key: ValueKey('incident_card_recovery_${widget.incidentId}'),
+          label: 'Пост-контроль OK',
+          color: AppTheme.green(context),
+          icon: Icons.verified_rounded,
+        ),
+      );
+    } else if (widget.telemetryRecoveryStatus == 'pending') {
+      badges.add(
+        IosStatusPill(
+          key: ValueKey('incident_card_recovery_${widget.incidentId}'),
+          label: 'Пост-контроль',
+          color: AppTheme.orange(context),
+          icon: Icons.schedule_rounded,
+        ),
+      );
+    }
+    return badges;
   }
 
   Widget _buildBoilerChipsRow(BuildContext context) {

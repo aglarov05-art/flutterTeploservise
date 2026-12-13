@@ -1,12 +1,13 @@
 /// Полноэкранный «Цифровой двойник котельной и Онлайн-телеметрия» в стиле **iOS 27.2.1 Liquid Glass**.
 ///
-/// Состав экрана:
-/// - Навигация `← Карта`, адрес котельной, индикатор LIVE-связи, переключатель сценариев тренажёра, `⚙`;
-/// - Интерактивная 2.5D/3D сцена [BoilerDigitalTwinCanvas] с котлами `1..N`, узлами на трубах
-///   (`Н`, `Н`, `П`, `Г`, `Э`), кликабельными коллекторами и стеклянными поповерами;
-/// - 3 KPI-карточки (`Мощность`, `КПД`, `Наружная температура + график`);
-/// - Контурные полосы (`Подача`, `Обратка`, `Газ`, `Подпитка и Электрика`) — тап открывает тренд;
-/// - Блок `Последние события` с рекомендациями, квитированием и созданием `Incident` в 1 тап.
+/// 7-раздельная адаптивная оболочка (Mobile 375px / Tablet / Web / macOS / Windows):
+/// - Навигация `← Карта`, адрес котельной, LIVE-индикатор, тренажёр сценариев (24 ч / 7 д), KPI пилота, `⚙`;
+/// - Боковая стеклянная панель (`>= 960px`) / капсульная лента (`< 960px`) с сохранением скролла и состояния;
+/// - «Обзор»: однооконная компоновка (Слайд 6 PDF) — 3D-разрез + боковая живая панель KPI на Desktop,
+///   компактные KPI-карточки и контурные полосы на Mobile/Tablet;
+/// - «Оборудование», «Параметры и тренды», «Журнал», «Эффективность», «Обслуживание», «Заявки».
+///
+/// 0 `dart:io`, 100% Web-совместим.
 library;
 
 import 'package:flutter/material.dart';
@@ -32,6 +33,7 @@ import '../widgets/equipment/equipment_unit_detail_sheet.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_houses_comparison_screen.dart';
 import 'digital_twin_pilot_kpi_screen.dart';
+import 'incident_detail_screen.dart';
 
 class BoilerDigitalTwinScreen extends ConsumerStatefulWidget {
   final int boilerHouseId;
@@ -53,17 +55,86 @@ class BoilerDigitalTwinScreen extends ConsumerStatefulWidget {
 
 class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScreen> {
   late TwinSection _activeSection;
+  late final Set<TwinSection> _visitedSections;
+  String? _focusedTrendNodeKey;
+  String _focusedTrendTitle = 'Параметры котельной';
 
   @override
   void initState() {
     super.initState();
     _activeSection = widget.initialSection;
+    _visitedSections = <TwinSection>{widget.initialSection};
+  }
+
+  void _selectSection(TwinSection section) {
+    if (_activeSection == section) return;
+    setState(() {
+      _activeSection = section;
+      _visitedSections.add(section);
+    });
+  }
+
+  void _openParamsForNode(String? nodeKey, String title) {
+    setState(() {
+      _focusedTrendNodeKey = nodeKey;
+      _focusedTrendTitle = title;
+      _activeSection = TwinSection.params;
+      _visitedSections.add(TwinSection.params);
+    });
+  }
+
+  void _openIncident(int incidentId) {
+    if (widget.onOpenIncidentById != null) {
+      widget.onOpenIncidentById!(incidentId);
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => IncidentDetailScreen(incidentId: incidentId),
+      ),
+    );
   }
 
   void _openComparison() {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => const BoilerHousesComparisonScreen(),
+        builder: (_) => BoilerHousesComparisonScreen(
+          onSelectBoilerHouse: (item) {
+            if (item.boilerHouseId == widget.boilerHouseId) {
+              Navigator.of(context).pop();
+              return;
+            }
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute<void>(
+                builder: (_) => BoilerDigitalTwinScreen(
+                  boilerHouseId: item.boilerHouseId,
+                  initialTitle: item.address,
+                  onOpenIncidentById: widget.onOpenIncidentById,
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  void _openPilotKpi() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DigitalTwinPilotKpiScreen(
+          onOpenBoilerHouse: (bhId, addr) {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => BoilerDigitalTwinScreen(
+                  boilerHouseId: bhId,
+                  initialTitle: addr,
+                  onOpenIncidentById: widget.onOpenIncidentById,
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -87,7 +158,8 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final screenW = MediaQuery.sizeOf(context).width;
     final isCompact = screenW < 640;
     final showDesktopSidebar = screenW >= 960;
-    final useSingleWindowOverview = screenW >= 1180;
+    final sidebarWidth = screenW >= 1280 ? 240.0 : 212.0;
+    final useSingleWindowOverview = screenW >= 1160;
     final hPad = AppTheme.pageHorizontalPadding(screenW);
 
     final statusColor = TelemetryFormat.statusColor(
@@ -131,291 +203,468 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       );
     }
 
-    return Scaffold(
-      key: const ValueKey('boiler_digital_twin_screen'),
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: SafeArea(
-        child: Column(
-          children: [
-            // ── Верхний стеклянный iOS-бар ──
-            Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
-              child: Row(
+    // Горячие клавиши Desktop/Web: Alt+1..7 / Cmd+1..7 — переключение разделов
+    final Map<ShortcutActivator, VoidCallback> shortcuts = {
+      for (int i = 0; i < TwinSection.values.length; i++) ...{
+        SingleActivator(
+          LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
+          alt: true,
+        ): () => _selectSection(TwinSection.values[i]),
+        SingleActivator(
+          LogicalKeyboardKey(LogicalKeyboardKey.digit1.keyId + i),
+          meta: true,
+        ): () => _selectSection(TwinSection.values[i]),
+      },
+    };
+
+    return CallbackShortcuts(
+      bindings: shortcuts,
+      child: Focus(
+        autofocus: false,
+        child: Scaffold(
+          key: const ValueKey('boiler_digital_twin_screen'),
+          backgroundColor: theme.scaffoldBackgroundColor,
+          body: IosAmbientBackdrop(
+            child: SafeArea(
+              child: Column(
                 children: [
-                  IosMapLiquidGlass(
-                    borderRadius: BorderRadius.circular(18),
-                    inkWellKey: const ValueKey('twin_back_to_map_btn'),
-                    onTap: () => Navigator.of(context).pop(),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.arrow_back_ios_new_rounded, size: 14, color: onSurface),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Карта',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: onSurface,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  // ── Верхний стеклянный iOS 27.2.1 бар ──
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 6),
+                    child: Row(
                       children: [
-                        Text(
-                          twin?.boilerHouseAddress ?? initialTitle ?? 'Котельная #$boilerHouseId',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.2,
+                        IosMapLiquidGlass(
+                          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                          inkWellKey: const ValueKey('twin_back_to_map_btn'),
+                          onTap: () => Navigator.of(context).pop(),
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isCompact ? 10 : 12,
+                              vertical: 7.5,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.arrow_back_ios_new_rounded,
+                                  size: 14,
+                                  color: onSurface,
+                                ),
+                                if (!isCompact) ...[
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Карта',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: onSurface,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
-                        Row(
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: (latest?.isOnline == true)
-                                    ? AppTheme.green(context)
-                                    : onSurface.withValues(alpha: 0.35),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: Text(
-                                latest != null
-                                    ? '${latest.sourceLabel} · Цифровой двойник'
-                                    : 'Технологическая схема · онлайн',
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                twin?.boilerHouseAddress ??
+                                    initialTitle ??
+                                    'Котельная #$boilerHouseId',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11.2,
-                                  color: onSurface.withValues(alpha: 0.62),
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.25,
+                                ),
+                              ),
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: (latest?.isOnline == true)
+                                          ? AppTheme.green(context)
+                                          : onSurface.withValues(alpha: 0.35),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  Flexible(
+                                    child: Text(
+                                      latest != null
+                                          ? '${latest.sourceLabel} · Цифровой двойник'
+                                          : 'Технологическая схема · онлайн',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.2,
+                                        color: onSurface.withValues(alpha: 0.62),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (twin != null && !isCompact) ...[
+                          if (canWrite) ...[
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: 'Сценарии телеметрии (тренажёр)',
+                              child: IosMapLiquidGlass(
+                                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                                inkWellKey: const ValueKey('twin_scenario_picker_btn'),
+                                tint: twin.config.activeScenarioCode != null
+                                    ? AppTheme.orange(context)
+                                    : null,
+                                onTap: () => _showScenarioSheet(context, state, notifier),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.play_circle_outline_rounded,
+                                        size: 16.5,
+                                        color: twin.config.activeScenarioCode != null
+                                            ? AppTheme.orange(context)
+                                            : onSurface,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        twin.config.activeScenarioCode != null
+                                            ? 'Сценарий'
+                                            : 'Тренажёр',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: onSurface,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
                           ],
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message: 'Эффекты и KPI пилота',
+                            child: IosMapLiquidGlass(
+                              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                              inkWellKey: const ValueKey('twin_pilot_kpi_btn'),
+                              onTap: _openPilotKpi,
+                              child: Padding(
+                                padding: const EdgeInsets.all(7.5),
+                                child: Icon(
+                                  Icons.analytics_outlined,
+                                  size: 17.5,
+                                  color: onSurface,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (canWrite) ...[
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: 'Настройки датчиков, графика, дооснащения и замера смены',
+                              child: IosMapLiquidGlass(
+                                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                                inkWellKey: const ValueKey('twin_settings_btn'),
+                                onTap: () => showTelemetrySettingsSheet(
+                                  context,
+                                  boilerHouseId: boilerHouseId,
+                                  twin: twin,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(7.5),
+                                  child: Icon(Icons.tune_rounded, size: 17.5, color: onSurface),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ] else if (twin != null && isCompact) ...[
+                          // На узких мобильных (375px): компактное iOS-меню без сжатия заголовка
+                          if (canWrite) ...[
+                            const SizedBox(width: 5),
+                            IosMapLiquidGlass(
+                              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                              inkWellKey: const ValueKey('twin_scenario_picker_btn'),
+                              tint: twin.config.activeScenarioCode != null
+                                  ? AppTheme.orange(context)
+                                  : null,
+                              onTap: () => _showScenarioSheet(context, state, notifier),
+                              child: Padding(
+                                padding: const EdgeInsets.all(7.5),
+                                child: Icon(
+                                  Icons.play_circle_outline_rounded,
+                                  size: 17,
+                                  color: twin.config.activeScenarioCode != null
+                                      ? AppTheme.orange(context)
+                                      : onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 5),
+                          IosCirclePopupMenuButton<String>(
+                            icon: Icons.more_horiz_rounded,
+                            tooltip: 'Действия котельной',
+                            size: 34,
+                            iconSize: 18,
+                            onSelected: (action) {
+                              if (action == 'kpi') {
+                                _openPilotKpi();
+                              } else if (action == 'comparison') {
+                                _openComparison();
+                              } else if (action == 'settings') {
+                                showTelemetrySettingsSheet(
+                                  context,
+                                  boilerHouseId: boilerHouseId,
+                                  twin: twin,
+                                );
+                              }
+                            },
+                            itemBuilder: (ctx) => [
+                              const PopupMenuItem(
+                                value: 'comparison',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.compare_arrows_rounded, size: 19),
+                                  title: Text('Сравнение котельных'),
+                                ),
+                              ),
+                              const PopupMenuItem(
+                                value: 'kpi',
+                                child: ListTile(
+                                  dense: true,
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: Icon(Icons.analytics_outlined, size: 19),
+                                  title: Text('Эффекты и KPI пилота'),
+                                ),
+                              ),
+                              if (canWrite)
+                                const PopupMenuItem(
+                                  value: 'settings',
+                                  child: ListTile(
+                                    dense: true,
+                                    contentPadding: EdgeInsets.zero,
+                                    leading: Icon(Icons.tune_rounded, size: 19),
+                                    title: Text('Настройки и дооснащение'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        IosMapLiquidGlass(
+                          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                          onTap: () => notifier.refresh(),
+                          child: Padding(
+                            padding: const EdgeInsets.all(7.5),
+                            child: state.isSubmitting
+                                ? const SizedBox(
+                                    width: 17,
+                                    height: 17,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : Icon(Icons.refresh_rounded, size: 17.5, color: onSurface),
+                          ),
                         ),
                       ],
                     ),
                   ),
-                  if (canWrite && twin != null) ...[
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: 'Сценарии телеметрии (тренажёр)',
-                      child: IosMapLiquidGlass(
-                        borderRadius: BorderRadius.circular(18),
-                        inkWellKey: const ValueKey('twin_scenario_picker_btn'),
-                        tint: twin.config.activeScenarioCode != null
-                            ? AppTheme.orange(context)
-                            : null,
-                        onTap: () => _showScenarioSheet(context, state, notifier),
-                        child: Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: isCompact ? 9 : 11,
-                            vertical: 7,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.play_circle_outline_rounded,
-                                size: 17,
-                                color: twin.config.activeScenarioCode != null
-                                    ? AppTheme.orange(context)
-                                    : onSurface,
+
+                  // Неблокирующий стеклянный баннер ошибки (если обновление/действие не прошло)
+                  if (state.errorMessage != null && twin != null)
+                    Padding(
+                      padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
+                      child: IosGlassCard(
+                        borderRadius: 14,
+                        tintColor: AppTheme.red(context),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.error_outline_rounded,
+                              size: 16,
+                              color: AppTheme.red(context),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                state.errorMessage!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                               ),
-                              if (!isCompact) ...[
-                                const SizedBox(width: 5),
-                                Text(
-                                  twin.config.activeScenarioCode != null
-                                      ? 'Сценарий'
-                                      : 'Тренажёр',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: onSurface,
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
+                            ),
+                            IconButton(
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              icon: const Icon(Icons.close_rounded, size: 16),
+                              onPressed: notifier.clearError,
+                            ),
+                          ],
                         ),
                       ),
                     ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: 'Эффекты и KPI пилота',
-                      child: IosMapLiquidGlass(
-                        borderRadius: BorderRadius.circular(18),
-                        inkWellKey: const ValueKey('twin_pilot_kpi_btn'),
-                        onTap: () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => DigitalTwinPilotKpiScreen(
-                              onOpenBoilerHouse: (bhId, addr) {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => BoilerDigitalTwinScreen(
-                                      boilerHouseId: bhId,
-                                      initialTitle: addr,
+
+                  // Капсульная полоса 7 разделов для Mobile / Tablet (< 960px)
+                  if (!showDesktopSidebar && twin != null)
+                    TwinCompactNavBar(
+                      active: _activeSection,
+                      activeAlertsCount: twin.activeEvents.length,
+                      activeIncidentsCount: twin.activeIncidentsCount,
+                      onSelect: _selectSection,
+                      onOpenComparison: _openComparison,
+                    ),
+
+                  // ── Основная рабочая область (сайдбар на Desktop + IndexedStack с сохранением состояния) ──
+                  Expanded(
+                    child: state.isLoading && twin == null
+                        ? const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
+                        : twin == null || latest == null
+                            ? IosEmptyState(
+                                icon: Icons.sensors_off_rounded,
+                                iconColor: AppTheme.orange(context),
+                                title: 'Нет данных по котельной',
+                                subtitle: state.errorMessage ??
+                                    'Не удалось получить состояние цифрового двойника.',
+                                action: FilledButton.icon(
+                                  onPressed: notifier.refresh,
+                                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                                  label: const Text('Повторить'),
+                                ),
+                              )
+                            : Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  if (showDesktopSidebar)
+                                    TwinNavigationRail(
+                                      active: _activeSection,
+                                      width: sidebarWidth,
+                                      activeAlertsCount: twin.activeEvents.length,
+                                      activeIncidentsCount: twin.activeIncidentsCount,
+                                      onSelect: _selectSection,
+                                      onOpenComparison: _openComparison,
+                                      onOpenPilotKpi: _openPilotKpi,
+                                    ),
+                                  Expanded(
+                                    child: IndexedStack(
+                                      index: TwinSection.values.indexOf(_activeSection),
+                                      children: [
+                                        for (final sec in TwinSection.values)
+                                          TickerMode(
+                                            enabled: sec == _activeSection,
+                                            child: _visitedSections.contains(sec)
+                                                ? _buildSectionViewport(
+                                                    section: sec,
+                                                    context: context,
+                                                    twin: twin,
+                                                    latest: latest,
+                                                    state: state,
+                                                    notifier: notifier,
+                                                    statusColor: statusColor,
+                                                    canWrite: canWrite,
+                                                    canCreateIncident: canCreateIncident,
+                                                    isCompact: isCompact,
+                                                    useSingleWindowOverview:
+                                                        useSingleWindowOverview,
+                                                    hPad: hPad,
+                                                    openUnitObject: openUnitObject,
+                                                  )
+                                                : const SizedBox.shrink(),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(7.5),
-                          child: Icon(Icons.analytics_outlined, size: 17, color: onSurface),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Tooltip(
-                      message: 'Настройки датчиков, графика и замера смены',
-                      child: IosMapLiquidGlass(
-                        borderRadius: BorderRadius.circular(18),
-                        inkWellKey: const ValueKey('twin_settings_btn'),
-                        onTap: () => showTelemetrySettingsSheet(
-                          context,
-                          boilerHouseId: boilerHouseId,
-                          twin: twin,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(7.5),
-                          child: Icon(Icons.tune_rounded, size: 17, color: onSurface),
-                        ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(width: 6),
-                  IosMapLiquidGlass(
-                    borderRadius: BorderRadius.circular(18),
-                    onTap: () => notifier.refresh(),
-                    child: Padding(
-                      padding: const EdgeInsets.all(7.5),
-                      child: state.isSubmitting
-                          ? const SizedBox(
-                              width: 17,
-                              height: 17,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Icon(Icons.refresh_rounded, size: 17, color: onSurface),
-                    ),
+                                ],
+                              ),
                   ),
                 ],
               ),
             ),
-
-            // Компактная полоса 7 разделов для Mobile / Tablet (< 960px)
-            if (!showDesktopSidebar && twin != null)
-              TwinCompactNavBar(
-                active: _activeSection,
-                activeAlertsCount: twin.activeEvents.length,
-                activeIncidentsCount: twin.activeIncidentsCount,
-                onSelect: (s) => setState(() => _activeSection = s),
-                onOpenComparison: _openComparison,
-              ),
-
-            // ── Основная рабочая область (сайдбар на Desktop + активный раздел) ──
-            Expanded(
-              child: state.isLoading && twin == null
-                  ? const Center(child: CircularProgressIndicator(strokeWidth: 2.2))
-                  : twin == null || latest == null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  state.errorMessage ?? 'Нет данных по котельной',
-                                  textAlign: TextAlign.center,
-                                ),
-                                const SizedBox(height: 12),
-                                FilledButton(
-                                  onPressed: notifier.refresh,
-                                  child: const Text('Повторить'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        )
-                      : Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (showDesktopSidebar)
-                              TwinNavigationRail(
-                                active: _activeSection,
-                                activeAlertsCount: twin.activeEvents.length,
-                                activeIncidentsCount: twin.activeIncidentsCount,
-                                onSelect: (s) => setState(() => _activeSection = s),
-                                onOpenComparison: _openComparison,
-                              ),
-                            Expanded(
-                              child: _activeSection == TwinSection.params
-                                  ? Padding(
-                                      padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 0),
-                                      child: IosTelemetryTrendSheet(
-                                        key: const ValueKey('twin_embedded_params_tab'),
-                                        boilerHouseId: boilerHouseId,
-                                        title: 'Параметры котельной',
-                                        boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
-                                            ? twin.boilerHouseAddress
-                                            : initialTitle,
-                                        initialLatest: latest,
-                                        initialConfig: twin.config,
-                                        embedded: true,
-                                      ),
-                                    )
-                                  : RefreshIndicator(
-                                      onRefresh: notifier.refresh,
-                                      child: SingleChildScrollView(
-                                        physics: const AlwaysScrollableScrollPhysics(),
-                                        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 28),
-                                        child: Center(
-                                          child: ConstrainedBox(
-                                            constraints: const BoxConstraints(maxWidth: 1240),
-                                            child: _buildActiveScrollableSection(
-                                              context: context,
-                                              twin: twin,
-                                              latest: latest,
-                                              state: state,
-                                              notifier: notifier,
-                                              statusColor: statusColor,
-                                              canWrite: canWrite,
-                                              canCreateIncident: canCreateIncident,
-                                              isCompact: isCompact,
-                                              useSingleWindowOverview: useSingleWindowOverview,
-                                              openUnitObject: openUnitObject,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                            ),
-                          ],
-                        ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildActiveScrollableSection({
+  Widget _buildSectionViewport({
+    required TwinSection section,
+    required BuildContext context,
+    required BoilerDigitalTwinModel twin,
+    required BoilerTelemetryLatestModel latest,
+    required BoilerDigitalTwinState state,
+    required BoilerDigitalTwinNotifier notifier,
+    required Color statusColor,
+    required bool canWrite,
+    required bool canCreateIncident,
+    required bool isCompact,
+    required bool useSingleWindowOverview,
+    required double hPad,
+    required ValueChanged<UnitTelemetryModel> openUnitObject,
+  }) {
+    final boilerHouseId = widget.boilerHouseId;
+    final initialTitle = widget.initialTitle;
+
+    if (section == TwinSection.params) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 0),
+        child: IosTelemetryTrendSheet(
+          key: const ValueKey('twin_embedded_params_tab'),
+          boilerHouseId: boilerHouseId,
+          nodeKey: _focusedTrendNodeKey,
+          title: _focusedTrendTitle,
+          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
+              ? twin.boilerHouseAddress
+              : initialTitle,
+          initialLatest: latest,
+          initialConfig: twin.config,
+          embedded: true,
+        ),
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: notifier.refresh,
+      child: SingleChildScrollView(
+        key: PageStorageKey<String>('twin_scroll_${section.name}'),
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 28),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1520),
+            child: _buildScrollableSectionBody(
+              section: section,
+              context: context,
+              twin: twin,
+              latest: latest,
+              state: state,
+              notifier: notifier,
+              statusColor: statusColor,
+              canWrite: canWrite,
+              canCreateIncident: canCreateIncident,
+              isCompact: isCompact,
+              useSingleWindowOverview: useSingleWindowOverview,
+              openUnitObject: openUnitObject,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildScrollableSectionBody({
+    required TwinSection section,
     required BuildContext context,
     required BoilerDigitalTwinModel twin,
     required BoilerTelemetryLatestModel latest,
@@ -430,8 +679,11 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
   }) {
     final boilerHouseId = widget.boilerHouseId;
     final initialTitle = widget.initialTitle;
+    final bhAddress = twin.boilerHouseAddress.isNotEmpty
+        ? twin.boilerHouseAddress
+        : (initialTitle ?? 'Котельная #$boilerHouseId');
 
-    switch (_activeSection) {
+    switch (section) {
       case TwinSection.equipment:
         return TwinEquipmentTab(
           twin: twin,
@@ -451,9 +703,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       case TwinSection.journal:
         return TwinEventsJournalTab(
           boilerHouseId: boilerHouseId,
-          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
-              ? twin.boilerHouseAddress
-              : (initialTitle ?? 'Котельная #$boilerHouseId'),
+          boilerHouseAddress: bhAddress,
           fallbackEvents: twin.recentEvents,
           canAck: canWrite || canCreateIncident,
           canCreateIncident: canCreateIncident,
@@ -465,11 +715,9 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       case TwinSection.efficiency:
         return TwinEfficiencyTab(
           boilerHouseId: boilerHouseId,
-          boilerHouseAddress: twin.boilerHouseAddress.isNotEmpty
-              ? twin.boilerHouseAddress
-              : (initialTitle ?? 'Котельная #$boilerHouseId'),
+          boilerHouseAddress: bhAddress,
           canWrite: canWrite,
-          onOpenTrends: () => setState(() => _activeSection = TwinSection.params),
+          onOpenTrends: () => _selectSection(TwinSection.params),
         );
       case TwinSection.maintenance:
         return TwinMaintenanceTab(
@@ -480,7 +728,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
         return TwinAppealsTab(
           boilerHouseId: boilerHouseId,
           canWrite: canWrite || canCreateIncident,
-          onOpenIncidentById: widget.onOpenIncidentById,
+          onOpenIncidentById: _openIncident,
         );
       case TwinSection.params:
       case TwinSection.overview:
@@ -526,14 +774,15 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Expanded(flex: 13, child: canvasWidget),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 14),
                   Expanded(
                     flex: 7,
                     child: TwinDesktopSummaryPanel(
                       twin: twin,
                       latest: latest,
                       autoTick: state.simulatorAutoTick,
-                      onOpenParamsTab: () => setState(() => _activeSection = TwinSection.params),
+                      onOpenParamsTab: () => _selectSection(TwinSection.params),
+                      onOpenNodeTrend: _openParamsForNode,
                     ),
                   ),
                 ],
@@ -562,7 +811,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
               _PipelineStripCard(
                 key: const ValueKey('twin_strip_supply'),
                 icon: Icons.arrow_upward_rounded,
-                iconColor: AppTheme.green(context),
+                iconColor: _supplyTempColor(context, latest, twin.config),
                 title: 'ПОДАЧА',
                 metrics: [
                   _StripMetric(
@@ -578,7 +827,8 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                       unit: twin.config.pressureUnit,
                       includeUnit: false,
                     ),
-                    caption: 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
+                    caption:
+                        'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
                     accentColor: AppTheme.green(context),
                   ),
                   _StripMetric(
@@ -655,7 +905,8 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                       unit: twin.config.pressureUnit,
                       includeUnit: false,
                     ),
-                    caption: 'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
+                    caption:
+                        'давление, ${TelemetryFormat.pressureUnitLabel(twin.config.pressureUnit)}',
                     accentColor: AppTheme.orange(context),
                   ),
                   _StripMetric(
@@ -740,6 +991,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
               onAck: (ev) => notifier.acknowledgeEvent(ev.id),
               onCreateOrOpenIncident: (ev) =>
                   _handleEventIncidentAction(context, notifier, ev),
+              onOpenFullJournal: () => _selectSection(TwinSection.journal),
             ),
           ],
         );
@@ -754,8 +1006,9 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     if (latest.supplyTempC != null && latest.supplyTempTargetC != null) {
       final dev = (latest.supplyTempC! - latest.supplyTempTargetC!).abs();
       if (dev > cfg.tempDeviationWarnC) return AppTheme.red(context);
+      if (dev > cfg.tempDeviationWarnC * 0.7) return AppTheme.orange(context);
     }
-    return AppTheme.red(context);
+    return AppTheme.green(context);
   }
 
   Future<void> _handleEventIncidentAction(
@@ -764,7 +1017,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     BoilerTelemetryEventModel ev,
   ) async {
     if (ev.linkedIncidentId != null) {
-      widget.onOpenIncidentById?.call(ev.linkedIncidentId!);
+      _openIncident(ev.linkedIncidentId!);
       return;
     }
     final incId = await notifier.createIncidentFromEvent(ev.id);
@@ -773,7 +1026,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Создан инцидент #$incId по событию телеметрии')),
       );
-      widget.onOpenIncidentById?.call(incId);
+      _openIncident(incId);
     }
   }
 
@@ -783,127 +1036,160 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     BoilerDigitalTwinNotifier notifier,
   ) {
     final activeCode = state.twin?.config.activeScenarioCode;
+    int diurnalDays = 1;
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      constraints: const BoxConstraints(maxWidth: 560),
+      constraints: const BoxConstraints(maxWidth: 580),
       builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final onSurface = theme.colorScheme.onSurface;
-        return Container(
-          decoration: BoxDecoration(
-            color: theme.scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(AppTheme.sheetCornerRadius),
-            ),
-          ),
-          child: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 38,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: onSurface.withValues(alpha: 0.2),
-                        borderRadius: BorderRadius.circular(2),
-                      ),
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            final theme = Theme.of(ctx);
+            final onSurface = theme.colorScheme.onSurface;
+            return Container(
+              decoration: BoxDecoration(
+                color: theme.scaffoldBackgroundColor,
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(AppTheme.sheetCornerRadius),
+                ),
+                border: Border.all(color: AppTheme.glassBorder(ctx), width: 0.8),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const IosSheetHeader(
+                      title: 'Тренажёр сценариев',
+                      subtitle: 'Физическая модель котельной · WebSocket 5 с + ретро-тренд',
+                      icon: Icons.science_rounded,
+                      iconColor: AppTheme.warningOrangeLight,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Тренажёр сценариев телеметрии',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Запускает физическую модель котельной с живой трансляцией WebSocket и ретро-трендом.',
-                    style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.65)),
-                  ),
-                  const SizedBox(height: 12),
-                  Flexible(
-                    child: ListView(
-                      shrinkWrap: true,
-                      children: [
-                        for (final sc in state.scenarios)
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                        children: [
+                          // Выбор глубины суточного хода (24 ч / 7 д)
                           Padding(
-                            padding: const EdgeInsets.only(bottom: 7),
-                            child: IosGlassCard(
-                              borderRadius: 15,
-                              tintColor: activeCode == sc.code
-                                  ? AppTheme.accent(ctx)
-                                  : (sc.severity == 'critical' ? AppTheme.red(ctx) : null),
-                              onTap: () {
-                                HapticFeedback.selectionClick();
-                                Navigator.of(ctx).pop();
-                                notifier.startScenario(sc.code, seedHistory: true, autoTick: true);
-                              },
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              child: Row(
-                                children: [
-                                  IosSquircleIcon(
-                                    icon: sc.code == 'normal'
-                                        ? Icons.check_circle_outline_rounded
-                                        : Icons.bolt_rounded,
-                                    color: sc.severity == 'critical'
-                                        ? AppTheme.red(ctx)
-                                        : (sc.severity == 'warning'
-                                            ? AppTheme.orange(ctx)
-                                            : AppTheme.green(ctx)),
-                                    size: 32,
-                                    soft: true,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          sc.title,
-                                          style: const TextStyle(
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                        Text(
-                                          sc.subtitle,
-                                          style: TextStyle(
-                                            fontSize: 11.5,
-                                            color: onSurface.withValues(alpha: 0.65),
-                                          ),
-                                        ),
-                                      ],
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Глубина истории для суточного хода:',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: onSurface.withValues(alpha: 0.7),
                                     ),
                                   ),
-                                  if (activeCode == sc.code)
-                                    Icon(Icons.check_rounded, color: AppTheme.accent(ctx), size: 20),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 8),
+                                SizedBox(
+                                  width: 146,
+                                  child: IosSegmentedControl<int>(
+                                    segments: const {1: '24 ч', 7: '7 дн'},
+                                    selected: diurnalDays,
+                                    onChanged: (v) => setModalState(() => diurnalDays = v),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                      ],
-                    ),
-                  ),
-                  if (activeCode != null) ...[
-                    const SizedBox(height: 6),
-                    OutlinedButton.icon(
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        notifier.stopScenario();
-                      },
-                      icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                      label: const Text('Остановить тренажёр'),
+                          for (final sc in state.scenarios)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: IosGlassCard(
+                                borderRadius: 16,
+                                tintColor: activeCode == sc.code
+                                    ? AppTheme.accent(ctx)
+                                    : (sc.severity == 'critical' ? AppTheme.red(ctx) : null),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  Navigator.of(ctx).pop();
+                                  notifier.startScenario(
+                                    sc.code,
+                                    seedHistory: true,
+                                    seedDays: sc.code == 'diurnal_cycle' ? diurnalDays : 1,
+                                    autoTick: true,
+                                  );
+                                },
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                child: Row(
+                                  children: [
+                                    IosSquircleIcon(
+                                      icon: sc.code == 'normal'
+                                          ? Icons.check_circle_outline_rounded
+                                          : (sc.code == 'diurnal_cycle'
+                                              ? Icons.wb_twilight_rounded
+                                              : Icons.bolt_rounded),
+                                      color: sc.severity == 'critical'
+                                          ? AppTheme.red(ctx)
+                                          : (sc.severity == 'warning'
+                                              ? AppTheme.orange(ctx)
+                                              : (sc.code == 'diurnal_cycle'
+                                                  ? AppTheme.accent(ctx)
+                                                  : AppTheme.green(ctx))),
+                                      size: 34,
+                                      soft: activeCode != sc.code,
+                                    ),
+                                    const SizedBox(width: 11),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            sc.title,
+                                            style: const TextStyle(
+                                              fontSize: 13.8,
+                                              fontWeight: FontWeight.w700,
+                                              letterSpacing: -0.15,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            sc.subtitle,
+                                            style: TextStyle(
+                                              fontSize: 11.8,
+                                              color: onSurface.withValues(alpha: 0.65),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (activeCode == sc.code)
+                                      Icon(
+                                        Icons.check_circle_rounded,
+                                        color: AppTheme.accent(ctx),
+                                        size: 20,
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          if (activeCode != null) ...[
+                            const SizedBox(height: 4),
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Navigator.of(ctx).pop();
+                                notifier.stopScenario();
+                              },
+                              icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                              label: const Text('Остановить тренажёр и вернуться к реальным данным'),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ],
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
@@ -954,9 +1240,9 @@ class _StatusAndScenarioBar extends StatelessWidget {
         ),
         if (activeScenario != null && activeScenario.isNotEmpty)
           IosGlassCard(
-            borderRadius: 14,
+            borderRadius: AppTheme.pillCornerRadius,
             tintColor: AppTheme.orange(context),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -972,18 +1258,26 @@ class _StatusAndScenarioBar extends StatelessWidget {
                 ),
                 if (canWrite) ...[
                   const SizedBox(width: 6),
-                  InkWell(
-                    onTap: onToggleAutoTick,
-                    child: Icon(
-                      autoTick ? Icons.pause_circle_outline : Icons.play_circle_outline,
-                      size: 17,
-                      color: AppTheme.accent(context),
+                  Tooltip(
+                    message: autoTick ? 'Пауза 5-сек обновления' : 'Возобновить 5-сек цикл',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: onToggleAutoTick,
+                      child: Icon(
+                        autoTick ? Icons.pause_circle_outline : Icons.play_circle_outline,
+                        size: 17,
+                        color: AppTheme.accent(context),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 4),
-                  InkWell(
-                    onTap: onStopScenario,
-                    child: Icon(Icons.close_rounded, size: 16, color: AppTheme.red(context)),
+                  Tooltip(
+                    message: 'Остановить тренажёр',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: onStopScenario,
+                      child: Icon(Icons.close_rounded, size: 16, color: AppTheme.red(context)),
+                    ),
                   ),
                 ],
               ],
@@ -1043,7 +1337,9 @@ class _TopKpiCardsRow extends StatelessWidget {
       label: 'КПД',
       value: eff != null ? '${TelemetryFormat.numRu(eff)}%' : '—',
       unit: '',
-      valueColor: (eff != null && eff < targetEff - 5) ? AppTheme.red(context) : AppTheme.green(context),
+      valueColor: (eff != null && eff < targetEff - 5)
+          ? AppTheme.red(context)
+          : AppTheme.green(context),
       subtitle: 'цель ≥ ${targetEff.toStringAsFixed(0)}%',
       progress: eff != null ? effRatio : null,
       progressColor: (eff != null && eff < targetEff - 5)
@@ -1126,7 +1422,7 @@ class _KpiGlassTile extends StatelessWidget {
     return IosGlassCard(
       onTap: onTap,
       padding: const EdgeInsets.fromLTRB(13, 12, 13, 12),
-      borderRadius: 18,
+      borderRadius: AppTheme.cardCornerRadius,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1236,7 +1532,7 @@ class _PipelineStripCard extends StatelessWidget {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return IosGlassCard(
       onTap: onTap,
-      borderRadius: 18,
+      borderRadius: AppTheme.cardCornerRadius,
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
       child: Row(
         children: [
@@ -1270,7 +1566,7 @@ class _PipelineStripCard extends StatelessWidget {
                               child: Text(
                                 metrics[i].value,
                                 style: TextStyle(
-                                  fontSize: 21,
+                                  fontSize: 20,
                                   fontWeight: FontWeight.w800,
                                   color: metrics[i].accentColor,
                                   letterSpacing: -0.4,
@@ -1314,6 +1610,7 @@ class _RecentEventsCard extends StatefulWidget {
   final bool canCreateIncident;
   final void Function(BoilerTelemetryEventModel ev) onAck;
   final void Function(BoilerTelemetryEventModel ev) onCreateOrOpenIncident;
+  final VoidCallback onOpenFullJournal;
 
   const _RecentEventsCard({
     required this.events,
@@ -1322,6 +1619,7 @@ class _RecentEventsCard extends StatefulWidget {
     required this.canCreateIncident,
     required this.onAck,
     required this.onCreateOrOpenIncident,
+    required this.onOpenFullJournal,
   });
 
   @override
@@ -1339,12 +1637,13 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
     final shown = _showAll ? widget.events : widget.events.take(5).toList();
 
     return IosGlassCard(
       key: const ValueKey('twin_recent_events_card'),
-      borderRadius: 18,
+      borderRadius: AppTheme.cardCornerRadius,
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1354,21 +1653,18 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
               Expanded(
                 child: Wrap(
                   spacing: 8,
+                  runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     const Text(
                       'Последние события',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
                     ),
-                    Text(
-                      'Активные: ${widget.activeCount} · всего ${widget.events.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: widget.activeCount > 0
-                            ? AppTheme.red(context)
-                            : onSurface.withValues(alpha: 0.58),
-                      ),
+                    IosStatusPill(
+                      label: 'Активные: ${widget.activeCount} · всего ${widget.events.length}',
+                      color: widget.activeCount > 0
+                          ? AppTheme.red(context)
+                          : AppTheme.green(context),
                     ),
                   ],
                 ),
@@ -1376,8 +1672,12 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
               if (widget.events.length > 5)
                 TextButton(
                   onPressed: () => setState(() => _showAll = !_showAll),
-                  child: Text(_showAll ? 'Свернуть' : 'Все события'),
+                  child: Text(_showAll ? 'Свернуть' : 'Все'),
                 ),
+              TextButton(
+                onPressed: widget.onOpenFullJournal,
+                child: const Text('Журнал →'),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -1388,148 +1688,140 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
             )
           else
             for (final ev in shown) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.all(11),
-                decoration: BoxDecoration(
-                  color: (ev.isActive
-                          ? (ev.severity == 'critical'
-                              ? AppTheme.red(context)
-                              : AppTheme.orange(context))
-                          : onSurface)
-                      .withValues(alpha: ev.isActive ? (isDark ? 0.16 : 0.08) : 0.04),
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(
-                    color: (ev.isActive
-                            ? (ev.severity == 'critical'
-                                ? AppTheme.red(context)
-                                : AppTheme.orange(context))
-                            : onSurface)
-                        .withValues(alpha: ev.isActive ? 0.28 : 0.08),
-                    width: 0.8,
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
+              Builder(
+                builder: (_) {
+                  final evColor = ev.isActive
+                      ? TelemetryFormat.statusColor(ev.severity, brightness)
+                      : onSurface;
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: evColor.withValues(alpha: ev.isActive ? (isDark ? 0.16 : 0.08) : 0.04),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: evColor.withValues(alpha: ev.isActive ? 0.30 : 0.08),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          _hhmm(ev.triggeredAt),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: onSurface.withValues(alpha: 0.55),
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                        const SizedBox(width: 7),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: ev.isActive
-                                  ? (ev.severity == 'critical'
-                                      ? AppTheme.red(context)
-                                      : AppTheme.orange(context))
-                                  : AppTheme.green(context),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _hhmm(ev.triggeredAt),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: onSurface.withValues(alpha: 0.55),
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 7),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: ev.isActive ? evColor : AppTheme.green(context),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: Text(
+                                ev.description != null && ev.description!.isNotEmpty
+                                    ? '${ev.title} — ${ev.description}'
+                                    : ev.title,
+                                style: TextStyle(
+                                  fontSize: 12.6,
+                                  fontWeight: FontWeight.w700,
+                                  color: onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              ev.status == 'active'
+                                  ? 'активна'
+                                  : (ev.status == 'acknowledged' ? 'принята' : 'устранена'),
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: ev.status == 'active'
+                                    ? evColor
+                                    : (ev.status == 'acknowledged'
+                                        ? AppTheme.orange(context)
+                                        : AppTheme.green(context)),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Text(
-                            ev.description != null && ev.description!.isNotEmpty
-                                ? '${ev.title} — ${ev.description}'
-                                : ev.title,
+                        if (ev.recommendation != null && ev.recommendation!.isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            'Рекомендация: ${ev.recommendation}',
                             style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: onSurface,
+                              fontSize: 11.8,
+                              fontWeight: FontWeight.w600,
+                              color: ev.isActive ? evColor : onSurface.withValues(alpha: 0.7),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          ev.status == 'active'
-                              ? 'активна'
-                              : (ev.status == 'acknowledged' ? 'принята' : 'устранена'),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: ev.status == 'active'
-                                ? AppTheme.red(context)
-                                : (ev.status == 'acknowledged'
-                                    ? AppTheme.orange(context)
-                                    : AppTheme.green(context)),
+                        ],
+                        if (ev.isActive && (widget.canAck || widget.canCreateIncident)) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (widget.canAck &&
+                                  ev.status == 'active' &&
+                                  ev.id > 0 &&
+                                  ev.source != 'incident')
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  onPressed: () => widget.onAck(ev),
+                                  icon: const Icon(Icons.done_rounded, size: 15),
+                                  label: const Text('Принять', style: TextStyle(fontSize: 12)),
+                                ),
+                              if (widget.canCreateIncident)
+                                FilledButton.tonalIcon(
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                  ),
+                                  onPressed: () => widget.onCreateOrOpenIncident(ev),
+                                  icon: Icon(
+                                    ev.linkedIncidentId != null
+                                        ? Icons.open_in_new_rounded
+                                        : Icons.add_alert_rounded,
+                                    size: 15,
+                                  ),
+                                  label: Text(
+                                    ev.linkedIncidentId != null
+                                        ? 'Инцидент #${ev.linkedIncidentId}'
+                                        : 'Создать инцидент',
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                            ],
                           ),
-                        ),
+                        ],
                       ],
                     ),
-                    if (ev.recommendation != null && ev.recommendation!.isNotEmpty) ...[
-                      const SizedBox(height: 5),
-                      Text(
-                        'Рекомендация: ${ev.recommendation}',
-                        style: TextStyle(
-                          fontSize: 11.8,
-                          fontWeight: FontWeight.w600,
-                          color: ev.isActive
-                              ? (ev.severity == 'critical'
-                                  ? AppTheme.red(context)
-                                  : AppTheme.orange(context))
-                              : onSurface.withValues(alpha: 0.7),
-                        ),
-                      ),
-                    ],
-                    if (ev.isActive && (widget.canAck || widget.canCreateIncident)) ...[
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          if (widget.canAck && ev.status == 'active' && ev.id > 0 && ev.source != 'incident')
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                              onPressed: () => widget.onAck(ev),
-                              icon: const Icon(Icons.done_rounded, size: 15),
-                              label: const Text('Принять', style: TextStyle(fontSize: 12)),
-                            ),
-                          if (widget.canCreateIncident)
-                            FilledButton.tonalIcon(
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                              ),
-                              onPressed: () => widget.onCreateOrOpenIncident(ev),
-                              icon: Icon(
-                                ev.linkedIncidentId != null
-                                    ? Icons.open_in_new_rounded
-                                    : Icons.add_alert_rounded,
-                                size: 15,
-                              ),
-                              label: Text(
-                                ev.linkedIncidentId != null
-                                    ? 'Инцидент #${ev.linkedIncidentId}'
-                                    : 'Создать инцидент',
-                                style: const TextStyle(fontSize: 12),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
+                  );
+                },
               ),
             ],
         ],

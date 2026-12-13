@@ -33,6 +33,7 @@ class IncidentFilterSheet extends ConsumerWidget {
                     filterNotifier.setPeriod(IncidentPeriod.allTime);
                     filterNotifier.setStoppedHotWater(null);
                     filterNotifier.setStoppedHeating(null);
+                    filterNotifier.setTelemetryFilter(IncidentTelemetryFilter.all);
                     filterNotifier.setQuickFilter(IncidentQuickFilter.all);
                     filterNotifier.updateSearchQuery('');
                   },
@@ -86,6 +87,50 @@ class IncidentFilterSheet extends ConsumerWidget {
                     ],
                   ),
                   const SizedBox(height: 18),
+                  const IosSectionHeader(
+                    'Верификация телеметрией',
+                    padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final item in [
+                        (
+                          IncidentTelemetryFilter.all,
+                          'Все',
+                          AppTheme.accent(context),
+                          Icons.all_inclusive_rounded,
+                        ),
+                        (
+                          IncidentTelemetryFilter.confirmed,
+                          'Подтверждено',
+                          AppTheme.red(context),
+                          Icons.sensors_rounded,
+                        ),
+                        (
+                          IncidentTelemetryFilter.notConfirmed,
+                          'Норма на кот.',
+                          AppTheme.green(context),
+                          Icons.verified_outlined,
+                        ),
+                        (
+                          IncidentTelemetryFilter.relapse,
+                          'Рецидив!',
+                          AppTheme.red(context),
+                          Icons.warning_amber_rounded,
+                        ),
+                      ])
+                        _TelemetryFilterPill(
+                          label: item.$2,
+                          color: item.$3,
+                          icon: item.$4,
+                          selected: filterState.telemetryFilter == item.$1,
+                          onTap: () => filterNotifier.setTelemetryFilter(item.$1),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
                   FilledButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Применить'),
@@ -94,6 +139,69 @@ class IncidentFilterSheet extends ConsumerWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TelemetryFilterPill extends StatelessWidget {
+  final String label;
+  final Color color;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _TelemetryFilterPill({
+    required this.label,
+    required this.color,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    return Material(
+      color: selected
+          ? color.withAlpha(isDark ? 48 : 28)
+          : (isDark ? Colors.white.withAlpha(14) : Colors.black.withAlpha(9)),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: selected
+                  ? color.withAlpha(isDark ? 120 : 95)
+                  : AppTheme.glassBorder(context),
+              width: selected ? 1.0 : 0.75,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? color : onSurface.withValues(alpha: 0.65),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? color : onSurface.withValues(alpha: 0.8),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

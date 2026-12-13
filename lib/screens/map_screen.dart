@@ -228,77 +228,97 @@ class _MapScreenState extends ConsumerState<MapScreen>
         builder: (ctx, setSheetState) => Container(
           decoration: BoxDecoration(
             color: Theme.of(ctx).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+            border: Border.all(color: AppTheme.glassBorder(ctx), width: 0.8),
           ),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
           child: SafeArea(
             top: false,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Center(
-                  child: Container(
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Theme.of(ctx).colorScheme.onSurface.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
+                IosSheetHeader(
+                  title: 'Цифровой двойник котельных',
+                  subtitle: 'Аналитика, сравнение и живой слой теплосети',
+                  icon: Icons.hub_rounded,
+                  iconColor: accent,
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  'Цифровой двойник котельных',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: 10),
-                ListTile(
-                  leading: Icon(Icons.compare_arrows_rounded, color: accent),
-                  title: const Text('Сравнение котельных', style: TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: const Text('Единая витрина режимов, КПД и аварий'),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const BoilerHousesComparisonScreen(),
-                      ),
-                    );
-                  },
-                ),
-                ListTile(
-                  leading: Icon(Icons.analytics_outlined, color: accent),
-                  title: const Text('Эффекты и KPI (Пилот)', style: TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: const Text('Мониторинг, обращения, выезды, энергоэффективность + Excel/PDF'),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => DigitalTwinPilotKpiScreen(
-                          onOpenBoilerHouse: (bhId, addr) {
-                            Navigator.of(context).push(
-                              MaterialPageRoute<void>(
-                                builder: (_) => BoilerDigitalTwinScreen(
-                                  boilerHouseId: bhId,
-                                  initialTitle: addr,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IosGroupedSection(
+                        children: [
+                          IosNavTile(
+                            icon: Icons.compare_arrows_rounded,
+                            iconColor: accent,
+                            title: 'Сравнение котельных',
+                            subtitle: 'Единая витрина режимов, КПД и аварий',
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => const BoilerHousesComparisonScreen(),
                                 ),
-                              ),
-                            );
+                              );
+                            },
+                          ),
+                          IosNavTile(
+                            icon: Icons.analytics_rounded,
+                            iconColor: AppTheme.green(ctx),
+                            title: 'Эффекты и KPI (Пилот)',
+                            subtitle: 'Мониторинг, обращения, выезды, энергоэффективность + Excel/PDF',
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) => DigitalTwinPilotKpiScreen(
+                                    onOpenBoilerHouse: (bhId, addr) {
+                                      Navigator.of(context).push(
+                                        MaterialPageRoute<void>(
+                                          builder: (_) => BoilerDigitalTwinScreen(
+                                            boilerHouseId: bhId,
+                                            initialTitle: addr,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      IosGlassCard(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                        child: SwitchListTile.adaptive(
+                          contentPadding: EdgeInsets.zero,
+                          secondary: IosSquircleIcon(
+                            icon: Icons.sensors_rounded,
+                            color: orange,
+                            size: 32,
+                          ),
+                          title: const Text(
+                            'Живой режим теплосети',
+                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: const Text(
+                            'Подсвечивать ветки от котельных в аварии, тревоге или недотопе',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                          value: _liveNetworkTelemetryOverlay,
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _liveNetworkTelemetryOverlay = v);
+                            setSheetState(() {});
                           },
                         ),
                       ),
-                    );
-                  },
-                ),
-                SwitchListTile(
-                  secondary: Icon(Icons.sensors_rounded, color: orange),
-                  title: const Text('Живой режим теплосети', style: TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: const Text('Подсвечивать ветки от котельных в аварии или недотопе'),
-                  value: _liveNetworkTelemetryOverlay,
-                  onChanged: (v) {
-                    setState(() => _liveNetworkTelemetryOverlay = v);
-                    setSheetState(() {});
-                  },
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -3680,16 +3700,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 final ov = telMap[bhId];
                                 if (ov == null) continue;
                                 final isCrit = ov.overallStatus == 'critical';
+                                final isAlarm = ov.overallStatus == 'alarm';
                                 final isWarn = ov.overallStatus == 'warning';
-                                if (!isCrit && !isWarn) continue;
+                                if (!isCrit && !isAlarm && !isWarn) continue;
+                                final lineColor = isCrit
+                                    ? AppTheme.red(ctx)
+                                    : (isAlarm
+                                        ? const Color(0xFFFF6938)
+                                        : AppTheme.orange(ctx));
                                 liveLines.add(
                                   Polyline(
                                     points: seg.coordinates,
-                                    strokeWidth: isCrit ? 9.0 : 7.0,
-                                    color: (isCrit
-                                            ? AppTheme.red(ctx)
-                                            : AppTheme.orange(ctx))
-                                        .withValues(alpha: 0.45),
+                                    strokeWidth: isCrit ? 9.5 : (isAlarm ? 8.0 : 6.8),
+                                    color: lineColor.withValues(alpha: isCrit ? 0.52 : 0.44),
                                   ),
                                 );
                               }

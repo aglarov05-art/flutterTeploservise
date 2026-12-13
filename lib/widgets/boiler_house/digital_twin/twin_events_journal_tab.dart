@@ -1,12 +1,15 @@
-/// Полноценный раздел «Журнал» Цифрового двойника котельной (Слайд 9 PDF v2).
+/// Полноценный раздел «Журнал» Цифрового двойника котельной в стиле **iOS 27.2.1 Liquid Glass** (Слайд 9 PDF v2).
 ///
 /// Возможности:
 /// - 3-уровневая классификация (`Предупреждение` | `Авария` | `Критическая`) со счётчиками и быстрым фильтром;
-/// - цепочка реагирования: Событие → Уведомление → Квитирование (с комментарием и фиксацией MTTA) → Эскалация;
-/// - переключатель охвата: `Эта котельная` | `Все котельные`;
-/// - сводка SLA: среднее время реакции (`MTTA`), среднее устранение (`MTTR`), число эскалаций;
-/// - выгрузка журнала в Excel (`.xlsx`) через [FileExportHelper] (Web / Desktop / Mobile, 0 `dart:io`).
+/// - цепочка реагирования: `Событие → Уведомление → Квитирование (MTTA) → Эскалация`;
+/// - переключатель охвата (`Эта котельная` | `Все котельные`) и периода (`Все | 24 ч | 7 д | 30 д`);
+/// - сводка SLA: `MTTA`, `MTTR`, число эскалаций;
+/// - адаптивное представление: таблица на Desktop/Web (`>= 960px`), стеклянные iOS-карточки на Mobile;
+/// - выгрузка отфильтрованного журнала в Excel (`.xlsx`) через [FileExportHelper] (0 `dart:io`).
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -47,12 +50,19 @@ class TwinEventsJournalTab extends ConsumerStatefulWidget {
 }
 
 class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
+  final TextEditingController _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+
   TelemetryEventsJournalModel? _journal;
   bool _loading = false;
   bool _exporting = false;
+  String? _loadError;
+  final Set<int> _busyEventIds = <int>{};
+
   bool _allBoilerHouses = false;
   String? _severityFilter; // null | warning | alarm | critical
   String _statusFilter = 'all'; // all | open | active | acknowledged | escalated | resolved
+  String _periodFilter = 'all'; // all | 24h | 7d | 30d
   String _search = '';
 
   @override
@@ -73,8 +83,33 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
       _journal = widget.initialJournal;
     } else if (widget.initialJournal == null &&
         widget.fallbackEvents != oldWidget.fallbackEvents &&
-        !_allBoilerHouses) {
+        !_allBoilerHouses &&
+        _severityFilter == null &&
+        _statusFilter == 'all' &&
+        _periodFilter == 'all' &&
+        _search.isEmpty) {
       _journal = _buildFallbackJournal(widget.fallbackEvents);
+    }
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  DateTime? get _computedDateFrom {
+    final now = DateTime.now().toUtc();
+    switch (_periodFilter) {
+      case '24h':
+        return now.subtract(const Duration(hours: 24));
+      case '7d':
+        return now.subtract(const Duration(days: 7));
+      case '30d':
+        return now.subtract(const Duration(days: 30));
+      default:
+        return null;
     }
   }
 
@@ -100,7 +135,10 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
 
   Future<void> _load() async {
     if (widget.initialJournal != null) return;
-    setState(() => _loading = true);
+    setState(() {
+      _loading = true;
+      _loadError = null;
+    });
     try {
       final res = await ref.read(telemetryServiceProvider).fetchEventsJournal(
             boilerHouseId: _allBoilerHouses ? null : widget.boilerHouseId,
@@ -109,6 +147,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                 ? null
                 : _statusFilter,
             escalatedOnly: _statusFilter == 'escalated',
+            dateFrom: _computedDateFrom,
             search: _search.trim().isEmpty ? null : _search.trim(),
           );
       if (mounted) {
@@ -117,16 +156,29 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
           _loading = false;
         });
       }
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        setState(() => _loading = false);
+        setState(() {
+          _loading = false;
+          _loadError = 'Не удалось обновить журнал: $e';
+        });
       }
     }
+  }
+
+  void _onSearchChanged(String val) {
+    setState(() => _search = val);
+    if (widget.initialJournal != null) return;
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _load();
+    });
   }
 
   List<BoilerTelemetryEventModel> _visibleItems(TelemetryEventsJournalModel j) {
     if (widget.initialJournal == null) return j.items;
     final needle = _search.trim().toLowerCase();
+    final minDate = _computedDateFrom;
     return j.items.where((e) {
       if (_severityFilter != null && e.severity != _severityFilter) return false;
       if (_statusFilter == 'open' && !e.isActive) return false;
@@ -134,6 +186,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
       if (_statusFilter == 'acknowledged' && e.status != 'acknowledged') return false;
       if (_statusFilter == 'resolved' && e.status != 'resolved') return false;
       if (_statusFilter == 'escalated' && !e.isEscalated) return false;
+      if (minDate != null && e.triggeredAt.toUtc().isBefore(minDate)) return false;
       if (needle.isNotEmpty &&
           !e.title.toLowerCase().contains(needle) &&
           !(e.description ?? '').toLowerCase().contains(needle) &&
@@ -145,16 +198,27 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
   }
 
   Future<void> _handleAckDialog(BoilerTelemetryEventModel ev) async {
+    if (_busyEventIds.contains(ev.id)) return;
     final ctrl = TextEditingController();
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Квитировать событие'),
+        title: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.done_all_rounded,
+              color: AppTheme.accent(ctx),
+              size: 32,
+            ),
+            const SizedBox(width: 10),
+            const Expanded(child: Text('Квитировать событие')),
+          ],
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(ev.title, style: const TextStyle(fontWeight: FontWeight.w700)),
+            Text(ev.title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
             const SizedBox(height: 10),
             TextField(
               controller: ctrl,
@@ -162,44 +226,78 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
               decoration: const InputDecoration(
                 labelText: 'Комментарий диспетчера (опционально)',
                 hintText: 'Например: направлена бригада №2',
-                border: OutlineInputBorder(),
               ),
             ),
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Принять в работу')),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Принять в работу'),
+          ),
         ],
       ),
     );
     final comment = ctrl.text.trim();
     ctrl.dispose();
     if (confirmed != true) return;
-    if (widget.onAck != null) {
-      await widget.onAck!(ev, comment.isEmpty ? null : comment);
-    } else {
-      await ref.read(telemetryServiceProvider).acknowledgeEvent(
-            ev.boilerHouseId,
-            ev.id,
-            comment: comment.isEmpty ? null : comment,
-          );
+
+    setState(() => _busyEventIds.add(ev.id));
+    try {
+      if (widget.onAck != null) {
+        await widget.onAck!(ev, comment.isEmpty ? null : comment);
+      } else {
+        await ref.read(telemetryServiceProvider).acknowledgeEvent(
+              ev.boilerHouseId,
+              ev.id,
+              comment: comment.isEmpty ? null : comment,
+            );
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Событие квитировано и принято в работу')),
+        );
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка квитирования: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyEventIds.remove(ev.id));
     }
-    await _load();
   }
 
   Future<void> _handleEscalate(BoilerTelemetryEventModel ev) async {
-    if (widget.onEscalate != null) {
-      await widget.onEscalate!(ev);
-    } else {
-      await ref.read(telemetryServiceProvider).escalateEvent(ev.boilerHouseId, ev.id);
+    if (_busyEventIds.contains(ev.id)) return;
+    setState(() => _busyEventIds.add(ev.id));
+    try {
+      if (widget.onEscalate != null) {
+        await widget.onEscalate!(ev);
+      } else {
+        await ref.read(telemetryServiceProvider).escalateEvent(ev.boilerHouseId, ev.id);
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Событие «${ev.title}» эскалировано руководителю')),
+        );
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Ошибка эскалации: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyEventIds.remove(ev.id));
     }
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Событие «${ev.title}» эскалировано руководителю')),
-      );
-    }
-    await _load();
   }
 
   Future<void> _handleExportXlsx() async {
@@ -212,6 +310,9 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
             status: (_statusFilter == 'all' || _statusFilter == 'escalated')
                 ? null
                 : _statusFilter,
+            escalatedOnly: _statusFilter == 'escalated',
+            dateFrom: _computedDateFrom,
+            search: _search.trim().isEmpty ? null : _search.trim(),
           );
       if (bytes.isNotEmpty) {
         await FileExportHelper.exportBytes(
@@ -252,256 +353,511 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
     final journal = _journal ?? _buildFallbackJournal(widget.fallbackEvents);
     final items = _visibleItems(journal);
 
-    return Column(
-      key: const ValueKey('twin_tab_journal_body'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Заголовок + охват + кнопка Excel
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final isDesktop = w >= 920;
+        final isCompact = w < 640;
+
+        return Column(
+          key: const ValueKey('twin_tab_journal_body'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Журнал событий и реагирования',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  'Событие → Уведомление → Квитирование → Эскалация',
-                  style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.6)),
-                ),
-              ],
-            ),
+            // ── Шапка журнала + iOS Segmented охвата + Excel ──
             Wrap(
-              spacing: 8,
-              runSpacing: 6,
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('Эта котельная', style: TextStyle(fontSize: 11.5))),
-                    ButtonSegment(value: true, label: Text('Все котельные', style: TextStyle(fontSize: 11.5))),
-                  ],
-                  selected: {_allBoilerHouses},
-                  onSelectionChanged: (set) {
-                    setState(() => _allBoilerHouses = set.first);
-                    _load();
-                  },
-                ),
-                if (widget.initialJournal == null)
-                  OutlinedButton.icon(
-                    key: const ValueKey('journal_export_xlsx_btn'),
-                    onPressed: _exporting ? null : _handleExportXlsx,
-                    icon: _exporting
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.table_view_rounded, size: 16),
-                    label: const Text('Excel', style: TextStyle(fontSize: 12)),
-                  ),
-              ],
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        // 3 карточки-уровня (Слайд 9 PDF) + SLA метрики
-        LayoutBuilder(
-          builder: (ctx, box) {
-            final compact = box.maxWidth < 680;
-            final cards = [
-              _LevelFilterCard(
-                key: const ValueKey('journal_level_warning'),
-                title: 'Предупреждение',
-                subtitle: 'Отклонение от графика > 3°C, КПД',
-                count: journal.warningCount,
-                color: warnColor,
-                selected: _severityFilter == 'warning',
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _severityFilter = _severityFilter == 'warning' ? null : 'warning');
-                  _load();
-                },
-              ),
-              _LevelFilterCard(
-                key: const ValueKey('journal_level_alarm'),
-                title: 'Авария',
-                subtitle: 'Останов котла, давление, утечка',
-                count: journal.alarmCount,
-                color: alarmColor,
-                selected: _severityFilter == 'alarm',
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _severityFilter = _severityFilter == 'alarm' ? null : 'alarm');
-                  _load();
-                },
-              ),
-              _LevelFilterCard(
-                key: const ValueKey('journal_level_critical'),
-                title: 'Критическая',
-                subtitle: 'Загазованность, потеря питания',
-                count: journal.criticalCount,
-                color: critColor,
-                selected: _severityFilter == 'critical',
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  setState(() => _severityFilter = _severityFilter == 'critical' ? null : 'critical');
-                  _load();
-                },
-              ),
-            ];
-            if (compact) {
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (int i = 0; i < cards.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    cards[i],
-                  ],
-                ],
-              );
-            }
-            return IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: cards[0]),
-                  const SizedBox(width: 10),
-                  Expanded(child: cards[1]),
-                  const SizedBox(width: 10),
-                  Expanded(child: cards[2]),
-                ],
-              ),
-            );
-          },
-        ),
-        const SizedBox(height: 10),
-
-        // Полоса SLA + фильтры статуса + поиск
-        IosGlassCard(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          borderRadius: 15,
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            alignment: WrapAlignment.spaceBetween,
-            children: [
-              Wrap(
-                spacing: 12,
-                runSpacing: 6,
-                children: [
-                  _SlaBadge(
-                    label: 'Ср. реакция (MTTA)',
-                    value: TelemetryFormat.durationRu(journal.avgMttaSeconds),
-                    color: accent,
-                  ),
-                  _SlaBadge(
-                    label: 'Ср. устранение (MTTR)',
-                    value: TelemetryFormat.durationRu(journal.avgMttrSeconds),
-                    color: green,
-                  ),
-                  _SlaBadge(
-                    label: 'Эскалировано',
-                    value: '${journal.escalatedCount}',
-                    color: journal.escalatedCount > 0 ? critColor : onSurface.withValues(alpha: 0.6),
-                  ),
-                ],
-              ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  for (final st in const [
-                    ('all', 'Все'),
-                    ('open', 'Открытые'),
-                    ('escalated', 'Эскалация'),
-                    ('resolved', 'Устранено'),
-                  ])
-                    ChoiceChip(
-                      key: ValueKey('journal_status_${st.$1}'),
-                      label: Text(st.$2, style: const TextStyle(fontSize: 11.5)),
-                      selected: _statusFilter == st.$1,
-                      onSelected: (_) {
-                        setState(() => _statusFilter = st.$1);
-                        _load();
-                      },
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const IosSquircleIcon(
+                      icon: Icons.event_note_rounded,
+                      color: AppTheme.errorRedLight,
+                      size: 34,
+                      iconSize: 18,
                     ),
-                  SizedBox(
-                    width: 170,
-                    height: 34,
-                    child: TextField(
-                      onChanged: (v) {
-                        setState(() => _search = v);
-                        if (widget.initialJournal == null) _load();
-                      },
-                      style: const TextStyle(fontSize: 12),
-                      decoration: InputDecoration(
-                        hintText: 'Поиск события...',
-                        prefixIcon: const Icon(Icons.search_rounded, size: 15),
-                        isDense: true,
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Журнал событий и реагирования',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.25,
+                            ),
+                          ),
+                          Text(
+                            'Событие → Уведомление → Квитирование → Эскалация',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: onSurface.withValues(alpha: 0.6),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 244,
+                      child: IosSegmentedControl<bool>(
+                        segments: const {
+                          false: 'Эта котельная',
+                          true: 'Все котельные',
+                        },
+                        selected: _allBoilerHouses,
+                        onChanged: (val) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _allBoilerHouses = val);
+                          _load();
+                        },
+                      ),
+                    ),
+                    if (widget.initialJournal == null) ...[
+                      IosCircleIconButton(
+                        icon: Icons.refresh_rounded,
+                        tooltip: 'Обновить журнал',
+                        size: 36,
+                        onPressed: _loading ? null : _load,
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const ValueKey('journal_export_xlsx_btn'),
+                        onPressed: _exporting ? null : _handleExportXlsx,
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        icon: _exporting
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.table_view_rounded, size: 16),
+                        label: const Text('Excel', style: TextStyle(fontSize: 12.2)),
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+
+            // ── 3 карточки-фильтра уровней (Слайд 9 PDF, iOS 27.2.1 Liquid Glass) ──
+            _buildLevelCards(
+              compact: isCompact,
+              journal: journal,
+              warnColor: warnColor,
+              alarmColor: alarmColor,
+              critColor: critColor,
+            ),
+            const SizedBox(height: 10),
+
+            // ── Стеклянная панель SLA + фильтры статуса/периода + IosSearchBar ──
+            IosGlassCard(
+              padding: const EdgeInsets.all(12),
+              borderRadius: AppTheme.cardCornerRadius,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Строка 1: SLA KPI + период
+                  Wrap(
+                    spacing: 12,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 6,
+                        children: [
+                          _SlaPill(
+                            icon: Icons.timer_outlined,
+                            label: 'MTTA',
+                            value: TelemetryFormat.durationRu(journal.avgMttaSeconds),
+                            color: accent,
+                          ),
+                          _SlaPill(
+                            icon: Icons.verified_outlined,
+                            label: 'MTTR',
+                            value: TelemetryFormat.durationRu(journal.avgMttrSeconds),
+                            color: green,
+                          ),
+                          _SlaPill(
+                            icon: Icons.trending_up_rounded,
+                            label: 'Эскалаций',
+                            value: '${journal.escalatedCount}',
+                            color: journal.escalatedCount > 0
+                                ? critColor
+                                : onSurface.withValues(alpha: 0.6),
+                          ),
+                        ],
+                      ),
+                      SizedBox(
+                        width: isCompact ? double.infinity : 250,
+                        child: IosSegmentedControl<String>(
+                          segments: const {
+                            'all': 'Все',
+                            '24h': '24 ч',
+                            '7d': '7 д',
+                            '30d': '30 д',
+                          },
+                          selected: _periodFilter,
+                          onChanged: (v) {
+                            HapticFeedback.selectionClick();
+                            setState(() => _periodFilter = v);
+                            _load();
+                          },
+                        ),
+                      ),
+                    ],
                   ),
+                  const SizedBox(height: 10),
+                  // Строка 2: статусные iOS-пилюли + поиск
+                  if (w >= 760)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _buildStatusPills(accent, onSurface, isDark),
+                        ),
+                        const SizedBox(width: 10),
+                        SizedBox(
+                          width: 240,
+                          child: IosSearchBar(
+                            controller: _searchCtrl,
+                            hintText: 'Поиск события или объекта...',
+                            height: 36,
+                            onChanged: _onSearchChanged,
+                          ),
+                        ),
+                      ],
+                    )
+                  else ...[
+                    IosSearchBar(
+                      controller: _searchCtrl,
+                      hintText: 'Поиск события или объекта...',
+                      height: 38,
+                      onChanged: _onSearchChanged,
+                    ),
+                    const SizedBox(height: 8),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: _buildStatusPills(accent, onSurface, isDark),
+                    ),
+                  ],
                 ],
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-
-        if (_loading)
-          const Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-          )
-        else if (items.isEmpty)
-          IosGlassCard(
-            padding: const EdgeInsets.all(24),
-            child: Center(
-              child: Text(
-                'Событий по выбранным фильтрам нет — режим штатный',
-                style: TextStyle(color: onSurface.withValues(alpha: 0.6)),
-              ),
             ),
-          )
-        else
-          Column(
-            children: [
-              for (final ev in items) ...[
-                _JournalEventRow(
-                  key: ValueKey('journal_event_${ev.id}'),
-                  event: ev,
-                  fallbackAddress: widget.boilerHouseAddress,
-                  formattedTime: _formatDateTime(ev.triggeredAt),
-                  isDark: isDark,
-                  canAck: widget.canAck && ev.source != 'incident',
-                  canCreateIncident: widget.canCreateIncident,
-                  onAck: () => _handleAckDialog(ev),
-                  onEscalate: () => _handleEscalate(ev),
-                  onIncident: widget.onCreateOrOpenIncident != null
-                      ? () => widget.onCreateOrOpenIncident!(ev)
+
+            if (_loadError != null) ...[
+              const SizedBox(height: 8),
+              IosGlassCard(
+                borderRadius: 14,
+                tintColor: critColor,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Text(
+                  _loadError!,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: critColor),
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+
+            if (_loading)
+              const Padding(
+                padding: EdgeInsets.all(28),
+                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else if (items.isEmpty)
+              IosGlassCard(
+                borderRadius: AppTheme.cardCornerRadius,
+                child: IosEmptyState(
+                  icon: Icons.verified_user_rounded,
+                  iconColor: green,
+                  title: 'Событий нет',
+                  subtitle: 'По выбранным фильтрам отклонений не зафиксировано — режим штатный.',
+                  action: (_severityFilter != null ||
+                          _statusFilter != 'all' ||
+                          _periodFilter != 'all' ||
+                          _search.isNotEmpty)
+                      ? OutlinedButton(
+                          onPressed: () {
+                            _searchCtrl.clear();
+                            setState(() {
+                              _severityFilter = null;
+                              _statusFilter = 'all';
+                              _periodFilter = 'all';
+                              _search = '';
+                            });
+                            _load();
+                          },
+                          child: const Text('Сбросить фильтры'),
+                        )
                       : null,
                 ),
-                const SizedBox(height: 8),
-              ],
-            ],
+              )
+            else if (isDesktop)
+              IosGlassCard(
+                borderRadius: AppTheme.cardCornerRadius,
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      child: Row(
+                        children: [
+                          SizedBox(
+                            width: 92,
+                            child: Text(
+                              'Время',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: onSurface.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 20,
+                            child: Text(
+                              'Объект и уровень',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: onSurface.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            flex: 42,
+                            child: Text(
+                              'Событие и инженерная рекомендация',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: onSurface.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            flex: 24,
+                            child: Text(
+                              'Состояние, SLA и действия',
+                              textAlign: TextAlign.right,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: onSurface.withValues(alpha: 0.55),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Divider(height: 0.75, color: onSurface.withValues(alpha: 0.08)),
+                    for (int i = 0; i < items.length; i++) ...[
+                      if (i > 0)
+                        Divider(
+                          height: 0.75,
+                          indent: 16,
+                          endIndent: 16,
+                          color: onSurface.withValues(alpha: 0.06),
+                        ),
+                      _JournalDesktopRow(
+                        key: ValueKey('journal_event_${items[i].id}'),
+                        event: items[i],
+                        fallbackAddress: widget.boilerHouseAddress,
+                        formattedTime: _formatDateTime(items[i].triggeredAt),
+                        isBusy: _busyEventIds.contains(items[i].id),
+                        canAck: widget.canAck && items[i].source != 'incident',
+                        canCreateIncident: widget.canCreateIncident,
+                        onAck: () => _handleAckDialog(items[i]),
+                        onEscalate: () => _handleEscalate(items[i]),
+                        onIncident: widget.onCreateOrOpenIncident != null
+                            ? () => widget.onCreateOrOpenIncident!(items[i])
+                            : null,
+                      ),
+                    ],
+                  ],
+                ),
+              )
+            else
+              Column(
+                children: [
+                  for (final ev in items) ...[
+                    _JournalMobileCard(
+                      key: ValueKey('journal_event_${ev.id}'),
+                      event: ev,
+                      fallbackAddress: widget.boilerHouseAddress,
+                      formattedTime: _formatDateTime(ev.triggeredAt),
+                      isBusy: _busyEventIds.contains(ev.id),
+                      canAck: widget.canAck && ev.source != 'incident',
+                      canCreateIncident: widget.canCreateIncident,
+                      onAck: () => _handleAckDialog(ev),
+                      onEscalate: () => _handleEscalate(ev),
+                      onIncident: widget.onCreateOrOpenIncident != null
+                          ? () => widget.onCreateOrOpenIncident!(ev)
+                          : null,
+                    ),
+                    const SizedBox(height: 9),
+                  ],
+                ],
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildLevelCards({
+    required bool compact,
+    required TelemetryEventsJournalModel journal,
+    required Color warnColor,
+    required Color alarmColor,
+    required Color critColor,
+  }) {
+    final cards = [
+      _LevelFilterCard(
+        key: const ValueKey('journal_level_warning'),
+        icon: Icons.warning_amber_rounded,
+        title: 'Предупреждение',
+        subtitle: 'Отклонение от графика > 3°C, КПД',
+        count: journal.warningCount,
+        color: warnColor,
+        selected: _severityFilter == 'warning',
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _severityFilter = _severityFilter == 'warning' ? null : 'warning');
+          _load();
+        },
+      ),
+      _LevelFilterCard(
+        key: const ValueKey('journal_level_alarm'),
+        icon: Icons.error_outline_rounded,
+        title: 'Авария',
+        subtitle: 'Останов котла, давление, утечка',
+        count: journal.alarmCount,
+        color: alarmColor,
+        selected: _severityFilter == 'alarm',
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _severityFilter = _severityFilter == 'alarm' ? null : 'alarm');
+          _load();
+        },
+      ),
+      _LevelFilterCard(
+        key: const ValueKey('journal_level_critical'),
+        icon: Icons.gpp_maybe_rounded,
+        title: 'Критическая',
+        subtitle: 'Загазованность, потеря питания',
+        count: journal.criticalCount,
+        color: critColor,
+        selected: _severityFilter == 'critical',
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _severityFilter = _severityFilter == 'critical' ? null : 'critical');
+          _load();
+        },
+      ),
+    ];
+
+    if (compact) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (int i = 0; i < cards.length; i++) ...[
+            if (i > 0) const SizedBox(height: 8),
+            cards[i],
+          ],
+        ],
+      );
+    }
+
+    return IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: cards[0]),
+          const SizedBox(width: 10),
+          Expanded(child: cards[1]),
+          const SizedBox(width: 10),
+          Expanded(child: cards[2]),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatusPills(Color accent, Color onSurface, bool isDark) {
+    const statuses = [
+      ('all', 'Все'),
+      ('open', 'Открытые'),
+      ('escalated', 'Эскалация'),
+      ('resolved', 'Устранено'),
+    ];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final st in statuses) ...[
+          GestureDetector(
+            key: ValueKey('journal_status_${st.$1}'),
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _statusFilter = st.$1);
+              _load();
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6.5),
+              decoration: BoxDecoration(
+                color: _statusFilter == st.$1
+                    ? accent
+                    : onSurface.withValues(alpha: isDark ? 0.08 : 0.05),
+                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                border: Border.all(
+                  color: _statusFilter == st.$1
+                      ? accent.withValues(alpha: 0.7)
+                      : onSurface.withValues(alpha: isDark ? 0.1 : 0.06),
+                  width: 0.75,
+                ),
+              ),
+              child: Text(
+                st.$2,
+                style: TextStyle(
+                  fontSize: 11.8,
+                  fontWeight: _statusFilter == st.$1 ? FontWeight.w700 : FontWeight.w600,
+                  color: _statusFilter == st.$1
+                      ? Colors.white
+                      : onSurface.withValues(alpha: 0.82),
+                ),
+              ),
+            ),
           ),
+          const SizedBox(width: 6),
+        ],
       ],
     );
   }
 }
 
 class _LevelFilterCard extends StatelessWidget {
+  final IconData icon;
   final String title;
   final String subtitle;
   final int count;
@@ -511,6 +867,7 @@ class _LevelFilterCard extends StatelessWidget {
 
   const _LevelFilterCard({
     super.key,
+    required this.icon,
     required this.title,
     required this.subtitle,
     required this.count,
@@ -522,117 +879,321 @@ class _LevelFilterCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
+    return IosGlassCard(
+      borderRadius: 18,
+      tintColor: selected ? color : null,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.fromLTRB(13, 11, 13, 11),
-        decoration: BoxDecoration(
-          color: selected
-              ? color.withValues(alpha: isDark ? 0.24 : 0.13)
-              : (isDark ? const Color(0xFF1C2026) : Colors.white),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected ? color : onSurface.withValues(alpha: isDark ? 0.09 : 0.08),
-            width: selected ? 1.6 : 1.0,
+      padding: const EdgeInsets.fromLTRB(12, 11, 13, 11),
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 42,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(3),
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 4,
-              height: 40,
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(3),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Уровень: $title',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: onSurface),
+          const SizedBox(width: 10),
+          IosSquircleIcon(
+            icon: icon,
+            color: color,
+            size: 32,
+            iconSize: 17,
+            soft: !selected,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  'Уровень: $title',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.6,
+                    fontWeight: FontWeight.w800,
+                    color: onSurface,
+                    letterSpacing: -0.15,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w900,
-                color: color,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$count',
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w900,
+              color: color,
+              letterSpacing: -0.5,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _SlaBadge extends StatelessWidget {
+class _SlaPill extends StatelessWidget {
+  final IconData icon;
   final String label;
   final String value;
   final Color color;
 
-  const _SlaBadge({required this.label, required this.value, required this.color});
+  const _SlaPill({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    return Wrap(
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          '$label: ',
-          style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.62)),
-        ),
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: 12.2,
-            fontWeight: FontWeight.w800,
-            color: color,
-            fontFeatures: const [FontFeature.tabularFigures()],
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: isDark ? 0.16 : 0.09),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: color.withValues(alpha: isDark ? 0.3 : 0.2), width: 0.7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: color),
+          const SizedBox(width: 5),
+          Text(
+            '$label: ',
+            style: TextStyle(fontSize: 11.2, color: onSurface.withValues(alpha: 0.65)),
           ),
-        ),
-      ],
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
-class _JournalEventRow extends StatelessWidget {
+class _JournalDesktopRow extends StatelessWidget {
   final BoilerTelemetryEventModel event;
   final String fallbackAddress;
   final String formattedTime;
-  final bool isDark;
+  final bool isBusy;
   final bool canAck;
   final bool canCreateIncident;
   final VoidCallback onAck;
   final VoidCallback onEscalate;
   final VoidCallback? onIncident;
 
-  const _JournalEventRow({
+  const _JournalDesktopRow({
     super.key,
     required this.event,
     required this.fallbackAddress,
     required this.formattedTime,
-    required this.isDark,
+    required this.isBusy,
+    required this.canAck,
+    required this.canCreateIncident,
+    required this.onAck,
+    required this.onEscalate,
+    this.onIncident,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final sevColor = TelemetryFormat.statusColor(event.severity, brightness);
+    final green = AppTheme.green(context);
+    final red = AppTheme.red(context);
+
+    final statusLabel = event.status == 'resolved'
+        ? 'Устранено'
+        : (event.status == 'acknowledged' ? 'В работе' : 'Активно');
+    final statusColor = event.status == 'resolved'
+        ? green
+        : (event.status == 'acknowledged' ? AppTheme.accent(context) : sevColor);
+
+    return Container(
+      color: event.isActive ? sevColor.withValues(alpha: isDark ? 0.08 : 0.04) : null,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 92,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  margin: const EdgeInsets.only(top: 4),
+                  decoration: BoxDecoration(color: sevColor, shape: BoxShape.circle),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    formattedTime,
+                    style: TextStyle(
+                      fontSize: 11,
+                      height: 1.35,
+                      color: onSurface.withValues(alpha: 0.65),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            flex: 20,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  event.boilerHouseAddress ?? fallbackAddress,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 5),
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  children: [
+                    IosStatusPill(label: event.severityLabel, color: sevColor),
+                    if (event.isEscalated)
+                      IosStatusPill(label: 'Эскалация ур. ${event.escalationLevel}', color: red),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 42,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  event.title,
+                  style: const TextStyle(
+                    fontSize: 13.4,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.15,
+                  ),
+                ),
+                if (event.description != null && event.description!.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    event.description!,
+                    style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.78)),
+                  ),
+                ],
+                if (event.recommendation != null && event.recommendation!.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Рекомендация: ${event.recommendation}',
+                    style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.62)),
+                  ),
+                ],
+                if (event.ackComment != null && event.ackComment!.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Комментарий диспетчера: ${event.ackComment}',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.accent(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            flex: 24,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IosStatusPill(showDot: true, label: statusLabel, color: statusColor),
+                if (event.mttaSeconds != null || event.mttrSeconds != null) ...[
+                  const SizedBox(height: 5),
+                  Text(
+                    [
+                      if (event.mttaSeconds != null)
+                        'Реакция ${TelemetryFormat.durationRu(event.mttaSeconds)}',
+                      if (event.mttrSeconds != null)
+                        'Устр. ${TelemetryFormat.durationRu(event.mttrSeconds)}',
+                    ].join(' · '),
+                    textAlign: TextAlign.right,
+                    style: TextStyle(
+                      fontSize: 10.8,
+                      color: onSurface.withValues(alpha: 0.6),
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 7),
+                _EventActionsWrap(
+                  event: event,
+                  alignment: WrapAlignment.end,
+                  isBusy: isBusy,
+                  canAck: canAck,
+                  canCreateIncident: canCreateIncident,
+                  onAck: onAck,
+                  onEscalate: onEscalate,
+                  onIncident: onIncident,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _JournalMobileCard extends StatelessWidget {
+  final BoilerTelemetryEventModel event;
+  final String fallbackAddress;
+  final String formattedTime;
+  final bool isBusy;
+  final bool canAck;
+  final bool canCreateIncident;
+  final VoidCallback onAck;
+  final VoidCallback onEscalate;
+  final VoidCallback? onIncident;
+
+  const _JournalMobileCard({
+    super.key,
+    required this.event,
+    required this.fallbackAddress,
+    required this.formattedTime,
+    required this.isBusy,
     required this.canAck,
     required this.canCreateIncident,
     required this.onAck,
@@ -655,111 +1216,26 @@ class _JournalEventRow extends StatelessWidget {
         ? green
         : (event.status == 'acknowledged' ? AppTheme.accent(context) : sevColor);
 
-    return Container(
+    return IosGlassCard(
+      borderRadius: 18,
+      tintColor: event.isActive ? sevColor : null,
       padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: event.isActive
-            ? sevColor.withValues(alpha: isDark ? 0.10 : 0.05)
-            : (isDark ? const Color(0xFF1C2026) : Colors.white),
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(
-          color: event.isActive
-              ? sevColor.withValues(alpha: 0.30)
-              : onSurface.withValues(alpha: isDark ? 0.08 : 0.07),
-        ),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 9,
-                height: 9,
-                margin: const EdgeInsets.only(top: 5),
-                decoration: BoxDecoration(color: sevColor, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 9),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: sevColor.withValues(alpha: isDark ? 0.25 : 0.14),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            event.severityLabel,
-                            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: sevColor),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: statusColor.withValues(alpha: isDark ? 0.22 : 0.12),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            statusLabel,
-                            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: statusColor),
-                          ),
-                        ),
-                        if (event.isEscalated)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                            decoration: BoxDecoration(
-                              color: red.withValues(alpha: isDark ? 0.28 : 0.14),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              'Эскалация ур. ${event.escalationLevel}',
-                              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: red),
-                            ),
-                          ),
-                        Text(
-                          event.boilerHouseAddress ?? fallbackAddress,
-                          style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.56)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      event.title,
-                      style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
-                    ),
-                    if (event.description != null && event.description!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        event.description!,
-                        style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.78)),
-                      ),
-                    ],
-                    if (event.recommendation != null && event.recommendation!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Рекомендация: ${event.recommendation}',
-                        style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.65)),
-                      ),
-                    ],
-                    if (event.ackComment != null && event.ackComment!.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Комментарий диспетчера: ${event.ackComment}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppTheme.accent(context),
-                        ),
-                      ),
-                    ],
+                    IosStatusPill(showDot: true, label: event.severityLabel, color: sevColor),
+                    IosStatusPill(label: statusLabel, color: statusColor),
+                    if (event.isEscalated)
+                      IosStatusPill(label: 'Эскалация ур. ${event.escalationLevel}', color: red),
                   ],
                 ),
               ),
@@ -769,67 +1245,152 @@ class _JournalEventRow extends StatelessWidget {
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 10.5,
-                  color: onSurface.withValues(alpha: 0.54),
+                  color: onSurface.withValues(alpha: 0.56),
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          Text(
+            event.boilerHouseAddress ?? fallbackAddress,
+            style: TextStyle(fontSize: 11.2, color: onSurface.withValues(alpha: 0.58)),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            event.title,
+            style: const TextStyle(fontSize: 13.8, fontWeight: FontWeight.w800),
+          ),
+          if (event.description != null && event.description!.isNotEmpty) ...[
+            const SizedBox(height: 3),
+            Text(
+              event.description!,
+              style: TextStyle(fontSize: 12.2, color: onSurface.withValues(alpha: 0.78)),
+            ),
+          ],
+          if (event.recommendation != null && event.recommendation!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Рекомендация: ${event.recommendation}',
+              style: TextStyle(fontSize: 11.6, color: onSurface.withValues(alpha: 0.65)),
+            ),
+          ],
+          if (event.ackComment != null && event.ackComment!.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Комментарий диспетчера: ${event.ackComment}',
+              style: TextStyle(
+                fontSize: 11.6,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.accent(context),
+              ),
+            ),
+          ],
+          if (event.mttaSeconds != null || event.mttrSeconds != null) ...[
+            const SizedBox(height: 7),
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                if (event.mttaSeconds != null)
+                  Text(
+                    'Реакция: ${TelemetryFormat.durationRu(event.mttaSeconds)}',
+                    style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.62)),
+                  ),
+                if (event.mttrSeconds != null)
+                  Text(
+                    'Устранение: ${TelemetryFormat.durationRu(event.mttrSeconds)}',
+                    style: TextStyle(fontSize: 11, color: green, fontWeight: FontWeight.w700),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (event.mttaSeconds != null)
-                Text(
-                  'Реакция: ${TelemetryFormat.durationRu(event.mttaSeconds)}',
-                  style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
-                ),
-              if (event.mttrSeconds != null)
-                Text(
-                  'Устранение: ${TelemetryFormat.durationRu(event.mttrSeconds)}',
-                  style: TextStyle(fontSize: 11, color: green, fontWeight: FontWeight.w700),
-                ),
-              if (canAck && event.status == 'active')
-                FilledButton.tonal(
-                  key: ValueKey('journal_ack_${event.id}'),
-                  onPressed: onAck,
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  child: const Text('Квитировать', style: TextStyle(fontSize: 11.5)),
-                ),
-              if (canAck && event.isActive && event.isSevere)
-                OutlinedButton(
-                  key: ValueKey('journal_escalate_${event.id}'),
-                  onPressed: onEscalate,
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  child: const Text('Эскалировать', style: TextStyle(fontSize: 11.5)),
-                ),
-              if (canCreateIncident && onIncident != null)
-                OutlinedButton.icon(
-                  onPressed: onIncident,
-                  style: OutlinedButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  icon: const Icon(Icons.campaign_outlined, size: 14),
-                  label: Text(
-                    event.linkedIncidentId != null
-                        ? 'Инцидент #${event.linkedIncidentId}'
-                        : 'Создать инцидент',
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                ),
-            ],
+          _EventActionsWrap(
+            event: event,
+            alignment: WrapAlignment.start,
+            isBusy: isBusy,
+            canAck: canAck,
+            canCreateIncident: canCreateIncident,
+            onAck: onAck,
+            onEscalate: onEscalate,
+            onIncident: onIncident,
           ),
         ],
       ),
+    );
+  }
+}
+
+class _EventActionsWrap extends StatelessWidget {
+  final BoilerTelemetryEventModel event;
+  final WrapAlignment alignment;
+  final bool isBusy;
+  final bool canAck;
+  final bool canCreateIncident;
+  final VoidCallback onAck;
+  final VoidCallback onEscalate;
+  final VoidCallback? onIncident;
+
+  const _EventActionsWrap({
+    required this.event,
+    required this.alignment,
+    required this.isBusy,
+    required this.canAck,
+    required this.canCreateIncident,
+    required this.onAck,
+    required this.onEscalate,
+    this.onIncident,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final red = AppTheme.red(context);
+    return Wrap(
+      alignment: alignment,
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (canAck && event.status == 'active')
+          FilledButton.tonal(
+            key: ValueKey('journal_ack_${event.id}'),
+            onPressed: isBusy ? null : onAck,
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Квитировать', style: TextStyle(fontSize: 11.5)),
+          ),
+        if (canAck && event.isActive)
+          OutlinedButton(
+            key: ValueKey('journal_escalate_${event.id}'),
+            onPressed: isBusy ? null : onEscalate,
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              foregroundColor: red,
+              side: BorderSide(color: red.withValues(alpha: 0.45)),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: const Text('Эскалировать', style: TextStyle(fontSize: 11.5)),
+          ),
+        if (canCreateIncident && onIncident != null)
+          OutlinedButton(
+            onPressed: isBusy ? null : onIncident,
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+            ),
+            child: Text(
+              event.linkedIncidentId != null
+                  ? 'Инцидент #${event.linkedIncidentId}'
+                  : 'Создать инцидент',
+              style: const TextStyle(fontSize: 11.5),
+            ),
+          ),
+      ],
     );
   }
 }

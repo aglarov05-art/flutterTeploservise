@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/telemetry_models.dart';
 import 'package:teploservice_flutter/providers/boiler_digital_twin_provider.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/screens/boiler_digital_twin_screen.dart';
 import 'package:teploservice_flutter/screens/boiler_houses_comparison_screen.dart';
 import 'package:teploservice_flutter/screens/digital_twin_pilot_kpi_screen.dart';
@@ -13,12 +15,16 @@ import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/boiler_thermal_math.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_efficiency_tab.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_equipment_tab.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_events_journal_tab.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_maintenance_tab.dart';
+import 'package:teploservice_flutter/widgets/incident_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/boiler_house_info_card.dart';
+import 'package:teploservice_flutter/widgets/incident_filter_sheet.dart';
 
 BoilerTelemetryLatestModel _sampleLatest({int boilersCount = 3, bool faultLast = true}) {
   final units = <UnitTelemetryModel>[
@@ -1085,10 +1091,131 @@ void main() {
     await tester.pump();
     expect(tapped?.boilerHouseId, 14);
 
-    // Mobile 375×812
+    // Mobile 375×812 (Dark)
     tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: BoilerHousesComparisonScreen(
+            initialItems: const [
+              BoilerHouseComparisonItemModel(
+                boilerHouseId: 14,
+                address: 'просп. Имама Шамиля, 14А/1',
+                isOnline: true,
+                source: 'iot_push',
+                overallStatus: 'critical',
+                totalBoilersCount: 3,
+                runningBoilersCount: 2,
+                faultyBoilersCount: 1,
+                connectedHousesCount: 12,
+                thermalPowerGcalH: 2.9,
+                installedPowerPct: 58.0,
+                efficiencyPct: 60.8,
+                supplyTempC: 61.0,
+                returnTempC: 49.0,
+                supplyTempTargetC: 68.0,
+                tempDeviationC: -7.0,
+                makeupFlowTH: 1.8,
+                specificGasM3PerGcal: 137.1,
+                activeAlertsCount: 1,
+                activeIncidentsCount: 2,
+              ),
+            ],
+            onSelectBoilerHouse: (it) => tapped = it,
+          ),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('cmp_row_14')), findsOneWidget);
+    expect(find.textContaining('58% уст.'), findsOneWidget);
+    expect(find.textContaining('Заявок: 2'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Phase 1 iOS 27.2.1: read-only user sees Pilot KPI, pressure unit converts in trends, Dark 1440×900 & 375×812 zero overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final fixedTwin = _sampleTwin(boilersCount: 3);
+    final fixedState = BoilerDigitalTwinState(twin: fixedTwin, isLoading: false);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          boilerDigitalTwinProvider(14).overrideWith(() => _StubTwinNotifier(14, fixedState)),
+          permissionStateProvider.overrideWith(
+            () => _StubPermissionNotifier(
+              const PermissionSnapshot(
+                permissions: {PermissionKey.boilerHouseRead: true},
+                isLoaded: true,
+              ),
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const BoilerDigitalTwinScreen(boilerHouseId: 14),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+
+    // Read-only user sees KPI button and sidebar KPI action, but not Settings/Scenario
+    expect(find.byKey(const ValueKey('twin_pilot_kpi_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_sidebar_pilot_kpi_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_settings_btn')), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Mobile 375×812 Dark theme renders cleanly with compact nav bar
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byKey(const ValueKey('twin_compact_navbar')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Pressure unit 'bar' converts values in detail trend chart
+    tester.view.physicalSize = const Size(1280, 860);
+    final base = DateTime(2026, 12, 13, 1, 0);
+    final samples = List.generate(
+      6,
+      (i) => BoilerTelemetrySampleModel(
+        recordedAt: base.add(Duration(minutes: i * 5)),
+        supplyPressureKgf: 6.33,
+        returnPressureKgf: 4.90,
+        gasPressureKgf: 1.85,
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase1_pressure_bar_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: IosTelemetryTrendSheet(
+              boilerHouseId: 14,
+              title: 'Давление сети',
+              initialConfig: const BoilerTelemetryConfigModel(
+                boilerHouseId: 14,
+                pressureUnit: 'bar',
+              ),
+              initialSamples: samples,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final pressureBtn = find.byKey(const ValueKey('trend_metric_pressure'));
+    await tester.ensureVisible(pressureBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(pressureBtn);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('P подачи'), findsOneWidget);
+    expect(find.textContaining('6,2 бар'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1198,10 +1325,31 @@ void main() {
     await tester.pump();
     expect(escalatedId, 1);
 
-    // Mobile 375×812 — 0 overflow
+    // Mobile 375×812 Dark — 0 overflow
     tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase2_mobile_dark_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: TwinEventsJournalTab(
+                boilerHouseId: 14,
+                boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+                initialJournal: journal,
+                canAck: true,
+                canCreateIncident: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('journal_event_1')), findsOneWidget);
+    expect(find.text('Эскалация ур. 1'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1333,10 +1481,79 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('eff_chart_gas')));
     await tester.pumpAndSettle();
 
-    // Проверка на Mobile 375×812 — 0 overflow
+    // Открытие iOS-диалога нормативов и тарифов
+    await tester.tap(find.byKey(const ValueKey('eff_benchmarks_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Нормативы и тарифы'), findsOneWidget);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+
+    // Проверка на Mobile 375×812 (Light) — 0 overflow
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('eff_kpi_gas')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Проверка Dark-темы + режима «Рейтинг сети» на Desktop 1440×900 и Mobile 375×812
+    const summary = [
+      BoilerEfficiencySummaryItemModel(
+        boilerHouseId: 14,
+        address: 'просп. Имама Шамиля, 14А/1',
+        hasData: true,
+        coveredHours: 24.0,
+        totalHeatGcal: 60.0,
+        efficiencyPct: 90.9,
+        specificGasM3PerGcal: 137.5,
+        specificElectricKwhPerGcal: 20.0,
+        specificWaterM3PerGcal: 0.5,
+        totalOverrunRub: -1761,
+        status: 'efficient',
+      ),
+      BoilerEfficiencySummaryItemModel(
+        boilerHouseId: 15,
+        address: 'ул. Гамидова, 18',
+        hasData: true,
+        coveredHours: 24.0,
+        totalHeatGcal: 42.0,
+        efficiencyPct: 84.2,
+        specificGasM3PerGcal: 151.0,
+        specificElectricKwhPerGcal: 26.5,
+        specificWaterM3PerGcal: 0.85,
+        totalOverrunRub: 4820,
+        status: 'overrun',
+      ),
+    ];
+
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase3_dark_rating_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: TwinEfficiencyTab(
+                boilerHouseId: 14,
+                boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+                canWrite: true,
+                initialReport: report,
+                initialSummary: summary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('eff_view_rating')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ул. Гамидова, 18'), findsOneWidget);
+    expect(find.text('Перерасход'), findsOneWidget);
+
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ул. Гамидова, 18'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1492,10 +1709,55 @@ void main() {
     await tester.pumpAndSettle();
     expect(completedTaskId, 10);
 
-    // Mobile 375×812 — 0 overflow
+    // Открытие iOS-диалога создания задачи ТО и проверка валидации
+    await tester.ensureVisible(find.byKey(const ValueKey('maint_add_task_btn')));
+    await tester.tap(find.byKey(const ValueKey('maint_add_task_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Новая задача ТО / Поверки'), findsOneWidget);
+    await tester.tap(find.text('Создать'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Укажите название'), findsOneWidget);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+
+    // Mobile 375×812 Light — 0 overflow
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('twin_tab_maintenance_body')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Mobile 375×812 Dark — 0 overflow
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase4_mobile_dark_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  TwinEquipmentTab(
+                    twin: twin,
+                    latest: latest,
+                    onOpenUnit: (_) {},
+                  ),
+                  const SizedBox(height: 16),
+                  TwinMaintenanceTab(
+                    boilerHouseId: 14,
+                    canWrite: true,
+                    initialOverview: overview,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('equip_unit_card_boiler_1')), findsOneWidget);
+    expect(find.byKey(const ValueKey('maint_cnt_overdue')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -1620,9 +1882,46 @@ void main() {
     await tester.pump();
     expect(reverifiedId, 501);
 
-    // Mobile 375×812 — 0 overflow
+    // Mobile 375×812 Light — 0 overflow
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('incident_telemetry_verification_card')), findsOneWidget);
+    expect(find.textContaining('1 ч 35 мин'), findsWidgets);
+    expect(tester.takeException(), isNull);
+
+    // Mobile 375×812 Dark — 0 overflow
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase5_mobile_dark_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  TwinAppealsTab(
+                    boilerHouseId: 14,
+                    canWrite: true,
+                    initialAppeals: appeals,
+                  ),
+                  const SizedBox(height: 16),
+                  IncidentTelemetryVerificationCard(
+                    incidentId: 501,
+                    isGisAppeal: true,
+                    canEdit: true,
+                    incidentStatus: 'resolved',
+                    initialVerification: vConf,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('appeal_card_501')), findsOneWidget);
     expect(find.byKey(const ValueKey('incident_telemetry_verification_card')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -1715,10 +2014,239 @@ void main() {
     expect(find.byKey(const ValueKey('pilot_block_efficiency')), findsOneWidget);
     expect(find.textContaining('просп. Имама Шамиля, 14А/1'), findsOneWidget);
 
-    // Mobile 375×812 — 0 overflow
+    // Mobile 375×812 Light — 0 overflow
     tester.view.physicalSize = const Size(375, 812);
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('pilot_block_efficiency')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Desktop 1440×900 & Mobile 375×812 Dark — 0 overflow
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('phase6_dark_scope'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: DigitalTwinPilotKpiScreen(initialReport: kpi),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('pilot_period_7d')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('pilot_block_monitoring')), findsOneWidget);
+
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('просп. Имама Шамиля, 14А/1'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Incidents integration: BoilerLiveTelemetryBanner & BoilerHouseInfoCard show LIVE metrics & open Twin (Desktop Light + Mobile Dark)',
+      (tester) async {
+    final liveOverview = TelemetryOverviewModel(
+      boilerHouseId: 14,
+      isOnline: true,
+      source: 'iot_push',
+      overallStatus: 'alarm',
+      statusHeadline: 'Недотоп подачи −6,5°C',
+      supplyTempC: 61.5,
+      returnTempC: 49.2,
+      thermalPowerGcalH: 3.1,
+      efficiencyPct: 86.4,
+      activeAlertsCount: 2,
+      measuredAt: DateTime(2026, 12, 13, 12, 0),
+    );
+    var openedTwinCount = 0;
+
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: BoilerHouseInfoCard(
+                boilerHouse: BoilerHouseSummary(
+                  id: 14,
+                  address: 'просп. Имама Шамиля, 14А/1',
+                  latitude: 42.98,
+                  longitude: 47.50,
+                  siteNumber: '4',
+                  siteManager: 'Иванов А.А.',
+                  totalBoilersCount: 3,
+                  hasActiveIncidents: 1,
+                  activeIncidentsCount: 1,
+                ),
+                canReadEquipment: false,
+                canOpenDigitalTwin: true,
+                overrideTelemetry: liveOverview,
+                onOpenDigitalTwinOverride: () => openedTwinCount++,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('boiler_live_telemetry_banner_14')), findsOneWidget);
+    expect(find.text('LIVE · Авария'), findsOneWidget);
+    expect(find.textContaining('61,5 / 49,2 °C'), findsOneWidget);
+    expect(find.textContaining('Тревог: 2'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('open_digital_twin_banner_btn_14')));
+    await tester.pump();
+    expect(openedTwinCount, 1);
+
+    // Mobile 375×812 Dark — full banner with headline, 0 overflow
+    tester.view.physicalSize = const Size(375, 812);
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('inc_banner_mobile_dark'),
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(12),
+              child: BoilerLiveTelemetryBanner(
+                boilerHouseId: 14,
+                boilerHouseAddress: 'просп. Имама Шамиля, 14А/1',
+                overrideOverview: liveOverview,
+                onOpenTwinOverride: () => openedTwinCount++,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Недотоп подачи −6,5°C'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Incidents integration: IncidentCard telemetry badges, IncidentFilterSheet telemetry filter & VerificationCard Twin button',
+      (tester) async {
+    // 1. Model parsing check
+    final sum = IncidentTelemetryVerificationSummaryModel.fromJson(const {
+      'incident_id': 77,
+      'boiler_house_id': 14,
+      'boiler_house_address': 'ул. Гамидова, 45Б',
+      'verdict': 'confirmed',
+      'recovery_status': 'relapse',
+      'response_sla_minutes': 9,
+    });
+    expect(sum.isConfirmed, isTrue);
+    expect(sum.isRelapse, isTrue);
+    expect(sum.verdictLabel, 'Подтв. телеметрией');
+    expect(sum.recoveryShortLabel, 'Рецидив!');
+
+    // 2. IncidentCard badges on Mobile 375×812
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const Scaffold(
+            body: SingleChildScrollView(
+              child: IncidentCard(
+                incidentId: 77,
+                title: 'Низкая температура подачи',
+                location: 'Котельная: ул. Гамидова, 45Б',
+                timestamp: 'с 13.12.2026 09:00',
+                statusText: 'Активен',
+                isStatusActive: true,
+                affectedPopulationCount: 340,
+                telemetryVerdict: 'confirmed',
+                telemetryRecoveryStatus: 'relapse',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('incident_card_verdict_77')), findsOneWidget);
+    expect(find.byKey(const ValueKey('incident_card_recovery_77')), findsOneWidget);
+    expect(find.text('Подтв. телем.'), findsOneWidget);
+    expect(find.text('Рецидив!'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 3. IncidentFilterSheet switches telemetryFilter
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const Scaffold(
+            body: SingleChildScrollView(child: IncidentFilterSheet()),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ВЕРИФИКАЦИЯ ТЕЛЕМЕТРИЕЙ'), findsOneWidget);
+    await tester.tap(find.text('Рецидив!'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(incidentFilterProvider).telemetryFilter,
+      IncidentTelemetryFilter.relapse,
+    );
+    await tester.tap(find.text('Сбросить'));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(incidentFilterProvider).telemetryFilter,
+      IncidentTelemetryFilter.all,
+    );
+
+    // 4. IncidentTelemetryVerificationCard shows resolved boiler house + opens Twin
+    int? openedBhId;
+    await tester.pumpWidget(
+      ProviderScope(
+        key: const ValueKey('verif_card_open_twin_scope'),
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(12),
+              child: IncidentTelemetryVerificationCard(
+                incidentId: 77,
+                canEdit: true,
+                incidentStatus: 'resolved',
+                onOpenDigitalTwin: (bhId, _) => openedBhId = bhId,
+                initialVerification: const IncidentTelemetryVerificationModel(
+                  id: 1,
+                  incidentId: 77,
+                  boilerHouseId: 14,
+                  boilerHouseAddress: 'ул. Гамидова, 45Б',
+                  verdict: 'confirmed',
+                  verdictSummary: 'Подтверждено данными котельной.',
+                  recoveryStatus: 'pending',
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ул. Гамидова, 45Б'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('verif_card_open_twin_14')));
+    await tester.pump();
+    expect(openedBhId, 14);
     expect(tester.takeException(), isNull);
   });
 }

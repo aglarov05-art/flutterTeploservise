@@ -673,6 +673,8 @@ class BoilerTelemetryConfigModel {
   final bool autoCreateIncident;
   final int autoCreateIncidentDelaySec;
   final int escalationDelaySec;
+  final List<String> escalationRoleIds;
+  final List<int> escalationUserIds;
   final bool pushOnAlarm;
   final bool pushOnCritical;
   final String? activeScenarioCode;
@@ -698,6 +700,8 @@ class BoilerTelemetryConfigModel {
     this.autoCreateIncident = false,
     this.autoCreateIncidentDelaySec = 180,
     this.escalationDelaySec = 300,
+    this.escalationRoleIds = const [],
+    this.escalationUserIds = const [],
     this.pushOnAlarm = true,
     this.pushOnCritical = true,
     this.activeScenarioCode,
@@ -706,6 +710,8 @@ class BoilerTelemetryConfigModel {
   String get tempCurveLabel => tempCurveCode.replaceAll('_', '/');
 
   factory BoilerTelemetryConfigModel.fromJson(Map<String, dynamic> json) {
+    final rawRoles = json['escalation_role_ids'] as List<dynamic>? ?? const [];
+    final rawUsers = json['escalation_user_ids'] as List<dynamic>? ?? const [];
     return BoilerTelemetryConfigModel(
       id: _asInt(json['id']),
       boilerHouseId: _asInt(json['boiler_house_id']) ?? 0,
@@ -729,6 +735,8 @@ class BoilerTelemetryConfigModel {
       autoCreateIncident: json['auto_create_incident'] == true,
       autoCreateIncidentDelaySec: _asInt(json['auto_create_incident_delay_sec']) ?? 180,
       escalationDelaySec: _asInt(json['escalation_delay_sec']) ?? 300,
+      escalationRoleIds: rawRoles.map((e) => e.toString().toUpperCase()).toList(),
+      escalationUserIds: rawUsers.map(_asInt).whereType<int>().toList(),
       pushOnAlarm: json['push_on_alarm'] != false,
       pushOnCritical: json['push_on_critical'] != false,
       activeScenarioCode: json['active_scenario_code']?.toString(),
@@ -961,6 +969,9 @@ class BoilerHouseComparisonItemModel {
   final int activeAlertsCount;
   final int activeIncidentsCount;
   final int devicesCount;
+  final String pressureUnit;
+  final double tempDeviationWarnC;
+  final double targetEfficiencyPct;
   final DateTime? measuredAt;
 
   const BoilerHouseComparisonItemModel({
@@ -992,6 +1003,9 @@ class BoilerHouseComparisonItemModel {
     this.activeAlertsCount = 0,
     this.activeIncidentsCount = 0,
     this.devicesCount = 0,
+    this.pressureUnit = 'kgf',
+    this.tempDeviationWarnC = 3.0,
+    this.targetEfficiencyPct = 90.0,
     this.measuredAt,
   });
 
@@ -1025,6 +1039,9 @@ class BoilerHouseComparisonItemModel {
       activeAlertsCount: _asInt(json['active_alerts_count']) ?? 0,
       activeIncidentsCount: _asInt(json['active_incidents_count']) ?? 0,
       devicesCount: _asInt(json['devices_count']) ?? 0,
+      pressureUnit: (json['pressure_unit'] ?? 'kgf').toString(),
+      tempDeviationWarnC: _asDouble(json['temp_deviation_warn_c']) ?? 3.0,
+      targetEfficiencyPct: _asDouble(json['target_efficiency_pct']) ?? 90.0,
       measuredAt: _asDate(json['measured_at']),
     );
   }
@@ -1190,19 +1207,32 @@ class TelemetryFormat {
     return '$prefix${value.toStringAsFixed(1).replaceAll('.', ',')}°C';
   }
 
-  /// Конвертирует давление из `кгс/см²` в выбранную единицу (`kgf | bar | mpa`).
-  static String formatPressure(double? kgf, {String unit = 'kgf', bool includeUnit = true}) {
-    if (kgf == null) return '—';
+  /// Числовая конвертация давления из `кгс/см²` в выбранную единицу (`kgf | bar | mpa`).
+  static double? convertPressure(double? kgf, {String unit = 'kgf'}) {
+    if (kgf == null) return null;
     switch (unit) {
       case 'bar':
-        final v = kgf * 0.980665;
+        return kgf * 0.980665;
+      case 'mpa':
+        return kgf * 0.0980665;
+      case 'kgf':
+      default:
+        return kgf;
+    }
+  }
+
+  /// Конвертирует давление из `кгс/см²` в выбранную единицу (`kgf | bar | mpa`).
+  static String formatPressure(double? kgf, {String unit = 'kgf', bool includeUnit = true}) {
+    final v = convertPressure(kgf, unit: unit);
+    if (v == null) return '—';
+    switch (unit) {
+      case 'bar':
         return includeUnit ? '${numRu(v, decimals: 2)} бар' : numRu(v, decimals: 2);
       case 'mpa':
-        final v = kgf * 0.0980665;
         return includeUnit ? '${numRu(v, decimals: 3)} МПа' : numRu(v, decimals: 3);
       case 'kgf':
       default:
-        return includeUnit ? '${numRu(kgf, decimals: 2)} кгс/см²' : numRu(kgf, decimals: 2);
+        return includeUnit ? '${numRu(v, decimals: 2)} кгс/см²' : numRu(v, decimals: 2);
     }
   }
 
@@ -2593,6 +2623,87 @@ class PilotKpiReportModel {
           .whereType<Map<String, dynamic>>()
           .map(PilotKpiBoilerHouseRowModel.fromJson)
           .toList(),
+    );
+  }
+}
+
+/// Компактная сводка верификации инцидента по телеметрии для журнала и фильтров.
+class IncidentTelemetryVerificationSummaryModel {
+  final int incidentId;
+  final int? boilerHouseId;
+  final String? boilerHouseAddress;
+  final String verdict; // confirmed | not_confirmed | insufficient_data
+  final String recoveryStatus; // not_started | pending | verified | relapse | insufficient_data
+  final String? dispatchDecision;
+  final String dispatchJustification;
+  final int? responseSlaMinutes;
+  final int? resolutionSlaMinutes;
+  final DateTime? checkedToAt;
+
+  const IncidentTelemetryVerificationSummaryModel({
+    required this.incidentId,
+    this.boilerHouseId,
+    this.boilerHouseAddress,
+    this.verdict = 'insufficient_data',
+    this.recoveryStatus = 'not_started',
+    this.dispatchDecision,
+    this.dispatchJustification = 'pending',
+    this.responseSlaMinutes,
+    this.resolutionSlaMinutes,
+    this.checkedToAt,
+  });
+
+  bool get isConfirmed => verdict == 'confirmed';
+  bool get isNotConfirmed => verdict == 'not_confirmed';
+  bool get isRelapse => recoveryStatus == 'relapse';
+  bool get isRecoveryVerified => recoveryStatus == 'verified';
+  bool get isRecoveryPending => recoveryStatus == 'pending';
+
+  String get verdictLabel => switch (verdict) {
+        'confirmed' => 'Подтв. телеметрией',
+        'not_confirmed' => 'На котельной норма',
+        _ => 'Нет данных телем.',
+      };
+
+  String? get recoveryShortLabel => switch (recoveryStatus) {
+        'verified' => 'Пост-контроль OK',
+        'relapse' => 'Рецидив!',
+        'pending' => 'Пост-контроль...',
+        _ => null,
+      };
+
+  factory IncidentTelemetryVerificationSummaryModel.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    return IncidentTelemetryVerificationSummaryModel(
+      incidentId: _asInt(json['incident_id']) ?? 0,
+      boilerHouseId: _asInt(json['boiler_house_id']),
+      boilerHouseAddress: json['boiler_house_address']?.toString(),
+      verdict: (json['verdict'] ?? 'insufficient_data').toString(),
+      recoveryStatus: (json['recovery_status'] ?? 'not_started').toString(),
+      dispatchDecision: json['dispatch_decision']?.toString(),
+      dispatchJustification:
+          (json['dispatch_justification'] ?? 'pending').toString(),
+      responseSlaMinutes: _asInt(json['response_sla_minutes']),
+      resolutionSlaMinutes: _asInt(json['resolution_sla_minutes']),
+      checkedToAt: _asDate(json['checked_to_at']),
+    );
+  }
+
+  factory IncidentTelemetryVerificationSummaryModel.fromFull(
+    IncidentTelemetryVerificationModel v,
+  ) {
+    return IncidentTelemetryVerificationSummaryModel(
+      incidentId: v.incidentId,
+      boilerHouseId: v.boilerHouseId,
+      boilerHouseAddress: v.boilerHouseAddress,
+      verdict: v.verdict,
+      recoveryStatus: v.recoveryStatus,
+      dispatchDecision: v.dispatchDecision,
+      dispatchJustification: v.dispatchJustification,
+      responseSlaMinutes: v.responseSlaMinutes,
+      resolutionSlaMinutes: v.resolutionSlaMinutes,
+      checkedToAt: v.checkedToAt,
     );
   }
 }

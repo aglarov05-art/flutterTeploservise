@@ -9,6 +9,7 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../services/heating_network_service.dart';
 import '../services/incident_service.dart';
+import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
@@ -1384,6 +1385,26 @@ class IncidentFormController extends _$IncidentFormController {
           ref.read(isOfflineProvider) ? offlineSavedMessage : offlineLostMessage,
           color: Colors.orange,
         );
+      } else if (outcome == WriteOutcome.sent) {
+        // Синхронизируем Цифровой двойник, обзорную телеметрию и верификацию после создания/редактирования
+        try {
+          ref.read(telemetryOverviewProvider.notifier).refresh();
+        } catch (_) {}
+        try {
+          ref.read(incidentVerificationsSummaryProvider.notifier).refresh();
+        } catch (_) {}
+        final touchedBhIds = <int>{
+          if (state.boilerHouseId != null && state.boilerHouseId! > 0)
+            state.boilerHouseId!,
+          if (initialIncident?.boilerHouseId != null &&
+              initialIncident!.boilerHouseId! > 0)
+            initialIncident!.boilerHouseId!,
+        };
+        for (final bhId in touchedBhIds) {
+          try {
+            ref.invalidate(boilerDigitalTwinProvider(bhId));
+          } catch (_) {}
+        }
       }
       _webPendingPhotos.clear();
       state = state.copyWith(isSaving: false, pendingPhotoPaths: []);

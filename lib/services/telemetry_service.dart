@@ -4,7 +4,6 @@
 library;
 
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/drift.dart';
@@ -166,6 +165,7 @@ class TelemetryService {
     required String? scenarioCode,
     int tickIndex = 0,
     bool seedHistory = false,
+    int seedDays = 1,
     double outdoorTempC = 7.0,
   }) async {
     final resp = await _dio.post<dynamic>(
@@ -174,6 +174,7 @@ class TelemetryService {
         'scenario_code': scenarioCode,
         'tick_index': tickIndex,
         'seed_history': seedHistory,
+        'seed_days': seedDays,
         'outdoor_temp_c': outdoorTempC,
       },
     );
@@ -192,7 +193,7 @@ class TelemetryService {
     );
   }
 
-  Future<List<BoilerTelemetrySampleModel>> fetchTrends(
+  Future<({String resolution, List<BoilerTelemetrySampleModel> points})> fetchTrendsWithMeta(
     int boilerHouseId, {
     String range = '1h',
     String? nodeKey,
@@ -206,10 +207,26 @@ class TelemetryService {
     );
     final map = Map<String, dynamic>.from(resp.data as Map);
     final pts = map['points'] as List<dynamic>? ?? const [];
-    return pts
-        .whereType<Map<String, dynamic>>()
-        .map(BoilerTelemetrySampleModel.fromJson)
-        .toList();
+    return (
+      resolution: (map['resolution'] ?? 'raw').toString(),
+      points: pts
+          .whereType<Map<String, dynamic>>()
+          .map(BoilerTelemetrySampleModel.fromJson)
+          .toList(),
+    );
+  }
+
+  Future<List<BoilerTelemetrySampleModel>> fetchTrends(
+    int boilerHouseId, {
+    String range = '1h',
+    String? nodeKey,
+  }) async {
+    final res = await fetchTrendsWithMeta(
+      boilerHouseId,
+      range: range,
+      nodeKey: nodeKey,
+    );
+    return res.points;
   }
 
   Future<List<BoilerTelemetryEventModel>> fetchEvents(
@@ -236,6 +253,8 @@ class TelemetryService {
     String? severity,
     String? status,
     bool escalatedOnly = false,
+    DateTime? dateFrom,
+    DateTime? dateTo,
     String? search,
     int limit = 100,
     int offset = 0,
@@ -243,10 +262,12 @@ class TelemetryService {
     final resp = await _dio.get<dynamic>(
       '/telemetry/events',
       queryParameters: {
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
         if (severity != null && severity.isNotEmpty) 'severity': severity,
         if (status != null && status.isNotEmpty) 'status': status,
         if (escalatedOnly) 'escalated_only': true,
+        if (dateFrom != null) 'date_from': dateFrom.toUtc().toIso8601String(),
+        if (dateTo != null) 'date_to': dateTo.toUtc().toIso8601String(),
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
         'limit': limit,
         'offset': offset,
@@ -261,13 +282,21 @@ class TelemetryService {
     int? boilerHouseId,
     String? severity,
     String? status,
+    bool escalatedOnly = false,
+    DateTime? dateFrom,
+    DateTime? dateTo,
+    String? search,
   }) async {
     final resp = await _dio.get<List<int>>(
       '/telemetry/events/export.xlsx',
       queryParameters: {
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
         if (severity != null && severity.isNotEmpty) 'severity': severity,
         if (status != null && status.isNotEmpty) 'status': status,
+        if (escalatedOnly) 'escalated_only': true,
+        if (dateFrom != null) 'date_from': dateFrom.toUtc().toIso8601String(),
+        if (dateTo != null) 'date_to': dateTo.toUtc().toIso8601String(),
+        if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
       },
       options: Options(responseType: ResponseType.bytes),
     );
@@ -383,10 +412,16 @@ class TelemetryService {
   Future<BoilerEfficiencyReportModel> fetchEfficiencyReport(
     int boilerHouseId, {
     String period = '7d',
+    DateTime? dateFrom,
+    DateTime? dateTo,
   }) async {
     final resp = await _dio.get<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/efficiency',
-      queryParameters: {'period': period},
+      queryParameters: {
+        'period': period,
+        if (dateFrom != null) 'date_from': dateFrom.toUtc().toIso8601String(),
+        if (dateTo != null) 'date_to': dateTo.toUtc().toIso8601String(),
+      },
     );
     return BoilerEfficiencyReportModel.fromJson(
       Map<String, dynamic>.from(resp.data as Map),
@@ -409,10 +444,16 @@ class TelemetryService {
   Future<Uint8List> downloadEfficiencyXlsx(
     int boilerHouseId, {
     String period = '7d',
+    DateTime? dateFrom,
+    DateTime? dateTo,
   }) async {
     final resp = await _dio.get<List<int>>(
       '/boiler-houses/$boilerHouseId/telemetry/efficiency/export.xlsx',
-      queryParameters: {'period': period},
+      queryParameters: {
+        'period': period,
+        if (dateFrom != null) 'date_from': dateFrom.toUtc().toIso8601String(),
+        if (dateTo != null) 'date_to': dateTo.toUtc().toIso8601String(),
+      },
       options: Options(responseType: ResponseType.bytes),
     );
     return Uint8List.fromList(resp.data ?? const <int>[]);
@@ -420,10 +461,16 @@ class TelemetryService {
 
   Future<List<BoilerEfficiencySummaryItemModel>> fetchEfficiencySummary({
     String period = '7d',
+    DateTime? dateFrom,
+    DateTime? dateTo,
   }) async {
     final resp = await _dio.get<dynamic>(
       '/telemetry/efficiency/summary',
-      queryParameters: {'period': period},
+      queryParameters: {
+        'period': period,
+        if (dateFrom != null) 'date_from': dateFrom.toUtc().toIso8601String(),
+        if (dateTo != null) 'date_to': dateTo.toUtc().toIso8601String(),
+      },
     );
     final list = resp.data as List<dynamic>? ?? const [];
     return list
@@ -462,13 +509,13 @@ class TelemetryService {
     final resp = await _dio.post<dynamic>(
       '/boiler-houses/$boilerHouseId/maintenance/tasks',
       data: {
-        if (equipmentUnitId != null) 'equipment_unit_id': equipmentUnitId,
-        if (componentId != null) 'component_id': componentId,
+        'equipment_unit_id': ?equipmentUnitId,
+        'component_id': ?componentId,
         'task_type': taskType,
         'title': title,
-        if (intervalHours != null) 'interval_hours': intervalHours,
-        if (intervalDays != null) 'interval_days': intervalDays,
-        if (dueAtHours != null) 'due_at_hours': dueAtHours,
+        'interval_hours': ?intervalHours,
+        'interval_days': ?intervalDays,
+        'due_at_hours': ?dueAtHours,
         if (dueAtDate != null) 'due_at_date': dueAtDate.toUtc().toIso8601String(),
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
       },
@@ -490,7 +537,7 @@ class TelemetryService {
       data: {
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
         'create_next': createNext,
-        if (actualOperatingHours != null) 'actual_operating_hours': actualOperatingHours,
+        'actual_operating_hours': ?actualOperatingHours,
       },
     );
   }
@@ -536,13 +583,26 @@ class TelemetryService {
     final resp = await _dio.post<dynamic>(
       '/incidents/$incidentId/verify-telemetry',
       data: {
-        if (windowMinutes != null) 'window_minutes': windowMinutes,
+        'window_minutes': ?windowMinutes,
         'include_simulator': includeSimulator,
       },
     );
     return IncidentTelemetryVerificationModel.fromJson(
       Map<String, dynamic>.from(resp.data as Map),
     );
+  }
+
+  Future<List<IncidentTelemetryVerificationSummaryModel>>
+      fetchIncidentVerificationsSummary({int limit = 500}) async {
+    final resp = await _dio.get<dynamic>(
+      '/incidents/telemetry-verifications/summary',
+      queryParameters: {'limit': limit},
+    );
+    final list = resp.data as List<dynamic>? ?? const [];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map(IncidentTelemetryVerificationSummaryModel.fromJson)
+        .toList();
   }
 
   Future<IncidentTelemetryVerificationModel> updateAppealTelemetryDecision(
@@ -554,8 +614,8 @@ class TelemetryService {
     final resp = await _dio.patch<dynamic>(
       '/incidents/$incidentId/telemetry-decision',
       data: {
-        if (dispatchDecision != null) 'dispatch_decision': dispatchDecision,
-        if (dispatchJustification != null) 'dispatch_justification': dispatchJustification,
+        'dispatch_decision': ?dispatchDecision,
+        'dispatch_justification': ?dispatchJustification,
         'apply_draft_to_gis_answer': applyDraftToGisAnswer,
       },
     );
@@ -586,9 +646,9 @@ class TelemetryService {
     final resp = await _dio.put<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/commissioning',
       data: {
-        if (currentStage != null) 'current_stage': currentStage,
+        'current_stage': ?currentStage,
         if (points != null) 'points': points.map((p) => p.toJson()).toList(),
-        if (hardwareSpecNotes != null) 'hardware_spec_notes': hardwareSpecNotes,
+        'hardware_spec_notes': ?hardwareSpecNotes,
       },
     );
     return BoilerTelemetryCommissioningModel.fromJson(
@@ -622,7 +682,7 @@ class TelemetryService {
       '/telemetry/pilot-kpi',
       queryParameters: {
         'period': period,
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
       },
     );
     return PilotKpiReportModel.fromJson(
@@ -638,7 +698,7 @@ class TelemetryService {
       '/telemetry/pilot-kpi/export.xlsx',
       queryParameters: {
         'period': period,
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
       },
       options: Options(responseType: ResponseType.bytes),
     );
@@ -653,7 +713,7 @@ class TelemetryService {
       '/telemetry/pilot-kpi/export.pdf',
       queryParameters: {
         'period': period,
-        if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
+        'boiler_house_id': ?boilerHouseId,
       },
       options: Options(responseType: ResponseType.bytes),
     );

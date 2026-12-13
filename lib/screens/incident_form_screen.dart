@@ -3,9 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
+import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
+import '../services/permission_service.dart';
 import '../widgets/base_card.dart';
+import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../widgets/equipment/incident_equipment_defect_picker.dart';
 import '../widgets/heating_network/network_map_layers.dart';
 import '../widgets/incident_type_picker.dart';
@@ -407,12 +411,28 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             ),
         ],
       ),
-      body: LayoutBuilder(
-        builder: (context, constraints) {
-          final isWide = constraints.maxWidth >= 1020;
-          final hPad = AppTheme.pageHorizontalPadding(constraints.maxWidth);
-          final isManagementType =
-              IncidentTypeCatalog.isManagementType(state.title);
+      body: IosAmbientBackdrop(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 1020;
+            final hPad = AppTheme.pageHorizontalPadding(constraints.maxWidth);
+            final isManagementType =
+                IncidentTypeCatalog.isManagementType(state.title);
+            final perms = ref.watch(permissionStateProvider);
+            final canOpenDigitalTwin =
+                perms.hasPermission(PermissionKey.boilerHouseRead) ||
+                    perms.hasPermission(PermissionKey.equipmentRead);
+            final selectedBoilerHouse = state.boilerHouseId == null
+                ? null
+                : mapData.boilerHouses
+                    .where((bh) => bh.id == state.boilerHouseId)
+                    .firstOrNull;
+            final existingVerif = (widget.initialIncident != null &&
+                    widget.initialIncident!.id > 0)
+                ? ref.watch(
+                    incidentVerificationsSummaryProvider,
+                  )[widget.initialIncident!.id]
+                : null;
 
           final errorBanner = state.errorMessage != null
               ? Padding(
@@ -526,6 +546,72 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                       setState(() => _localBoilerCount = 1);
                     },
                   ),
+                  if (state.boilerHouseId != null && state.boilerHouseId! > 0) ...[
+                    const SizedBox(height: 10),
+                    BoilerLiveTelemetryBanner(
+                      boilerHouseId: state.boilerHouseId!,
+                      boilerHouseAddress: selectedBoilerHouse?.address,
+                      canOpenDigitalTwin: canOpenDigitalTwin,
+                      compact: true,
+                    ),
+                  ],
+                  if (existingVerif != null) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent(context).withAlpha(
+                          Theme.of(context).brightness == Brightness.dark
+                              ? 24
+                              : 14,
+                        ),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.accent(context).withAlpha(65),
+                          width: 0.75,
+                        ),
+                      ),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          IosStatusPill(
+                            label: existingVerif.verdictLabel,
+                            color: existingVerif.isConfirmed
+                                ? AppTheme.red(context)
+                                : (existingVerif.isNotConfirmed
+                                    ? AppTheme.green(context)
+                                    : Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant),
+                            showDot: true,
+                          ),
+                          if (existingVerif.recoveryShortLabel != null)
+                            IosStatusPill(
+                              label: existingVerif.recoveryShortLabel!,
+                              color: existingVerif.isRelapse
+                                  ? AppTheme.red(context)
+                                  : (existingVerif.isRecoveryVerified
+                                      ? AppTheme.green(context)
+                                      : AppTheme.orange(context)),
+                            ),
+                          Text(
+                            'При смене котельной, домов или статуса верификация и пост-контроль обновятся автоматически.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   if (state.boilerHouseId == null) ...[
                     const SizedBox(height: 6),
                     Text(
@@ -1045,6 +1131,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             ),
           );
         },
+        ),
       ),
     );
   }

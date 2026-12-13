@@ -3,9 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/equipment_models.dart';
 import '../../models/incident_models.dart';
+import '../../models/telemetry_models.dart';
 import '../../services/equipment_service.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
+import '../boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../equipment/equipment_unit_detail_sheet.dart';
 import '../ios_ui.dart';
 
@@ -14,6 +16,9 @@ class BoilerHouseInfoCard extends ConsumerWidget {
   final List<int>? inactiveBoilerNumbers;
   final int? highlightedUnitId;
   final bool canReadEquipment;
+  final bool canOpenDigitalTwin;
+  final TelemetryOverviewModel? overrideTelemetry;
+  final VoidCallback? onOpenDigitalTwinOverride;
   final VoidCallback? onEquipmentChanged;
 
   const BoilerHouseInfoCard({
@@ -22,6 +27,9 @@ class BoilerHouseInfoCard extends ConsumerWidget {
     this.inactiveBoilerNumbers,
     this.highlightedUnitId,
     this.canReadEquipment = true,
+    this.canOpenDigitalTwin = true,
+    this.overrideTelemetry,
+    this.onOpenDigitalTwinOverride,
     this.onEquipmentChanged,
   });
 
@@ -171,6 +179,24 @@ class BoilerHouseInfoCard extends ConsumerWidget {
             value: hasSiteManager ? siteManager : 'Не указан',
             valueColor: hasSiteManager ? cs.onSurface : mutedColor,
           ),
+          if (boilerHouse != null && boilerHouse!.id > 0) ...[
+            Divider(
+              height: 0.75,
+              thickness: 0.75,
+              color: AppTheme.glassBorder(context),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: BoilerLiveTelemetryBanner(
+                boilerHouseId: boilerHouse!.id,
+                boilerHouseAddress: hasAddress ? address : null,
+                canOpenDigitalTwin: canOpenDigitalTwin,
+                compact: true,
+                overrideOverview: overrideTelemetry,
+                onOpenTwinOverride: onOpenDigitalTwinOverride,
+              ),
+            ),
+          ],
           if (units.isNotEmpty && boilerHouse != null) ...[
             Divider(
               height: 0.75,

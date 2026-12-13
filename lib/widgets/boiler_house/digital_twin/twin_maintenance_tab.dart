@@ -1,13 +1,14 @@
 /// Вкладка «Обслуживание» Цифрового двойника котельной (Фаза 4, Слайды 5, 7, 9 PDF v2).
 ///
+/// Стиль iOS 27.2.1 Liquid Glass, адаптивно для Mobile (`375×812`), Web, macOS и Windows (`1440×900+`).
 /// Отображает:
 /// - 3 счётчика состояния ТО/ППР (`Просрочено`, `Ближайшие (14 дн / 150 ч)`, `В графике`) + поверки КИПиА;
 /// - прогресс-бары наработки моточасов до следующего ТО по каждому котлу/агрегату;
-/// - регламентные задачи с выполнением в 1 клик (запись в `EquipmentChangeLog` + автосдвиг цикла)
-///   и диалогом добавления новой задачи;
-/// - реестр сроков поверок датчиков и газоанализаторов + ленту последних выполненных работ.
+/// - регламентные задачи с выполнением в 1 клик (iOS-диалог акта, фактическая наработка,
+///   запись в `EquipmentChangeLog` + автосдвиг цикла) и диалогом добавления новой задачи;
+/// - реестр сроков поверок датчиков и газоанализаторов с 1-клик планированием поверки + лента истории работ.
 ///
-/// 100% Web-совместим, 0 `dart:io`, адаптивно для Desktop (`1440×900`) и Mobile (`375×812`).
+/// 100% Web-совместим, 0 `dart:io`.
 library;
 
 import 'package:flutter/material.dart';
@@ -41,7 +42,8 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
   BoilerHouseMaintenanceOverviewModel? _overview;
   bool _loading = false;
   String? _error;
-  String _taskFilter = 'open'; // open | completed | all
+  String _taskFilter = 'open'; // open | overdue | completed | all
+  final Set<int> _busyTaskIds = <int>{};
 
   @override
   void initState() {
@@ -89,68 +91,24 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
   }
 
   Future<void> _handleCompleteTask(MaintenanceTaskModel task) async {
-    final notesCtrl = TextEditingController();
-    bool createNext = true;
-    final confirmed = await showDialog<bool>(
+    if (_busyTaskIds.contains(task.id)) return;
+    final res = await showDialog<_CompleteTaskResult>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Выполнить ТО / Поверку'),
-          content: SizedBox(
-            width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(task.title, style: const TextStyle(fontWeight: FontWeight.w700)),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: notesCtrl,
-                  maxLines: 3,
-                  decoration: InputDecoration(
-                    labelText: 'Акт / комментарий (что сделано)',
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-                if (task.intervalHours != null || task.intervalDays != null) ...[
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: createNext,
-                    onChanged: (v) => setDlg(() => createNext = v ?? true),
-                    title: const Text(
-                      'Автоматически запланировать следующий цикл',
-                      style: TextStyle(fontSize: 12.5),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Отмена')),
-            FilledButton(
-              key: const ValueKey('maint_confirm_complete_btn'),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Подтвердить выполнение'),
-            ),
-          ],
-        ),
-      ),
+      builder: (_) => _CompleteMaintenanceDialog(task: task),
     );
-    final notesText = notesCtrl.text.trim();
-    notesCtrl.dispose();
-    if (confirmed != true || !mounted) return;
+    if (res == null || !mounted) return;
 
+    setState(() => _busyTaskIds.add(task.id));
     try {
       if (widget.onCompleteTaskOverride != null) {
-        await widget.onCompleteTaskOverride!(task, notesText.isEmpty ? null : notesText);
+        await widget.onCompleteTaskOverride!(task, res.notes);
       } else {
         await ref.read(telemetryServiceProvider).completeMaintenanceTask(
               widget.boilerHouseId,
               task.id,
-              notes: notesText.isEmpty ? null : notesText,
-              createNext: createNext,
+              notes: res.notes,
+              createNext: res.createNext,
+              actualOperatingHours: res.actualOperatingHours,
             );
       }
       if (mounted) {
@@ -165,149 +123,42 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
           SnackBar(content: Text('Ошибка выполнения задачи: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _busyTaskIds.remove(task.id));
     }
   }
 
-  Future<void> _openCreateTaskDialog(BoilerHouseMaintenanceOverviewModel ov) async {
-    final titleCtrl = TextEditingController();
-    final hoursCtrl = TextEditingController(text: '2000');
-    final daysCtrl = TextEditingController();
-    final notesCtrl = TextEditingController();
-    String taskType = 'to_hours';
-    int? selectedUnitId = ov.unitProgress.isNotEmpty ? ov.unitProgress.first.unitId : null;
-
-    final created = await showDialog<bool>(
+  Future<void> _openCreateTaskDialog(
+    BoilerHouseMaintenanceOverviewModel ov, {
+    String initialTaskType = 'to_hours',
+    int? initialUnitId,
+    int? initialComponentId,
+    String? initialTitle,
+    int? initialIntervalDays,
+  }) async {
+    final res = await showDialog<_CreateTaskResult>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Новая задача ТО / Поверки'),
-          content: SizedBox(
-            width: 380,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextField(
-                    controller: titleCtrl,
-                    decoration: InputDecoration(
-                      labelText: 'Название работы (например, ТО-1 котла)',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  DropdownButtonFormField<String>(
-                    initialValue: taskType,
-                    decoration: InputDecoration(
-                      labelText: 'Тип регламента',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                    items: const [
-                      DropdownMenuItem(value: 'to_hours', child: Text('ТО по моточасам')),
-                      DropdownMenuItem(value: 'to_calendar', child: Text('Календарное ТО')),
-                      DropdownMenuItem(value: 'verification', child: Text('Поверка КИПиА')),
-                      DropdownMenuItem(value: 'seasonal_prep', child: Text('Подготовка к сезону')),
-                    ],
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setDlg(() {
-                        taskType = v;
-                        if (v == 'verification' && daysCtrl.text.isEmpty) {
-                          daysCtrl.text = '365';
-                          hoursCtrl.text = '';
-                        }
-                      });
-                    },
-                  ),
-                  if (ov.unitProgress.isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<int?>(
-                      initialValue: selectedUnitId,
-                      decoration: InputDecoration(
-                        labelText: 'Агрегат',
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                      items: [
-                        const DropdownMenuItem<int?>(value: null, child: Text('Вся котельная')),
-                        for (final u in ov.unitProgress)
-                          DropdownMenuItem<int?>(
-                            value: u.unitId,
-                            child: Text('${u.unitName} (${u.operatingHours} ч)'),
-                          ),
-                      ],
-                      onChanged: (v) => setDlg(() => selectedUnitId = v),
-                    ),
-                  ],
-                  const SizedBox(height: 10),
-                  if (taskType == 'to_hours')
-                    TextField(
-                      controller: hoursCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Интервал наработки (моточасы)',
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                    )
-                  else
-                    TextField(
-                      controller: daysCtrl,
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                        labelText: 'Периодичность (дней)',
-                        isDense: true,
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      ),
-                    ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: notesCtrl,
-                    maxLines: 2,
-                    decoration: InputDecoration(
-                      labelText: 'Примечание (опционально)',
-                      isDense: true,
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Отмена')),
-            FilledButton(
-              onPressed: () {
-                if (titleCtrl.text.trim().length < 2) return;
-                Navigator.of(ctx).pop(true);
-              },
-              child: const Text('Создать'),
-            ),
-          ],
-        ),
+      builder: (_) => _CreateMaintenanceTaskDialog(
+        units: ov.unitProgress,
+        initialTaskType: initialTaskType,
+        initialUnitId: initialUnitId ?? (ov.unitProgress.isNotEmpty ? ov.unitProgress.first.unitId : null),
+        initialComponentId: initialComponentId,
+        initialTitle: initialTitle,
+        initialIntervalDays: initialIntervalDays,
       ),
     );
+    if (res == null || !mounted) return;
 
-    final title = titleCtrl.text.trim();
-    final ih = int.tryParse(hoursCtrl.text.trim());
-    final idays = int.tryParse(daysCtrl.text.trim());
-    final notes = notesCtrl.text.trim();
-    titleCtrl.dispose();
-    hoursCtrl.dispose();
-    daysCtrl.dispose();
-    notesCtrl.dispose();
-
-    if (created != true || !mounted) return;
     try {
       await ref.read(telemetryServiceProvider).createMaintenanceTask(
             widget.boilerHouseId,
-            equipmentUnitId: selectedUnitId,
-            taskType: taskType,
-            title: title,
-            intervalHours: taskType == 'to_hours' ? ih : null,
-            intervalDays: taskType != 'to_hours' ? (idays ?? 180) : null,
-            notes: notes.isEmpty ? null : notes,
+            equipmentUnitId: res.equipmentUnitId,
+            componentId: res.componentId,
+            taskType: res.taskType,
+            title: res.title,
+            intervalHours: res.intervalHours,
+            intervalDays: res.intervalDays,
+            notes: res.notes,
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -338,353 +189,990 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final accent = AppTheme.accent(context);
-
     final ov = _overview;
 
-    return Column(
-      key: const ValueKey('twin_tab_maintenance_body'),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompact = constraints.maxWidth < 680;
+
+        return Column(
+          key: const ValueKey('twin_tab_maintenance_body'),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Обслуживание (ТО / ППР) и поверки КИПиА',
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  'Автоучёт наработки по IoT, регламентные работы и календарь поверок',
-                  style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.6)),
-                ),
-              ],
-            ),
-            if (widget.canWrite && ov != null)
-              FilledButton.icon(
-                key: const ValueKey('maint_add_task_btn'),
-                onPressed: () => _openCreateTaskDialog(ov),
-                icon: const Icon(Icons.add_rounded, size: 17),
-                label: const Text('Задача ТО', style: TextStyle(fontSize: 12.5)),
-              ),
-          ],
-        ),
-        const SizedBox(height: 12),
-
-        if (_loading && ov == null)
-          const Padding(
-            padding: EdgeInsets.all(28),
-            child: Center(child: CircularProgressIndicator.adaptive()),
-          )
-        else if (_error != null && ov == null)
-          IosGlassCard(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Не удалось загрузить график обслуживания: $_error', style: TextStyle(color: red)),
-                  const SizedBox(height: 8),
-                  FilledButton.tonal(onPressed: _load, child: const Text('Повторить')),
-                ],
-              ),
-            ),
-          )
-        else if (ov != null) ...[
-          // 3 счётчика статуса ТО
-          LayoutBuilder(
-            builder: (ctx, box) {
-              final compact = box.maxWidth < 540;
-              final cards = [
-                _MaintCounterCard(
-                  key: const ValueKey('maint_cnt_overdue'),
-                  title: 'Просрочено',
-                  subtitle: 'ТО: ${ov.overdueCount} · Поверки: ${ov.verificationsOverdueCount}',
-                  count: ov.overdueCount + ov.verificationsOverdueCount,
-                  color: red,
-                ),
-                _MaintCounterCard(
-                  key: const ValueKey('maint_cnt_due_soon'),
-                  title: 'Ближайшие',
-                  subtitle: 'До 14 дн или < 150 ч',
-                  count: ov.dueSoonCount + ov.verificationsDue30dCount,
-                  color: orange,
-                ),
-                _MaintCounterCard(
-                  key: const ValueKey('maint_cnt_scheduled'),
-                  title: 'В графике',
-                  subtitle: 'Выполнено всего: ${ov.completedCount}',
-                  count: ov.scheduledCount,
-                  color: green,
-                ),
-              ];
-              if (compact) {
-                return Column(
-                  children: [
-                    for (int i = 0; i < cards.length; i++) ...[
-                      if (i > 0) const SizedBox(height: 8),
-                      cards[i],
-                    ],
-                  ],
-                );
-              }
-              return Row(
-                children: [
-                  for (int i = 0; i < cards.length; i++) ...[
-                    if (i > 0) const SizedBox(width: 8),
-                    Expanded(child: cards[i]),
-                  ],
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 12),
-
-          // Прогресс наработки агрегатов до следующего ТО
-          if (ov.unitProgress.isNotEmpty) ...[
+            // Шапка iOS 27.2.1 Liquid Glass
             IosGlassCard(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Наработка агрегатов до следующего ТО',
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 10),
-                    for (final up in ov.unitProgress) ...[
-                      _UnitRuntimeBarRow(
-                        progress: up,
-                        green: green,
-                        orange: orange,
-                        red: red,
-                      ),
-                      const SizedBox(height: 10),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-
-          // Регламентные задачи ТО/ППР
-          IosGlassCard(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              padding: EdgeInsets.all(isCompact ? 12 : 14),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        'График регламентных работ',
-                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
+                      IosSquircleIcon(
+                        icon: Icons.build_circle_rounded,
+                        color: accent,
+                        size: 38,
                       ),
-                      Wrap(
-                        spacing: 6,
-                        children: [
-                          for (final (code, label) in const [
-                            ('open', 'Актуальные'),
-                            ('completed', 'Выполненные'),
-                            ('all', 'Все'),
-                          ])
-                            ChoiceChip(
-                              label: Text(label, style: const TextStyle(fontSize: 11.5)),
-                              selected: _taskFilter == code,
-                              onSelected: (_) {
-                                HapticFeedback.selectionClick();
-                                setState(() => _taskFilter = code);
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Builder(
-                    builder: (ctx) {
-                      final shown = ov.tasks.where((t) {
-                        if (_taskFilter == 'open') return t.status != 'completed';
-                        if (_taskFilter == 'completed') return t.status == 'completed';
-                        return true;
-                      }).toList();
-                      if (shown.isEmpty) {
-                        return Text(
-                          'Нет регламентных задач в выбранной категории.',
-                          style: TextStyle(fontSize: 12.5, color: onSurface.withValues(alpha: 0.6)),
-                        );
-                      }
-                      return Column(
-                        children: [
-                          for (int i = 0; i < shown.length; i++) ...[
-                            if (i > 0) Divider(height: 16, color: onSurface.withValues(alpha: 0.08)),
-                            _MaintenanceTaskRow(
-                              task: shown[i],
-                              canWrite: widget.canWrite,
-                              green: green,
-                              orange: orange,
-                              red: red,
-                              accent: accent,
-                              formatDate: _fmtDate,
-                              onComplete: () => _handleCompleteTask(shown[i]),
-                            ),
-                          ],
-                        ],
-                      );
-                    },
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // Поверки КИПиА
-          if (ov.verificationsDue.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            IosGlassCard(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Поверки КИПиА и газоанализаторов (${ov.verificationsDue.length})',
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 8),
-                    for (int i = 0; i < ov.verificationsDue.length; i++) ...[
-                      if (i > 0) Divider(height: 12, color: onSurface.withValues(alpha: 0.08)),
-                      _VerificationRow(
-                        item: ov.verificationsDue[i],
-                        red: red,
-                        orange: orange,
-                        green: green,
-                        formatDate: _fmtDate,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ),
-          ],
-
-          // История выполненных работ
-          if (ov.recentHistory.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            IosGlassCard(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Последние выполненные работы и замены',
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: 8),
-                    for (final h in ov.recentHistory.take(8))
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
+                      const SizedBox(width: 11),
+                      Flexible(
+                        child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              _fmtDate(h.performedAt),
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: accent,
-                                fontFeatures: const [FontFeature.tabularFigures()],
+                              'Обслуживание (ТО / ППР) и поверки КИПиА',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.25,
                               ),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                [
-                                  if (h.equipmentUnitName != null) h.equipmentUnitName!,
-                                  if (h.notes != null && h.notes!.isNotEmpty) h.notes!,
-                                ].join(' · '),
-                                style: const TextStyle(fontSize: 12),
+                            const SizedBox(height: 1),
+                            Text(
+                              'Автоучёт наработки по IoT, регламентные работы и календарь поверок',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: onSurface.withValues(alpha: 0.60),
                               ),
                             ),
                           ],
                         ),
                       ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (widget.canWrite && ov != null)
+                        FilledButton.icon(
+                          key: const ValueKey('maint_add_task_btn'),
+                          onPressed: () => _openCreateTaskDialog(ov),
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label: const Text('Задача ТО', style: TextStyle(fontSize: 12.5)),
+                        ),
+                      if (widget.initialOverview == null)
+                        IosCircleIconButton(
+                          icon: Icons.refresh_rounded,
+                          tooltip: 'Обновить сводку ТО',
+                          size: 34,
+                          iconSize: 18,
+                          onPressed: _loading ? null : _load,
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            if (_loading && ov == null)
+              const Padding(
+                padding: EdgeInsets.all(36),
+                child: Center(child: CircularProgressIndicator.adaptive()),
+              )
+            else if (_error != null && ov == null)
+              IosGlassCard(
+                child: IosEmptyState(
+                  icon: Icons.cloud_off_rounded,
+                  iconColor: red,
+                  title: 'Не удалось загрузить график обслуживания',
+                  subtitle: _error!,
+                  action: FilledButton.tonalIcon(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 17),
+                    label: const Text('Повторить'),
+                  ),
+                ),
+              )
+            else if (ov != null) ...[
+              // 3 счётчика статуса ТО (выровненные по высоте)
+              LayoutBuilder(
+                builder: (ctx, box) {
+                  final stack = box.maxWidth < 560;
+                  final cards = [
+                    _MaintCounterCard(
+                      key: const ValueKey('maint_cnt_overdue'),
+                      icon: Icons.warning_amber_rounded,
+                      title: 'Просрочено',
+                      subtitle:
+                          'ТО: ${ov.overdueCount} · Поверки: ${ov.verificationsOverdueCount}',
+                      count: ov.overdueCount + ov.verificationsOverdueCount,
+                      color: red,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _taskFilter = 'overdue');
+                      },
+                    ),
+                    _MaintCounterCard(
+                      key: const ValueKey('maint_cnt_due_soon'),
+                      icon: Icons.schedule_rounded,
+                      title: 'Ближайшие',
+                      subtitle: 'До 14 дн или < 150 ч',
+                      count: ov.dueSoonCount + ov.verificationsDue30dCount,
+                      color: orange,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _taskFilter = 'open');
+                      },
+                    ),
+                    _MaintCounterCard(
+                      key: const ValueKey('maint_cnt_scheduled'),
+                      icon: Icons.verified_rounded,
+                      title: 'В графике',
+                      subtitle: 'Выполнено всего: ${ov.completedCount}',
+                      count: ov.scheduledCount,
+                      color: green,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _taskFilter = 'all');
+                      },
+                    ),
+                  ];
+                  if (stack) {
+                    return Column(
+                      children: [
+                        for (int i = 0; i < cards.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 8),
+                          cards[i],
+                        ],
+                      ],
+                    );
+                  }
+                  return IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (int i = 0; i < cards.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 10),
+                          Expanded(child: cards[i]),
+                        ],
+                      ],
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+
+              // Прогресс наработки агрегатов до следующего ТО
+              if (ov.unitProgress.isNotEmpty) ...[
+                IosGlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.av_timer_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Наработка агрегатов до следующего ТО',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      for (int i = 0; i < ov.unitProgress.length; i++) ...[
+                        if (i > 0) const SizedBox(height: 10),
+                        _UnitRuntimeBarRow(
+                          progress: ov.unitProgress[i],
+                          green: green,
+                          orange: orange,
+                          red: red,
+                          formatDate: _fmtDate,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+
+              // Регламентные задачи ТО/ППР
+              IosGlassCard(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (isCompact) ...[
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.checklist_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'График регламентных работ',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      IosSegmentedControl<String>(
+                        segments: const {
+                          'open': 'Актуальные',
+                          'overdue': 'Просроч.',
+                          'completed': 'Выполн.',
+                          'all': 'Все',
+                        },
+                        selected: _taskFilter,
+                        onChanged: (code) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _taskFilter = code);
+                        },
+                      ),
+                    ] else
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.checklist_rounded,
+                            color: accent,
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'График регламентных работ',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          SizedBox(
+                            width: 340,
+                            child: IosSegmentedControl<String>(
+                              segments: const {
+                                'open': 'Актуальные',
+                                'overdue': 'Просроч.',
+                                'completed': 'Выполн.',
+                                'all': 'Все',
+                              },
+                              selected: _taskFilter,
+                              onChanged: (code) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _taskFilter = code);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    const SizedBox(height: 12),
+                    Builder(
+                      builder: (ctx) {
+                        final shown = ov.tasks.where((t) {
+                          if (_taskFilter == 'open') return t.status != 'completed';
+                          if (_taskFilter == 'overdue') return t.status == 'overdue';
+                          if (_taskFilter == 'completed') return t.status == 'completed';
+                          return true;
+                        }).toList();
+                        if (shown.isEmpty) {
+                          return IosEmptyState(
+                            icon: Icons.task_alt_rounded,
+                            iconColor: green,
+                            title: 'Нет задач в выбранной категории',
+                            subtitle: _taskFilter == 'overdue'
+                                ? 'Просроченных регламентных работ нет.'
+                                : 'Создайте задачу ТО или переключите фильтр.',
+                          );
+                        }
+                        return Column(
+                          children: [
+                            for (int i = 0; i < shown.length; i++) ...[
+                              if (i > 0)
+                                Divider(height: 18, color: onSurface.withValues(alpha: 0.08)),
+                              _MaintenanceTaskRow(
+                                task: shown[i],
+                                canWrite: widget.canWrite,
+                                isBusy: _busyTaskIds.contains(shown[i].id),
+                                green: green,
+                                orange: orange,
+                                red: red,
+                                accent: accent,
+                                formatDate: _fmtDate,
+                                onComplete: () => _handleCompleteTask(shown[i]),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    ),
                   ],
                 ),
               ),
-            ),
+
+              // Поверки КИПиА
+              if (ov.verificationsDue.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                IosGlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.verified_user_rounded,
+                            color: ov.verificationsOverdueCount > 0 ? red : orange,
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Поверки КИПиА и газоанализаторов',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          IosStatusPill(
+                            label: '${ov.verificationsDue.length}',
+                            color: ov.verificationsOverdueCount > 0 ? red : orange,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      for (int i = 0; i < ov.verificationsDue.length; i++) ...[
+                        if (i > 0) Divider(height: 14, color: onSurface.withValues(alpha: 0.08)),
+                        _VerificationRow(
+                          item: ov.verificationsDue[i],
+                          canWrite: widget.canWrite && widget.initialOverview == null,
+                          red: red,
+                          orange: orange,
+                          green: green,
+                          accent: accent,
+                          formatDate: _fmtDate,
+                          onScheduleVerification: () => _openCreateTaskDialog(
+                            ov,
+                            initialTaskType: 'verification',
+                            initialUnitId: ov.verificationsDue[i].equipmentUnitId,
+                            initialComponentId: ov.verificationsDue[i].componentId,
+                            initialTitle: 'Поверка: ${ov.verificationsDue[i].slotName}',
+                            initialIntervalDays: 365,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+
+              // История выполненных работ
+              if (ov.recentHistory.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                IosGlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.history_rounded,
+                            color: green,
+                            size: 30,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Последние выполненные работы и замены',
+                              style: theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      for (int i = 0; i < ov.recentHistory.take(8).length; i++) ...[
+                        if (i > 0) Divider(height: 12, color: onSurface.withValues(alpha: 0.07)),
+                        Builder(
+                          builder: (_) {
+                            final h = ov.recentHistory[i];
+                            final isVerif = h.eventType == 'verification';
+                            final hColor = isVerif ? green : accent;
+                            return Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                IosSquircleIcon(
+                                  icon: isVerif
+                                      ? Icons.verified_rounded
+                                      : Icons.handyman_rounded,
+                                  color: hColor,
+                                  size: 26,
+                                  iconSize: 14,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        [
+                                          if (h.equipmentUnitName != null) h.equipmentUnitName!,
+                                          if (h.notes != null && h.notes!.isNotEmpty) h.notes!,
+                                        ].join(' · '),
+                                        style: const TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  _fmtDate(h.performedAt),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: onSurface.withValues(alpha: 0.56),
+                                    fontFeatures: const [FontFeature.tabularFigures()],
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
           ],
+        );
+      },
+    );
+  }
+}
+
+class _CompleteTaskResult {
+  final String? notes;
+  final bool createNext;
+  final int? actualOperatingHours;
+
+  const _CompleteTaskResult({
+    this.notes,
+    required this.createNext,
+    this.actualOperatingHours,
+  });
+}
+
+class _CompleteMaintenanceDialog extends StatefulWidget {
+  final MaintenanceTaskModel task;
+  const _CompleteMaintenanceDialog({required this.task});
+
+  @override
+  State<_CompleteMaintenanceDialog> createState() => _CompleteMaintenanceDialogState();
+}
+
+class _CompleteMaintenanceDialogState extends State<_CompleteMaintenanceDialog> {
+  final _notesCtrl = TextEditingController();
+  late final TextEditingController _hoursCtrl;
+  bool _createNext = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _hoursCtrl = TextEditingController(
+      text: widget.task.currentOperatingHours?.toString() ?? '',
+    );
+  }
+
+  @override
+  void dispose() {
+    _notesCtrl.dispose();
+    _hoursCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final green = AppTheme.green(context);
+    final task = widget.task;
+
+    return IosDialogShell(
+      maxWidth: 480,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSheetHeader(
+            title: 'Выполнить ТО / Поверку',
+            subtitle: task.equipmentUnitName ?? task.taskTypeLabel,
+            icon: Icons.task_alt_rounded,
+            iconColor: green,
+            showHandle: false,
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    task.title,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _notesCtrl,
+                    maxLines: 3,
+                    decoration: InputDecoration(
+                      labelText: 'Акт / комментарий (что сделано)',
+                      filled: true,
+                      fillColor: isDark
+                          ? Colors.white.withValues(alpha: 0.05)
+                          : Colors.black.withValues(alpha: 0.035),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+                      ),
+                    ),
+                  ),
+                  if (task.equipmentUnitId != null) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _hoursCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: 'Фактическая наработка (моточасы)',
+                        suffixText: 'ч',
+                        isDense: true,
+                        filled: true,
+                        fillColor: isDark
+                            ? Colors.white.withValues(alpha: 0.05)
+                            : Colors.black.withValues(alpha: 0.035),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (task.intervalHours != null || task.intervalDays != null) ...[
+                    const SizedBox(height: 10),
+                    IosGlassCard(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                      child: SwitchListTile.adaptive(
+                        contentPadding: EdgeInsets.zero,
+                        value: _createNext,
+                        onChanged: (v) => setState(() => _createNext = v),
+                        title: const Text(
+                          'Автоматически запланировать следующий цикл',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 0.75, thickness: 0.75, color: onSurface.withAlpha(18)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Отмена'),
+                  ),
+                  FilledButton.icon(
+                    key: const ValueKey('maint_confirm_complete_btn'),
+                    onPressed: () {
+                      final notesText = _notesCtrl.text.trim();
+                      final parsedHours = int.tryParse(_hoursCtrl.text.trim());
+                      Navigator.of(context).pop(
+                        _CompleteTaskResult(
+                          notes: notesText.isEmpty ? null : notesText,
+                          createNext: _createNext,
+                          actualOperatingHours: parsedHours,
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.check_rounded, size: 17),
+                    label: const Text('Подтвердить выполнение'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
-      ],
+      ),
+    );
+  }
+}
+
+class _CreateTaskResult {
+  final int? equipmentUnitId;
+  final int? componentId;
+  final String taskType;
+  final String title;
+  final int? intervalHours;
+  final int? intervalDays;
+  final String? notes;
+
+  const _CreateTaskResult({
+    this.equipmentUnitId,
+    this.componentId,
+    required this.taskType,
+    required this.title,
+    this.intervalHours,
+    this.intervalDays,
+    this.notes,
+  });
+}
+
+class _CreateMaintenanceTaskDialog extends StatefulWidget {
+  final List<MaintenanceUnitProgressModel> units;
+  final String initialTaskType;
+  final int? initialUnitId;
+  final int? initialComponentId;
+  final String? initialTitle;
+  final int? initialIntervalDays;
+
+  const _CreateMaintenanceTaskDialog({
+    required this.units,
+    required this.initialTaskType,
+    this.initialUnitId,
+    this.initialComponentId,
+    this.initialTitle,
+    this.initialIntervalDays,
+  });
+
+  @override
+  State<_CreateMaintenanceTaskDialog> createState() => _CreateMaintenanceTaskDialogState();
+}
+
+class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDialog> {
+  late final TextEditingController _titleCtrl;
+  late final TextEditingController _hoursCtrl;
+  late final TextEditingController _daysCtrl;
+  final _notesCtrl = TextEditingController();
+  late String _taskType;
+  int? _selectedUnitId;
+  String? _validationError;
+
+  @override
+  void initState() {
+    super.initState();
+    _taskType = widget.initialTaskType;
+    _selectedUnitId = widget.initialUnitId;
+    _titleCtrl = TextEditingController(text: widget.initialTitle ?? '');
+    _hoursCtrl = TextEditingController(text: _taskType == 'to_hours' ? '2000' : '');
+    _daysCtrl = TextEditingController(
+      text: widget.initialIntervalDays != null
+          ? '${widget.initialIntervalDays}'
+          : (_taskType == 'verification' ? '365' : (_taskType != 'to_hours' ? '180' : '')),
+    );
+  }
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _hoursCtrl.dispose();
+    _daysCtrl.dispose();
+    _notesCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final title = _titleCtrl.text.trim();
+    if (title.length < 2) {
+      setState(() => _validationError = 'Укажите название регламентной работы (минимум 2 символа)');
+      return;
+    }
+    final ih = int.tryParse(_hoursCtrl.text.trim());
+    final idays = int.tryParse(_daysCtrl.text.trim());
+    if (_taskType == 'to_hours' && (ih == null || ih <= 0)) {
+      setState(() => _validationError = 'Укажите положительный интервал наработки в моточасах');
+      return;
+    }
+    if (_taskType != 'to_hours' && (idays == null || idays <= 0)) {
+      setState(() => _validationError = 'Укажите положительную периодичность в днях');
+      return;
+    }
+    final notes = _notesCtrl.text.trim();
+    Navigator.of(context).pop(
+      _CreateTaskResult(
+        equipmentUnitId: _selectedUnitId,
+        componentId: widget.initialComponentId,
+        taskType: _taskType,
+        title: title,
+        intervalHours: _taskType == 'to_hours' ? ih : null,
+        intervalDays: _taskType != 'to_hours' ? idays : null,
+        notes: notes.isEmpty ? null : notes,
+      ),
+    );
+  }
+
+  InputDecoration _inputDec(BuildContext context, String label, {String? suffix}) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return InputDecoration(
+      labelText: label,
+      suffixText: suffix,
+      isDense: true,
+      filled: true,
+      fillColor: isDark
+          ? Colors.white.withValues(alpha: 0.05)
+          : Colors.black.withValues(alpha: 0.035),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: AppTheme.glassBorder(context)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final red = AppTheme.red(context);
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+
+    return IosDialogShell(
+      maxWidth: 520,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IosSheetHeader(
+            title: 'Новая задача ТО / Поверки',
+            subtitle: 'Регламентное обслуживание оборудования',
+            icon: Icons.add_task_rounded,
+            iconColor: accent,
+            showHandle: false,
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_validationError != null) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      decoration: BoxDecoration(
+                        color: red.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: red.withValues(alpha: 0.35)),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline_rounded, size: 17, color: red),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _validationError!,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: red,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const IosSectionHeader(
+                    'Тип регламента',
+                    padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                  ),
+                  IosSegmentedControl<String>(
+                    segments: const {
+                      'to_hours': 'Моточасы',
+                      'to_calendar': 'Календарь',
+                      'verification': 'Поверка',
+                      'seasonal_prep': 'К сезону',
+                    },
+                    selected: _taskType,
+                    onChanged: (v) {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _taskType = v;
+                        _validationError = null;
+                        if (v == 'verification' && _daysCtrl.text.isEmpty) {
+                          _daysCtrl.text = '365';
+                        } else if (v != 'to_hours' && _daysCtrl.text.isEmpty) {
+                          _daysCtrl.text = '180';
+                        } else if (v == 'to_hours' && _hoursCtrl.text.isEmpty) {
+                          _hoursCtrl.text = '2000';
+                        }
+                      });
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _titleCtrl,
+                    onChanged: (_) {
+                      if (_validationError != null) setState(() => _validationError = null);
+                    },
+                    decoration: _inputDec(context, 'Название работы (например, ТО-1 котла)'),
+                  ),
+                  if (widget.units.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<int?>(
+                      initialValue: _selectedUnitId,
+                      decoration: _inputDec(context, 'Агрегат'),
+                      items: [
+                        const DropdownMenuItem<int?>(value: null, child: Text('Вся котельная')),
+                        for (final u in widget.units)
+                          DropdownMenuItem<int?>(
+                            value: u.unitId,
+                            child: Text('${u.unitName} (${TelemetryFormat.hoursRu(u.operatingHours)})'),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() => _selectedUnitId = v),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  if (_taskType == 'to_hours')
+                    TextField(
+                      controller: _hoursCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: _inputDec(context, 'Интервал наработки', suffix: 'ч'),
+                    )
+                  else
+                    TextField(
+                      controller: _daysCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: _inputDec(context, 'Периодичность', suffix: 'дн.'),
+                    ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _notesCtrl,
+                    maxLines: 2,
+                    decoration: _inputDec(context, 'Примечание (опционально)'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Divider(height: 0.75, thickness: 0.75, color: onSurface.withAlpha(18)),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Отмена'),
+                  ),
+                  FilledButton.icon(
+                    onPressed: _submit,
+                    icon: const Icon(Icons.add_rounded, size: 17),
+                    label: const Text('Создать'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
 class _MaintCounterCard extends StatelessWidget {
+  final IconData icon;
   final String title;
   final String subtitle;
   final int count;
   final Color color;
+  final VoidCallback? onTap;
 
   const _MaintCounterCard({
     super.key,
+    required this.icon,
     required this.title,
     required this.subtitle,
     required this.count,
     required this.color,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return IosGlassCard(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-        child: Row(
-          children: [
-            Container(
-              width: 4,
-              height: 38,
-              decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+      child: Row(
+        children: [
+          IosSquircleIcon(icon: icon, color: color, size: 36),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.60)),
+                ),
+              ],
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
-                  Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
-                  ),
-                ],
-              ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$count',
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w900,
+              color: color,
+              fontFeatures: const [FontFeature.tabularFigures()],
             ),
-            const SizedBox(width: 8),
-            Text(
-              '$count',
-              style: TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w900,
-                color: color,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -695,62 +1183,87 @@ class _UnitRuntimeBarRow extends StatelessWidget {
   final Color green;
   final Color orange;
   final Color red;
+  final String Function(DateTime) formatDate;
 
   const _UnitRuntimeBarRow({
     required this.progress,
     required this.green,
     required this.orange,
     required this.red,
+    required this.formatDate,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final barColor = progress.healthStatus == 'overdue'
         ? red
         : (progress.healthStatus == 'due_soon' ? orange : green);
     final remLabel = progress.hoursRemaining == null
-        ? 'Наработка: ${progress.operatingHours} ч'
+        ? 'Наработка: ${TelemetryFormat.hoursRu(progress.operatingHours)}'
         : (progress.hoursRemaining! <= 0
-            ? 'Просрочено на ${progress.hoursRemaining!.abs()} ч (${progress.operatingHours} ч)'
-            : 'До ТО: ${progress.hoursRemaining} ч (${progress.operatingHours} / ${progress.nextDueHours ?? '—'} ч)');
+            ? 'Просрочено на ${progress.hoursRemaining!.abs()} ч'
+            : 'До ТО: ${progress.hoursRemaining} ч');
+    final subLine = [
+      'Наработка: ${TelemetryFormat.hoursRu(progress.operatingHours)}',
+      if (progress.nextDueHours != null) 'Порог: ${TelemetryFormat.hoursRu(progress.nextDueHours)}',
+      if (progress.lastMaintenanceAt != null) 'Посл. ТО: ${formatDate(progress.lastMaintenanceAt!)}',
+    ].join(' · ');
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Wrap(
-          spacing: 8,
-          runSpacing: 2,
-          alignment: WrapAlignment.spaceBetween,
-          children: [
-            Text(
-              progress.nextTaskTitle != null
-                  ? '${progress.unitName} · ${progress.nextTaskTitle}'
-                  : progress.unitName,
-              style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
-            ),
-            Text(
-              remLabel,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: barColor,
-                fontFeatures: const [FontFeature.tabularFigures()],
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.04)
+            : Colors.black.withValues(alpha: 0.025),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.glassBorder(context).withValues(alpha: 0.7),
+          width: 0.7,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                progress.nextTaskTitle != null
+                    ? '${progress.unitName} · ${progress.nextTaskTitle}'
+                    : progress.unitName,
+                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 5),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(999),
-          child: LinearProgressIndicator(
-            minHeight: 7,
-            value: (progress.progressPct / 100.0).clamp(0.0, 1.0),
-            backgroundColor: onSurface.withValues(alpha: 0.08),
-            valueColor: AlwaysStoppedAnimation(barColor),
+              IosStatusPill(label: remLabel, color: barColor, showDot: true),
+            ],
           ),
-        ),
-      ],
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 7,
+              value: (progress.progressPct / 100.0).clamp(0.0, 1.0),
+              backgroundColor: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.black.withValues(alpha: 0.07),
+              valueColor: AlwaysStoppedAnimation(barColor),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            subLine,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: onSurface.withValues(alpha: 0.60),
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -758,6 +1271,7 @@ class _UnitRuntimeBarRow extends StatelessWidget {
 class _MaintenanceTaskRow extends StatelessWidget {
   final MaintenanceTaskModel task;
   final bool canWrite;
+  final bool isBusy;
   final Color green;
   final Color orange;
   final Color red;
@@ -768,6 +1282,7 @@ class _MaintenanceTaskRow extends StatelessWidget {
   const _MaintenanceTaskRow({
     required this.task,
     required this.canWrite,
+    required this.isBusy,
     required this.green,
     required this.orange,
     required this.red,
@@ -778,6 +1293,7 @@ class _MaintenanceTaskRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final stColor = task.status == 'overdue'
         ? red
@@ -786,15 +1302,18 @@ class _MaintenanceTaskRow extends StatelessWidget {
             : (task.status == 'completed' ? green : accent));
 
     final dueParts = <String>[];
-    if (task.hoursRemaining != null) {
+    if (task.hoursRemaining != null && task.status != 'completed') {
       dueParts.add(
         task.hoursRemaining! <= 0
             ? 'просрочка ${task.hoursRemaining!.abs()} ч'
             : 'через ${task.hoursRemaining} ч (порог ${task.dueAtHours} ч)',
       );
     }
-    if (task.dueAtDate != null) {
+    if (task.dueAtDate != null && task.status != 'completed') {
       dueParts.add('до ${formatDate(task.dueAtDate!)}');
+    }
+    if (task.completedAt != null) {
+      dueParts.add('выполнено ${formatDate(task.completedAt!)}');
     }
 
     return Column(
@@ -803,61 +1322,89 @@ class _MaintenanceTaskRow extends StatelessWidget {
       children: [
         Wrap(
           spacing: 8,
-          runSpacing: 4,
+          runSpacing: 6,
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Wrap(
-              spacing: 6,
+              spacing: 7,
               runSpacing: 4,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: stColor.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    task.statusLabel,
-                    style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: stColor),
-                  ),
-                ),
+                IosStatusPill(label: task.statusLabel, color: stColor, showDot: true),
                 Text(
                   task.taskTypeLabel,
-                  style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
+                  style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.62)),
                 ),
                 if (task.equipmentUnitName != null)
                   Text(
                     '· ${task.equipmentUnitName}',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: onSurface.withValues(alpha: 0.8),
+                      color: onSurface.withValues(alpha: 0.82),
                     ),
+                  ),
+                if (task.componentSlotName != null)
+                  Text(
+                    '· ${task.componentSlotName}',
+                    style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.62)),
                   ),
               ],
             ),
             if (canWrite && task.status != 'completed')
               FilledButton.tonalIcon(
                 key: ValueKey('maint_complete_btn_${task.id}'),
-                onPressed: onComplete,
+                onPressed: isBusy ? null : onComplete,
                 style: FilledButton.styleFrom(
                   visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                 ),
-                icon: const Icon(Icons.check_circle_outline_rounded, size: 15),
-                label: const Text('Выполнить', style: TextStyle(fontSize: 11.5)),
+                icon: isBusy
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.check_circle_outline_rounded, size: 15),
+                label: const Text('Выполнить', style: TextStyle(fontSize: 12)),
               ),
           ],
         ),
-        const SizedBox(height: 4),
-        Text(task.title, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
-        if (dueParts.isNotEmpty)
+        const SizedBox(height: 6),
+        Text(task.title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+        if (dueParts.isNotEmpty) ...[
+          const SizedBox(height: 2),
           Text(
             dueParts.join(' · '),
-            style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.65)),
+            style: TextStyle(
+              fontSize: 12,
+              color: onSurface.withValues(alpha: 0.65),
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
+        ],
+        if (task.notes != null && task.notes!.trim().isNotEmpty) ...[
+          const SizedBox(height: 3),
+          Text(
+            task.notes!.trim(),
+            style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.56)),
+          ),
+        ],
+        if (task.progressPct != null && task.status != 'completed') ...[
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              minHeight: 4,
+              value: (task.progressPct! / 100.0).clamp(0.0, 1.0),
+              backgroundColor: isDark
+                  ? Colors.white.withValues(alpha: 0.08)
+                  : Colors.black.withValues(alpha: 0.07),
+              valueColor: AlwaysStoppedAnimation(stColor),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -865,17 +1412,23 @@ class _MaintenanceTaskRow extends StatelessWidget {
 
 class _VerificationRow extends StatelessWidget {
   final VerificationDueModel item;
+  final bool canWrite;
   final Color red;
   final Color orange;
   final Color green;
+  final Color accent;
   final String Function(DateTime) formatDate;
+  final VoidCallback onScheduleVerification;
 
   const _VerificationRow({
     required this.item,
+    required this.canWrite,
     required this.red,
     required this.orange,
     required this.green,
+    required this.accent,
     required this.formatDate,
+    required this.onScheduleVerification,
   });
 
   @override
@@ -883,35 +1436,62 @@ class _VerificationRow extends StatelessWidget {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final col = item.isOverdue ? red : (item.daysLeft <= 30 ? orange : green);
     final label = item.isOverdue
-        ? 'Просрочено на ${item.daysLeft.abs()} дн.'
+        ? 'Просрочено ${item.daysLeft.abs()} дн.'
         : 'Через ${item.daysLeft} дн. (${formatDate(item.nextVerificationAt)})';
 
-    return Row(
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(item.slotName, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
-              Text(
-                [
-                  if (item.equipmentUnitName != null) item.equipmentUnitName!,
-                  if (item.model != null && item.model!.isNotEmpty) item.model!,
-                ].join(' · '),
-                style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.6)),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IosSquircleIcon(
+              icon: Icons.sensors_rounded,
+              color: col,
+              size: 28,
+              iconSize: 15,
+            ),
+            const SizedBox(width: 9),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    item.slotName,
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    [
+                      if (item.equipmentUnitName != null) item.equipmentUnitName!,
+                      if (item.model != null && item.model!.isNotEmpty) item.model!,
+                    ].join(' · '),
+                    style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.58)),
+                  ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
-        const SizedBox(width: 8),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w800,
-            color: col,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            IosStatusPill(label: label, color: col, showDot: true),
+            if (canWrite)
+              TextButton.icon(
+                onPressed: onScheduleVerification,
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: accent,
+                ),
+                icon: const Icon(Icons.event_available_rounded, size: 15),
+                label: const Text('Поверить', style: TextStyle(fontSize: 12)),
+              ),
+          ],
         ),
       ],
     );

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
+import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/incident_providers.dart';
@@ -21,6 +22,7 @@ import '../widgets/incident_card_settings_sheet.dart';
 import '../widgets/incident_filter_sheet.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
+import 'boiler_digital_twin_screen.dart';
 import 'incident_detail_screen.dart';
 import 'incident_form_screen.dart';
 
@@ -88,6 +90,32 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     super.dispose();
   }
 
+  void _refreshTelemetryCaches([int? boilerHouseId]) {
+    try {
+      ref.read(incidentVerificationsSummaryProvider.notifier).refresh();
+    } catch (_) {}
+    try {
+      ref.read(telemetryOverviewProvider.notifier).refresh();
+    } catch (_) {}
+    if (boilerHouseId != null && boilerHouseId > 0) {
+      try {
+        ref.invalidate(boilerDigitalTwinProvider(boilerHouseId));
+      } catch (_) {}
+    }
+  }
+
+  void _openDigitalTwin(int boilerHouseId, {String? title}) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BoilerDigitalTwinScreen(
+          boilerHouseId: boilerHouseId,
+          initialTitle: title,
+        ),
+      ),
+    );
+  }
+
   Future<void> _refresh() async {
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
@@ -97,6 +125,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           await ref.read(incidentServiceProvider).getAllIncidents();
         } catch (_) {}
         await ref.read(unreadCountsProvider.notifier).fetchAll();
+        _refreshTelemetryCaches(_scopeBoilerHouseId);
       }
     } finally {
       if (mounted) setState(() => _isRefreshing = false);
@@ -133,7 +162,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final activeFiltersCount = (filterState.period != IncidentPeriod.allTime ? 1 : 0) +
         (filterState.stoppedHotWater == true ? 1 : 0) +
-        (filterState.stoppedHeating == true ? 1 : 0);
+        (filterState.stoppedHeating == true ? 1 : 0) +
+        (filterState.telemetryFilter != IncidentTelemetryFilter.all ? 1 : 0);
 
     // Счётчики по сегментам
     int activeCount = 0;
@@ -382,8 +412,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   }) {
     final cs = Theme.of(context).colorScheme;
     final unreadCounts = ref.watch(unreadCountsProvider);
+    final perms = ref.watch(permissionStateProvider);
+    final canReadBoilerHouse =
+        perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead);
     final overdueCount = viewModels.where((v) => v.raw.isOverdue).length;
     final unreadIncidents = viewModels.where((v) => (unreadCounts[v.raw.id] ?? 0) > 0).length;
+    final relapseCount =
+        viewModels.where((v) => v.telemetryVerification?.isRelapse == true).length;
+    final confirmedTelemCount =
+        viewModels.where((v) => v.telemetryVerification?.isConfirmed == true).length;
     final notifier = ref.read(incidentFilterProvider.notifier);
 
     final chips = <Widget>[
@@ -398,6 +436,26 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           label: 'Новые чаты: $unreadIncidents',
           color: AppTheme.green(context),
           icon: Icons.chat_bubble_rounded,
+        ),
+      if (relapseCount > 0 &&
+          filterState.telemetryFilter != IncidentTelemetryFilter.relapse)
+        GestureDetector(
+          onTap: () => notifier.setTelemetryFilter(IncidentTelemetryFilter.relapse),
+          child: IosStatusPill(
+            label: 'Рецидив: $relapseCount',
+            color: AppTheme.red(context),
+            icon: Icons.warning_amber_rounded,
+          ),
+        ),
+      if (confirmedTelemCount > 0 &&
+          filterState.telemetryFilter != IncidentTelemetryFilter.confirmed)
+        GestureDetector(
+          onTap: () => notifier.setTelemetryFilter(IncidentTelemetryFilter.confirmed),
+          child: IosStatusPill(
+            label: 'Подтв. телем.: $confirmedTelemCount',
+            color: AppTheme.red(context),
+            icon: Icons.sensors_rounded,
+          ),
         ),
       if (_scopeLocationId != null)
         _removableFilterChip(
@@ -418,6 +476,32 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             _scopeBoilerHouseId = null;
             _scopeBoilerHouseName = null;
           }),
+        ),
+      if (_scopeBoilerHouseId != null && canReadBoilerHouse)
+        GestureDetector(
+          onTap: () => _openDigitalTwin(
+            _scopeBoilerHouseId!,
+            title: _scopeBoilerHouseName,
+          ),
+          child: IosStatusPill(
+            label: 'Цифровой двойник',
+            color: AppTheme.accent(context),
+            icon: Icons.view_in_ar_rounded,
+          ),
+        ),
+      if (filterState.telemetryFilter != IncidentTelemetryFilter.all)
+        _removableFilterChip(
+          context,
+          label: switch (filterState.telemetryFilter) {
+            IncidentTelemetryFilter.confirmed => 'Подтв. телеметрией',
+            IncidentTelemetryFilter.notConfirmed => 'Норма на котельной',
+            IncidentTelemetryFilter.relapse => 'Рецидив пост-контроля',
+            IncidentTelemetryFilter.all => '',
+          },
+          color: filterState.telemetryFilter == IncidentTelemetryFilter.notConfirmed
+              ? AppTheme.green(context)
+              : AppTheme.red(context),
+          onRemove: () => notifier.setTelemetryFilter(IncidentTelemetryFilter.all),
         ),
       if (filterState.searchQuery.trim().isNotEmpty)
         _removableFilterChip(
@@ -459,6 +543,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             notifier.setPeriod(IncidentPeriod.allTime);
             notifier.setStoppedHotWater(null);
             notifier.setStoppedHeating(null);
+            notifier.setTelemetryFilter(IncidentTelemetryFilter.all);
             setState(() {});
           },
           icon: const Icon(Icons.close_rounded, size: 15),
@@ -562,6 +647,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           filterState.period != IncidentPeriod.allTime ||
           filterState.stoppedHotWater == true ||
           filterState.stoppedHeating == true ||
+          filterState.telemetryFilter != IncidentTelemetryFilter.all ||
           _scopeLocationId != null ||
           _scopeBoilerHouseId != null;
       return ListView(
@@ -582,6 +668,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                       notifier.setPeriod(IncidentPeriod.allTime);
                       notifier.setStoppedHotWater(null);
                       notifier.setStoppedHeating(null);
+                      notifier.setTelemetryFilter(IncidentTelemetryFilter.all);
                       setState(() {
                         _scopeLocationId = null;
                         _scopeLocationName = null;
@@ -658,6 +745,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
     final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
     final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
+    final resolvedBhId = inc.boilerHouseId ?? vm.telemetryVerification?.boilerHouseId;
 
     return Slidable(
       key: ValueKey(inc.id),
@@ -671,14 +759,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 label: 'Возобновить',
                 icon: Icons.refresh_rounded,
                 color: AppTheme.orange(context),
-                onPressed: (_) => _resumeIncident(inc.id),
+                onPressed: (_) => _resumeIncident(inc.id, boilerHouseId: resolvedBhId),
               )
             else
               _buildCustomSlidableAction(
                 label: 'Завершить',
                 icon: Icons.check_circle_outline_rounded,
                 color: AppTheme.green(context),
-                onPressed: (_) => _completeIncident(inc.id),
+                onPressed: (_) => _completeIncident(inc.id, boilerHouseId: resolvedBhId),
               ),
           ],
           if (canDelete)
@@ -686,7 +774,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               label: 'Удалить',
               icon: Icons.delete_outline_rounded,
               color: AppTheme.red(context),
-              onPressed: (_) => _deleteIncident(inc.id, inc.title),
+              onPressed: (_) => _deleteIncident(inc.id, inc.title, boilerHouseId: resolvedBhId),
             ),
           if (canUpdate)
             _buildCustomSlidableAction(
@@ -712,9 +800,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final perms = ref.read(permissionStateProvider);
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
     final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
+    final canReadBoilerHouse =
+        perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead);
+    final resolvedBhId = inc.boilerHouseId ?? vm.telemetryVerification?.boilerHouseId;
+    final resolvedBhAddr =
+        inc.boilerHouse?.address ?? vm.telemetryVerification?.boilerHouseAddress;
+    final canOpenTwin = canReadBoilerHouse && resolvedBhId != null && resolvedBhId > 0;
 
     Widget? popupMenu;
-    if (showPopupActions && (canUpdate || canDelete)) {
+    if (showPopupActions && (canUpdate || canDelete || canOpenTwin)) {
       popupMenu = IosCirclePopupMenuButton<String>(
         icon: Icons.more_horiz_rounded,
         tooltip: 'Действия',
@@ -722,17 +817,35 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         iconSize: 17,
         onSelected: (action) {
           switch (action) {
+            case 'digital_twin':
+              if (resolvedBhId != null && resolvedBhId > 0) {
+                _openDigitalTwin(resolvedBhId, title: resolvedBhAddr);
+              }
             case 'edit':
               _editIncident(inc);
             case 'complete':
-              _completeIncident(inc.id);
+              _completeIncident(inc.id, boilerHouseId: resolvedBhId);
             case 'resume':
-              _resumeIncident(inc.id);
+              _resumeIncident(inc.id, boilerHouseId: resolvedBhId);
             case 'delete':
-              _deleteIncident(inc.id, inc.title);
+              _deleteIncident(inc.id, inc.title, boilerHouseId: resolvedBhId);
           }
         },
         itemBuilder: (ctx) => [
+          if (canOpenTwin)
+            PopupMenuItem(
+              value: 'digital_twin',
+              child: ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: IosSquircleIcon(
+                  icon: Icons.view_in_ar_rounded,
+                  color: AppTheme.accent(ctx),
+                  size: 28,
+                ),
+                title: const Text('Цифровой двойник'),
+              ),
+            ),
           if (canUpdate)
             PopupMenuItem(
               value: 'edit',
@@ -839,6 +952,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       lastChatMessageText: vm.lastChatMessageText,
       lastChatMessageAuthor: vm.lastChatMessageAuthor,
       lastChatMessageTime: vm.lastChatMessageTime,
+      telemetryVerdict: vm.telemetryVerification?.verdict,
+      telemetryRecoveryStatus: vm.telemetryVerification?.recoveryStatus,
       unreadChatCount: isDone ? 0 : (unreadCounts[inc.id] ?? 0),
       incidentId: inc.id,
       onTap: () {
@@ -887,7 +1002,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     );
   }
 
-  Future<void> _completeIncident(int id) async {
+  Future<void> _completeIncident(int id, {int? boilerHouseId}) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -925,6 +1040,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               ),
             ),
       );
+      if (outcome == WriteOutcome.sent) {
+        _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(outcome == WriteOutcome.queued
@@ -940,7 +1058,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
   }
 
-  Future<void> _resumeIncident(int id) async {
+  Future<void> _resumeIncident(int id, {int? boilerHouseId}) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -975,6 +1093,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               resume: true,
             ),
       );
+      if (outcome == WriteOutcome.sent) {
+        _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(outcome == WriteOutcome.queued
@@ -990,7 +1111,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     }
   }
 
-  Future<void> _deleteIncident(int id, String? title) async {
+  Future<void> _deleteIncident(int id, String? title, {int? boilerHouseId}) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentDelete)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1035,6 +1156,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 online: () => service.deleteIncident(id),
                 offline: () => syncRepo.deleteIncidentOffline(id),
               );
+        if (outcome == WriteOutcome.sent) {
+          _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
+        }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(outcome == WriteOutcome.queued
@@ -1079,12 +1203,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     await Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (context) => IncidentFormScreen(presetTitle: type),
+        builder: (context) => IncidentFormScreen(
+          presetTitle: type,
+          presetBoilerHouseId: _scopeBoilerHouseId,
+        ),
       ),
     );
+    if (mounted) _refreshTelemetryCaches(_scopeBoilerHouseId);
   }
 
-  void _editIncident(IncidentResponse incident) {
+  Future<void> _editIncident(IncidentResponse incident) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1096,11 +1224,12 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       }
       return;
     }
-    Navigator.push(
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => IncidentFormScreen(initialIncident: incident),
       ),
     );
+    if (mounted) _refreshTelemetryCaches(incident.boilerHouseId);
   }
 }

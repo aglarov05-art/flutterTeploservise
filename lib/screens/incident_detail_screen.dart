@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
+import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/incident_providers.dart';
 import '../providers/offline_edit_permission.dart';
@@ -16,10 +17,12 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
+import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
+import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
+import '../widgets/boiler_house/digital_twin/twin_shell_sections.dart';
+import '../widgets/equipment/incident_equipment_defects_card.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
-import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
-import '../widgets/equipment/incident_equipment_defects_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
 import '../widgets/incident_detail/incident_activity_card.dart';
 import '../widgets/incident_detail/incident_attachments_card.dart';
@@ -28,6 +31,7 @@ import '../widgets/incident_detail/incident_description_card.dart';
 import '../widgets/incident_detail/incident_header_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
 import '../widgets/ios_ui.dart';
+import 'boiler_digital_twin_screen.dart';
 import 'incident_chat_screen.dart';
 import 'incident_form_screen.dart';
 
@@ -53,6 +57,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   bool _resolvingTempRepair = false;
   bool _hadIncident = false;
   bool _closedOnDelete = false;
+  int _verifRefreshToken = 0;
   late final UnreadCountsNotifier _unreadNotifier;
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
 
@@ -94,19 +99,54 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     super.dispose();
   }
 
+  void _syncDigitalTwinAndVerification(int? boilerHouseId) {
+    if (mounted) {
+      setState(() => _verifRefreshToken++);
+    }
+    try {
+      ref.read(incidentVerificationsSummaryProvider.notifier).refresh();
+    } catch (_) {}
+    try {
+      ref.read(telemetryOverviewProvider.notifier).refresh();
+    } catch (_) {}
+    if (boilerHouseId != null && boilerHouseId > 0) {
+      try {
+        ref.invalidate(boilerDigitalTwinProvider(boilerHouseId));
+      } catch (_) {}
+    }
+  }
+
+  void _openDigitalTwin(
+    int boilerHouseId, {
+    String? title,
+    TwinSection section = TwinSection.overview,
+  }) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => BoilerDigitalTwinScreen(
+          boilerHouseId: boilerHouseId,
+          initialTitle: title,
+          initialSection: section,
+        ),
+      ),
+    );
+  }
+
   Future<void> _refresh() async {
     if (_refreshing) return;
     setState(() => _refreshing = true);
     try {
       final service = ref.read(incidentServiceProvider);
-      await service.getIncident(widget.incidentId);
+      final updated = await service.getIncident(widget.incidentId);
+      _syncDigitalTwinAndVerification(updated.boilerHouseId);
     } catch (_) {
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
   }
 
-  void _openEdit(IncidentResponse incident) {
+  Future<void> _openEdit(IncidentResponse incident) async {
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -116,12 +156,20 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
       );
       return;
     }
-    Navigator.push(
+    final oldBhId = incident.boilerHouseId;
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => IncidentFormScreen(initialIncident: incident),
       ),
     );
+    if (!mounted) return;
+    await _refresh();
+    if (oldBhId != null && oldBhId > 0) {
+      try {
+        ref.invalidate(boilerDigitalTwinProvider(oldBhId));
+      } catch (_) {}
+    }
   }
 
   void _openFullScreenChat() {
@@ -213,6 +261,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             backgroundColor: AppTheme.orange(context),
           ),
         );
+      } else if (outcome == WriteOutcome.sent) {
+        _syncDigitalTwinAndVerification(incident.boilerHouseId);
       }
     } catch (e) {
       if (mounted) {
@@ -599,9 +649,17 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
         _closeDeletedIncident('Инцидент был удалён');
       });
     }
-    final canEdit = ref
-        .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.incidentUpdate);
+    final perms = ref.watch(permissionStateProvider);
+    final canEdit = perms.hasPermission(PermissionKey.incidentUpdate);
+    final canReadBoilerHouse =
+        perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead);
+    final verifSummary =
+        ref.watch(incidentVerificationsSummaryProvider)[widget.incidentId];
+    final resolvedBhId =
+        currentIncident?.boilerHouseId ?? verifSummary?.boilerHouseId;
+    final resolvedBhAddress =
+        currentIncident?.boilerHouse?.address ?? verifSummary?.boilerHouseAddress;
     final statusBadge = currentIncident != null
         ? _statusBadgeFor(context, currentIncident)
         : null;
@@ -655,6 +713,13 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             tooltip: 'Ещё',
             onSelected: (action) {
               switch (action) {
+                case 'digital_twin':
+                  if (resolvedBhId != null && resolvedBhId > 0) {
+                    _openDigitalTwin(
+                      resolvedBhId,
+                      title: resolvedBhAddress,
+                    );
+                  }
                 case 'copy':
                   _copyIncidentSummary(currentIncident);
                 case 'chat':
@@ -666,6 +731,23 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             itemBuilder: (ctx) {
               final onSurface = Theme.of(ctx).colorScheme.onSurface;
               return [
+                if (resolvedBhId != null &&
+                    resolvedBhId > 0 &&
+                    canReadBoilerHouse)
+                  PopupMenuItem<String>(
+                    value: 'digital_twin',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.view_in_ar_rounded,
+                          size: 18,
+                          color: AppTheme.accent(ctx),
+                        ),
+                        const SizedBox(width: 10),
+                        const Text('Цифровой двойник котельной'),
+                      ],
+                    ),
+                  ),
                 PopupMenuItem<String>(
                   value: 'copy',
                   child: Row(
@@ -766,66 +848,145 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           boilerHouse: incident.boilerHouse!,
                           inactiveBoilerNumbers: incident.inactiveBoilerNumbers,
                           highlightedUnitId: incident.equipmentUnitId,
-                          canReadEquipment: ref
-                              .watch(permissionStateProvider)
-                              .hasPermission(PermissionKey.equipmentRead),
+                          canReadEquipment: perms.hasPermission(
+                            PermissionKey.equipmentRead,
+                          ),
+                          canOpenDigitalTwin: canReadBoilerHouse,
                           onEquipmentChanged: _refresh,
                         ),
                       ] else if (incident.boilerHouseId == null) ...[
                         const SizedBox(height: 14),
-                        IosGlassCard(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 12,
-                          ),
-                          child: Row(
-                            children: [
-                              IosSquircleIcon(
-                                icon: Icons.apartment_rounded,
-                                color: AppTheme.accent(context),
-                                size: 32,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
+                        if (verifSummary?.boilerHouseId != null &&
+                            verifSummary!.boilerHouseId! > 0)
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
                                   children: [
-                                    Text(
-                                      'Без котельной (УК / общедомовой)',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface,
-                                      ),
+                                    IosSquircleIcon(
+                                      icon: Icons.factory_rounded,
+                                      color: AppTheme.orange(context),
+                                      size: 30,
                                     ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Инцидент не связан с котельной и теплосетью',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .onSurface
-                                            .withAlpha(150),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            verifSummary.boilerHouseAddress ??
+                                                'Котельная #${verifSummary.boilerHouseId}',
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w700,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            'Определена автоматически по адресу дома',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: Theme.of(context)
+                                                  .colorScheme
+                                                  .onSurface
+                                                  .withAlpha(150),
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],
                                 ),
-                              ),
-                            ],
+                                const SizedBox(height: 10),
+                                BoilerLiveTelemetryBanner(
+                                  boilerHouseId: verifSummary.boilerHouseId!,
+                                  boilerHouseAddress:
+                                      verifSummary.boilerHouseAddress,
+                                  canOpenDigitalTwin: canReadBoilerHouse,
+                                  compact: true,
+                                ),
+                              ],
+                            ),
+                          )
+                        else
+                          IosGlassCard(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 12,
+                            ),
+                            child: Row(
+                              children: [
+                                IosSquircleIcon(
+                                  icon: Icons.apartment_rounded,
+                                  color: AppTheme.accent(context),
+                                  size: 32,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        (incident.isGisAppeal ||
+                                                hasAffectedHouses)
+                                            ? 'Котельная не указана вручную'
+                                            : 'Без котельной (УК / общедомовой)',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w600,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        (incident.isGisAppeal ||
+                                                hasAffectedHouses)
+                                            ? 'Привязка к источнику выполняется по адресу дома или заявка относится к УК'
+                                            : 'Инцидент не связан с котельной и теплосетью',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurface
+                                              .withAlpha(150),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
                       ],
                       if (incident.id > 0 &&
-                          (incident.boilerHouseId != null || incident.isGisAppeal)) ...[
+                          (incident.boilerHouseId != null ||
+                              incident.isGisAppeal ||
+                              (incident.affectedHouseIds?.isNotEmpty ?? false) ||
+                              (incident.affectedHouseDetails?.isNotEmpty ?? false))) ...[
                         const SizedBox(height: 14),
                         IncidentTelemetryVerificationCard(
                           incidentId: incident.id,
                           isGisAppeal: incident.isGisAppeal,
                           canEdit: canEdit,
+                          incidentStatus: incident.status?.name,
+                          refreshToken: _verifRefreshToken,
                           onAppliedToGis: _refresh,
+                          onOpenDigitalTwin: canReadBoilerHouse
+                              ? (bhId, bhAddr) => _openDigitalTwin(
+                                    bhId,
+                                    title: bhAddr,
+                                    section: TwinSection.appeals,
+                                  )
+                              : null,
                         ),
                       ],
                       if (incident.equipmentUnit != null ||

@@ -75,7 +75,10 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   late final TextEditingController _maxMakeupCtrl;
   late final TextEditingController _targetEffCtrl;
   late final TextEditingController _tempDevCtrl;
+  late final TextEditingController _offlineSecCtrl;
   late final TextEditingController _escalationMinCtrl;
+  late final TextEditingController _autoIncidentMinCtrl;
+  late Set<String> _escalationRoles;
   late bool _autoIncident;
   late bool _pushOnAlarm;
   late bool _pushOnCritical;
@@ -128,8 +131,14 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     _maxMakeupCtrl = TextEditingController(text: c.maxMakeupFlowTH.toStringAsFixed(1));
     _targetEffCtrl = TextEditingController(text: c.targetEfficiencyPct.toStringAsFixed(0));
     _tempDevCtrl = TextEditingController(text: c.tempDeviationWarnC.toStringAsFixed(1));
+    _offlineSecCtrl = TextEditingController(text: c.offlineTimeoutSeconds.toString());
     _escalationMinCtrl =
         TextEditingController(text: (c.escalationDelaySec / 60.0).round().clamp(1, 120).toString());
+    _autoIncidentMinCtrl = TextEditingController(
+        text: (c.autoCreateIncidentDelaySec / 60.0).round().clamp(1, 120).toString());
+    _escalationRoles = c.escalationRoleIds.isNotEmpty
+        ? c.escalationRoleIds.toSet()
+        : <String>{'ADMIN', 'MANAGER'};
     _autoIncident = c.autoCreateIncident;
     _pushOnAlarm = c.pushOnAlarm;
     _pushOnCritical = c.pushOnCritical;
@@ -159,7 +168,9 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       _maxMakeupCtrl,
       _targetEffCtrl,
       _tempDevCtrl,
+      _offlineSecCtrl,
       _escalationMinCtrl,
+      _autoIncidentMinCtrl,
       _devNameCtrl,
       _customUrlCtrl,
       _commNotesCtrl,
@@ -225,8 +236,14 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       if (_parseNum(_maxMakeupCtrl) != null) 'max_makeup_flow_t_h': _parseNum(_maxMakeupCtrl),
       if (_parseNum(_targetEffCtrl) != null) 'target_efficiency_pct': _parseNum(_targetEffCtrl),
       if (_parseNum(_tempDevCtrl) != null) 'temp_deviation_warn_c': _parseNum(_tempDevCtrl),
+      if (_parseNum(_offlineSecCtrl) != null)
+        'offline_timeout_seconds': _parseNum(_offlineSecCtrl)!.round().clamp(15, 3600),
       if (_parseNum(_escalationMinCtrl) != null)
         'escalation_delay_sec': ((_parseNum(_escalationMinCtrl)! * 60).round()).clamp(30, 7200),
+      if (_parseNum(_autoIncidentMinCtrl) != null)
+        'auto_create_incident_delay_sec':
+            ((_parseNum(_autoIncidentMinCtrl)! * 60).round()).clamp(30, 7200),
+      'escalation_role_ids': _escalationRoles.toList(),
       'auto_create_incident': _autoIncident,
       'push_on_alarm': _pushOnAlarm,
       'push_on_critical': _pushOnCritical,
@@ -305,40 +322,13 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
         top: false,
         child: Column(
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 10, bottom: 4),
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: onSurface.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
-              child: Row(
-                children: [
-                  IosSquircleIcon(
-                    icon: Icons.tune_rounded,
-                    color: accent,
-                    size: 34,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Настройки телеметрии и схемы',
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  IosCircleIconButton(
-                    icon: Icons.close_rounded,
-                    tooltip: 'Закрыть',
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
+            IosSheetHeader(
+              title: 'Настройки телеметрии и схемы',
+              subtitle: widget.twin.boilerHouseAddress.isNotEmpty
+                  ? widget.twin.boilerHouseAddress
+                  : 'Котельная #${widget.boilerHouseId}',
+              icon: Icons.tune_rounded,
+              iconColor: accent,
             ),
             TabBar(
               controller: _tabs,
@@ -456,50 +446,67 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Widget _buildThresholdsTab(Color accent) {
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const IosSectionHeader('Температурный график котельной'),
+        const IosSectionHeader('Температурный график и единицы'),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              DropdownButtonFormField<String>(
-                initialValue: _curveCode,
-                decoration: InputDecoration(
-                  labelText: 'График подачи / обратки',
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              Text(
+                'График подачи / обратки (°C)',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface.withValues(alpha: 0.65),
                 ),
-                items: const [
-                  DropdownMenuItem(value: '95_70', child: Text('95 / 70 °C (стандартный)')),
-                  DropdownMenuItem(value: '105_70', child: Text('105 / 70 °C')),
-                  DropdownMenuItem(value: '115_70', child: Text('115 / 70 °C (высокотемпературный)')),
-                ],
+              ),
+              const SizedBox(height: 6),
+              IosSegmentedControl<String>(
+                segments: const {
+                  '95_70': '95 / 70',
+                  '105_70': '105 / 70',
+                  '115_70': '115 / 70',
+                },
+                selected: const {'95_70', '105_70', '115_70'}.contains(_curveCode)
+                    ? _curveCode
+                    : '95_70',
                 onChanged: (v) {
-                  if (v != null) setState(() => _curveCode = v);
+                  HapticFeedback.selectionClick();
+                  setState(() => _curveCode = v);
                 },
               ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
+              const SizedBox(height: 12),
+              Text(
+                'Единицы отображения давления',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface.withValues(alpha: 0.65),
+                ),
+              ),
+              const SizedBox(height: 6),
+              IosSegmentedControl<String>(
                 key: const ValueKey('settings_pressure_unit_dropdown'),
-                initialValue: _pressureUnit,
-                decoration: InputDecoration(
-                  labelText: 'Единицы отображения давления',
-                  isDense: true,
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                ),
-                items: const [
-                  DropdownMenuItem(value: 'kgf', child: Text('кгс/см² (по умолчанию РСО)')),
-                  DropdownMenuItem(value: 'bar', child: Text('бар (1 кгс/см² = 0,981 бар)')),
-                  DropdownMenuItem(value: 'mpa', child: Text('МПа (1 кгс/см² = 0,098 МПа)')),
-                ],
+                segments: const {
+                  'kgf': 'кгс/см²',
+                  'bar': 'бар',
+                  'mpa': 'МПа',
+                },
+                selected: const {'kgf', 'bar', 'mpa'}.contains(_pressureUnit)
+                    ? _pressureUnit
+                    : 'kgf',
                 onChanged: (v) {
-                  if (v != null) setState(() => _pressureUnit = v);
+                  HapticFeedback.selectionClick();
+                  setState(() => _pressureUnit = v);
                 },
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(child: _numField(_tempDevCtrl, 'Допуск T подачи', '±°C')),
@@ -515,28 +522,91 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   Expanded(child: _numField(_minGasCtrl, 'Мин. давление газа', 'кгс/см²')),
                 ],
               ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Автосоздание инцидента при длительной аварии',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        const IosSectionHeader('Оповещения, SLA-эскалация и автоинциденты'),
+        IosGlassCard(
+          padding: const EdgeInsets.all(13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(child: _numField(_escalationMinCtrl, 'SLA-эскалация', 'мин')),
+                  const SizedBox(width: 8),
+                  Expanded(child: _numField(_offlineSecCtrl, 'Таймаут офлайн', 'сек')),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                'Кому отправлять SLA-эскалацию (роли):',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: onSurface.withValues(alpha: 0.65),
                 ),
-                subtitle: const Text(
-                  'По умолчанию показывается рекомендация и кнопка «Создать инцидент в 1 тап»',
-                  style: TextStyle(fontSize: 11.5),
-                ),
-                value: _autoIncident,
-                onChanged: (v) => setState(() => _autoIncident = v),
+              ),
+              const SizedBox(height: 7),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final r in const [
+                    ('MANAGER', 'Руководитель'),
+                    ('ADMIN', 'Администратор'),
+                    ('DISPATCHER', 'Диспетчер'),
+                    ('ENGINEER', 'Инженер'),
+                  ])
+                    GestureDetector(
+                      key: ValueKey('settings_esc_role_${r.$1}'),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          if (_escalationRoles.contains(r.$1)) {
+                            _escalationRoles.remove(r.$1);
+                          } else {
+                            _escalationRoles.add(r.$1);
+                          }
+                        });
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: _escalationRoles.contains(r.$1)
+                              ? accent
+                              : onSurface.withValues(alpha: isDark ? 0.08 : 0.05),
+                          borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                          border: Border.all(
+                            color: _escalationRoles.contains(r.$1)
+                                ? accent
+                                : AppTheme.glassBorder(context),
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          r.$2,
+                          style: TextStyle(
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w600,
+                            color: _escalationRoles.contains(r.$1)
+                                ? Colors.white
+                                : onSurface.withValues(alpha: 0.8),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 8),
-              _numField(_escalationMinCtrl, 'SLA-эскалация без квитирования', 'мин'),
-              const SizedBox(height: 4),
+              Divider(height: 0.75, color: onSurface.withValues(alpha: 0.08)),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 title: const Text(
-                  'Push-уведомления при Аварии (останов котла / утечка)',
+                  'Push при Аварии (останов котла / давление / утечка)',
                   style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
                 ),
                 value: _pushOnAlarm,
@@ -546,12 +616,30 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 contentPadding: EdgeInsets.zero,
                 dense: true,
                 title: const Text(
-                  'Push-уведомления при Критической (загазованность / питание)',
+                  'Push при Критической (загазованность / обесточивание)',
                   style: TextStyle(fontSize: 12.6, fontWeight: FontWeight.w600),
                 ),
                 value: _pushOnCritical,
                 onChanged: (v) => setState(() => _pushOnCritical = v),
               ),
+              Divider(height: 0.75, color: onSurface.withValues(alpha: 0.08)),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Автосоздание инцидента при длительной аварии',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                subtitle: const Text(
+                  'По умолчанию показывается рекомендация и кнопка «Создать инцидент в 1 тап»',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                value: _autoIncident,
+                onChanged: (v) => setState(() => _autoIncident = v),
+              ),
+              if (_autoIncident) ...[
+                const SizedBox(height: 6),
+                _numField(_autoIncidentMinCtrl, 'Задержка автосоздания инцидента', 'мин'),
+              ],
             ],
           ),
         ),
@@ -717,13 +805,16 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'auto_25d', label: Text('Авто 3D-разрез')),
-                  ButtonSegment(value: 'custom_image', label: Text('Свой 3D-рендер (URL)')),
-                ],
-                selected: {_visualMode},
-                onSelectionChanged: (s) => setState(() => _visualMode = s.first),
+              IosSegmentedControl<String>(
+                segments: const {
+                  'auto_25d': 'Авто 3D-разрез',
+                  'custom_image': 'Свой 3D-рендер (URL)',
+                },
+                selected: _visualMode,
+                onChanged: (v) {
+                  HapticFeedback.selectionClick();
+                  setState(() => _visualMode = v);
+                },
               ),
               const SizedBox(height: 10),
               Text(
@@ -873,59 +964,171 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     }
   }
 
+  String _gatewayPreviewTab = 'owen'; // owen | lers | curl | python
+
   Widget _buildCommissioningTab(Color accent, Color onSurface) {
     if (_loadingComm) {
       return const Center(child: CircularProgressIndicator.adaptive());
     }
-    const stages = <(int, String)>[
-      (1, '01 Обследование'),
-      (2, '02 Подбор'),
-      (3, '03 Монтаж'),
-      (4, '04 Подключена'),
+    const stages = <(int, String, String)>[
+      (1, '01', 'Обследование'),
+      (2, '02', 'Подбор'),
+      (3, '03', 'Монтаж'),
+      (4, '04', 'Подключена'),
     ];
-    final readiness = _commissioning?.readinessPct ?? 0.0;
+    final totalPts = _commPoints.length;
+    final installedPts =
+        _commPoints.where((p) => p.status == 'installed' || p.status == 'verified').length;
+    final verifiedPts = _commPoints.where((p) => p.status == 'verified').length;
+    final liveReadiness = totalPts > 0
+        ? (((installedPts * 0.5) + (verifiedPts * 0.5)) / totalPts) * 100.0
+        : (_commissioning?.readinessPct ?? 0.0);
+    final green = AppTheme.green(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
         const IosSectionHeader('4 этапа дооснащения котельной'),
         IosGlassCard(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.all(13),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final (num, title) in stages)
-                    ChoiceChip(
-                      label: Text(title, style: const TextStyle(fontSize: 11.5)),
-                      selected: _commStage == num,
-                      onSelected: (_) => setState(() => _commStage = num),
-                    ),
-                ],
+              LayoutBuilder(
+                builder: (ctx, box) {
+                  final compact = box.maxWidth < 460;
+                  Widget stageTile(int num, String code, String title) {
+                    final active = _commStage == num;
+                    final passed = _commStage > num;
+                    final col = passed ? green : (active ? accent : onSurface.withValues(alpha: 0.45));
+                    return Material(
+                      color: active
+                          ? col.withAlpha(isDark ? 44 : 24)
+                          : (passed
+                              ? green.withAlpha(isDark ? 24 : 16)
+                              : (isDark ? Colors.white.withAlpha(10) : Colors.black.withAlpha(7))),
+                      borderRadius: BorderRadius.circular(14),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _commStage = num);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: active ? col.withAlpha(130) : AppTheme.glassBorder(context),
+                              width: active ? 1.1 : 0.7,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    code,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      color: col,
+                                      fontFeatures: const [FontFeature.tabularFigures()],
+                                    ),
+                                  ),
+                                  if (passed)
+                                    Icon(Icons.check_circle_rounded, size: 14, color: green)
+                                  else if (active)
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(color: col, shape: BoxShape.circle),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                                  color: active || passed ? onSurface : onSurface.withValues(alpha: 0.65),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+
+                  if (compact) {
+                    return Column(
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(child: stageTile(stages[0].$1, stages[0].$2, stages[0].$3)),
+                            const SizedBox(width: 8),
+                            Expanded(child: stageTile(stages[1].$1, stages[1].$2, stages[1].$3)),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(child: stageTile(stages[2].$1, stages[2].$2, stages[2].$3)),
+                            const SizedBox(width: 8),
+                            Expanded(child: stageTile(stages[3].$1, stages[3].$2, stages[3].$3)),
+                          ],
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      for (int i = 0; i < stages.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 8),
+                        Expanded(child: stageTile(stages[i].$1, stages[i].$2, stages[i].$3)),
+                      ],
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 12),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Готовность точек измерения',
-                    style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.7)),
+                  Expanded(
+                    child: Text(
+                      'Готовность точек (смонт. $installedPts · пров. $verifiedPts из $totalPts)',
+                      style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.7)),
+                    ),
                   ),
                   Text(
-                    '${TelemetryFormat.numRu(readiness)}%',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: accent),
+                    '${TelemetryFormat.numRu(liveReadiness)}%',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w900,
+                      color: liveReadiness >= 85 ? green : accent,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 5),
+              const SizedBox(height: 6),
               ClipRRect(
                 borderRadius: BorderRadius.circular(999),
                 child: LinearProgressIndicator(
                   minHeight: 7,
-                  value: (readiness / 100.0).clamp(0.0, 1.0),
+                  value: (liveReadiness / 100.0).clamp(0.0, 1.0),
+                  backgroundColor: isDark
+                      ? Colors.white.withValues(alpha: 0.08)
+                      : Colors.black.withValues(alpha: 0.07),
+                  valueColor: AlwaysStoppedAnimation(liveReadiness >= 85 ? green : accent),
                 ),
               ),
             ],
@@ -946,19 +1149,17 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                     return ListTile(
                       dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: Text(pt.label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      subtitle: Text(pt.group, style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.55))),
-                      trailing: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: stCol.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          stLabel,
-                          style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: stCol),
-                        ),
+                      title: Text(
+                        pt.label,
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                       ),
+                      subtitle: Text(
+                        pt.sensorModel != null && pt.sensorModel!.isNotEmpty
+                            ? '${pt.group} · ${pt.sensorModel}'
+                            : pt.group,
+                        style: TextStyle(fontSize: 11, color: onSurface.withValues(alpha: 0.55)),
+                      ),
+                      trailing: IosStatusPill(label: stLabel, color: stCol, showDot: true),
                       onTap: () {
                         HapticFeedback.selectionClick();
                         setState(() {
@@ -1010,10 +1211,27 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     final red = AppTheme.red(context);
     final score = dq?.score ?? 0;
     final scoreColor = score >= 85 ? green : (score >= 65 ? orange : red);
+    final gradeLabel = switch (dq?.grade) {
+      'excellent' => 'Отлично',
+      'good' => 'Хорошо',
+      'degraded' => 'Требует проверки',
+      _ => 'Нет данных',
+    };
     final owenJson = dq != null && dq.gatewayConfigs['owen_plc210'] != null
         ? const JsonEncoder.withIndent('  ').convert(dq.gatewayConfigs['owen_plc210'])
         : '';
+    final lersJson = dq != null && dq.gatewayConfigs['lers_uchet'] != null
+        ? const JsonEncoder.withIndent('  ').convert(dq.gatewayConfigs['lers_uchet'])
+        : '';
     final curlCmd = dq?.gatewayConfigs['curl_example']?.toString() ?? '';
+    final pyCmd = dq?.gatewayConfigs['python_example']?.toString() ?? '';
+
+    final activeSnippet = switch (_gatewayPreviewTab) {
+      'lers' => lersJson,
+      'curl' => curlCmd,
+      'python' => pyCmd,
+      _ => owenJson,
+    };
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -1026,13 +1244,23 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             children: [
               Row(
                 children: [
-                  Text(
-                    '$score%',
-                    style: TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.w900,
-                      color: scoreColor,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  Container(
+                    width: 62,
+                    height: 62,
+                    decoration: BoxDecoration(
+                      color: scoreColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: scoreColor.withValues(alpha: 0.45), width: 1.4),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      '$score%',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w900,
+                        color: scoreColor,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
                   const SizedBox(width: 14),
@@ -1040,6 +1268,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        IosStatusPill(label: gradeLabel, color: scoreColor, showDot: true),
+                        const SizedBox(height: 5),
                         Text(
                           'Аптайм пакетов: ${TelemetryFormat.numRu(dq?.packetsUptimePct ?? 0)}%',
                           style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
@@ -1053,7 +1283,37 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              if (dq != null && dq.samples24h > 0) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    IosStatusPill(
+                      label: dq.flatlineChannels.isEmpty
+                          ? 'Залипаний нет'
+                          : 'Залипание: ${dq.flatlineChannels.length} кан.',
+                      color: dq.flatlineChannels.isEmpty ? green : orange,
+                      showDot: true,
+                    ),
+                    IosStatusPill(
+                      label: dq.flowImbalanceDetected
+                          ? 'Невязка расхода'
+                          : 'Баланс расхода OK',
+                      color: dq.flowImbalanceDetected ? orange : green,
+                      showDot: true,
+                    ),
+                    IosStatusPill(
+                      label: dq.efficiencyAnomalyDetected
+                          ? 'Аномалия КПД'
+                          : 'Теплобаланс OK',
+                      color: dq.efficiencyAnomalyDetected ? red : green,
+                      showDot: true,
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -1085,71 +1345,105 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
           for (final iss in dq.issues) ...[
             IosGlassCard(
               padding: const EdgeInsets.all(12),
-              child: Column(
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    iss.message,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: iss.severity == 'critical' ? red : orange,
-                    ),
+                  IosSquircleIcon(
+                    icon: iss.severity == 'critical'
+                        ? Icons.error_outline_rounded
+                        : Icons.warning_amber_rounded,
+                    color: iss.severity == 'critical' ? red : orange,
+                    size: 28,
+                    iconSize: 15,
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    iss.recommendation,
-                    style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.7)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          iss.message,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: iss.severity == 'critical' ? red : orange,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          iss.recommendation,
+                          style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.7)),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 8),
           ],
+        ] else if (dq != null && dq.samples24h > 0) ...[
+          const SizedBox(height: 12),
+          IosGlassCard(
+            child: IosEmptyState(
+              icon: Icons.verified_rounded,
+              iconColor: green,
+              title: 'Замечаний по датчикам нет',
+              subtitle: 'Все каналы телеметрии в физических пределах, залипаний и невязок не выявлено.',
+            ),
+          ),
         ],
-        if (owenJson.isNotEmpty || curlCmd.isNotEmpty) ...[
+        if (owenJson.isNotEmpty || curlCmd.isNotEmpty || pyCmd.isNotEmpty) ...[
           const SizedBox(height: 12),
           const IosSectionHeader('Готовый шаблон интеграции ОВЕН ПЛК210 / ЛЭРС'),
           IosGlassCard(
             padding: const EdgeInsets.all(12),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (owenJson.isNotEmpty) ...[
-                  SelectableText(
-                    owenJson,
-                    style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                IosSegmentedControl<String>(
+                  segments: const {
+                    'owen': 'ОВЕН',
+                    'lers': 'ЛЭРС',
+                    'curl': 'curl',
+                    'python': 'Python',
+                  },
+                  selected: _gatewayPreviewTab,
+                  onChanged: (v) {
+                    HapticFeedback.selectionClick();
+                    setState(() => _gatewayPreviewTab = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                if (activeSnippet.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.white.withValues(alpha: 0.05)
+                          : Colors.black.withValues(alpha: 0.035),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: SelectableText(
+                      activeSnippet,
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace', height: 1.35),
+                    ),
                   ),
                   const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: activeSnippet));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Шаблон конфигурации скопирован')),
+                        );
+                      },
+                      icon: const Icon(Icons.copy_rounded, size: 14),
+                      label: const Text('Копировать шаблон', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
                 ],
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    if (owenJson.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: owenJson));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('JSON-маппинг ОВЕН скопирован')),
-                          );
-                        },
-                        icon: const Icon(Icons.copy_rounded, size: 14),
-                        label: const Text('Копировать ОВЕН JSON', style: TextStyle(fontSize: 11.5)),
-                      ),
-                    if (curlCmd.isNotEmpty)
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Clipboard.setData(ClipboardData(text: curlCmd));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('curl-пример скопирован')),
-                          );
-                        },
-                        icon: const Icon(Icons.terminal_rounded, size: 14),
-                        label: const Text('Копировать curl', style: TextStyle(fontSize: 11.5)),
-                      ),
-                  ],
-                ),
               ],
             ),
           ),

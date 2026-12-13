@@ -7,14 +7,17 @@ import 'package:intl/intl.dart';
 import '../models/api_models.dart';
 import '../models/incident_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../models/user_role.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
+import '../services/permission_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/incident_types.dart';
+import 'boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import 'equipment/incident_equipment_defect_picker.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
@@ -127,6 +130,18 @@ class _HouseIncidentFormDialogState
     final green = AppTheme.green(context);
     final borderColor = AppTheme.glassBorder(context);
     final statusColor = _statusColor(context, state.status);
+    final perms = ref.watch(permissionStateProvider);
+    final canOpenDigitalTwin =
+        perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead);
+    final bhAddress = state.boilerHouseId == null
+        ? null
+        : ref
+            .watch(mapDataProvider)
+            .boilerHouses
+            .where((b) => b.id == state.boilerHouseId)
+            .firstOrNull
+            ?.address;
 
     return IosDialogShell(
       maxWidth: 660,
@@ -177,6 +192,17 @@ class _HouseIncidentFormDialogState
                               ),
                             ),
                           ],
+                        ),
+                      ),
+
+                    if (state.boilerHouseId != null && state.boilerHouseId! > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 14),
+                        child: BoilerLiveTelemetryBanner(
+                          boilerHouseId: state.boilerHouseId!,
+                          boilerHouseAddress: bhAddress,
+                          canOpenDigitalTwin: canOpenDigitalTwin,
+                          compact: true,
                         ),
                       ),
 

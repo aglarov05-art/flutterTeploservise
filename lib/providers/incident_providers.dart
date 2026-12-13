@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/incident_models.dart';
+import '../models/telemetry_models.dart';
+import '../providers/boiler_digital_twin_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -13,6 +15,7 @@ part 'incident_providers.g.dart';
 
 enum IncidentQuickFilter { active, assignedToMe, completed, all }
 enum IncidentPeriod { allTime, today, thisWeek }
+enum IncidentTelemetryFilter { all, confirmed, notConfirmed, relapse }
 
 class IncidentFilterState {
   final IncidentQuickFilter quickFilter;
@@ -20,6 +23,7 @@ class IncidentFilterState {
   final String searchQuery;
   final bool? stoppedHotWater;
   final bool? stoppedHeating;
+  final IncidentTelemetryFilter telemetryFilter;
 
   IncidentFilterState({
     this.quickFilter = IncidentQuickFilter.active,
@@ -27,6 +31,7 @@ class IncidentFilterState {
     this.searchQuery = '',
     this.stoppedHotWater,
     this.stoppedHeating,
+    this.telemetryFilter = IncidentTelemetryFilter.all,
   });
 
   IncidentFilterState copyWith({
@@ -35,6 +40,7 @@ class IncidentFilterState {
     String? searchQuery,
     bool? stoppedHotWater,
     bool? stoppedHeating,
+    IncidentTelemetryFilter? telemetryFilter,
   }) {
     return IncidentFilterState(
       quickFilter: quickFilter ?? this.quickFilter,
@@ -42,6 +48,7 @@ class IncidentFilterState {
       searchQuery: searchQuery ?? this.searchQuery,
       stoppedHotWater: stoppedHotWater ?? this.stoppedHotWater,
       stoppedHeating: stoppedHeating ?? this.stoppedHeating,
+      telemetryFilter: telemetryFilter ?? this.telemetryFilter,
     );
   }
 }
@@ -54,12 +61,15 @@ class IncidentFilter extends _$IncidentFilter {
   void setQuickFilter(IncidentQuickFilter filter) => state = state.copyWith(quickFilter: filter);
   void setPeriod(IncidentPeriod period) => state = state.copyWith(period: period);
   void updateSearchQuery(String query) => state = state.copyWith(searchQuery: query);
+  void setTelemetryFilter(IncidentTelemetryFilter filter) =>
+      state = state.copyWith(telemetryFilter: filter);
   void setStoppedHotWater(bool? value) => state = IncidentFilterState(
         quickFilter: state.quickFilter,
         period: state.period,
         searchQuery: state.searchQuery,
         stoppedHotWater: value,
         stoppedHeating: state.stoppedHeating,
+        telemetryFilter: state.telemetryFilter,
       );
   void setStoppedHeating(bool? value) => state = IncidentFilterState(
         quickFilter: state.quickFilter,
@@ -67,6 +77,7 @@ class IncidentFilter extends _$IncidentFilter {
         searchQuery: state.searchQuery,
         stoppedHotWater: state.stoppedHotWater,
         stoppedHeating: value,
+        telemetryFilter: state.telemetryFilter,
       );
 }
 
@@ -160,6 +171,8 @@ class IncidentViewModel {
   final String? lastChatMessageText;
   final String? lastChatMessageAuthor;
   final String? lastChatMessageTime;
+  /// Сводка телеметрической верификации и пост-контроля (Фаза 5)
+  final IncidentTelemetryVerificationSummaryModel? telemetryVerification;
 
   IncidentViewModel({
     required this.raw,
@@ -179,12 +192,14 @@ class IncidentViewModel {
     this.lastChatMessageText,
     this.lastChatMessageAuthor,
     this.lastChatMessageTime,
+    this.telemetryVerification,
   });
 }
 
 final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>((ref) {
   final filteredAsync = ref.watch(filteredIncidentsProvider);
   final usersMap = ref.watch(usersMapProvider).value ?? {};
+  final verificationsMap = ref.watch(incidentVerificationsSummaryProvider);
 
   return filteredAsync.whenData((incidents) {
     if (incidents.isEmpty) return [];
@@ -196,12 +211,22 @@ final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>
         final site = inc.boilerHouse!.siteNumber ?? '?';
         boilerHouseDetail = '📍 Котельная: $address\nНач: $manager | Участок: $site';
       }
-      return _createViewModel(inc, boilerHouseDetail, usersMap);
+      return _createViewModel(
+        inc,
+        boilerHouseDetail,
+        usersMap,
+        telemetryVerification: verificationsMap[inc.id],
+      );
     }).toList();
   });
 });
 
-IncidentViewModel _createViewModel(IncidentResponse inc, String? boilerHouseDetail, Map<int, dynamic> usersMap) {
+IncidentViewModel _createViewModel(
+  IncidentResponse inc,
+  String? boilerHouseDetail,
+  Map<int, dynamic> usersMap, {
+  IncidentTelemetryVerificationSummaryModel? telemetryVerification,
+}) {
   // 1. Total Residents
   int totalResidents = 0;
   if (inc.affectedHouseDetails != null) {
@@ -391,6 +416,7 @@ IncidentViewModel _createViewModel(IncidentResponse inc, String? boilerHouseDeta
     lastChatMessageText: lastChatMessageText,
     lastChatMessageAuthor: lastChatMessageAuthor,
     lastChatMessageTime: lastChatMessageTime,
+    telemetryVerification: telemetryVerification,
   );
 }
 
@@ -430,6 +456,9 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
   // который инициализировался лишь побочным эффектом импорта: пока его
   // состояние пустое, фильтр «мои инциденты» ничего не находил.
   final currentUserId = ref.watch(currentUserIdProvider);
+  final verificationsMap = filter.telemetryFilter == IncidentTelemetryFilter.all
+      ? const <int, IncidentTelemetryVerificationSummaryModel>{}
+      : ref.watch(incidentVerificationsSummaryProvider);
   
   return allAsync.whenData((incidents) {
     return incidents.where((inc) {
@@ -486,6 +515,21 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
       if (filter.stoppedHeating != null) {
         final isStopped = inc.resourceHeatingStopped == 1;
         if (isStopped != filter.stoppedHeating) return false;
+      }
+
+      // 5. Telemetry Verification (Фаза 5)
+      if (filter.telemetryFilter != IncidentTelemetryFilter.all) {
+        final v = verificationsMap[inc.id];
+        switch (filter.telemetryFilter) {
+          case IncidentTelemetryFilter.confirmed:
+            if (v == null || !v.isConfirmed) return false;
+          case IncidentTelemetryFilter.notConfirmed:
+            if (v == null || !v.isNotConfirmed) return false;
+          case IncidentTelemetryFilter.relapse:
+            if (v == null || !v.isRelapse) return false;
+          case IncidentTelemetryFilter.all:
+            break;
+        }
       }
 
       return true;

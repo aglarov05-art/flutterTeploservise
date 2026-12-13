@@ -87,6 +87,53 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
   }
 }
 
+/// Пакетная карта верификаций инцидентов по телеметрии (ключ — `incidentId`).
+///
+/// Синхронно возвращает `const {}` и безопасно подгружает данные в фоне,
+/// не блокируя офлайн-режим и существующие виджет-тесты журнала инцидентов.
+final incidentVerificationsSummaryProvider = NotifierProvider<
+    IncidentVerificationsSummaryNotifier,
+    Map<int, IncidentTelemetryVerificationSummaryModel>>(
+  IncidentVerificationsSummaryNotifier.new,
+);
+
+class IncidentVerificationsSummaryNotifier
+    extends Notifier<Map<int, IncidentTelemetryVerificationSummaryModel>> {
+  StreamSubscription<Map<String, dynamic>>? _alertSub;
+
+  @override
+  Map<int, IncidentTelemetryVerificationSummaryModel> build() {
+    ref.watch(currentOrganizationProvider);
+    final realtime = ref.watch(realtimeServiceProvider);
+    _alertSub?.cancel();
+    _alertSub = realtime.onBoilerTelemetryAlert.listen((_) => refresh());
+    ref.onDispose(() {
+      _alertSub?.cancel();
+    });
+
+    Future.microtask(refresh);
+    return const {};
+  }
+
+  Future<void> refresh() async {
+    try {
+      if (!ref.mounted) return;
+      final list = await ref
+          .read(telemetryServiceProvider)
+          .fetchIncidentVerificationsSummary();
+      if (ref.mounted) {
+        state = {for (final item in list) item.incidentId: item};
+      }
+    } catch (_) {}
+  }
+
+  void upsertFromVerification(IncidentTelemetryVerificationModel verif) {
+    if (!ref.mounted) return;
+    final summary = IncidentTelemetryVerificationSummaryModel.fromFull(verif);
+    state = {...state, summary.incidentId: summary};
+  }
+}
+
 class BoilerDigitalTwinState {
   final BoilerDigitalTwinModel? twin;
   final bool isLoading;
@@ -237,6 +284,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
   Future<void> startScenario(
     String scenarioCode, {
     bool seedHistory = true,
+    int seedDays = 1,
     bool autoTick = true,
   }) async {
     _simTimer?.cancel();
@@ -252,11 +300,15 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
             scenarioCode: scenarioCode,
             tickIndex: 0,
             seedHistory: seedHistory,
+            seedDays: seedDays,
           );
       if (_disposed) return;
       await refresh();
-      if (!_disposed && autoTick) {
-        _ensureSimTimer();
+      if (!_disposed) {
+        ref.read(telemetryOverviewProvider.notifier).refresh();
+        if (autoTick) {
+          _ensureSimTimer();
+        }
       }
     } catch (e) {
       if (!_disposed) {
@@ -338,7 +390,10 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
             boilerHouseId,
             payload,
           );
-      if (!_disposed) await refresh();
+      if (!_disposed) {
+        await refresh();
+        ref.read(telemetryOverviewProvider.notifier).refresh();
+      }
       return true;
     } catch (e) {
       if (!_disposed) {
@@ -347,6 +402,12 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
       return false;
     } finally {
       if (!_disposed) state = state.copyWith(isSubmitting: false);
+    }
+  }
+
+  void clearError() {
+    if (!_disposed && state.errorMessage != null) {
+      state = state.copyWith(clearError: true);
     }
   }
 
@@ -372,14 +433,22 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
           .read(telemetryServiceProvider)
           .acknowledgeEvent(boilerHouseId, eventId, comment: comment);
       if (!_disposed) await refresh();
-    } catch (_) {}
+    } catch (e) {
+      if (!_disposed) {
+        state = state.copyWith(errorMessage: 'Не удалось квитировать событие: $e');
+      }
+    }
   }
 
   Future<void> escalateEvent(int eventId) async {
     try {
       await ref.read(telemetryServiceProvider).escalateEvent(boilerHouseId, eventId);
       if (!_disposed) await refresh();
-    } catch (_) {}
+    } catch (e) {
+      if (!_disposed) {
+        state = state.copyWith(errorMessage: 'Не удалось эскалировать событие: $e');
+      }
+    }
   }
 
   Future<int?> createIncidentFromEvent(int eventId) async {

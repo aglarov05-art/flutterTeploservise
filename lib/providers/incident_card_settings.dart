@@ -92,6 +92,12 @@ const List<IncidentCardField> kIncidentCardFields = [
     description: 'Последнее сообщение из чата, если оно есть',
     icon: Icons.chat_bubble_outline,
   ),
+  IncidentCardField(
+    key: 'telemetryVerification',
+    label: 'Верификация телеметрией',
+    description: 'Вердикт по данным котельной и статус пост-контроля',
+    icon: Icons.sensors_rounded,
+  ),
 ];
 
 /// Значения по умолчанию — показываем всё.
