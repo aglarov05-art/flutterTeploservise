@@ -33,6 +33,26 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      - name: Ensure unzip is available (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $cmd = Get-Command unzip -ErrorAction SilentlyContinue
+          if (-not $cmd) {
+            choco install unzip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+            $cmd = Get-Command unzip -ErrorAction SilentlyContinue
+          }
+          if ($cmd) {
+            Split-Path -Parent $cmd.Source | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } elseif (Test-Path "C:\ProgramData\chocolatey\bin\unzip.exe") {
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } else {
+            Write-Error "unzip.exe not found after installation"
+            exit 1
+          }
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -97,10 +117,40 @@ jobs:
 
       - name: Compile Windows Installer
         if: matrix.platform == 'windows'
-        shell: powershell
+        shell: pwsh
         run: |
           if (Test-Path "installer.iss") {
-            iscc installer.iss
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            $iscc = if ($cmd) { $cmd.Source } else { $null }
+            if (-not $iscc) {
+              $iscc = @(
+                "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+              ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+            }
+            if (-not $iscc) {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+              $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+              $iscc = if ($cmd) { $cmd.Source } else { $null }
+              if (-not $iscc) {
+                $iscc = @(
+                  "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+                  "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+                ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+              }
+            }
+            if (-not $iscc) {
+              Write-Error "Inno Setup Compiler (ISCC.exe) not found"
+              exit 1
+            }
+            & $iscc installer.iss
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path "installer\*.exe")) {
+              Write-Error "Expected installer/*.exe was not generated"
+              exit 1
+            }
           }
 
       - name: Upload to GitHub Release (Android)
