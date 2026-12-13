@@ -403,13 +403,13 @@ class BoilerHouseMiniCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 9),
 
-                    // Название котельной и адрес (1–2 строки)
+                    // Название котельной и полный адрес (компактный перенос без обрезки)
                     Text(
                       boilerHouseDisplayTitle(boilerHouse),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                       style: TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 13.0,
+                        height: 1.2,
                         fontWeight: FontWeight.w700,
                         color: cs.onSurface,
                         letterSpacing: -0.2,
@@ -418,11 +418,10 @@ class BoilerHouseMiniCard extends StatelessWidget {
                     const SizedBox(height: 2),
                     Text(
                       boilerHouse.address,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                       style: TextStyle(
-                        fontSize: 12,
-                        height: 1.25,
+                        fontSize: 11.8,
+                        height: 1.22,
                         color: cs.onSurface.withAlpha(175),
                       ),
                     ),

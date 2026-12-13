@@ -28,6 +28,57 @@ import '../../utils/heating_network_styles.dart';
 const double k3DBuildingWallAlpha = 0.76;
 const double k3DBuildingRoofAlpha = 0.74;
 
+final RegExp _postalCodePartRe = RegExp(r'^\d{6}$');
+final RegExp _regionPartRe = RegExp(
+  r'^(респ\.?|республика)\s+.+$|^.+\s+(респ\.?|республика|обл\.?|область|край)$',
+  caseSensitive: false,
+);
+final RegExp _cityPartRe = RegExp(
+  r'^(г\.?|город)\s+.+$',
+  caseSensitive: false,
+);
+
+/// Убирает из полного адреса только формальный префикс (индекс, регион, город),
+/// сохраняя ПОЛНОЕ название улицы, микрорайона, номера дома и корпуса без `…`.
+String formatMapStreetAddress(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  final parts = trimmed
+      .split(',')
+      .map((p) => p.trim())
+      .where((p) => p.isNotEmpty)
+      .toList();
+  if (parts.length <= 1) return trimmed;
+
+  var start = 0;
+  while (start < parts.length - 1) {
+    final p = parts[start];
+    if (_postalCodePartRe.hasMatch(p) ||
+        _regionPartRe.hasMatch(p) ||
+        _cityPartRe.hasMatch(p)) {
+      start++;
+    } else {
+      break;
+    }
+  }
+  final cleaned = parts.sublist(start).join(', ');
+  return cleaned.isNotEmpty ? cleaned : trimmed;
+}
+
+/// Полная компактная подпись котельной на 3D-карте (без обрезки `…`):
+/// объединяет номер участка (`К-N`) и полный адрес котельной.
+String formatMapBoilerRoofLabel(BoilerHouseResponse bh) {
+  final cleanAddr = formatMapStreetAddress(bh.address);
+  final site = bh.siteNumber?.trim() ?? '';
+  if (site.isEmpty) return cleanAddr;
+  final prefix = 'К-$site';
+  if (cleanAddr.isEmpty) return prefix;
+  if (cleanAddr.toLowerCase().startsWith(prefix.toLowerCase())) {
+    return cleanAddr;
+  }
+  return '$prefix · $cleanAddr';
+}
+
 /// Экранная геометрия 3D-здания котельной (общая для рендера и pixel-accurate hit-test).
 class Boiler3DScreenGeometry {
   final BoilerHouseResponse boilerHouse;
@@ -845,6 +896,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         _paint3DBuilding(
           canvas,
           g,
+          canvasSize: size,
           status: status,
           isSelected: isSelected,
           isHovered: isHovered,
@@ -862,6 +914,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         _paint3DHouse(
           canvas,
           g,
+          canvasSize: size,
           status: status,
           isSelected: isSelected,
           isHovered: isHovered,
@@ -890,6 +943,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   void _paint3DBuilding(
     Canvas canvas,
     Boiler3DScreenGeometry g, {
+    required Size canvasSize,
     required String status,
     required bool isSelected,
     required bool isHovered,
@@ -1216,6 +1270,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       _paintRoofLabel(
         canvas,
         g,
+        canvasSize: canvasSize,
         anchorTopY: anchorTopY,
         status: status,
         isSelected: isSelected,
@@ -1228,6 +1283,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   void _paint3DHouse(
     Canvas canvas,
     House3DScreenGeometry g, {
+    required Size canvasSize,
     required String status,
     required bool isSelected,
     required bool isHovered,
@@ -1519,6 +1575,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       _paintHouseRoofLabel(
         canvas,
         g,
+        canvasSize: canvasSize,
         anchorTopY: highestRoofY,
         status: status,
         isSelected: isSelected,
@@ -1751,19 +1808,17 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   void _paintHouseRoofLabel(
     Canvas canvas,
     House3DScreenGeometry g, {
+    required Size canvasSize,
     required double anchorTopY,
     required String status,
     required bool isSelected,
     required bool isHovered,
   }) {
-    final raw = g.location.name.trim();
-    if (raw.isEmpty) return;
-    // Для краткой бирки на крыше оставляем последнюю часть адреса или до 18 символов
-    final parts = raw.split(',');
-    final shortRaw = parts.length >= 2 && parts.last.trim().length <= 10
-        ? '${parts[parts.length - 2].trim()}, ${parts.last.trim()}'
-        : raw;
-    final label = shortRaw.length > 20 ? '${shortRaw.substring(0, 19)}…' : shortRaw;
+    final label = formatMapStreetAddress(g.location.name);
+    if (label.isEmpty) return;
+
+    final isCompact = canvasSize.width < 600.0;
+    final maxLabelWidth = isCompact ? 142.0 : 204.0;
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1772,20 +1827,29 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           color: isSelected || status == 'full' || status == 'partial'
               ? Colors.white
               : (isDark ? Colors.white : const Color(0xFF0F172A)),
-          fontSize: isSelected || isHovered ? 10.2 : 9.4,
+          fontSize: isCompact
+              ? (isSelected || isHovered ? 9.2 : 8.6)
+              : (isSelected || isHovered ? 9.8 : 9.2),
           fontWeight: FontWeight.w700,
           letterSpacing: -0.15,
+          height: 1.12,
         ),
       ),
+      textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout(maxWidth: 150);
+    )..layout(maxWidth: maxLabelWidth);
 
-    const padX = 6.0;
-    const padY = 2.2;
+    final padX = isCompact ? 5.0 : 5.5;
+    final padY = isCompact ? 2.0 : 2.2;
     final pillW = tp.width + padX * 2;
     final pillH = tp.height + padY * 2;
-    final pillCenter = Offset(g.roofCenter.dx, anchorTopY - pillH * 0.5 - 5.0);
+    double centerX = g.roofCenter.dx;
+    if (canvasSize.width > pillW + 12.0 &&
+        g.roofCenter.dx >= -20.0 &&
+        g.roofCenter.dx <= canvasSize.width + 20.0) {
+      centerX = centerX.clamp(pillW * 0.5 + 6.0, canvasSize.width - pillW * 0.5 - 6.0);
+    }
+    final pillCenter = Offset(centerX, anchorTopY - pillH * 0.5 - 5.0);
     final rrect = RRect.fromRectAndRadius(
       Rect.fromCenter(center: pillCenter, width: pillW, height: pillH),
       const Radius.circular(7),
@@ -1880,17 +1944,17 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   void _paintRoofLabel(
     Canvas canvas,
     Boiler3DScreenGeometry g, {
+    required Size canvasSize,
     required double anchorTopY,
     required String status,
     required bool isSelected,
     required bool isHovered,
   }) {
-    final bh = g.boilerHouse;
-    final rawTitle = (bh.siteNumber != null && bh.siteNumber!.trim().isNotEmpty)
-        ? 'К-${bh.siteNumber!.trim()}'
-        : bh.address.trim();
-    final label = rawTitle.length > 22 ? '${rawTitle.substring(0, 21)}…' : rawTitle;
+    final label = formatMapBoilerRoofLabel(g.boilerHouse);
     if (label.isEmpty) return;
+
+    final isCompact = canvasSize.width < 600.0;
+    final maxLabelWidth = isCompact ? 152.0 : 220.0;
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1899,20 +1963,29 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           color: isSelected || isHovered || status == 'full' || status == 'partial'
               ? Colors.white
               : (isDark ? Colors.white : const Color(0xFF0F172A)),
-          fontSize: isSelected || isHovered ? 10.8 : 10.0,
+          fontSize: isCompact
+              ? (isSelected || isHovered ? 9.6 : 9.0)
+              : (isSelected || isHovered ? 10.4 : 9.6),
           fontWeight: FontWeight.w700,
           letterSpacing: -0.15,
+          height: 1.13,
         ),
       ),
+      textAlign: TextAlign.center,
       textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout(maxWidth: 168);
+    )..layout(maxWidth: maxLabelWidth);
 
-    const padX = 7.0;
-    const padY = 2.8;
+    final padX = isCompact ? 5.5 : 6.5;
+    final padY = isCompact ? 2.2 : 2.5;
     final pillW = tp.width + padX * 2;
     final pillH = tp.height + padY * 2;
-    final pillCenter = Offset(g.roofCenter.dx, anchorTopY - pillH * 0.5 - 6.0);
+    double centerX = g.roofCenter.dx;
+    if (canvasSize.width > pillW + 12.0 &&
+        g.roofCenter.dx >= -20.0 &&
+        g.roofCenter.dx <= canvasSize.width + 20.0) {
+      centerX = centerX.clamp(pillW * 0.5 + 6.0, canvasSize.width - pillW * 0.5 - 6.0);
+    }
+    final pillCenter = Offset(centerX, anchorTopY - pillH * 0.5 - 6.0);
     final rrect = RRect.fromRectAndRadius(
       Rect.fromCenter(center: pillCenter, width: pillW, height: pillH),
       const Radius.circular(8),

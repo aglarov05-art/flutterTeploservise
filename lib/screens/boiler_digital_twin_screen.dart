@@ -274,11 +274,12 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                 twin?.boilerHouseAddress ??
                                     initialTitle ??
                                     'Котельная #$boilerHouseId',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
+                                softWrap: true,
                                 style: theme.textTheme.titleSmall?.copyWith(
+                                  fontSize: isCompact ? 13.0 : 14.0,
+                                  height: 1.18,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.25,
+                                  letterSpacing: -0.2,
                                 ),
                               ),
                               Row(

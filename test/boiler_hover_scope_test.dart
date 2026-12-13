@@ -11,7 +11,9 @@ import 'package:teploservice_flutter/utils/boiler_hover_scope.dart';
 import 'package:teploservice_flutter/utils/heating_network_styles.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_detail_sheet.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/heating_network/network_map_layers.dart';
+import 'package:teploservice_flutter/widgets/house_detail/house_boiler_card.dart';
 
 SavedLocationResponse _loc({
   required int id,
@@ -439,6 +441,259 @@ void main() {
       expect(isTechnicalAdditionalDataKey('thermal_power_gcal'), isFalse);
       expect(isTechnicalAdditionalDataKey('commission_year'), isFalse);
       expect(isTechnicalAdditionalDataKey('notes'), isFalse);
+    });
+  });
+
+  group('Полные компактные названия улиц и котельных (Mobile и Desktop)', () {
+    test('formatMapStreetAddress и formatMapBoilerRoofLabel сохраняют полное название без обрезки', () {
+      expect(
+        formatMapStreetAddress(
+          '367018, Респ Дагестан, г Махачкала, мкр Ипподром, пр-д Гаджимагомедова, д. 5, к. 8',
+        ),
+        'мкр Ипподром, пр-д Гаджимагомедова, д. 5, к. 8',
+      );
+      expect(
+        formatMapStreetAddress(
+          '367000, Республика Дагестан, г. Махачкала, ул. Гайдара Гаджиева, д. 1Б',
+        ),
+        'ул. Гайдара Гаджиева, д. 1Б',
+      );
+      expect(
+        formatMapStreetAddress('Мирзабекова, 169 (Орджоникидзе 169)'),
+        'Мирзабекова, 169 (Орджоникидзе 169)',
+      );
+
+      final bhWithSite = BoilerHouseResponse(
+        id: 10,
+        address: '367000, Респ Дагестан, г Махачкала, Мирзабекова, 169 (Орджоникидзе 169)',
+        siteNumber: '2',
+        latitude: 42.98,
+        longitude: 47.50,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      expect(
+        formatMapBoilerRoofLabel(bhWithSite),
+        'К-2 · Мирзабекова, 169 (Орджоникидзе 169)',
+      );
+      expect(formatMapBoilerRoofLabel(bhWithSite), isNot(contains('…')));
+
+      final bhNoSite = BoilerHouseResponse(
+        id: 11,
+        address: 'ул. Гамидова, д. 49а (Центральная квартальная котельная)',
+        latitude: 42.98,
+        longitude: 47.50,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      expect(
+        formatMapBoilerRoofLabel(bhNoSite),
+        'ул. Гамидова, д. 49а (Центральная квартальная котельная)',
+      );
+    });
+
+    testWidgets('3D-карта и BoilerHouseMiniCard с длинными адресами рендерятся на Mobile (375×812) и Desktop (1440×900) без overflow', (tester) async {
+      const longBoilerAddress =
+          'Мирзабекова, 169 (Орджоникидзе 169, квартальная котельная Северного района)';
+      const longHouseAddress =
+          '367018, Респ Дагестан, г Махачкала, мкр Ипподром, пр-д Гаджимагомедова, д. 5, к. 8';
+
+      final bh = BoilerHouseResponse(
+        id: 1,
+        address: longBoilerAddress,
+        siteNumber: '2',
+        latitude: 42.9800,
+        longitude: 47.5000,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final house = _loc(
+        id: 101,
+        boilerHouseId: 1,
+        address: longHouseAddress,
+        lat: 42.9803,
+        lon: 47.5005,
+      );
+      final metrics = BoilerHouseMetrics(
+        linkedHouses: [house],
+        totalResidents: 161,
+        allIncidents: const [],
+        activeIncidents: const [],
+        colorStatus: 'partial',
+        residentsWithoutHeating: 0,
+        residentsWithoutHotWater: 0,
+        networkNodes: const [],
+        pipeSegments: const [],
+        chambersCount: 0,
+        totalLengthM: 0,
+        singlePipeLengthM: 0,
+        problematicSegmentsCount: 0,
+      );
+
+      for (final viewport in const [Size(375, 812), Size(1440, 900)]) {
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  FlutterMap(
+                    options: const MapOptions(
+                      initialCenter: LatLng(42.9801, 47.5002),
+                      initialZoom: 17.5,
+                    ),
+                    children: [
+                      Boiler3DBuildingLayer(
+                        boilerHouses: [bh],
+                        colorStatuses: const {1: 'partial'},
+                        houses: [house],
+                        houseColorStatuses: const {101: 'full'},
+                      ),
+                    ],
+                  ),
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: BoilerHouseMiniCard(
+                        boilerHouse: bh,
+                        metrics: metrics,
+                        onOpenFullCard: () {},
+                        onClose: () {},
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.text(longBoilerAddress), findsOneWidget);
+        final addrText = tester.widget<Text>(find.text(longBoilerAddress));
+        expect(addrText.maxLines, isNull);
+        expect(addrText.overflow, isNull);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  });
+
+  group('HouseBoilerCard — учёт инцидентов УК по дому', () {
+    final bh = BoilerHouseResponse(
+      id: 1,
+      address: 'Мирзабекова, 169 (Орджоникидзе 169)',
+      siteNumber: '1',
+      totalBoilersCount: 3,
+      latitude: 42.98,
+      longitude: 47.50,
+      createdAt: '2026-01-01T00:00:00Z',
+    );
+    final loc = SavedLocationResponse(
+      id: 101,
+      name: 'ул. Мирзабекова, д. 173',
+      latitude: 42.981,
+      longitude: 47.501,
+      boilerHouseId: 1,
+      providesHotWater: true,
+      providesHeating: true,
+      residentsCount: 161,
+      createdAt: '2026-01-01T00:00:00Z',
+    );
+
+    testWidgets('при активном инциденте УК по дому не пишет «Нет активных инцидентов» и открывает журнал дома', (tester) async {
+      var openedHouseJournal = false;
+      final ukIncident = IncidentResponse(
+        id: 1955,
+        boilerHouseId: null,
+        title: 'Нет освещения в подъезде',
+        status: IncidentStatus.open,
+        severity: '1',
+        resourceHotWaterStopped: 0,
+        resourceHeatingStopped: 0,
+        supplyFullyStopped: false,
+        affectedHouseIds: const [101],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HouseBoilerCard(
+                boilerHouse: bh,
+                location: loc,
+                activeIncidents: const [],
+                houseActiveIncidents: [ukIncident],
+                onOpenHouseIncidents: () => openedHouseJournal = true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Нет активных инцидентов'), findsNothing);
+      expect(find.text('Активных инцидентов по дому (УК): 1'), findsOneWidget);
+      expect(find.textContaining('Котельная работает штатно'), findsOneWidget);
+      // Ресурсы ГВС и Отопление при этом подаются
+      expect(find.text('Подаётся'), findsNWidgets(2));
+
+      await tester.tap(find.text('Активных инцидентов по дому (УК): 1'));
+      await tester.pump();
+      expect(openedHouseJournal, isTrue);
+    });
+
+    testWidgets('при отключении ГВС в УК-инциденте по дому показывает ГВС «Остановлено»', (tester) async {
+      final ukGvsIncident = IncidentResponse(
+        id: 1956,
+        boilerHouseId: null,
+        title: 'Перекрыт стояк ГВС',
+        status: IncidentStatus.open,
+        resourceHotWaterStopped: 1,
+        resourceHeatingStopped: 0,
+        affectedHouseIds: const [101],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HouseBoilerCard(
+                boilerHouse: bh,
+                location: loc,
+                activeIncidents: const [],
+                houseActiveIncidents: [ukGvsIncident],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Остановлено'), findsOneWidget);
+      expect(find.text('Подаётся'), findsOneWidget);
+      expect(find.text('Нет активных инцидентов'), findsNothing);
+    });
+
+    testWidgets('при отсутствии любых инцидентов по котельной и дому показывает «Нет активных инцидентов»', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: HouseBoilerCard(
+                boilerHouse: bh,
+                location: loc,
+                activeIncidents: const [],
+                houseActiveIncidents: const [],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Нет активных инцидентов'), findsOneWidget);
+      expect(find.text('Подаётся'), findsNWidgets(2));
     });
   });
 }

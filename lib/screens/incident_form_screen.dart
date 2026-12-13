@@ -516,33 +516,74 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                         ? state.boilerHouseId
                         : null,
                     isExpanded: true,
+                    itemHeight: null,
                     dropdownColor: Theme.of(context).colorScheme.surface,
                     decoration: _inputDecoration('Котельная (необязательно для УК)'),
-                    items: [
-                      DropdownMenuItem<int?>(
-                        value: null,
+                    selectedItemBuilder: (ctx) => [
+                      Align(
+                        alignment: Alignment.centerLeft,
                         child: Text(
                           'Без котельной (УК / общедомовой)',
-                          overflow: TextOverflow.ellipsis,
+                          softWrap: true,
                           style: TextStyle(
-                            color: Theme.of(context)
+                            color: Theme.of(ctx)
                                 .colorScheme
                                 .onSurface
                                 .withAlpha(185),
-                            fontSize: 14,
+                            fontSize: 13.5,
+                            height: 1.2,
                             fontStyle: FontStyle.italic,
+                          ),
+                        ),
+                      ),
+                      ...mapData.boilerHouses.map((bh) {
+                        return Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            bh.address,
+                            softWrap: true,
+                            style: TextStyle(
+                              color: Theme.of(ctx).colorScheme.onSurface,
+                              fontSize: 13.5,
+                              height: 1.2,
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                    items: [
+                      DropdownMenuItem<int?>(
+                        value: null,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            'Без котельной (УК / общедомовой)',
+                            softWrap: true,
+                            style: TextStyle(
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onSurface
+                                  .withAlpha(185),
+                              fontSize: 13.5,
+                              height: 1.2,
+                              fontStyle: FontStyle.italic,
+                            ),
                           ),
                         ),
                       ),
                       ...mapData.boilerHouses.map((bh) {
                         return DropdownMenuItem<int?>(
                           value: bh.id,
-                          child: Text(
-                            bh.address,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Theme.of(context).colorScheme.onSurface,
-                              fontSize: 14,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              bh.address,
+                              softWrap: true,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.onSurface,
+                                fontSize: 13.5,
+                                height: 1.2,
+                              ),
                             ),
                           ),
                         );

@@ -428,9 +428,14 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 boilerHouse: linkedBH,
                 location: loc,
                 activeIncidents: boilerActiveIncidents,
+                houseActiveIncidents: houseActiveIncidents,
                 onOpenIncidents: () {
                   Navigator.pop(sheetCtx);
                   onOpenBoilerIncidents(linkedBH!);
+                },
+                onOpenHouseIncidents: () {
+                  Navigator.pop(sheetCtx);
+                  onOpenLocationIncidents(loc);
                 },
                 onEditBoilerHouse: onEditBoilerHouse != null
                     ? () {

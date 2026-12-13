@@ -364,13 +364,12 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                               Expanded(
                                 child: Text(
                                   cleanLoc,
+                                  softWrap: true,
                                   style: TextStyle(
                                     color: cs.onSurface.withAlpha(170),
-                                    fontSize: 13,
-                                    height: 1.3,
+                                    fontSize: 12.6,
+                                    height: 1.24,
                                   ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             ],
@@ -393,13 +392,12 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                               Expanded(
                                 child: Text(
                                   widget.affectedHousesText!,
+                                  softWrap: true,
                                   style: TextStyle(
                                     color: cs.onSurface.withAlpha(145),
-                                    fontSize: 12.5,
-                                    height: 1.3,
+                                    fontSize: 12.2,
+                                    height: 1.24,
                                   ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             ],

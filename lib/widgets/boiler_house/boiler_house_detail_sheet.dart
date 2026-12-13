@@ -322,19 +322,19 @@ class _BoilerHouseDetailSheetState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  boilerHouseDisplayTitle(bh),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.titleMedium?.copyWith(
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                              Text(
+                                boilerHouseDisplayTitle(bh),
+                                softWrap: true,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w800,
+                                  height: 1.2,
                                 ),
                               ),
-                              const SizedBox(width: 8),
                               IosStatusPill(
                                 label: statusLabel,
                                 color: statusColor,
@@ -344,9 +344,9 @@ class _BoilerHouseDetailSheetState
                           const SizedBox(height: 2),
                           Text(
                             bh.address,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            softWrap: true,
                             style: theme.textTheme.bodySmall?.copyWith(
+                              height: 1.22,
                               color: cs.onSurface.withAlpha(175),
                             ),
                           ),
@@ -1044,10 +1044,10 @@ class _BoilerHouseDetailSheetState
                                 ),
                                 title: Text(
                                   loc.name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: true,
                                   style: const TextStyle(
-                                    fontSize: 13,
+                                    fontSize: 12.8,
+                                    height: 1.2,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),

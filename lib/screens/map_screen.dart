@@ -4509,7 +4509,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final isCompact = screenSize.width < 600;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
-    final label = 'Дома: ${boilerHouseDisplayTitle(bh)} ($housesCount)';
+    final bhLabel = formatMapBoilerRoofLabel(bh);
+    final label = 'Дома: ${bhLabel.isNotEmpty ? bhLabel : boilerHouseDisplayTitle(bh)} ($housesCount)';
 
     final pill = IosMapLiquidGlass(
       key: const ValueKey('map_boiler_houses_filter_banner'),
@@ -4524,10 +4525,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
             Flexible(
               child: Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                softWrap: true,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: isCompact ? 11.5 : 12.2,
+                  height: 1.18,
                   fontWeight: FontWeight.w700,
                   color: onSurface,
                 ),
@@ -5777,14 +5778,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   ),
                   child: Text(
                     loc.name,
+                    softWrap: true,
                     style: TextStyle(
                       color: Theme.of(context).colorScheme.onSurface,
-                      fontSize: 13,
+                      fontSize: 12.6,
+                      height: 1.2,
                       fontWeight: FontWeight.w700,
                       letterSpacing: -0.15,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 // Main card
@@ -6631,27 +6632,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         children: [
                           Text(
                             bh.address,
+                            softWrap: true,
                             style: TextStyle(
                               color: onSurface,
-                              fontSize: 15.5,
+                              fontSize: isWide ? 14.5 : 14.0,
                               fontWeight: FontWeight.w700,
-                              letterSpacing: -0.25,
+                              letterSpacing: -0.2,
                               height: 1.2,
                             ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                           ),
                           if (metaLine.isNotEmpty) ...[
                             const SizedBox(height: 3),
                             Text(
                               metaLine,
+                              softWrap: true,
                               style: TextStyle(
                                 color: onSurface.withAlpha(145),
-                                fontSize: 12.5,
-                                height: 1.25,
+                                fontSize: 12.0,
+                                height: 1.22,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ],
@@ -7033,15 +7032,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         children: [
                           Text(
                             loc.name,
+                            softWrap: true,
                             style: TextStyle(
                               color: onSurface,
-                              fontSize: 15,
+                              fontSize: isWide ? 14.2 : 13.8,
                               fontWeight: FontWeight.w700,
                               letterSpacing: -0.2,
                               height: 1.2,
                             ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                           ),
                           if (hasIncident) ...[
                             const SizedBox(height: 5),
@@ -7541,25 +7539,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           children: [
                             Text(
                               bh.address,
+                              softWrap: true,
                               style: TextStyle(
                                 color: onSurface,
                                 fontWeight: FontWeight.w700,
-                                fontSize: 15.5,
-                                letterSpacing: -0.25,
+                                fontSize: isWide ? 14.5 : 14.0,
+                                height: 1.2,
+                                letterSpacing: -0.2,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                             if (metaLine.isNotEmpty) ...[
                               const SizedBox(height: 2),
                               Text(
                                 metaLine,
+                                softWrap: true,
                                 style: TextStyle(
                                   color: onSurface.withAlpha(145),
-                                  fontSize: 12.5,
+                                  fontSize: 12.0,
+                                  height: 1.22,
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
                               ),
                             ],
                           ],

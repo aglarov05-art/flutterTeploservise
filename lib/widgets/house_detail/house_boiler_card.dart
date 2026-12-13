@@ -5,6 +5,7 @@ import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/incident_service_impact.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
 
@@ -13,7 +14,9 @@ class HouseBoilerCard extends StatelessWidget {
   final BoilerHouseResponse boilerHouse;
   final SavedLocationResponse location;
   final List<IncidentResponse> activeIncidents;
+  final List<IncidentResponse> houseActiveIncidents;
   final VoidCallback? onOpenIncidents;
+  final VoidCallback? onOpenHouseIncidents;
   final VoidCallback? onEditBoilerHouse;
 
   const HouseBoilerCard({
@@ -21,7 +24,9 @@ class HouseBoilerCard extends StatelessWidget {
     required this.boilerHouse,
     required this.location,
     required this.activeIncidents,
+    this.houseActiveIncidents = const [],
     this.onOpenIncidents,
+    this.onOpenHouseIncidents,
     this.onEditBoilerHouse,
   });
 
@@ -52,16 +57,31 @@ class HouseBoilerCard extends StatelessWidget {
     final siteManager = boilerHouse.siteManager?.trim() ?? '';
 
     final hotWaterConnected = location.providesHotWater == true;
-    final hotWaterStopped = activeIncidents.any(
-      (inc) =>
-          inc.resourceHotWaterStopped == 1 || inc.supplyFullyStopped == true,
-    );
-
     final heatingConnected = location.providesHeating == true;
-    final heatingStopped = activeIncidents.any(
-      (inc) =>
-          inc.resourceHeatingStopped == 1 || inc.supplyFullyStopped == true,
+
+    // Ресурсы этого дома считаем по всем активным инцидентам, которые реально
+    // затрагивают данный дом (и РСО, и УК), плюс общие полные остановки котельной.
+    final affectingThisHouse = <int, IncidentResponse>{
+      for (final inc in houseActiveIncidents) inc.id: inc,
+    };
+    for (final inc in activeIncidents) {
+      final hasHousesList = (inc.affectedHouseIds?.isNotEmpty ?? false) ||
+          (inc.affectedHouseDetails?.isNotEmpty ?? false);
+      final targetsThisHouse =
+          (inc.affectedHouseIds?.contains(location.id) ?? false) ||
+          (inc.affectedHouseDetails
+                  ?.any((d) => d.savedLocationId == location.id) ??
+              false);
+      if (targetsThisHouse || (!hasHousesList && inc.supplyFullyStopped == true)) {
+        affectingThisHouse[inc.id] = inc;
+      }
+    }
+    final houseOutage = HouseOutageSummary.fromActiveIncidents(
+      affectingThisHouse.values.toList(),
+      residentsCount: location.residentsCount ?? 0,
     );
+    final hotWaterStopped = houseOutage.hotWaterStopped;
+    final heatingStopped = houseOutage.heatingStopped;
 
     return BaseCard(
       padding: EdgeInsets.zero,
@@ -201,7 +221,12 @@ class HouseBoilerCard extends StatelessWidget {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  _buildIncidentsBanner(context, green: green, red: red),
+                  _buildIncidentsBanner(
+                    context,
+                    green: green,
+                    orange: orange,
+                    red: red,
+                  ),
                 ],
               ),
             ),
@@ -214,11 +239,16 @@ class HouseBoilerCard extends StatelessWidget {
   Widget _buildIncidentsBanner(
     BuildContext context, {
     required Color green,
+    required Color orange,
     required Color red,
   }) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final boilerIds = {for (final inc in activeIncidents) inc.id};
+    final houseOnlyIncidents = houseActiveIncidents
+        .where((inc) => !boilerIds.contains(inc.id))
+        .toList();
 
-    if (activeIncidents.isEmpty) {
+    if (activeIncidents.isEmpty && houseOnlyIncidents.isEmpty) {
       return IosGlassCard(
         tintColor: green,
         borderRadius: 14,
@@ -230,6 +260,7 @@ class HouseBoilerCard extends StatelessWidget {
             Expanded(
               child: Text(
                 'Нет активных инцидентов',
+                softWrap: true,
                 style: TextStyle(
                   color: green,
                   fontSize: 13.5,
@@ -242,8 +273,79 @@ class HouseBoilerCard extends StatelessWidget {
       );
     }
 
+    if (activeIncidents.isEmpty && houseOnlyIncidents.isNotEmpty) {
+      final hasSevereUk = houseOnlyIncidents.any(
+        (inc) =>
+            isIncidentHeatingStopped(inc) ||
+            isIncidentHotWaterStopped(inc) ||
+            inc.severity?.trim() == '1',
+      );
+      final bannerColor = hasSevereUk ? red : orange;
+      return IosGlassCard(
+        tintColor: bannerColor,
+        borderRadius: 14,
+        onTap: onOpenHouseIncidents ?? onOpenIncidents,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            IosSquircleIcon(
+              icon: Icons.warning_amber_rounded,
+              color: bannerColor,
+              size: 28,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Активных инцидентов по дому (УК): ${houseOnlyIncidents.length}',
+                    softWrap: true,
+                    style: TextStyle(
+                      color: bannerColor,
+                      fontSize: 13.2,
+                      height: 1.2,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.1,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Котельная работает штатно · нажмите, чтобы открыть журнал',
+                    softWrap: true,
+                    style: TextStyle(
+                      color: onSurface.withAlpha(155),
+                      fontSize: 11.8,
+                      height: 1.2,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: bannerColor.withAlpha(190),
+              size: 20,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final hasCriticalBoiler = activeIncidents.any(
+      (inc) =>
+          inc.supplyFullyStopped == true ||
+          (isIncidentHeatingStopped(inc) && isIncidentHotWaterStopped(inc)) ||
+          inc.severity?.trim() == '1',
+    );
+    final bannerColor = hasCriticalBoiler ? red : orange;
+    final subtitleText = houseOnlyIncidents.isNotEmpty
+        ? 'Также по дому (УК): ${houseOnlyIncidents.length} · нажмите для журнала'
+        : 'Нажмите, чтобы открыть журнал';
+
     return IosGlassCard(
-      tintColor: red,
+      tintColor: bannerColor,
       borderRadius: 14,
       onTap: onOpenIncidents,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -251,7 +353,7 @@ class HouseBoilerCard extends StatelessWidget {
         children: [
           IosSquircleIcon(
             icon: Icons.warning_amber_rounded,
-            color: red,
+            color: bannerColor,
             size: 28,
           ),
           const SizedBox(width: 10),
@@ -260,24 +362,24 @@ class HouseBoilerCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Активных инцидентов: ${activeIncidents.length}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  'Инцидентов по котельной: ${activeIncidents.length}',
+                  softWrap: true,
                   style: TextStyle(
-                    color: red,
+                    color: bannerColor,
                     fontSize: 13.5,
+                    height: 1.2,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.1,
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Нажмите, чтобы открыть журнал',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  subtitleText,
+                  softWrap: true,
                   style: TextStyle(
                     color: onSurface.withAlpha(155),
-                    fontSize: 12,
+                    fontSize: 11.8,
+                    height: 1.2,
                   ),
                 ),
               ],
@@ -286,7 +388,7 @@ class HouseBoilerCard extends StatelessWidget {
           const SizedBox(width: 6),
           Icon(
             Icons.chevron_right_rounded,
-            color: red.withAlpha(190),
+            color: bannerColor.withAlpha(190),
             size: 20,
           ),
         ],
