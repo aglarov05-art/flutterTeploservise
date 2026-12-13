@@ -58,10 +58,11 @@ List<Polyline> buildHeatingNetworkPolylines({
     final emergencySeverity =
         (seg.backendId != null ? emergencySegmentColorStatuses[seg.backendId!] : null) ?? 'full';
     final belongsToHoveredBoiler = hasBoilerHover &&
+        (seg.boilerHouseId == null || seg.boilerHouseId == hoveredBoilerHouseId) &&
         (seg.boilerHouseId == hoveredBoilerHouseId ||
             hoveredBoilerSegmentUuids.contains(seg.localUuid));
     final isBoilerDimmed =
-        hasBoilerHover && !belongsToHoveredBoiler && !isSelected && !isHovered && !isEmergency;
+        hasBoilerHover && !belongsToHoveredBoiler && !isSelected && !isHovered;
 
     final style = resolvePipeStyle(
       seg,
@@ -75,9 +76,11 @@ List<Polyline> buildHeatingNetworkPolylines({
       brightness: brightness,
     );
 
-    final effectiveOpacity = isBoilerDimmed ? 0.20 : style.opacity;
+    final effectiveOpacity = isBoilerDimmed
+        ? (isEmergency ? 0.22 : 0.18)
+        : style.opacity;
     final effectiveStrokeBoost =
-        (belongsToHoveredBoiler && !isSelected && !isHovered) ? 1.1 : 0.0;
+        (belongsToHoveredBoiler && !isSelected && !isHovered) ? 1.4 : 0.0;
 
     if (colorMode == NetworkColorMode.supplyReturn) {
       final dualPipe = seg.pipeCount >= 2;
@@ -106,8 +109,8 @@ List<Polyline> buildHeatingNetworkPolylines({
           Polyline(
             points: seg.coordinates,
             color: HeatingNetworkPalette.boiler3dConnectedHouse
-                .withValues(alpha: brightness == Brightness.dark ? 0.42 : 0.30),
-            strokeWidth: (dualPipe ? dualWidth * 2.0 + 7.0 : singleWidth + 6.5),
+                .withValues(alpha: brightness == Brightness.dark ? 0.52 : 0.38),
+            strokeWidth: (dualPipe ? dualWidth * 2.0 + 7.5 : singleWidth + 7.5),
             strokeCap: StrokeCap.round,
             strokeJoin: StrokeJoin.round,
           ),
@@ -208,8 +211,8 @@ List<Polyline> buildHeatingNetworkPolylines({
         Polyline(
           points: seg.coordinates,
           color: HeatingNetworkPalette.boiler3dConnectedHouse
-              .withValues(alpha: brightness == Brightness.dark ? 0.45 : 0.32),
-          strokeWidth: style.strokeWidth + 7.5,
+              .withValues(alpha: brightness == Brightness.dark ? 0.52 : 0.38),
+          strokeWidth: style.strokeWidth + 8.0,
           strokeCap: StrokeCap.round,
           strokeJoin: StrokeJoin.round,
         ),
@@ -265,11 +268,14 @@ List<Marker> buildHeatingNetworkNodeMarkers({
   int? filterBoilerHouseId,
   String? selectedNodeLocalUuid,
   Set<String> highlightedEndpointUuids = const {},
+  int? hoveredBoilerHouseId,
+  Set<String> hoveredBoilerNodeUuids = const {},
   Set<int> emergencyNodeIds = const {},
   void Function(NetworkNodeModel node)? onNodeTap,
 }) {
   final markers = <Marker>[];
   final isDark = brightness == Brightness.dark;
+  final hasBoilerHover = hoveredBoilerHouseId != null;
 
   for (final node in nodes) {
     if (node.isDeleted) continue;
@@ -282,7 +288,13 @@ List<Marker> buildHeatingNetworkNodeMarkers({
     final isSelected = node.localUuid == selectedNodeLocalUuid;
     final isEndpointHighlight = highlightedEndpointUuids.contains(node.localUuid);
     final isEmergency = node.backendId != null && emergencyNodeIds.contains(node.backendId);
-    final forceShow = isSelected || isEndpointHighlight || isEmergency;
+    final belongsToHoveredBoiler = hasBoilerHover &&
+        (node.boilerHouseId == null || node.boilerHouseId == hoveredBoilerHouseId) &&
+        (node.boilerHouseId == hoveredBoilerHouseId ||
+            hoveredBoilerNodeUuids.contains(node.localUuid));
+    final isBoilerDimmed =
+        hasBoilerHover && !belongsToHoveredBoiler && !isSelected && !isEndpointHighlight;
+    final forceShow = isSelected || isEndpointHighlight || (isEmergency && !isBoilerDimmed);
 
     // Узлы котельной и ввода в дом перекрываются основными пинами карты —
     // показываем их только при выделении граничного сегмента или самого узла.
@@ -294,42 +306,54 @@ List<Marker> buildHeatingNetworkNodeMarkers({
 
     if (!forceShow) {
       if ((node.nodeType == NetworkNodeType.ctp || node.nodeType == NetworkNodeType.pns) &&
-          currentZoom < 12.5) {
+          currentZoom < (belongsToHoveredBoiler ? 11.5 : 12.5)) {
         continue;
       }
       if ((node.nodeType == NetworkNodeType.heatChamber ||
               node.nodeType == NetworkNodeType.pavilion) &&
-          currentZoom < 13.0) {
+          currentZoom < (belongsToHoveredBoiler ? 12.0 : 13.0)) {
         continue;
       }
       if ((node.nodeType == NetworkNodeType.junction ||
               node.nodeType == NetworkNodeType.tee ||
               node.nodeType == NetworkNodeType.fixedSupport ||
               node.nodeType == NetworkNodeType.compensator) &&
-          currentZoom < 13.3) {
+          currentZoom < (belongsToHoveredBoiler ? 12.5 : 13.3)) {
         continue;
       }
     }
 
-    final showChamberLabel = ((node.nodeType == NetworkNodeType.heatChamber ||
-                node.nodeType == NetworkNodeType.pavilion) &&
-            (currentZoom >= 15.0 || isSelected || isEndpointHighlight) &&
-            (node.name ?? '').trim().isNotEmpty) ||
-        ((node.nodeType == NetworkNodeType.ctp || node.nodeType == NetworkNodeType.pns) &&
-            (currentZoom >= 14.5 || isSelected || isEndpointHighlight) &&
-            (node.name ?? '').trim().isNotEmpty);
+    final showChamberLabel = !isBoilerDimmed &&
+        (((node.nodeType == NetworkNodeType.heatChamber ||
+                    node.nodeType == NetworkNodeType.pavilion) &&
+                (currentZoom >= 15.0 ||
+                    isSelected ||
+                    isEndpointHighlight ||
+                    (belongsToHoveredBoiler && currentZoom >= 13.5)) &&
+                (node.name ?? '').trim().isNotEmpty) ||
+            ((node.nodeType == NetworkNodeType.ctp || node.nodeType == NetworkNodeType.pns) &&
+                (currentZoom >= 14.5 ||
+                    isSelected ||
+                    isEndpointHighlight ||
+                    (belongsToHoveredBoiler && currentZoom >= 13.0)) &&
+                (node.name ?? '').trim().isNotEmpty));
 
-    final double scale = (isSelected || isEndpointHighlight) ? 1.35 : 1.0;
+    final double scale = (isSelected || isEndpointHighlight)
+        ? 1.35
+        : (belongsToHoveredBoiler ? 1.15 : 1.0);
 
-    final Widget iconWidget = _buildNodeGlyph(
+    final Widget rawIconWidget = _buildNodeGlyph(
       node: node,
       scale: scale,
       isDark: isDark,
       isSelected: isSelected,
-      isEndpointHighlight: isEndpointHighlight,
-      isEmergency: isEmergency,
+      isEndpointHighlight: isEndpointHighlight || belongsToHoveredBoiler,
+      isEmergency: isEmergency && !isBoilerDimmed,
       showLabel: showChamberLabel,
     );
+    final Widget iconWidget = isBoilerDimmed
+        ? Opacity(opacity: 0.16, child: rawIconWidget)
+        : rawIconWidget;
 
     markers.add(
       Marker(
@@ -599,6 +623,7 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
   final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
   final String? hoveredSegmentLocalUuid;
+  final Set<String>? onlySegmentUuids;
   final NetworkColorMode colorMode;
   final double minZoom;
 
@@ -609,6 +634,7 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
     this.contourFilter,
     this.selectedSegmentLocalUuid,
     this.hoveredSegmentLocalUuid,
+    this.onlySegmentUuids,
     this.colorMode = NetworkColorMode.material,
     this.minZoom = 14.8,
   });
@@ -633,6 +659,7 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
           contourFilter: contourFilter,
           selectedSegmentLocalUuid: selectedSegmentLocalUuid,
           hoveredSegmentLocalUuid: hoveredSegmentLocalUuid,
+          onlySegmentUuids: onlySegmentUuids,
           colorMode: colorMode,
           minZoom: minZoom,
           isDark: isDark,
@@ -650,6 +677,7 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
   final PipeContour? contourFilter;
   final String? selectedSegmentLocalUuid;
   final String? hoveredSegmentLocalUuid;
+  final Set<String>? onlySegmentUuids;
   final NetworkColorMode colorMode;
   final double minZoom;
   final bool isDark;
@@ -661,6 +689,7 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
     required this.contourFilter,
     required this.selectedSegmentLocalUuid,
     required this.hoveredSegmentLocalUuid,
+    required this.onlySegmentUuids,
     required this.colorMode,
     required this.minZoom,
     required this.isDark,
@@ -701,6 +730,9 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
       if (filterBoilerHouseId != null &&
           seg.boilerHouseId != null &&
           seg.boilerHouseId != filterBoilerHouseId) {
+        continue;
+      }
+      if (onlySegmentUuids != null && !onlySegmentUuids!.contains(seg.localUuid)) {
         continue;
       }
 
@@ -819,6 +851,7 @@ class EmergencyPipePulseLayer extends StatefulWidget {
   final Map<int, String> emergencyColorStatuses;
   final int? filterBoilerHouseId;
   final PipeContour? contourFilter;
+  final Set<String>? onlySegmentUuids;
 
   const EmergencyPipePulseLayer({
     super.key,
@@ -827,6 +860,7 @@ class EmergencyPipePulseLayer extends StatefulWidget {
     this.emergencyColorStatuses = const {},
     this.filterBoilerHouseId,
     this.contourFilter,
+    this.onlySegmentUuids,
   });
 
   @override
@@ -863,6 +897,10 @@ class _EmergencyPipePulseLayerState extends State<EmergencyPipePulseLayer>
       if (widget.filterBoilerHouseId != null &&
           s.boilerHouseId != null &&
           s.boilerHouseId != widget.filterBoilerHouseId) {
+        return false;
+      }
+      if (widget.onlySegmentUuids != null &&
+          !widget.onlySegmentUuids!.contains(s.localUuid)) {
         return false;
       }
       return true;
@@ -981,7 +1019,22 @@ List<Marker> buildEmergencyDefectMarkers({
   required List<NetworkNodeModel> nodes,
   required void Function(IncidentResponse incident) onTapDefect,
   int? filterBoilerHouseId,
+  int? hoveredBoilerHouseId,
+  Set<String> hoveredBoilerSegmentUuids = const {},
+  Set<String> hoveredBoilerNodeUuids = const {},
 }) {
+  final segById = hoveredBoilerHouseId == null
+      ? const <int, PipeSegmentModel>{}
+      : {
+          for (final s in segments)
+            if (!s.isDeleted && s.backendId != null) s.backendId!: s,
+        };
+  final nodeById = hoveredBoilerHouseId == null
+      ? const <int, NetworkNodeModel>{}
+      : {
+          for (final n in nodes)
+            if (!n.isDeleted && n.backendId != null) n.backendId!: n,
+        };
   final markers = <Marker>[];
   for (final inc in activeIncidents) {
     final st = inc.status;
@@ -999,37 +1052,48 @@ List<Marker> buildEmergencyDefectMarkers({
         ? HeatingNetworkPalette.emergencyPartial
         : HeatingNetworkPalette.emergencyFull;
 
+    bool belongsToHovered = true;
+    if (hoveredBoilerHouseId != null) {
+      final seg = inc.pipeSegmentId != null ? segById[inc.pipeSegmentId!] : null;
+      final node = inc.networkNodeId != null ? nodeById[inc.networkNodeId!] : null;
+      belongsToHovered = inc.boilerHouseId == hoveredBoilerHouseId ||
+          (seg != null && hoveredBoilerSegmentUuids.contains(seg.localUuid)) ||
+          (node != null && hoveredBoilerNodeUuids.contains(node.localUuid));
+    }
+
+    final pinChild = Tooltip(
+      message: 'Порыв: ${inc.title ?? "Инцидент #${inc.id}"}',
+      child: GestureDetector(
+        onTap: () => onTapDefect(inc),
+        child: Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: color,
+            border: Border.all(color: Colors.white, width: 2.5),
+            boxShadow: [
+              BoxShadow(
+                color: color.withValues(alpha: 0.65),
+                blurRadius: 10,
+                spreadRadius: 1.5,
+              ),
+            ],
+          ),
+          child: const Icon(
+            Icons.bolt_rounded,
+            size: 19,
+            color: Colors.white,
+          ),
+        ),
+      ),
+    );
+
     markers.add(
       Marker(
         key: ValueKey('defect_pin_${inc.id}'),
         point: pt,
         width: 36,
         height: 36,
-        child: Tooltip(
-          message: 'Порыв: ${inc.title ?? "Инцидент #${inc.id}"}',
-          child: GestureDetector(
-            onTap: () => onTapDefect(inc),
-            child: Container(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: color,
-                border: Border.all(color: Colors.white, width: 2.5),
-                boxShadow: [
-                  BoxShadow(
-                    color: color.withValues(alpha: 0.65),
-                    blurRadius: 10,
-                    spreadRadius: 1.5,
-                  ),
-                ],
-              ),
-              child: const Icon(
-                Icons.bolt_rounded,
-                size: 19,
-                color: Colors.white,
-              ),
-            ),
-          ),
-        ),
+        child: belongsToHovered ? pinChild : Opacity(opacity: 0.16, child: pinChild),
       ),
     );
   }
@@ -1049,6 +1113,9 @@ List<Marker> buildTemporaryRepairMarkers({
   bool visible = true,
   int? filterBoilerHouseId,
   PipeContour? contourFilter,
+  int? hoveredBoilerHouseId,
+  Set<String> hoveredBoilerSegmentUuids = const {},
+  Set<String> hoveredBoilerNodeUuids = const {},
 }) {
   if (!visible || currentZoom < 13.0) return const [];
 
@@ -1056,6 +1123,12 @@ List<Marker> buildTemporaryRepairMarkers({
     for (final s in segments)
       if (!s.isDeleted && s.backendId != null) s.backendId!: s,
   };
+  final nodeById = hoveredBoilerHouseId == null
+      ? const <int, NetworkNodeModel>{}
+      : {
+          for (final n in nodes)
+            if (!n.isDeleted && n.backendId != null) n.backendId!: n,
+        };
 
   final markers = <Marker>[];
   for (final inc in incidents) {
@@ -1063,11 +1136,9 @@ List<Marker> buildTemporaryRepairMarkers({
     if (filterBoilerHouseId != null && inc.boilerHouseId != filterBoilerHouseId) {
       continue;
     }
-    if (contourFilter != null && inc.pipeSegmentId != null) {
-      final seg = segById[inc.pipeSegmentId!];
-      if (seg != null && !seg.contour.matchesFilter(contourFilter)) {
-        continue;
-      }
+    final seg = inc.pipeSegmentId != null ? segById[inc.pipeSegmentId!] : null;
+    if (contourFilter != null && seg != null && !seg.contour.matchesFilter(contourFilter)) {
+      continue;
     }
 
     final pt = resolveIncidentDefectPoint(inc, segments, nodes);
@@ -1076,38 +1147,48 @@ List<Marker> buildTemporaryRepairMarkers({
     final repairType = TemporaryRepairType.fromWire(inc.temporaryRepairType);
     const clampColor = HeatingNetworkPalette.temporaryRepairClamp;
 
+    bool belongsToHovered = true;
+    if (hoveredBoilerHouseId != null) {
+      final node = inc.networkNodeId != null ? nodeById[inc.networkNodeId!] : null;
+      belongsToHovered = inc.boilerHouseId == hoveredBoilerHouseId ||
+          (seg != null && hoveredBoilerSegmentUuids.contains(seg.localUuid)) ||
+          (node != null && hoveredBoilerNodeUuids.contains(node.localUuid));
+    }
+
+    final badgeChild = Tooltip(
+      message: '${repairType.title} (ОЗП): ${inc.title ?? "Инцидент #${inc.id}"}',
+      child: GestureDetector(
+        onTap: () => onTapClamp(inc),
+        child: Container(
+          key: ValueKey('temp_repair_badge_${inc.id}'),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: clampColor,
+            border: Border.all(color: const Color(0xFF0F172A), width: 1.8),
+            boxShadow: [
+              BoxShadow(
+                color: clampColor.withValues(alpha: 0.45),
+                blurRadius: 6,
+                spreadRadius: 0.5,
+              ),
+            ],
+          ),
+          child: const Icon(
+            Icons.build_rounded,
+            size: 15,
+            color: Color(0xFF0F172A),
+          ),
+        ),
+      ),
+    );
+
     markers.add(
       Marker(
         key: ValueKey('temp_repair_pin_${inc.id}'),
         point: pt,
         width: 30,
         height: 30,
-        child: Tooltip(
-          message: '${repairType.title} (ОЗП): ${inc.title ?? "Инцидент #${inc.id}"}',
-          child: GestureDetector(
-            onTap: () => onTapClamp(inc),
-            child: Container(
-              key: ValueKey('temp_repair_badge_${inc.id}'),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: clampColor,
-                border: Border.all(color: const Color(0xFF0F172A), width: 1.8),
-                boxShadow: [
-                  BoxShadow(
-                    color: clampColor.withValues(alpha: 0.45),
-                    blurRadius: 6,
-                    spreadRadius: 0.5,
-                  ),
-                ],
-              ),
-              child: const Icon(
-                Icons.build_rounded,
-                size: 15,
-                color: Color(0xFF0F172A),
-              ),
-            ),
-          ),
-        ),
+        child: belongsToHovered ? badgeChild : Opacity(opacity: 0.16, child: badgeChild),
       ),
     );
   }

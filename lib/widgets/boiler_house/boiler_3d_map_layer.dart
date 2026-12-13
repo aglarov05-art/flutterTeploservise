@@ -449,6 +449,7 @@ class Boiler3DBuildingLayer extends StatefulWidget {
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
+  final Set<int> hoveredConnectedHouseIds;
   final int? selectedHouseId;
   final int? hoveredHouseId;
   final int? editingBoilerHouseId;
@@ -474,6 +475,7 @@ class Boiler3DBuildingLayer extends StatefulWidget {
     this.filterBoilerHouseId,
     this.selectedBoilerHouseId,
     this.hoveredBoilerHouseId,
+    this.hoveredConnectedHouseIds = const {},
     this.selectedHouseId,
     this.hoveredHouseId,
     this.editingBoilerHouseId,
@@ -568,6 +570,7 @@ class _Boiler3DBuildingLayerState extends State<Boiler3DBuildingLayer>
                 filterBoilerHouseId: widget.filterBoilerHouseId,
                 selectedBoilerHouseId: widget.selectedBoilerHouseId,
                 hoveredBoilerHouseId: widget.hoveredBoilerHouseId,
+                hoveredConnectedHouseIds: widget.hoveredConnectedHouseIds,
                 selectedHouseId: widget.selectedHouseId,
                 hoveredHouseId: widget.hoveredHouseId,
                 editingBoilerHouseId: widget.editingBoilerHouseId,
@@ -627,6 +630,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
   final int? filterBoilerHouseId;
   final int? selectedBoilerHouseId;
   final int? hoveredBoilerHouseId;
+  final Set<int> hoveredConnectedHouseIds;
   final int? selectedHouseId;
   final int? hoveredHouseId;
   final int? editingBoilerHouseId;
@@ -654,6 +658,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     required this.filterBoilerHouseId,
     required this.selectedBoilerHouseId,
     required this.hoveredBoilerHouseId,
+    required this.hoveredConnectedHouseIds,
     required this.selectedHouseId,
     required this.hoveredHouseId,
     required this.editingBoilerHouseId,
@@ -751,7 +756,20 @@ class _Boiler3DBuildingPainter extends CustomPainter {
 
     // Единая сортировка по глубине (baseCenter.dy) для котельных и домов вместе —
     // исключает визуальное перекрытие дальних зданий поверх ближних!
-    final items = <({double sortY, Boiler3DScreenGeometry? boiler, House3DScreenGeometry? house})>[];
+    // При hover на котельную приглушённые здания рисуются первыми (layerRank = 0),
+    // а наведённая котельная и её дома — строго поверх (layerRank = 1).
+    final items = <({
+      int layerRank,
+      double sortY,
+      Boiler3DScreenGeometry? boiler,
+      House3DScreenGeometry? house,
+    })>[];
+
+    bool houseBelongsToHoveredBoiler(SavedLocationResponse loc) {
+      if (hoveredBoilerHouseId == null) return false;
+      return loc.boilerHouseId == hoveredBoilerHouseId ||
+          hoveredConnectedHouseIds.contains(loc.id);
+    }
 
     for (final bh in boilerHouses) {
       if (filterBoilerHouseId != null && bh.id != filterBoilerHouseId) continue;
@@ -759,7 +777,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (bh.latitude == 0 && bh.longitude == 0) continue;
       final isSelected = bh.id == selectedBoilerHouseId;
       final isHovered = bh.id == hoveredBoilerHouseId;
-      final lift = isSelected ? 2.5 : (isHovered ? 1.8 : 0.0);
+      final isDimmed = hoveredBoilerHouseId != null && !isHovered && !isSelected;
+      final lift = isSelected ? 2.5 : (isHovered ? 2.0 : 0.0);
       final g = computeBoiler3DScreenGeometry(
         boilerHouse: bh,
         camera: camera,
@@ -770,18 +789,26 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
         continue;
       }
-      items.add((sortY: g.baseCenter.dy, boiler: g, house: null));
+      items.add((
+        layerRank: isDimmed ? 0 : 1,
+        sortY: g.baseCenter.dy,
+        boiler: g,
+        house: null,
+      ));
     }
 
     for (final loc in houses) {
-      if (loc.boilerHouseId == null || loc.boilerHouseId == 0) continue;
+      final hasLink = (loc.boilerHouseId != null && loc.boilerHouseId != 0) ||
+          hoveredConnectedHouseIds.contains(loc.id);
+      if (!hasLink) continue;
       if (filterBoilerHouseId != null && loc.boilerHouseId != filterBoilerHouseId) continue;
       if (isDrawingBuilding && isDrawingHouse && editingHouseId == loc.id) continue;
       if (loc.latitude == 0 && loc.longitude == 0) continue;
       final isSelected = loc.id == selectedHouseId;
-      final isHovered = loc.id == hoveredHouseId ||
-          (hoveredBoilerHouseId != null && loc.boilerHouseId == hoveredBoilerHouseId);
-      final lift = isSelected ? 2.2 : (isHovered ? 1.5 : 0.0);
+      final isHovered =
+          loc.id == hoveredHouseId || houseBelongsToHoveredBoiler(loc);
+      final isDimmed = hoveredBoilerHouseId != null && !isHovered && !isSelected;
+      final lift = isSelected ? 2.2 : (isHovered ? 1.8 : 0.0);
       final g = computeHouse3DScreenGeometry(
         location: loc,
         camera: camera,
@@ -792,10 +819,19 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       if (!screenRect.contains(g.baseCenter) && !screenRect.contains(g.roofCenter)) {
         continue;
       }
-      items.add((sortY: g.baseCenter.dy, boiler: null, house: g));
+      items.add((
+        layerRank: isDimmed ? 0 : 1,
+        sortY: g.baseCenter.dy,
+        boiler: null,
+        house: g,
+      ));
     }
 
-    items.sort((a, b) => a.sortY.compareTo(b.sortY));
+    items.sort((a, b) {
+      final rankCmp = a.layerRank.compareTo(b.layerRank);
+      if (rankCmp != 0) return rankCmp;
+      return a.sortY.compareTo(b.sortY);
+    });
 
     for (final it in items) {
       if (it.boiler != null) {
@@ -804,7 +840,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         final isSelected = g.boilerHouse.id == selectedBoilerHouseId;
         final isHovered = g.boilerHouse.id == hoveredBoilerHouseId;
         final isDimmed =
-            hoveredBoilerHouseId != null && !isHovered && !isSelected && status == 'normal';
+            hoveredBoilerHouseId != null && !isHovered && !isSelected;
 
         _paint3DBuilding(
           canvas,
@@ -818,12 +854,10 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         final g = it.house!;
         final status = houseColorStatuses[g.location.id] ?? 'normal';
         final isSelected = g.location.id == selectedHouseId;
-        final isHovered = g.location.id == hoveredHouseId ||
-            (hoveredBoilerHouseId != null && g.location.boilerHouseId == hoveredBoilerHouseId);
-        final isDimmed = hoveredBoilerHouseId != null &&
-            g.location.boilerHouseId != hoveredBoilerHouseId &&
-            !isSelected &&
-            status == 'normal';
+        final isDirectHover = g.location.id == hoveredHouseId;
+        final isHovered = isDirectHover || houseBelongsToHoveredBoiler(g.location);
+        final isDimmed =
+            hoveredBoilerHouseId != null && !isHovered && !isSelected;
 
         _paint3DHouse(
           canvas,
@@ -831,6 +865,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           status: status,
           isSelected: isSelected,
           isHovered: isHovered,
+          isDirectHover: isDirectHover,
           isDimmed: isDimmed,
         );
       }
@@ -865,7 +900,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     if (base.length < 3 || roof.length != base.length) return;
 
     final palette = _paletteForStatus(status, isHighlighted: isSelected || isHovered);
-    final alphaMul = isDimmed ? 0.52 : 1.0;
+    final alphaMul = isDimmed ? 0.16 : 1.0;
 
     // 1) Падающая архитектурная тень на землю (вниз-вправо от условного солнца сверху-слева)
     final basePath = _pathFromPoints(base);
@@ -887,8 +922,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.5),
     );
 
-    // 2) Свечение при аварии ИЛИ при наведении/выделении
-    if (status == 'full' || status == 'partial') {
+    // 2) Свечение при аварии ИЛИ при наведении/выделении (у приглушённых зданий подавляем)
+    if (!isDimmed && (status == 'full' || status == 'partial')) {
       final pulseAlpha = 0.22 + 0.30 * pulseValue;
       canvas.drawPath(
         basePath,
@@ -899,18 +934,18 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           ..strokeJoin = StrokeJoin.round
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.0),
       );
-    } else if (isSelected || isHovered) {
+    } else if (!isDimmed && (isSelected || isHovered)) {
       final glowColor = isSelected
           ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
           : palette.glow;
       canvas.drawPath(
         basePath,
         Paint()
-          ..color = glowColor.withValues(alpha: isSelected ? 0.65 : 0.48)
+          ..color = glowColor.withValues(alpha: isSelected ? 0.65 : 0.62)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = isSelected ? 5.5 : 4.5
+          ..strokeWidth = isSelected ? 5.5 : 5.5
           ..strokeJoin = StrokeJoin.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
       );
     }
 
@@ -1166,8 +1201,13 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       isEmergency: status == 'full',
     );
 
-    // 6) Подпись строго НАД верхней границей кровли и трубы
-    if (camera.zoom >= 15.2 || isSelected || isHovered || status == 'full') {
+    // 6) Подпись строго НАД верхней границей кровли и трубы (скрываем на приглушённых котельных)
+    if (!isDimmed &&
+        (camera.zoom >= 15.2 ||
+            isSelected ||
+            isHovered ||
+            status == 'full' ||
+            status == 'partial')) {
       double minRoofY = roof.first.dy;
       for (final p in roof) {
         if (p.dy < minRoofY) minRoofY = p.dy;
@@ -1191,6 +1231,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
     required String status,
     required bool isSelected,
     required bool isHovered,
+    required bool isDirectHover,
     required bool isDimmed,
   }) {
     final base = g.basePolygon;
@@ -1203,7 +1244,7 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       kind: g.kind,
       isHighlighted: isSelected || isHovered,
     );
-    final alphaMul = isDimmed ? 0.36 : 1.0;
+    final alphaMul = isDimmed ? 0.14 : 1.0;
 
     // 1) Мягкая тень на землю
     final basePath = _pathFromPoints(base);
@@ -1224,8 +1265,8 @@ class _Boiler3DBuildingPainter extends CustomPainter {
         ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.2),
     );
 
-    // 2) Свечение при аварии или наведении/выделении
-    if (status == 'full' || status == 'partial') {
+    // 2) Свечение при аварии или наведении/выделении (у приглушённых домов подавляем)
+    if (!isDimmed && (status == 'full' || status == 'partial')) {
       final pulseAlpha = 0.20 + 0.28 * pulseValue;
       canvas.drawPath(
         basePath,
@@ -1236,18 +1277,18 @@ class _Boiler3DBuildingPainter extends CustomPainter {
           ..strokeJoin = StrokeJoin.round
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5),
       );
-    } else if (isSelected || isHovered) {
+    } else if (!isDimmed && (isSelected || isHovered)) {
       final glowColor = isSelected
           ? (isDark ? Colors.white : HeatingNetworkPalette.selectionGlowLight)
           : palette.glow;
       canvas.drawPath(
         basePath,
         Paint()
-          ..color = glowColor.withValues(alpha: isSelected ? 0.62 : 0.44)
+          ..color = glowColor.withValues(alpha: isSelected ? 0.62 : 0.56)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = isSelected ? 5.0 : 4.0
+          ..strokeWidth = isSelected ? 5.0 : 4.8
           ..strokeJoin = StrokeJoin.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.8),
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.2),
       );
     }
 
@@ -1468,8 +1509,13 @@ class _Boiler3DBuildingPainter extends CustomPainter {
       }
     }
 
-    // 5) Компактная подпись дома (при сильном приближении или выделении/аварии)
-    if (camera.zoom >= 17.2 || isSelected || isHovered || status == 'full') {
+    // 5) Компактная подпись дома (скрываем на приглушённых домах; при hover на котельную показываем с zoom >= 15.8)
+    if (!isDimmed &&
+        (camera.zoom >= 17.2 ||
+            isSelected ||
+            isDirectHover ||
+            (isHovered && camera.zoom >= 15.8) ||
+            status == 'full')) {
       _paintHouseRoofLabel(
         canvas,
         g,

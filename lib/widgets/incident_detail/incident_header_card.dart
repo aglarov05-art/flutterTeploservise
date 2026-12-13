@@ -5,6 +5,7 @@ import '../../models/incident_models.dart';
 import '../../models/user_role.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/incident_service_impact.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
 import '../user_profile_sheet.dart';
@@ -47,9 +48,12 @@ class IncidentHeaderCard extends ConsumerWidget {
   int _computeTotalAffectedPopulation() {
     final details = incident.affectedHouseDetails;
     if (details == null || details.isEmpty) return 0;
+    final seenIds = <int>{};
     var total = 0;
     for (final d in details) {
-      total += d.residentsCount ?? d.savedLocation?.residentsCount ?? 0;
+      if (seenIds.add(d.savedLocationId)) {
+        total += d.residentsCount ?? d.savedLocation?.residentsCount ?? 0;
+      }
     }
     return total;
   }
@@ -132,7 +136,13 @@ class IncidentHeaderCard extends ConsumerWidget {
       _ => null,
     };
 
-    final totalAffectedPopulation = _computeTotalAffectedPopulation();
+    final totalResidentsInHouses = _computeTotalAffectedPopulation();
+    final outage = IncidentOutageSummary.fromIncident(
+      incident,
+      totalResidentsInAffectedHouses: totalResidentsInHouses,
+    );
+    final stopHotWater = outage.hotWaterStopped;
+    final stopHeating = outage.heatingStopped;
 
     // Временная шкала (.toLocal())
     final createdStr = _formatDate(incident.createdAt);
@@ -169,9 +179,6 @@ class IncidentHeaderCard extends ConsumerWidget {
           color: isOverdue ? orange : null,
         ),
     ];
-
-    final stopHotWater = incident.resourceHotWaterStopped == 1;
-    final stopHeating = incident.resourceHeatingStopped == 1;
 
     // Котлы
     String? boilersTitle;
@@ -252,10 +259,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                             color: indigo,
                             icon: Icons.auto_mode_rounded,
                           ),
-                        if (totalAffectedPopulation > 0)
+                        if (outage.affectedResidentsLabel != null)
                           IosStatusPill(
-                            label: 'Без услуг: $totalAffectedPopulation чел.',
-                            color: isFullStop ? red : orange,
+                            label: outage.affectedResidentsLabel!,
+                            color: outage.isFullOutage || isFullStop ? red : orange,
                             icon: Icons.people_alt_rounded,
                           ),
                       ],
@@ -415,8 +422,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                       value: getNotificationTarget(),
                     ),
 
-                    // ── Остановленные ресурсы ──
-                    if (stopHotWater || stopHeating) ...[
+                    // ── Состояние подачи ресурсов (отключённые + подаваемые) ──
+                    if (stopHotWater ||
+                        stopHeating ||
+                        outage.workingServicesLabel != null) ...[
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,
@@ -433,6 +442,12 @@ class IncidentHeaderCard extends ConsumerWidget {
                               label: 'Отопление остановлено',
                               color: red,
                               icon: Icons.local_fire_department_rounded,
+                            ),
+                          if (outage.workingServicesLabel != null)
+                            IosStatusPill(
+                              label: outage.workingServicesLabel!,
+                              color: green,
+                              icon: Icons.check_circle_outline_rounded,
                             ),
                         ],
                       ),

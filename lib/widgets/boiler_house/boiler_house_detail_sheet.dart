@@ -31,6 +31,18 @@ import '../fullscreen_image_viewer.dart';
 import '../ios_ui.dart';
 import 'boiler_house_mini_card.dart';
 
+/// Проверяет, является ли ключ `additionalData` внутренним техническим полем
+/// 3D-геометрии карты (контур, высота, источник автоподбора OSM), которое не
+/// должно отображаться пользователю в паспорте котельной.
+bool isTechnicalAdditionalDataKey(String key) {
+  final normalized = key.trim().toLowerCase();
+  if (normalized.isEmpty || normalized.startsWith('_')) return true;
+  if (normalized.startsWith('building_footprint')) return true;
+  return normalized == kBoilerBuildingPolygonKey ||
+      normalized == kBoilerBuildingHeightMKey ||
+      normalized == kHouseBuildingKindKey;
+}
+
 /// Открывает полную карточку котельной в модальной шторке (адаптивно для Mobile и Web).
 Future<void> showBoilerHouseDetailSheet(
   BuildContext context, {
@@ -245,7 +257,12 @@ class _BoilerHouseDetailSheetState
 
     final extraEntries = (bh.additionalData ?? const <String, dynamic>{})
         .entries
-        .where((e) => e.value != null && e.value.toString().trim().isNotEmpty)
+        .where(
+          (e) =>
+              !isTechnicalAdditionalDataKey(e.key) &&
+              e.value != null &&
+              e.value.toString().trim().isNotEmpty,
+        )
         .toList();
 
     final filteredHouses = _houseQuery.trim().isEmpty

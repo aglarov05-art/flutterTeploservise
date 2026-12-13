@@ -426,6 +426,14 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                 : mapData.boilerHouses
                     .where((bh) => bh.id == state.boilerHouseId)
                     .firstOrNull;
+            final serverBoilerCount = selectedBoilerHouse?.totalBoilersCount;
+            final totalBoilers = !isManagementType && state.boilerHouseId != null
+                ? ((serverBoilerCount != null && serverBoilerCount > 0)
+                    ? serverBoilerCount
+                    : _localBoilerCount)
+                : 0;
+            final allBoilersInactive =
+                totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
             final existingVerif = (widget.initialIncident != null &&
                     widget.initialIncident!.id > 0)
                 ? ref.watch(
@@ -936,13 +944,20 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   secondary: IosSquircleIcon(icon: Icons.water_drop_rounded, color: AppTheme.accent(context), size: 32),
                   title: Text('Остановить ГВС', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
                   subtitle: Text(
-                    state.stopHotWater
-                        ? 'Жильцы без горячей воды'
-                        : 'Горячая вода подаётся',
+                    allBoilersInactive
+                        ? 'Остановлено: все котлы не работают'
+                        : (state.stopHotWater
+                            ? 'Жильцы без горячей воды'
+                            : 'Горячая вода подаётся'),
                     style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
                   ),
                   value: state.stopHotWater,
-                  onChanged: controller.updateStopHotWater,
+                  onChanged: allBoilersInactive
+                      ? null
+                      : (v) => controller.updateStopHotWater(
+                            v,
+                            totalBoilers: totalBoilers,
+                          ),
                 ),
                 Divider(color: AppTheme.glassBorder(context)),
                 SwitchListTile.adaptive(
@@ -950,13 +965,20 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   secondary: IosSquircleIcon(icon: Icons.local_fire_department_rounded, color: AppTheme.red(context), size: 32),
                   title: Text('Остановить отопление', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
                   subtitle: Text(
-                    state.stopHeating
-                        ? 'Жильцы без отопления'
-                        : 'Отопление подаётся',
+                    allBoilersInactive
+                        ? 'Остановлено: все котлы не работают'
+                        : (state.stopHeating
+                            ? 'Жильцы без отопления'
+                            : 'Отопление подаётся'),
                     style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
                   ),
                   value: state.stopHeating,
-                  onChanged: controller.updateStopHeating,
+                  onChanged: allBoilersInactive
+                      ? null
+                      : (v) => controller.updateStopHeating(
+                            v,
+                            totalBoilers: totalBoilers,
+                          ),
                 ),
                 if (!isManagementType && state.boilerHouseId != null) ...[
                   Divider(color: AppTheme.glassBorder(context)),
@@ -1609,10 +1631,17 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             ),
             subtitle: Text(
               allBoilersInactive
-                  ? 'Все котлы отмечены нерабочими — остановка полная'
+                  ? 'Все котлы остановлены — подача ГВС и отопления невозможна'
                   : (state.supplyFullyStopped
-                      ? 'Теплоноситель не подаётся совсем'
-                      : 'Подача идёт (полностью или частично)'),
+                      ? (state.inactiveBoilers.isEmpty
+                          ? 'ГВС и отопление остановлены (котлы в работе — останов на сети / вводе)'
+                          : 'Теплоноситель не подаётся · ГВС и отопление остановлены')
+                      : (state.stopHotWater || state.stopHeating
+                          ? 'Подача идёт частично (остановлено: ${[
+                              if (state.stopHotWater) 'ГВС',
+                              if (state.stopHeating) 'отопление',
+                            ].join(', ')})'
+                          : 'Теплоноситель подаётся · ГВС и отопление в работе')),
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurface.withAlpha(128),
                 fontSize: 12,
@@ -1658,6 +1687,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     ];
     final inactiveCount = state.inactiveBoilers.length;
     final allInactive = totalBoilers > 0 && inactiveCount >= totalBoilers;
+    final tempRepairLabel = state.isTemporaryRepair
+        ? TemporaryRepairType.fromWire(state.temporaryRepairType).title
+        : null;
 
     final Color toneColor;
     final IconData statusIcon;
@@ -1668,31 +1700,47 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     final String boilerPart;
     if (totalBoilers == 0) {
       boilerPart = '';
-    } else if (state.supplyFullyStopped || allInactive) {
-      boilerPart = 'все котлы не работают';
+    } else if (allInactive) {
+      boilerPart = 'все $totalBoilers котлов не работают';
     } else if (inactiveCount == 0) {
-      boilerPart = 'котлы работают';
+      boilerPart = 'все котлы в работе';
     } else {
-      boilerPart = '$inactiveCount из $totalBoilers котлов не работает';
+      boilerPart = '$inactiveCount из $totalBoilers котлов не работают';
     }
 
     final servicesPart = stoppedServices.isEmpty
-        ? 'услуги поступают'
+        ? 'ГВС и отопление подаются'
         : 'остановлено: ${stoppedServices.join(', ')}';
 
-    if (state.supplyFullyStopped || allInactive) {
+    if (allInactive) {
       toneColor = AppTheme.red(context);
       statusIcon = Icons.error_rounded;
-      statusText = 'Полная остановка';
+      statusText = 'Полная остановка котельной';
       subText = [
-        'Подача теплоносителя прекращена',
-        if (stoppedServices.isNotEmpty) servicesPart,
-      ].join(' • ');
+        boilerPart,
+        servicesPart,
+        if (tempRepairLabel != null) 'врем. ремонт: $tempRepairLabel',
+      ].where((s) => s.isNotEmpty).join(' • ');
+    } else if (state.supplyFullyStopped) {
+      toneColor = AppTheme.red(context);
+      statusIcon = Icons.error_rounded;
+      statusText = 'Подача теплоносителя прекращена';
+      subText = [
+        inactiveCount == 0
+            ? 'котлы исправны (останов на теплосети / насосах / вводе)'
+            : boilerPart,
+        servicesPart,
+        if (tempRepairLabel != null) 'врем. ремонт: $tempRepairLabel',
+      ].where((s) => s.isNotEmpty).join(' • ');
     } else if (inactiveCount > 0) {
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.warning_amber_rounded;
-      statusText = 'Частичная остановка';
-      subText = [boilerPart, servicesPart].where((s) => s.isNotEmpty).join(' • ');
+      statusText = 'Частичная остановка котлов';
+      subText = [
+        boilerPart,
+        servicesPart,
+        if (tempRepairLabel != null) 'врем. ремонт: $tempRepairLabel',
+      ].where((s) => s.isNotEmpty).join(' • ');
     } else if (state.unitImpacts.isNotEmpty) {
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.trending_down_rounded;
@@ -1700,7 +1748,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           state.unitImpacts.any((u) => u.operatingMode == 'reduced_power');
       statusText = hasReduced
           ? 'Снижение мощности оборудования'
-          : 'Отмечены неисправности оборудования';
+          : 'Работа с дефектом оборудования';
       final lossPart = state.powerLossMw != null && state.powerLossMw! > 0
           ? 'потеря −${state.powerLossMw!.toStringAsFixed(2)} МВт'
           : '';
@@ -1708,17 +1756,33 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
         'Агрегатов: ${state.unitImpacts.length}',
         if (lossPart.isNotEmpty) lossPart,
         servicesPart,
-      ].join(' • ');
+        if (tempRepairLabel != null) 'врем. ремонт: $tempRepairLabel',
+      ].where((s) => s.isNotEmpty).join(' • ');
     } else if (stoppedServices.isNotEmpty) {
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.warning_amber_rounded;
-      statusText = 'Услуги отключены';
-      subText = [servicesPart, if (boilerPart.isNotEmpty) boilerPart].join(' • ');
+      statusText = 'Частичное ограничение подачи';
+      subText = [
+        servicesPart,
+        if (boilerPart.isNotEmpty) boilerPart,
+        if (tempRepairLabel != null) 'врем. ремонт: $tempRepairLabel',
+      ].join(' • ');
+    } else if (tempRepairLabel != null) {
+      toneColor = const Color(0xFFF59E0B);
+      statusIcon = Icons.build_rounded;
+      statusText = 'Временный ремонт ($tempRepairLabel) без отключения';
+      subText = [
+        if (boilerPart.isNotEmpty) boilerPart,
+        servicesPart,
+      ].join(' • ');
     } else {
-      toneColor = AppTheme.accent(context);
-      statusIcon = Icons.info_outline_rounded;
-      statusText = 'Проблема не указана';
-      subText = 'Остановите ГВС/отопление или выберите котёл выше';
+      toneColor = AppTheme.green(context);
+      statusIcon = Icons.check_circle_outline_rounded;
+      statusText = 'Инцидент без отключения подачи';
+      subText = [
+        if (boilerPart.isNotEmpty) boilerPart,
+        servicesPart,
+      ].join(' • ');
     }
 
     return IosGlassCard(

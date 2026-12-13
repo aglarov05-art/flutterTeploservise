@@ -19,11 +19,14 @@ import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/equipment_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/utils/incident_service_impact.dart';
 import 'package:teploservice_flutter/utils/incident_types.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defect_picker.dart';
 import 'package:teploservice_flutter/widgets/equipment/incident_equipment_defects_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/boiler_house_info_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/incident_header_card.dart';
 
 void main() {
   group('Optional boilerHouseId on UK / house-only incidents', () {
@@ -730,6 +733,300 @@ void main() {
       expect(find.textContaining('Слабый напор насоса'), findsOneWidget);
       expect(find.text('Горелка №1'), findsOneWidget);
       expect(find.text('Насос №2'), findsOneWidget);
+    });
+
+    test('Engineering interlocks: boilers <-> supplyFullyStopped <-> GVS/Heating <-> temporary repair', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final ctrl = container.read(incidentFormControllerProvider(null).notifier);
+      IncidentFormState readState() => container.read(incidentFormControllerProvider(null));
+
+      ctrl.updateBoilerHouse(14);
+
+      // 1. Временный ремонт при работающих котлах и включённой подаче — валидный инцидент без отключения
+      ctrl.updateTemporaryRepair(true);
+      expect(readState().isTemporaryRepair, isTrue);
+      expect(readState().stopHotWater, isFalse);
+      expect(readState().stopHeating, isFalse);
+      expect(readState().supplyFullyStopped, isFalse);
+      expect(readState().inactiveBoilers, isEmpty);
+
+      // 2. Остановка только ГВС НЕ включает supplyFullyStopped
+      ctrl.updateStopHotWater(true, totalBoilers: 3);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isFalse);
+      expect(readState().supplyFullyStopped, isFalse);
+
+      // 3. Остановка ГВС + Отопление автоматически включает supplyFullyStopped, НЕ трогая котлы
+      ctrl.updateStopHeating(true, totalBoilers: 3);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isTrue);
+      expect(readState().supplyFullyStopped, isTrue);
+      expect(readState().inactiveBoilers, isEmpty);
+
+      // 4. Снятие одного ресурса (отопление вернулось) автоматически снимает supplyFullyStopped
+      ctrl.updateStopHeating(false, totalBoilers: 3);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isFalse);
+      expect(readState().supplyFullyStopped, isFalse);
+
+      // 5. Ручное включение "Подача прекращена" включает ГВС+Отопление, а выключение восстанавливает прежний выбор (только ГВС)
+      ctrl.updateSupplyFullyStopped(true, totalBoilers: 3);
+      expect(readState().supplyFullyStopped, isTrue);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isTrue);
+      expect(readState().inactiveBoilers, isEmpty);
+
+      ctrl.updateSupplyFullyStopped(false, totalBoilers: 3);
+      expect(readState().supplyFullyStopped, isFalse);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isFalse);
+
+      // Сбрасываем ГВС в подачу
+      ctrl.updateStopHotWater(false, totalBoilers: 3);
+      expect(readState().stopHotWater, isFalse);
+
+      // 6. Частичный останов котлов (1 из 3) НЕ отключает подачу и ресурсы принудительно
+      ctrl.toggleUnitImpact(boilerNumber: 1, totalBoilers: 3);
+      expect(readState().inactiveBoilers, {1});
+      expect(readState().supplyFullyStopped, isFalse);
+      expect(readState().stopHotWater, isFalse);
+      expect(readState().stopHeating, isFalse);
+
+      // 7. Останов ВСЕХ 3 котлов автоматически останавливает подачу, ГВС и отопление и блокирует снятие
+      ctrl.toggleUnitImpact(boilerNumber: 2, totalBoilers: 3);
+      ctrl.toggleUnitImpact(boilerNumber: 3, totalBoilers: 3);
+      expect(readState().inactiveBoilers, {1, 2, 3});
+      expect(readState().supplyFullyStopped, isTrue);
+      expect(readState().supplyFullyStoppedIsDerived, isTrue);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isTrue);
+
+      // Пока все 3 котла стоят, нельзя вручную вернуть подачу / ГВС / отопление
+      ctrl.updateSupplyFullyStopped(false, totalBoilers: 3);
+      ctrl.updateStopHotWater(false, totalBoilers: 3);
+      ctrl.updateStopHeating(false, totalBoilers: 3);
+      expect(readState().supplyFullyStopped, isTrue);
+      expect(readState().stopHotWater, isTrue);
+      expect(readState().stopHeating, isTrue);
+
+      // Возврат 1 котла в работу снимает derived полную остановку и возвращает ГВС/отопление в подачу
+      ctrl.toggleUnitImpact(boilerNumber: 3, totalBoilers: 3);
+      expect(readState().inactiveBoilers, {1, 2});
+      expect(readState().supplyFullyStopped, isFalse);
+      expect(readState().stopHotWater, isFalse);
+      expect(readState().stopHeating, isFalse);
+    });
+
+    test('HouseOutageSummary & BoilerHouseMetrics never report outage residents when heating/GVS are provided and deduplicate houses', () {
+      // 1. Инцидент без отключения (временный хомут) -> 0 человек без услуг, услуги подаются
+      final noOutageInc = IncidentResponse(
+        id: 701,
+        boilerHouseId: 12,
+        title: 'Свищ на трубе (поставлен хомут)',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 0,
+        resourceHotWaterStopped: 0,
+        supplyFullyStopped: false,
+        isTemporaryRepair: true,
+        temporaryRepairType: 'clamp',
+        affectedHouseIds: const [101],
+      );
+      final sNoOutage = HouseOutageSummary.fromActiveIncidents(
+        [noOutageInc],
+        residentsCount: 161,
+      );
+      expect(sNoOutage.residentsAffected, 0);
+      expect(sNoOutage.residentsWithoutHeating, 0);
+      expect(sNoOutage.residentsWithoutHotWater, 0);
+      expect(sNoOutage.affectedResidentsLabel, isNull);
+      expect(sNoOutage.workingServicesLabel, 'Отопление и ГВС подаются');
+      expect(sNoOutage.hasActiveTemporaryRepair, isTrue);
+      expect(sNoOutage.temporaryRepairTitle, 'Хомут');
+
+      // 2. Отключено только ГВС -> отопление подаётся, без ГВС 161 чел., без отопления 0
+      final gvsOnlyInc = IncidentResponse(
+        id: 702,
+        boilerHouseId: 12,
+        title: 'Ремонт бойлера ГВС',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 0,
+        resourceHotWaterStopped: 1,
+        supplyFullyStopped: false,
+        affectedHouseIds: const [101],
+      );
+      final sGvsOnly = HouseOutageSummary.fromActiveIncidents(
+        [gvsOnlyInc],
+        residentsCount: 161,
+      );
+      expect(sGvsOnly.residentsWithoutHotWater, 161);
+      expect(sGvsOnly.residentsWithoutHeating, 0);
+      expect(sGvsOnly.affectedResidentsLabel, 'Без ГВС: 161 чел.');
+      expect(sGvsOnly.workingServicesLabel, 'Отопление подаётся');
+
+      // 3. Отключено только отопление -> ГВС подаётся, без отопления 161 чел.
+      final heatOnlyInc = IncidentResponse(
+        id: 703,
+        boilerHouseId: 12,
+        title: 'Перекрыт контур отопления',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 1,
+        resourceHotWaterStopped: 0,
+        supplyFullyStopped: false,
+        affectedHouseIds: const [101],
+      );
+      final sHeatOnly = HouseOutageSummary.fromActiveIncidents(
+        [heatOnlyInc],
+        residentsCount: 161,
+      );
+      expect(sHeatOnly.residentsWithoutHeating, 161);
+      expect(sHeatOnly.residentsWithoutHotWater, 0);
+      expect(sHeatOnly.affectedResidentsLabel, 'Без отопления: 161 чел.');
+      expect(sHeatOnly.workingServicesLabel, 'ГВС подаётся');
+
+      // 4. Полная остановка через supplyFullyStopped -> оба ресурса остановлены
+      final fullStopInc = IncidentResponse(
+        id: 704,
+        boilerHouseId: 12,
+        title: 'Аварийная остановка подачи',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 0,
+        resourceHotWaterStopped: 0,
+        supplyFullyStopped: true,
+        affectedHouseIds: const [101],
+      );
+      final sFull = HouseOutageSummary.fromActiveIncidents(
+        [fullStopInc],
+        residentsCount: 161,
+      );
+      expect(sFull.isFullOutage, isTrue);
+      expect(sFull.affectedResidentsLabel, 'Без отопления и ГВС: 161 чел.');
+      expect(sFull.workingServicesLabel, isNull);
+
+      // 5. BoilerHouseMetrics: дедупликация домов (2 инцидента на одном доме != 322 чел.)
+      final bh = BoilerHouseResponse(
+        id: 12,
+        address: 'Мирзабекова, 169',
+        latitude: 42.98,
+        longitude: 47.50,
+        totalBoilersCount: 3,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final house = SavedLocationResponse(
+        id: 101,
+        name: 'ул Мирзабекова, д. 173',
+        latitude: 42.98,
+        longitude: 47.50,
+        userId: 1,
+        boilerHouseId: 12,
+        residentsCount: 161,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final dupHeatInc = IncidentResponse(
+        id: 705,
+        boilerHouseId: 12,
+        title: 'Вторая заявка по отоплению',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 1,
+        resourceHotWaterStopped: 0,
+        affectedHouseIds: const [101],
+      );
+      final metricsDedup = BoilerHouseMetrics.fromMapData(
+        bh,
+        MapDataState(
+          boilerHouses: [bh],
+          locations: [house],
+          incidents: [noOutageInc, heatOnlyInc, dupHeatInc],
+        ),
+      );
+      expect(metricsDedup.residentsWithoutHeating, 161);
+      expect(metricsDedup.residentsWithoutHotWater, 0);
+
+      // Только инцидент без отключения -> 0 без отопления и 0 без ГВС
+      final metricsNoOutage = BoilerHouseMetrics.fromMapData(
+        bh,
+        MapDataState(
+          boilerHouses: [bh],
+          locations: [house],
+          incidents: [noOutageInc],
+        ),
+      );
+      expect(metricsNoOutage.residentsWithoutHeating, 0);
+      expect(metricsNoOutage.residentsWithoutHotWater, 0);
+    });
+
+    testWidgets('IncidentHeaderCard hides outage residents when heating/GVS are provided and labels partial outage accurately', (tester) async {
+      final houseDetail = AffectedHouseDetail(
+        savedLocationId: 101,
+        residentsCount: 161,
+      );
+
+      // 1. Инцидент без отключения -> зелёная плашка «Отопление и ГВС подаются», нет «Без услуг»
+      final incWorking = IncidentResponse(
+        id: 801,
+        boilerHouseId: 12,
+        title: 'Временный хомут на вводе',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 0,
+        resourceHotWaterStopped: 0,
+        supplyFullyStopped: false,
+        affectedHouseDetails: [houseDetail],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            usersMapProvider.overrideWithValue(const AsyncData({})),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentHeaderCard(incident: incWorking),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Отопление и ГВС подаются'), findsOneWidget);
+      expect(find.textContaining('Без услуг'), findsNothing);
+      expect(find.textContaining('Без отопления'), findsNothing);
+      expect(find.textContaining('Без ГВС'), findsNothing);
+
+      // 2. Отключено только отопление -> «Без отопления: 161 чел.» + «ГВС подаётся»
+      final incHeatOff = IncidentResponse(
+        id: 802,
+        boilerHouseId: 12,
+        title: 'Ремонт контура отопления',
+        status: IncidentStatus.open,
+        resourceHeatingStopped: 1,
+        resourceHotWaterStopped: 0,
+        supplyFullyStopped: false,
+        affectedHouseDetails: [houseDetail],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('header_heat_off_scope'),
+          overrides: [
+            usersMapProvider.overrideWithValue(const AsyncData({})),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IncidentHeaderCard(incident: incHeatOff),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Без отопления: 161 чел.'), findsOneWidget);
+      expect(find.text('ГВС подаётся'), findsOneWidget);
+      expect(find.text('Отопление остановлено'), findsOneWidget);
     });
   });
 }

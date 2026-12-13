@@ -938,6 +938,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       colorStatus: vm.resolvedColorStatus,
       assigneeName: vm.assigneeName,
       affectedPopulationCount: vm.totalResidents,
+      affectedPopulationLabel: vm.affectedResidentsLabel,
+      workingServicesLabel: vm.workingServicesLabel,
       stoppedServicesText: vm.stoppedServicesText,
       broadcastText: vm.broadcastText,
       boilersInfoText: vm.boilersInfoText,

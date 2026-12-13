@@ -36,9 +36,11 @@ import '../services/permission_service.dart';
 import '../services/user_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
+import '../utils/boiler_hover_scope.dart';
 import '../utils/constants.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
+import '../utils/incident_service_impact.dart';
 import '../widgets/heating_network/network_editor_overlay.dart';
 import '../widgets/heating_network/network_legend_pill.dart';
 import '../widgets/heating_network/network_map_layers.dart';
@@ -659,39 +661,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
-  /// Собирает все `localUuid` участков, принадлежащих котельной `boilerHouseId`
-  /// (по прямому `boilerHouseId` + по связности графа от узлов этой котельной).
-  Set<String> _segmentUuidsForBoilerHouse(MapDataState data, int boilerHouseId) {
-    final result = <String>{};
-    final adj = <String, List<({String to, String segUuid})>>{};
-    for (final s in data.pipeSegments) {
-      if (s.isDeleted) continue;
-      if (s.boilerHouseId == boilerHouseId) {
-        result.add(s.localUuid);
-      }
-      if (s.startNodeLocalUuid.isNotEmpty && s.endNodeLocalUuid.isNotEmpty) {
-        (adj[s.startNodeLocalUuid] ??= []).add((to: s.endNodeLocalUuid, segUuid: s.localUuid));
-        (adj[s.endNodeLocalUuid] ??= []).add((to: s.startNodeLocalUuid, segUuid: s.localUuid));
-      }
-    }
-    final visited = <String>{};
-    final queue = <String>[];
-    for (final n in data.networkNodes) {
-      if (!n.isDeleted &&
-          n.nodeType == NetworkNodeType.boilerHouse &&
-          n.boilerHouseId == boilerHouseId) {
-        if (visited.add(n.localUuid)) queue.add(n.localUuid);
-      }
-    }
-    var head = 0;
-    while (head < queue.length) {
-      final cur = queue[head++];
-      for (final edge in adj[cur] ?? const <({String to, String segUuid})>[]) {
-        result.add(edge.segUuid);
-        if (visited.add(edge.to)) queue.add(edge.to);
-      }
-    }
-    return result;
+  /// Вычисляет изолированную область подсветки для котельной [boilerHouseId]:
+  /// сама котельная, только её дома, только её теплотрасса и узлы сети.
+  BoilerHoverScope _computeHoverScopeForBoilerHouse(
+    MapDataState data,
+    int boilerHouseId,
+  ) {
+    return computeBoilerHoverScope(
+      boilerHouseId: boilerHouseId,
+      locations: data.locations,
+      nodes: data.networkNodes,
+      segments: data.pipeSegments,
+    );
   }
 
   BoilerHouseResponse? _resolveBoilerHouseById(
@@ -1551,19 +1532,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
       segmentHitRadiusPt: 19.0,
     );
     final nextHoverUuid = hits.isNotEmpty ? hits.first.segment?.localUuid : null;
-    if (nextHoverUuid != _hoveredSegmentUuid || _hoveredBoilerHouseId != null) {
+    if (nextHoverUuid != _hoveredSegmentUuid ||
+        _hoveredBoilerHouseId != null ||
+        _hoveredHouseId != null) {
       setState(() {
         _hoveredSegmentUuid = nextHoverUuid;
         _hoveredBoilerHouseId = null;
+        _hoveredHouseId = null;
       });
     }
   }
 
   void _onMapPointerExit(PointerExitEvent event) {
-    if (_hoveredSegmentUuid != null || _hoveredBoilerHouseId != null) {
+    if (_hoveredSegmentUuid != null ||
+        _hoveredBoilerHouseId != null ||
+        _hoveredHouseId != null) {
       setState(() {
         _hoveredSegmentUuid = null;
         _hoveredBoilerHouseId = null;
+        _hoveredHouseId = null;
       });
     }
     final editorState = ref.read(networkEditorProvider);
@@ -3457,6 +3444,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
               final selectedBhId = _selectedBoilerHouse?.id;
               final brightness = Theme.of(context).brightness;
               final networkHash = _computeNetworkHash(mapVisualData);
+              final hoveredBoilerScope = _hoveredBoilerHouseId != null
+                  ? _computeHoverScopeForBoilerHouse(mapVisualData, _hoveredBoilerHouseId!)
+                  : null;
+              final hoveredBoilerSegUuids =
+                  hoveredBoilerScope?.segmentUuids ?? const <String>{};
+              final hoveredBoilerNodeUuids =
+                  hoveredBoilerScope?.nodeUuids ?? const <String>{};
+              final hoveredConnectedHouseIds =
+                  hoveredBoilerScope?.houseIds ?? const <int>{};
               final needsRebuild = _cachedLocCount < 0 ||
                   _cachedSelectedBhId != selectedBhId ||
                   _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId ||
@@ -3470,7 +3466,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   !_mapsEqual(_cachedLocColorStatuses, mapVisualData.locationColorStatuses);
               if (needsRebuild) {
                 _cachedMarkers = _buildMarkers(mapVisualData);
-                _cachedPolylines = _buildPolylines(mapVisualData);
+                _cachedPolylines = _buildPolylines(
+                  mapVisualData,
+                  hoverScope: hoveredBoilerScope,
+                );
                 _cachedSelectedBhId = selectedBhId;
                 _cachedTappedItem = _tappedItem;
                 _cachedBhCount = mapVisualData.boilerHouses.length;
@@ -3494,12 +3493,28 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   _cachedZoomBucket != _zoomBucket ||
                   supplyReturnZoomChanged ||
                   _cachedBrightness != brightness;
+              final hoveredBoilerChanged =
+                  _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId;
               final needsHoverPolylineRebuild = !needsNetworkRebuild &&
                   (_cachedHoveredSegmentUuid != _hoveredSegmentUuid ||
-                      _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId);
-              final hoveredBoilerSegUuids = _hoveredBoilerHouseId != null
-                  ? _segmentUuidsForBoilerHouse(mapVisualData, _hoveredBoilerHouseId!)
-                  : const <String>{};
+                      hoveredBoilerChanged);
+              Set<String> collectSelectedEndpoints() {
+                final highlightedEndpoints = <String>{};
+                if (_selectedSegmentUuid != null) {
+                  for (final s in mapVisualData.pipeSegments) {
+                    if (s.localUuid == _selectedSegmentUuid) {
+                      if (s.startNodeLocalUuid.isNotEmpty) {
+                        highlightedEndpoints.add(s.startNodeLocalUuid);
+                      }
+                      if (s.endNodeLocalUuid.isNotEmpty) {
+                        highlightedEndpoints.add(s.endNodeLocalUuid);
+                      }
+                      break;
+                    }
+                  }
+                }
+                return highlightedEndpoints;
+              }
               if (needsNetworkRebuild) {
                 final canReadNet = ref
                     .read(permissionStateProvider)
@@ -3520,20 +3535,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     emergencySegmentColorStatuses: mapVisualData.emergencySegmentColorStatuses,
                   );
 
-                  final highlightedEndpoints = <String>{};
-                  if (_selectedSegmentUuid != null) {
-                    for (final s in mapVisualData.pipeSegments) {
-                      if (s.localUuid == _selectedSegmentUuid) {
-                        if (s.startNodeLocalUuid.isNotEmpty) {
-                          highlightedEndpoints.add(s.startNodeLocalUuid);
-                        }
-                        if (s.endNodeLocalUuid.isNotEmpty) {
-                          highlightedEndpoints.add(s.endNodeLocalUuid);
-                        }
-                        break;
-                      }
-                    }
-                  }
+                  final highlightedEndpoints = collectSelectedEndpoints();
 
                   _cachedNetworkNodeMarkers = buildHeatingNetworkNodeMarkers(
                     nodes: mapVisualData.networkNodes,
@@ -3542,6 +3544,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     filterBoilerHouseId: selectedBhId,
                     selectedNodeLocalUuid: _selectedNodeUuid,
                     highlightedEndpointUuids: highlightedEndpoints,
+                    hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                    hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                     emergencyNodeIds: mapVisualData.emergencyNodeIds,
                     onNodeTap: (node) => _selectNetworkHit(
                       NetworkHitCandidate.node(distancePx: 0, node: node),
@@ -3580,6 +3584,22 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     emergencySegmentIds: mapVisualData.emergencySegmentIds,
                     emergencySegmentColorStatuses: mapVisualData.emergencySegmentColorStatuses,
                   );
+                  if (hoveredBoilerChanged) {
+                    _cachedNetworkNodeMarkers = buildHeatingNetworkNodeMarkers(
+                      nodes: mapVisualData.networkNodes,
+                      currentZoom: _currentMapZoom,
+                      brightness: brightness,
+                      filterBoilerHouseId: selectedBhId,
+                      selectedNodeLocalUuid: _selectedNodeUuid,
+                      highlightedEndpointUuids: collectSelectedEndpoints(),
+                      hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                      hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
+                      emergencyNodeIds: mapVisualData.emergencyNodeIds,
+                      onNodeTap: (node) => _selectNetworkHit(
+                        NetworkHitCandidate.node(distancePx: 0, node: node),
+                      ),
+                    );
+                  }
                 }
                 _cachedHoveredSegmentUuid = _hoveredSegmentUuid;
                 _cachedHoveredBoilerHouseId = _hoveredBoilerHouseId;
@@ -3686,6 +3706,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             emergencyColorStatuses: mapVisualData.emergencySegmentColorStatuses,
                             filterBoilerHouseId: selectedBhId,
                             contourFilter: _networkContourFilter,
+                            onlySegmentUuids: _hoveredBoilerHouseId != null
+                                ? hoveredBoilerSegUuids
+                                : null,
                           ),
                         if (_cachedNetworkPolylines.isNotEmpty)
                           PolylineLayer(polylines: _cachedNetworkPolylines),
@@ -3697,6 +3720,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               for (final seg in mapVisualData.pipeSegments) {
                                 final bhId = seg.boilerHouseId;
                                 if (bhId == null || seg.coordinates.length < 2) continue;
+                                if (_hoveredBoilerHouseId != null &&
+                                    bhId != _hoveredBoilerHouseId &&
+                                    !hoveredBoilerSegUuids.contains(seg.localUuid)) {
+                                  continue;
+                                }
                                 final ov = telMap[bhId];
                                 if (ov == null) continue;
                                 final isCrit = ov.overallStatus == 'critical';
@@ -3730,6 +3758,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             contourFilter: _networkContourFilter,
                             selectedSegmentLocalUuid: _selectedSegmentUuid,
                             hoveredSegmentLocalUuid: _hoveredSegmentUuid,
+                            onlySegmentUuids: _hoveredBoilerHouseId != null
+                                ? hoveredBoilerSegUuids
+                                : null,
                             colorMode: _networkColorMode,
                           ),
                         if (_cachedNetworkNodeMarkers.isNotEmpty)
@@ -3753,6 +3784,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 visible: _showTemporaryRepairs,
                                 filterBoilerHouseId: selectedBhId,
                                 contourFilter: _networkContourFilter,
+                                hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                                hoveredBoilerSegmentUuids: hoveredBoilerSegUuids,
+                                hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                                 onTapClamp: (inc) {
                                   HapticFeedback.selectionClick();
                                   _collapseSheet();
@@ -3778,6 +3812,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           segments: mapVisualData.pipeSegments,
                           nodes: mapVisualData.networkNodes,
                           filterBoilerHouseId: selectedBhId,
+                          hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                          hoveredBoilerSegmentUuids: hoveredBoilerSegUuids,
+                          hoveredBoilerNodeUuids: hoveredBoilerNodeUuids,
                           onTapDefect: (inc) {
                             Navigator.of(context).push(
                               MaterialPageRoute(
@@ -3822,6 +3859,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ? (_tappedItem as BoilerHouseResponse).id
                           : selectedBhId,
                       hoveredBoilerHouseId: _hoveredBoilerHouseId,
+                      hoveredConnectedHouseIds: hoveredConnectedHouseIds,
                       selectedHouseId: _tappedItem is SavedLocationResponse
                           ? (_tappedItem as SavedLocationResponse).id
                           : null,
@@ -5118,7 +5156,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // Green polylines: boiler house → linked houses (O(BH + LOC) single pass)
   // --------------------------------------------------------------------------
-  List<Polyline> _buildPolylines(MapDataState data) {
+  List<Polyline> _buildPolylines(
+    MapDataState data, {
+    BoilerHoverScope? hoverScope,
+  }) {
     final bhPoints = <int, LatLng>{};
     for (final bh in data.boilerHouses) {
       if (_selectedBoilerHouse != null && bh.id != _selectedBoilerHouse!.id) {
@@ -5133,10 +5174,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // полупрозрачным пунктиром, а как только к дому подведён реальный участок
     // `PipeSegment` (через `building_entry`) — схематическая прямая скрывается.
     final hasAnyRealNetwork = data.pipeSegments.isNotEmpty;
-    final lineColor = AppTheme.green(context).withValues(
+    final green = AppTheme.green(context);
+    final normalColor = green.withValues(
       alpha: hasAnyRealNetwork ? 0.32 : 0.48,
     );
-    final polylines = <Polyline>[];
+    final dimmedColor = green.withValues(alpha: 0.07);
+    final hoveredHaloColor = HeatingNetworkPalette.boiler3dConnectedHouse
+        .withValues(alpha: 0.28);
+    final hoveredColor = green.withValues(alpha: 0.92);
+
+    final basePolylines = <Polyline>[];
+    final highlightedHaloPolylines = <Polyline>[];
+    final highlightedPolylines = <Polyline>[];
+
     for (final loc in data.locations) {
       if (data.connectedLocationIds.contains(loc.id)) {
         continue;
@@ -5147,14 +5197,43 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (bhPoint == null || (loc.latitude == 0 && loc.longitude == 0)) {
         continue;
       }
-      polylines.add(Polyline(
-        points: [bhPoint, LatLng(loc.latitude, loc.longitude)],
-        color: lineColor,
-        strokeWidth: hasAnyRealNetwork ? 1.5 : 2.0,
-        pattern: StrokePattern.dashed(segments: const [6, 6]),
-      ));
+      final pts = [bhPoint, LatLng(loc.latitude, loc.longitude)];
+      if (hoverScope != null) {
+        final belongs = bhId == hoverScope.boilerHouseId;
+        if (belongs) {
+          highlightedHaloPolylines.add(Polyline(
+            points: pts,
+            color: hoveredHaloColor,
+            strokeWidth: 6.5,
+          ));
+          highlightedPolylines.add(Polyline(
+            points: pts,
+            color: hoveredColor,
+            strokeWidth: 2.6,
+            pattern: StrokePattern.dashed(segments: const [8, 5]),
+          ));
+        } else {
+          basePolylines.add(Polyline(
+            points: pts,
+            color: dimmedColor,
+            strokeWidth: 1.0,
+            pattern: StrokePattern.dashed(segments: const [6, 6]),
+          ));
+        }
+      } else {
+        basePolylines.add(Polyline(
+          points: pts,
+          color: normalColor,
+          strokeWidth: hasAnyRealNetwork ? 1.5 : 2.0,
+          pattern: StrokePattern.dashed(segments: const [6, 6]),
+        ));
+      }
     }
-    return polylines;
+    return [
+      ...basePolylines,
+      ...highlightedHaloPolylines,
+      ...highlightedPolylines,
+    ];
   }
 
   // --------------------------------------------------------------------------
@@ -5662,22 +5741,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
           )
         : null;
     
-    final hasIncident = data.locationIdsWithIncidents.contains(loc.id);
     final houseIncidents = _activeIncidentsForHouse(data, loc.id);
-    
-    bool hotWaterStopped = false;
-    bool heatingStopped = false;
-    
-    for (final inc in houseIncidents) {
-      if (inc.resourceHotWaterStopped == 1) hotWaterStopped = true;
-      if (inc.resourceHeatingStopped == 1) heatingStopped = true;
-    }
-    
-    // Количество жильцов без услуг
-    final residentsAffected = (hotWaterStopped || heatingStopped) ? (loc.residentsCount ?? 0) : 0;
+    final outage = HouseOutageSummary.fromActiveIncidents(
+      houseIncidents,
+      residentsCount: loc.residentsCount ?? 0,
+    );
 
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
-    final servicesProvided = !hotWaterStopped && !heatingStopped && !hasIncident;
     final screenWidth = MediaQuery.sizeOf(context).width;
     final calloutWidth = math.min(screenWidth - 32.0, screenWidth < 600 ? 320.0 : 340.0);
 
@@ -5751,34 +5821,60 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ],
                           _buildCalloutRow(Icons.people_outline_rounded, 'Жильцов: ${loc.residentsCount ?? 0}'),
                           const SizedBox(height: 7),
-                          if (servicesProvided)
-                            _buildStatusRow(Icons.check_circle_rounded, 'Услуги подаются', AppTheme.green(context))
+                          if (houseIncidents.isEmpty)
+                            _buildStatusRow(
+                              Icons.check_circle_rounded,
+                              'Отопление и ГВС подаются',
+                              AppTheme.green(context),
+                            )
                           else ...[
-                            if (houseIncidents.isNotEmpty) ...[
+                            _buildStatusRow(
+                              Icons.warning_amber_rounded,
+                              _formatIncidentCount(houseIncidents.length),
+                              outage.isFullOutage
+                                  ? AppTheme.red(context)
+                                  : AppTheme.orange(context),
+                            ),
+                            const SizedBox(height: 3),
+                            if (outage.hotWaterStopped) ...[
                               _buildStatusRow(
-                                Icons.warning_amber_rounded,
-                                _formatIncidentCount(houseIncidents.length),
+                                Icons.water_drop_rounded,
+                                'ГВС отключено',
                                 AppTheme.red(context),
                               ),
                               const SizedBox(height: 3),
                             ],
-                            if (hotWaterStopped) ...[
-                              _buildStatusRow(Icons.water_drop_rounded, 'ГВС отключено', AppTheme.red(context)),
+                            if (outage.heatingStopped) ...[
+                              _buildStatusRow(
+                                Icons.local_fire_department_rounded,
+                                'Отопление отключено',
+                                AppTheme.red(context),
+                              ),
                               const SizedBox(height: 3),
                             ],
-                            if (heatingStopped) ...[
-                              _buildStatusRow(Icons.local_fire_department_rounded, 'Отопление отключено', AppTheme.red(context)),
+                            if (outage.workingServicesLabel != null) ...[
+                              _buildStatusRow(
+                                Icons.check_circle_rounded,
+                                outage.workingServicesLabel!,
+                                AppTheme.green(context),
+                              ),
                               const SizedBox(height: 3),
                             ],
-                            if (residentsAffected > 0) ...[
+                            if (outage.affectedResidentsLabel != null) ...[
                               _buildStatusRow(
                                 Icons.people_rounded,
-                                hotWaterStopped && heatingStopped
-                                    ? 'Без отопления и ГВС: $residentsAffected чел.'
-                                    : hotWaterStopped
-                                        ? 'Без ГВС: $residentsAffected чел.'
-                                        : 'Без отопления: $residentsAffected чел.',
-                                AppTheme.orange(context),
+                                outage.affectedResidentsLabel!,
+                                outage.isFullOutage
+                                    ? AppTheme.red(context)
+                                    : AppTheme.orange(context),
+                              ),
+                              const SizedBox(height: 3),
+                            ],
+                            if (outage.hasActiveTemporaryRepair) ...[
+                              _buildStatusRow(
+                                Icons.build_rounded,
+                                'Врем. ремонт: ${outage.temporaryRepairTitle ?? 'Хомут'}',
+                                const Color(0xFFD97706),
                               ),
                               const SizedBox(height: 3),
                             ],

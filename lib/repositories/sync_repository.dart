@@ -665,6 +665,14 @@ class SyncRepository {
         supplyFullyStopped: update.clearBoilerHouse
             ? const Value(false)
             : Value.absentIfNull(update.supplyFullyStopped),
+        colorStatus: (update.clearBoilerHouse ||
+                update.supplyFullyStopped != null ||
+                update.resourceHotWaterStopped != null ||
+                update.resourceHeatingStopped != null ||
+                update.inactiveBoilerNumbers != null ||
+                update.boilerStopped != null)
+            ? const Value(null)
+            : const Value.absent(),
         pipeSegmentId: (update.clearBoilerHouse || update.clearPipeSegment)
             ? const Value(null)
             : Value.absentIfNull(update.pipeSegmentId),

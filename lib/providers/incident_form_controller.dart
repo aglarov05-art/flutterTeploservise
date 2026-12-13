@@ -29,6 +29,10 @@ part 'incident_form_controller.g.dart';
 class IncidentFormController extends _$IncidentFormController {
   static const _uuid = Uuid();
   final Map<String, ({Uint8List bytes, String name})> _webPendingPhotos = {};
+  // Предыдущие состояния ГВС/отопления до автоматической или ручной полной остановки,
+  // чтобы при отмене полной остановки (или запуске котла) не терять выбор инженера.
+  bool? _hotWaterBeforeFullStop;
+  bool? _heatingBeforeFullStop;
 
   @override
   IncidentFormState build(IncidentResponse? initialIncident) {
@@ -126,32 +130,89 @@ class IncidentFormController extends _$IncidentFormController {
   }
   void updateSeverity(String value) => state = state.copyWith(severity: value);
   // ─────────────────────────────────────────────────────────────────────
-  // Остановленные услуги и состояние котлов — ТРИ НЕЗАВИСИМЫХ факта:
+  // Инженерная связка: ресурсы (ГВС / Отопление) ↔ подача ↔ котлы:
   //
-  //   stopHotWater / stopHeating — что именно НЕ ПОЛУЧАЮТ жильцы;
-  //   inactiveBoilers            — какие котлы не работают (техника);
-  //   supplyFullyStopped         — теплоноситель прекращён полностью.
-  //
-  // Раньше они молча перезаписывали друг друга, и форма делала не то, что
-  // пользователь видел:
-  //   * «Остановить ГВС» ставил supplyFullyStopped = true — то есть
-  //     остановка одной услуги объявлялась полным прекращением подачи,
-  //     хотя отопление при этом могло идти;
-  //   * он же СТИРАЛ все отмеченные котлы (inactiveBoilers: {}) — кассир
-  //     отмечал котлы 1 и 3, потом включал ГВС, и отметки исчезали без
-  //     предупреждения;
-  //   * тумблер «Услуги поступают» после этого блокировался, и вернуть
-  //     частичный режим было нельзя — только пересоздавать форму.
-  //
-  // Теперь остановка услуги влияет только на саму услугу. Полная остановка
-  // выводится из котлов (все нерабочие → полная) либо ставится вручную.
+  //   1. Все котлы остановлены (allBoilersInactive) →
+  //      подача прекращена полностью, ГВС и отопление остановлены (заблокированы
+  //      в ON, пока хотя бы один котёл не возвращён в работу).
+  //   2. Возврат хотя бы одного котла (когда остановка была выведена из котлов) →
+  //      снимает полную остановку и возвращает ГВС/отопление в прежнее состояние.
+  //   3. Подача теплоносителя прекращена = ON (вручную, напр. авария на трассе
+  //      при исправных котлах) → автоматически включает останов ГВС и отопления,
+  //      но НЕ отмечает котлы сломанными.
+  //   4. Подача теплоносителя прекращена = OFF → снимает полный останов и
+  //      возвращает ГВС/отопление (если оба были остановлены — включает подачу).
+  //   5. Остановить ГВС = ON И Остановить отопление = ON → подача прекращена
+  //      полностью (supplyFullyStopped = true), котлы не затрагиваются.
+  //   6. Снятие останова ГВС ИЛИ отопления → если подача была полностью
+  //      прекращена (и не все котлы стоят), автоматически снимает полный останов.
+  //   7. Инцидент без отключения (все котлы рабочие, ГВС и отопление подаются,
+  //      напр. временный хомут, утечка, дефект узла) — валидный штатный сценарий.
   // ─────────────────────────────────────────────────────────────────────
 
-  void updateStopHotWater(bool value) {
+  void updateStopHotWater(bool value, {int totalBoilers = 0}) {
+    final allInactive =
+        totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
+    if (!value && allInactive) return;
+
+    final nextHeating = state.stopHeating;
+    if (value && nextHeating) {
+      if (!state.supplyFullyStopped) {
+        _hotWaterBeforeFullStop = state.stopHotWater;
+        _heatingBeforeFullStop = state.stopHeating;
+      }
+      state = state.copyWith(
+        stopHotWater: true,
+        supplyFullyStopped: true,
+        supplyFullyStoppedIsDerived: allInactive,
+      );
+      return;
+    }
+
+    if (!value && state.supplyFullyStopped) {
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
+      state = state.copyWith(
+        stopHotWater: false,
+        supplyFullyStopped: false,
+        supplyFullyStoppedIsDerived: false,
+      );
+      return;
+    }
+
     state = state.copyWith(stopHotWater: value);
   }
 
-  void updateStopHeating(bool value) {
+  void updateStopHeating(bool value, {int totalBoilers = 0}) {
+    final allInactive =
+        totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
+    if (!value && allInactive) return;
+
+    final nextHotWater = state.stopHotWater;
+    if (value && nextHotWater) {
+      if (!state.supplyFullyStopped) {
+        _hotWaterBeforeFullStop = state.stopHotWater;
+        _heatingBeforeFullStop = state.stopHeating;
+      }
+      state = state.copyWith(
+        stopHeating: true,
+        supplyFullyStopped: true,
+        supplyFullyStoppedIsDerived: allInactive,
+      );
+      return;
+    }
+
+    if (!value && state.supplyFullyStopped) {
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
+      state = state.copyWith(
+        stopHeating: false,
+        supplyFullyStopped: false,
+        supplyFullyStoppedIsDerived: false,
+      );
+      return;
+    }
+
     state = state.copyWith(stopHeating: value);
   }
 
@@ -170,6 +231,10 @@ class IncidentFormController extends _$IncidentFormController {
   }
   void updateBoilerHouse(int? id) {
     final changed = state.boilerHouseId != id;
+    if (changed) {
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
+    }
     state = state.copyWith(
       boilerHouseId: id,
       inactiveBoilers: changed ? const {} : state.inactiveBoilers,
@@ -565,10 +630,27 @@ class IncidentFormController extends _$IncidentFormController {
     };
     final allInactive = totalBoilers > 0 && nextInactive.length >= totalBoilers;
     final bool newSupplyFullyStopped;
+    bool nextStopHotWater = state.stopHotWater;
+    bool nextStopHeating = state.stopHeating;
+
     if (allInactive) {
+      if (!state.supplyFullyStopped) {
+        _hotWaterBeforeFullStop = state.stopHotWater;
+        _heatingBeforeFullStop = state.stopHeating;
+      }
       newSupplyFullyStopped = true;
+      nextStopHotWater = true;
+      nextStopHeating = true;
     } else if (state.supplyFullyStoppedIsDerived) {
       newSupplyFullyStopped = false;
+      nextStopHotWater = _hotWaterBeforeFullStop ?? false;
+      nextStopHeating = _heatingBeforeFullStop ?? false;
+      if (nextStopHotWater && nextStopHeating) {
+        nextStopHotWater = false;
+        nextStopHeating = false;
+      }
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
     } else {
       newSupplyFullyStopped = state.supplyFullyStopped;
     }
@@ -622,6 +704,8 @@ class IncidentFormController extends _$IncidentFormController {
       unitImpacts: nextImpacts,
       equipmentDefects: nextDefects ?? state.equipmentDefects,
       inactiveBoilers: nextInactive,
+      stopHotWater: nextStopHotWater,
+      stopHeating: nextStopHeating,
       supplyFullyStopped: newSupplyFullyStopped,
       supplyFullyStoppedIsDerived: allInactive,
       equipmentUnitId: primary?.equipmentUnitId,
@@ -1088,21 +1172,36 @@ class IncidentFormController extends _$IncidentFormController {
     }
 
     final allInactive = totalBoilers > 0 && newSet.length >= totalBoilers;
-    // Полная остановка следует из котлов. Если пользователь поставил её
-    // вручную (котлы ни при чём — например, авария на трассе), снимать её
-    // при возврате котла нельзя: иначе его собственный выбор молча
-    // отменяется. Поэтому снимаем только то, что сами же и выставили.
     final bool newSupplyFullyStopped;
+    bool nextStopHotWater = state.stopHotWater;
+    bool nextStopHeating = state.stopHeating;
+
     if (allInactive) {
+      if (!state.supplyFullyStopped) {
+        _hotWaterBeforeFullStop = state.stopHotWater;
+        _heatingBeforeFullStop = state.stopHeating;
+      }
       newSupplyFullyStopped = true;
+      nextStopHotWater = true;
+      nextStopHeating = true;
     } else if (state.supplyFullyStoppedIsDerived) {
       newSupplyFullyStopped = false;
+      nextStopHotWater = _hotWaterBeforeFullStop ?? false;
+      nextStopHeating = _heatingBeforeFullStop ?? false;
+      if (nextStopHotWater && nextStopHeating) {
+        nextStopHotWater = false;
+        nextStopHeating = false;
+      }
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
     } else {
       newSupplyFullyStopped = state.supplyFullyStopped;
     }
 
     state = state.copyWith(
       inactiveBoilers: newSet,
+      stopHotWater: nextStopHotWater,
+      stopHeating: nextStopHeating,
       supplyFullyStopped: newSupplyFullyStopped,
       supplyFullyStoppedIsDerived: allInactive,
     );
@@ -1110,18 +1209,43 @@ class IncidentFormController extends _$IncidentFormController {
 
   /// Ручное переключение «подача теплоносителя прекращена полностью».
   ///
-  /// Отметки котлов НЕ стираются: пользователь мог отметить котлы 1 и 3, и
-  /// после выключения тумблера его выбор должен вернуться, а не исчезнуть.
-  /// Пока все котлы отмечены нерабочими, выключить нельзя — это
-  /// противоречило бы самим котлам (тумблер в UI в этом случае disabled).
+  /// - Включение (`true`): автоматически останавливает ГВС и отопление
+  ///   (физически без теплоносителя услуги не поступают), НЕ трогая котлы.
+  /// - Выключение (`false`): запрещено, пока все котлы отмечены нерабочими;
+  ///   при снятии восстанавливает прежние флаги ГВС/отопления (или включает
+  ///   обе услуги в подачу, если до этого обе были остановлены).
   void updateSupplyFullyStopped(bool value, {int totalBoilers = 0}) {
-    final allInactive = totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
+    final allInactive =
+        totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
     if (!value && allInactive) return;
-    state = state.copyWith(
-      supplyFullyStopped: value,
-      // Ручная установка: при возврате котла её не сбрасываем.
-      supplyFullyStoppedIsDerived: value ? false : allInactive,
-    );
+
+    if (value) {
+      if (!state.supplyFullyStopped) {
+        _hotWaterBeforeFullStop = state.stopHotWater;
+        _heatingBeforeFullStop = state.stopHeating;
+      }
+      state = state.copyWith(
+        supplyFullyStopped: true,
+        supplyFullyStoppedIsDerived: false,
+        stopHotWater: true,
+        stopHeating: true,
+      );
+    } else {
+      bool nextHotWater = _hotWaterBeforeFullStop ?? false;
+      bool nextHeating = _heatingBeforeFullStop ?? false;
+      if (nextHotWater && nextHeating) {
+        nextHotWater = false;
+        nextHeating = false;
+      }
+      _hotWaterBeforeFullStop = null;
+      _heatingBeforeFullStop = null;
+      state = state.copyWith(
+        supplyFullyStopped: false,
+        supplyFullyStoppedIsDerived: allInactive,
+        stopHotWater: nextHotWater,
+        stopHeating: nextHeating,
+      );
+    }
   }
 
   /// Добавить локальный путь к фото (до сохранения инцидента)

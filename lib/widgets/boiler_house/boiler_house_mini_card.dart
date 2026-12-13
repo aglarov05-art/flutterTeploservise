@@ -16,6 +16,7 @@ import '../../providers/map_providers.dart';
 import '../../providers/network_editor_controller.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/heating_network_styles.dart';
+import '../../utils/incident_service_impact.dart';
 
 /// Блокирует ли активный инструмент «Режима конструктора сетей» обычный тап по котельной.
 /// При рисовании / расстановке ТК / правке вершин / «Ножницах» мини-карточка не всплывает,
@@ -93,9 +94,35 @@ class BoilerHouseMetrics {
       ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     final residents = houses.fold<int>(0, (sum, l) => sum + (l.residentsCount ?? 0));
 
-    final bhIncidents = data.incidents
-        .where((inc) => inc.boilerHouseId == bh.id)
-        .toList()
+    final houseIdsOfBh = {for (final l in houses) l.id};
+    final segIdsOfBh = {
+      for (final s in data.pipeSegments)
+        if (!s.isDeleted && s.backendId != null && s.boilerHouseId == bh.id)
+          s.backendId!,
+    };
+    final nodeIdsOfBh = {
+      for (final n in data.networkNodes)
+        if (!n.isDeleted && n.backendId != null && n.boilerHouseId == bh.id)
+          n.backendId!,
+    };
+
+    final bhIncidents = data.incidents.where((inc) {
+      if (inc.boilerHouseId == bh.id) return true;
+      if (inc.boilerHouseId != null && inc.boilerHouseId! > 0) return false;
+      if (inc.pipeSegmentId != null && segIdsOfBh.contains(inc.pipeSegmentId!)) {
+        return true;
+      }
+      if (inc.networkNodeId != null && nodeIdsOfBh.contains(inc.networkNodeId!)) {
+        return true;
+      }
+      if (!isThermalOrSupplyIncident(inc)) return false;
+      final affected = <int>{
+        ...?inc.affectedHouseIds,
+        if (inc.affectedHouseDetails != null)
+          for (final d in inc.affectedHouseDetails!) d.savedLocationId,
+      };
+      return affected.any(houseIdsOfBh.contains);
+    }).toList()
       ..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
 
     final activeIncs = bhIncidents
@@ -107,27 +134,52 @@ class BoilerHouseMetrics {
         )
         .toList();
 
-    int withoutHeating = 0;
-    int withoutHotWater = 0;
+    // Дедуплицированный подсчёт жильцов без отопления / без ГВС по уникальным домам
+    // (2 одновременных инцидента на одном доме не удваивают число пострадавших).
     final houseById = {for (final l in houses) l.id: l};
+    final residentsByHouseId = <int, int>{
+      for (final l in houses) l.id: l.residentsCount ?? 0,
+    };
+    final heatingOffHouseIds = <int>{};
+    final hotWaterOffHouseIds = <int>{};
+
     for (final inc in activeIncs) {
-      int incResidents = 0;
+      final heatStopped = isIncidentHeatingStopped(inc);
+      final hwStopped = isIncidentHotWaterStopped(inc);
+      if (!heatStopped && !hwStopped) continue;
+
+      final incHouseIds = <int>{};
       if (inc.affectedHouseDetails != null && inc.affectedHouseDetails!.isNotEmpty) {
         for (final d in inc.affectedHouseDetails!) {
-          incResidents += d.residentsCount ?? houseById[d.savedLocationId]?.residentsCount ?? 0;
+          incHouseIds.add(d.savedLocationId);
+          final r = d.residentsCount ??
+              d.savedLocation?.residentsCount ??
+              houseById[d.savedLocationId]?.residentsCount;
+          if (r != null && r > 0) {
+            residentsByHouseId[d.savedLocationId] = r;
+          }
         }
-      } else if (inc.affectedHouseIds != null) {
-        for (final id in inc.affectedHouseIds!) {
-          incResidents += houseById[id]?.residentsCount ?? 0;
-        }
       }
-      if (inc.resourceHeatingStopped == 1 || inc.supplyFullyStopped == true) {
-        withoutHeating += incResidents;
+      if (inc.affectedHouseIds != null) {
+        incHouseIds.addAll(inc.affectedHouseIds!);
       }
-      if (inc.resourceHotWaterStopped == 1 || inc.supplyFullyStopped == true) {
-        withoutHotWater += incResidents;
+      // Если вся подача по котельной прекращена, а дома не выбраны — считаем все дома котельной
+      if (incHouseIds.isEmpty && inc.supplyFullyStopped == true) {
+        incHouseIds.addAll(houseById.keys);
       }
+
+      if (heatStopped) heatingOffHouseIds.addAll(incHouseIds);
+      if (hwStopped) hotWaterOffHouseIds.addAll(incHouseIds);
     }
+
+    final withoutHeating = heatingOffHouseIds.fold<int>(
+      0,
+      (sum, id) => sum + (residentsByHouseId[id] ?? 0),
+    );
+    final withoutHotWater = hotWaterOffHouseIds.fold<int>(
+      0,
+      (sum, id) => sum + (residentsByHouseId[id] ?? 0),
+    );
 
     final nodes = data.networkNodes
         .where((n) => !n.isDeleted && n.boilerHouseId == bh.id)

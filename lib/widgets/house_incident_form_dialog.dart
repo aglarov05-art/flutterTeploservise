@@ -134,14 +134,17 @@ class _HouseIncidentFormDialogState
     final canOpenDigitalTwin =
         perms.hasPermission(PermissionKey.boilerHouseRead) ||
             perms.hasPermission(PermissionKey.equipmentRead);
-    final bhAddress = state.boilerHouseId == null
+    final selectedBh = state.boilerHouseId == null
         ? null
         : ref
             .watch(mapDataProvider)
             .boilerHouses
             .where((b) => b.id == state.boilerHouseId)
-            .firstOrNull
-            ?.address;
+            .firstOrNull;
+    final bhAddress = selectedBh?.address;
+    final totalBoilers = selectedBh?.totalBoilersCount ?? 0;
+    final allBoilersInactive =
+        totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
 
     return IosDialogShell(
       maxWidth: 660,
@@ -539,14 +542,34 @@ class _HouseIncidentFormDialogState
                           Icons.water_drop_rounded,
                           accent,
                           state.stopHotWater,
-                          controller.updateStopHotWater,
+                          allBoilersInactive
+                              ? null
+                              : (v) => controller.updateStopHotWater(
+                                    v,
+                                    totalBoilers: totalBoilers,
+                                  ),
+                          subtitle: allBoilersInactive
+                              ? 'Остановлено: все котлы не работают'
+                              : (state.stopHotWater
+                                  ? 'Жильцы без горячей воды'
+                                  : 'Горячая вода подаётся'),
                         ),
                         _buildToggleRow(
                           'Остановить отопление',
                           Icons.local_fire_department_rounded,
                           red,
                           state.stopHeating,
-                          controller.updateStopHeating,
+                          allBoilersInactive
+                              ? null
+                              : (v) => controller.updateStopHeating(
+                                    v,
+                                    totalBoilers: totalBoilers,
+                                  ),
+                          subtitle: allBoilersInactive
+                              ? 'Остановлено: все котлы не работают'
+                              : (state.stopHeating
+                                  ? 'Жильцы без отопления'
+                                  : 'Отопление подаётся'),
                         ),
                         _buildRow(
                           'Затронутые дома',
@@ -934,8 +957,9 @@ class _HouseIncidentFormDialogState
     IconData icon,
     Color iconColor,
     bool value,
-    ValueChanged<bool> onChanged,
-  ) {
+    ValueChanged<bool>? onChanged, {
+    String? subtitle,
+  }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -944,13 +968,29 @@ class _HouseIncidentFormDialogState
           IosSquircleIcon(icon: icon, color: iconColor, size: 28),
           const SizedBox(width: 12),
           Expanded(
-            child: Text(
-              title,
-              style: TextStyle(
-                color: cs.onSurface,
-                fontSize: 15,
-                fontWeight: FontWeight.w500,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    color: cs.onSurface,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 1),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      color: cs.onSurface.withAlpha(135),
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
           Switch.adaptive(
@@ -1758,7 +1798,6 @@ class _HouseIncidentFormDialogState
       return const SizedBox.shrink();
     }
 
-    final cs = Theme.of(context).colorScheme;
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
 
@@ -1832,41 +1871,31 @@ class _HouseIncidentFormDialogState
           ),
 
           if (totalBoilers > 0) ...[
-            // ── Тумблер «Услуги поступают» (инверсный) ──
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                children: [
-                  IosSquircleIcon(
-                    icon: state.supplyFullyStopped
-                        ? Icons.cancel_rounded
-                        : Icons.check_circle_rounded,
-                    color: state.supplyFullyStopped ? red : green,
-                    size: 28,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Услуги поступают',
-                      style: TextStyle(
-                        color: cs.onSurface,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w500,
+            // ── Прямой тумблер «Подача теплоносителя прекращена» (единый с IncidentFormScreen) ──
+            _buildToggleRow(
+              'Подача теплоносителя прекращена',
+              state.supplyFullyStopped
+                  ? Icons.cancel_rounded
+                  : Icons.check_circle_rounded,
+              state.supplyFullyStopped ? red : green,
+              state.supplyFullyStopped,
+              (state.inactiveBoilers.length >= totalBoilers &&
+                      totalBoilers > 0)
+                  ? null
+                  : (value) => controller.updateSupplyFullyStopped(
+                        value,
+                        totalBoilers: totalBoilers,
                       ),
-                    ),
-                  ),
-                  Switch.adaptive(
-                    value: !state.supplyFullyStopped,
-                    onChanged: (state.inactiveBoilers.length >= totalBoilers &&
-                            totalBoilers > 0)
-                        ? null
-                        : (value) => controller.updateSupplyFullyStopped(
-                              !value,
-                              totalBoilers: totalBoilers,
-                            ),
-                  ),
-                ],
-              ),
+              subtitle: (state.inactiveBoilers.length >= totalBoilers &&
+                      totalBoilers > 0)
+                  ? 'Все котлы остановлены — подача невозможна'
+                  : (state.supplyFullyStopped
+                      ? (state.inactiveBoilers.isEmpty
+                          ? 'ГВС и отопление остановлены (котлы в работе — останов на сети)'
+                          : 'Теплоноситель не подаётся · ГВС и отопление остановлены')
+                      : (state.stopHotWater || state.stopHeating
+                          ? 'Подача идёт частично'
+                          : 'Теплоноситель подаётся · ГВС и отопление в работе')),
             ),
 
             // ── Статус-индикатор ──
@@ -1880,22 +1909,40 @@ class _HouseIncidentFormDialogState
   Widget _buildBoilerStatusBanner(IncidentFormState state, int totalBoilers) {
     if (totalBoilers == 0) return const SizedBox.shrink();
 
+    final stoppedServices = <String>[
+      if (state.stopHotWater) 'ГВС',
+      if (state.stopHeating) 'отопление',
+    ];
+    final servicesPart = stoppedServices.isEmpty
+        ? 'ГВС и отопление подаются'
+        : 'остановлено: ${stoppedServices.join(', ')}';
+    final allInactive =
+        totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
+
     final Color toneColor;
     final IconData statusIcon;
     final String statusText;
     final String subText;
 
-    if (state.supplyFullyStopped) {
+    if (allInactive) {
       toneColor = AppTheme.red(context);
       statusIcon = Icons.error_rounded;
-      statusText = 'Полная остановка';
-      subText = 'Подача полностью прекращена';
-    } else if (state.inactiveBoilers.isEmpty && state.unitImpacts.isEmpty) {
-      toneColor = AppTheme.green(context);
-      statusIcon = Icons.check_circle_rounded;
-      statusText = 'Все котлы работают';
-      subText = 'Подача в штатном режиме';
-    } else if (state.inactiveBoilers.isEmpty && state.unitImpacts.isNotEmpty) {
+      statusText = 'Полная остановка котельной';
+      subText = 'Все $totalBoilers котлов не работают • $servicesPart';
+    } else if (state.supplyFullyStopped) {
+      toneColor = AppTheme.red(context);
+      statusIcon = Icons.error_rounded;
+      statusText = 'Подача теплоносителя прекращена';
+      subText = state.inactiveBoilers.isEmpty
+          ? 'Котлы исправны (останов на теплосети / вводе) • $servicesPart'
+          : '${state.inactiveBoilers.length} из $totalBoilers котлов не работают • $servicesPart';
+    } else if (state.inactiveBoilers.isNotEmpty) {
+      toneColor = AppTheme.orange(context);
+      statusIcon = Icons.warning_amber_rounded;
+      statusText = 'Частичная остановка котлов';
+      subText =
+          '${state.inactiveBoilers.length} из $totalBoilers котлов не работают • $servicesPart';
+    } else if (state.unitImpacts.isNotEmpty) {
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.trending_down_rounded;
       final hasReduced =
@@ -1904,21 +1951,21 @@ class _HouseIncidentFormDialogState
           ? 'Снижение мощности'
           : 'Работа с дефектом оборудования';
       subText = [
-        'Затронуто агрегатов: ${state.unitImpacts.length}',
+        'Агрегатов: ${state.unitImpacts.length}',
         if (state.powerLossMw != null && state.powerLossMw! > 0)
           '−${state.powerLossMw!.toStringAsFixed(2)} МВт',
+        servicesPart,
       ].join(' • ');
-    } else if (state.inactiveBoilers.length >= totalBoilers) {
-      toneColor = AppTheme.red(context);
-      statusIcon = Icons.error_rounded;
-      statusText = 'Полная остановка';
-      subText = 'Все $totalBoilers котлов не работают';
-    } else {
+    } else if (stoppedServices.isNotEmpty) {
       toneColor = AppTheme.orange(context);
       statusIcon = Icons.warning_amber_rounded;
-      statusText = 'Частичная остановка';
-      subText =
-          '${state.inactiveBoilers.length} из $totalBoilers котлов не работает';
+      statusText = 'Частичное ограничение подачи';
+      subText = 'Все котлы в работе • $servicesPart';
+    } else {
+      toneColor = AppTheme.green(context);
+      statusIcon = Icons.check_circle_rounded;
+      statusText = 'Инцидент без отключения подачи';
+      subText = 'Все котлы в работе • $servicesPart';
     }
 
     return IosGlassCard(

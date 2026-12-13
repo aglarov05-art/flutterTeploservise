@@ -15,6 +15,8 @@ class IncidentCard extends StatefulWidget {
   final String? assigneeName;
   final String? stoppedServicesText;
   final int affectedPopulationCount;
+  final String? affectedPopulationLabel;
+  final String? workingServicesLabel;
   final String? boilerHouseDetail;
   final String? broadcastText;
   final String? boilersInfoText; // fallback текст
@@ -55,6 +57,8 @@ class IncidentCard extends StatefulWidget {
     this.assigneeName,
     this.stoppedServicesText,
     required this.affectedPopulationCount,
+    this.affectedPopulationLabel,
+    this.workingServicesLabel,
     this.boilerHouseDetail,
     this.broadcastText,
     this.boilersInfoText,
@@ -540,10 +544,22 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
         ),
       );
     }
+    if (_shows('stoppedServices') &&
+        widget.workingServicesLabel != null &&
+        widget.workingServicesLabel!.isNotEmpty) {
+      pills.add(
+        IosStatusPill(
+          label: widget.workingServicesLabel!,
+          color: AppTheme.green(context),
+          icon: Icons.check_circle_outline_rounded,
+        ),
+      );
+    }
     if (_shows('population') && widget.affectedPopulationCount > 0) {
       pills.add(
         IosStatusPill(
-          label: 'Без услуг: ${widget.affectedPopulationCount} чел.',
+          label: widget.affectedPopulationLabel ??
+              'Без услуг: ${widget.affectedPopulationCount} чел.',
           color: AppTheme.orange(context),
           icon: Icons.people_rounded,
         ),

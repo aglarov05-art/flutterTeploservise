@@ -10,6 +10,7 @@ import '../services/realtime_event_bus.dart';
 
 import '../services/user_service.dart';
 import '../models/user_role.dart';
+import '../utils/incident_service_impact.dart';
 
 part 'incident_providers.g.dart';
 
@@ -154,6 +155,10 @@ class IncidentViewModel {
   final String? assigneeName;
   final String formattedTimestamp;
   final String? stoppedServicesText;
+  /// Инженерная подпись по жильцам без услуг (null, если услуги подаются)
+  final String? affectedResidentsLabel;
+  /// Инженерная подпись по работающим услугам (напр. «Отопление и ГВС подаются»)
+  final String? workingServicesLabel;
   final String? broadcastText;
   final String? boilersInfoText; // Информация о неработающих котлах (текст)
   /// Номера неработающих котлов для чипов в карточке
@@ -181,6 +186,8 @@ class IncidentViewModel {
     this.assigneeName,
     required this.formattedTimestamp,
     this.stoppedServicesText,
+    this.affectedResidentsLabel,
+    this.workingServicesLabel,
     this.broadcastText,
     this.boilersInfoText,
     this.inactiveBoilerNumbers = const [],
@@ -227,13 +234,22 @@ IncidentViewModel _createViewModel(
   Map<int, dynamic> usersMap, {
   IncidentTelemetryVerificationSummaryModel? telemetryVerification,
 }) {
-  // 1. Total Residents
-  int totalResidents = 0;
+  // 1. Total Residents in affected houses + инженерная оценка реального отключения
+  int totalResidentsInHouses = 0;
   if (inc.affectedHouseDetails != null) {
+    final seenHouseIds = <int>{};
     for (final hd in inc.affectedHouseDetails!) {
-      totalResidents += (hd.residentsCount ?? 0);
+      if (seenHouseIds.add(hd.savedLocationId)) {
+        totalResidentsInHouses +=
+            hd.residentsCount ?? hd.savedLocation?.residentsCount ?? 0;
+      }
     }
   }
+  final outage = IncidentOutageSummary.fromIncident(
+    inc,
+    totalResidentsInAffectedHouses: totalResidentsInHouses,
+  );
+  final totalResidents = outage.residentsWithoutServices;
 
   // 2. Assignee Name
   String? assigneeName;
@@ -280,11 +296,8 @@ IncidentViewModel _createViewModel(
     formattedTimestamp = 'с $startStr по наст. время';
   }
 
-  // 4. Stopped Services
-  List<String> stopped = [];
-  if (inc.resourceHotWaterStopped == 1) stopped.add('ГВС');
-  if (inc.resourceHeatingStopped == 1) stopped.add('Отопление');
-  final stoppedServicesText = stopped.isEmpty ? null : stopped.join(', ');
+  // 4. Stopped Services (с учётом supplyFullyStopped)
+  final stoppedServicesText = outage.stoppedServicesText;
 
   // 5. Broadcast Text — показываем конкретику, а не enum-имя
   String? broadcastText;
@@ -405,6 +418,8 @@ IncidentViewModel _createViewModel(
     assigneeName: assigneeName,
     formattedTimestamp: formattedTimestamp,
     stoppedServicesText: stoppedServicesText,
+    affectedResidentsLabel: outage.affectedResidentsLabel,
+    workingServicesLabel: outage.workingServicesLabel,
     broadcastText: broadcastText,
     boilersInfoText: boilersInfoText,
     inactiveBoilerNumbers: inactiveBoilerNums,
@@ -444,8 +459,9 @@ String _computeColorStatus(IncidentResponse inc) {
   // 6. ОДИН ресурс остановлен → partial
   if (hotWaterStopped || heatingStopped) return 'partial';
 
-  // 7. Нет деталей — full (полное отключение по умолчанию для активных инцидентов)
-  return 'full';
+  // 7. Нет остановленных услуг и котлов — partial (инцидент без полного отключения,
+  //    согласованно с map_providers._computeIncidentColorStatus)
+  return 'partial';
 }
 
 final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((ref) {

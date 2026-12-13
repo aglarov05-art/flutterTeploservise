@@ -495,8 +495,10 @@ class _IncidentEquipmentDefectPickerState
               final defectCount = impact != null
                   ? (defectsByImpactKey[impact.stableKey]?.length ?? 0)
                   : 0;
-              final isLegacyInactive = widget.supplyFullyStopped ||
-                  widget.inactiveBoilers.contains(boilerNum);
+              // Котёл отображается остановленным только если он действительно
+              // отмечен неработающим (при аварии на теплосети котлы в котельной
+              // остаются рабочими, даже если подача теплоносителя перекрыта).
+              final isLegacyInactive = widget.inactiveBoilers.contains(boilerNum);
               final (chipColor, chipIcon, modeBadge) = _impactVisualStyle(
                 context,
                 impact,

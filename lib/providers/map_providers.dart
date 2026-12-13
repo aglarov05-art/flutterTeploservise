@@ -169,7 +169,9 @@ class MapData extends _$MapData {
     
     // 1. Subscribe to local DB streams for reactive updates
     final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
-      _applyBatchUpdate((s) => s.copyWith(boilerHouses: bhs, isLoading: false));
+      _applyBatchUpdate((s) => _withRecomputedHighlights(
+        s.copyWith(boilerHouses: bhs, isLoading: false),
+      ));
     }, onError: (e) {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
@@ -178,101 +180,38 @@ class MapData extends _$MapData {
       // Дома, снятые с баланса, не показываем на главном экране и карте —
       // они перенесены в отдельный раздел «Снятые с баланса».
       final activeLocs = locs.where((l) => l.isOffBalance != true).toList();
-      _applyBatchUpdate((s) => s.copyWith(locations: activeLocs, isLoading: false));
+      _applyBatchUpdate((s) => _withRecomputedHighlights(
+        s.copyWith(locations: activeLocs, isLoading: false),
+      ));
     }, onError: (e) {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
 
     // 2. Subscribe to incidents stream for reactive pin coloring
     final incSub = syncRepo.watchAllIncidents().listen((incidents) {
-      final activeIncidents = incidents.where((inc) =>
-        inc.status != IncidentStatus.resolved &&
-        inc.status != IncidentStatus.closed &&
-        !inc.isScheduledLocal
-      ).toList();
-
-      // Compute which boiler houses have active incidents
-      final bhIds = <int>{};
-      for (final inc in activeIncidents) {
-        if (inc.boilerHouseId != null) {
-          bhIds.add(inc.boilerHouseId!);
-        }
-      }
-
-      // Compute which locations are affected by active incidents
-      final locIds = <int>{};
-      for (final inc in activeIncidents) {
-        if (inc.affectedHouseIds != null) {
-          locIds.addAll(inc.affectedHouseIds!);
-        }
-      }
-
-      // Вычисляем цветовой статус каждой котельной (приоритет: full > partial > normal)
-      final colorStatuses = <int, String>{};
-      for (final inc in activeIncidents) {
-        final bhId = inc.boilerHouseId;
-        if (bhId == null) continue;
-        final incStatus = _computeIncidentColorStatus(inc);
-        final current = colorStatuses[bhId] ?? 'normal';
-        colorStatuses[bhId] = _maxColorStatus(current, incStatus);
-      }
-
-      // Вычисляем цвет каждого дома — идентично iOS HouseAnnotation.updateStatus():
-      // цвет дома = наихудший статус инцидентов, которые его затрагивают (affectedHouseIds)
-      final locColorStatuses = <int, String>{};
-      for (final inc in activeIncidents) {
-        final incStatus = _computeIncidentColorStatus(inc);
-        if (incStatus == 'normal') continue;
-        for (final locId in (inc.affectedHouseIds ?? [])) {
-          final current = locColorStatuses[locId] ?? 'normal';
-          locColorStatuses[locId] = _maxColorStatus(current, incStatus);
-        }
-      }
-
-      final emergencySegIds = <int>{};
-      final emergencySegColors = <int, String>{};
-      final emergencyNdIds = <int>{};
-      for (final inc in activeIncidents) {
-        final incStatus = _computeIncidentColorStatus(inc);
-        if (incStatus == 'normal') continue;
-        if (inc.pipeSegmentId != null) {
-          emergencySegIds.add(inc.pipeSegmentId!);
-          final cur = emergencySegColors[inc.pipeSegmentId!] ?? 'normal';
-          emergencySegColors[inc.pipeSegmentId!] = _maxColorStatus(cur, incStatus);
-        }
-        if (inc.networkNodeId != null) {
-          emergencyNdIds.add(inc.networkNodeId!);
-        }
-      }
-
-      _applyBatchUpdate((s) => s.copyWith(
-        incidents: incidents,
-        boilerHouseIdsWithIncidents: bhIds,
-        locationIdsWithIncidents: locIds,
-        boilerHouseColorStatuses: colorStatuses,
-        locationColorStatuses: locColorStatuses,
-        emergencySegmentIds: emergencySegIds,
-        emergencySegmentColorStatuses: emergencySegColors,
-        emergencyNodeIds: emergencyNdIds,
-        isLoading: false,
+      _applyBatchUpdate((s) => _withRecomputedHighlights(
+        s.copyWith(incidents: incidents, isLoading: false),
       ));
-
     }, onError: (e) {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
 
     // 2.5. Подписка на граф тепловых сетей (с тем же 200ms UIUpdateCoalescer)
     final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
-      _applyBatchUpdate((s) => s.copyWith(
-        networkNodes: nodes,
-        connectedLocationIds: computeConnectedLocationIds(nodes, s.pipeSegments),
+      _applyBatchUpdate((s) => _withRecomputedHighlights(
+        s.copyWith(
+          networkNodes: nodes,
+          connectedLocationIds: computeConnectedLocationIds(nodes, s.pipeSegments),
+        ),
       ));
     }, onError: (_) {});
 
     final netSegsSub = syncRepo.watchActivePipeSegments().listen((segments) {
-      _applyBatchUpdate((s) => s.copyWith(
-        pipeSegments: segments,
-        connectedLocationIds: computeConnectedLocationIds(s.networkNodes, segments),
+      _applyBatchUpdate((s) => _withRecomputedHighlights(
+        s.copyWith(
+          pipeSegments: segments,
+          connectedLocationIds: computeConnectedLocationIds(s.networkNodes, segments),
+        ),
       ));
     }, onError: (_) {});
 
@@ -409,42 +348,23 @@ class MapData extends _$MapData {
     }
   }
 
-  /// Вычисляет colorStatus инцидента — ИДЕНТИЧНО iOS Incident.colorStatus computed property.
-  ///
-  /// iOS логика (Database/Incident.swift):
-  ///   supplyFullyStopped             → "full"
-  ///   hotWater && heating stopped    → "full"   (ОБА ресурса)
-  ///   colorStatus == "full" (сервер) → "full"   (все котлы нерабочие)
-  ///   colorStatus == "partial"       → "partial" (часть котлов)
-  ///   hotWater || heating stopped    → "partial" (ОДИН ресурс)
-  ///   нет деталей                   → "partial" (iOS default)
-  static String _computeIncidentColorStatus(IncidentResponse inc) {
-    // 1. supplyFullyStopped — наивысший приоритет
-    if (inc.supplyFullyStopped == true) return 'full';
-
-    final hotWaterStopped = inc.resourceHotWaterStopped == 1;
-    final heatingStopped  = inc.resourceHeatingStopped == 1;
-
-    // 2. ОБА ресурса остановлены → full (iOS: if resourceHotWaterStopped && resourceHeatingStopped)
-    if (hotWaterStopped && heatingStopped) return 'full';
-
-    // 3. Сервер посчитал full — значит все котлы нерабочие
-    if (inc.colorStatus == 'full') return 'full';
-
-    // 4. Сервер посчитал partial — часть котлов нерабочая
-    if (inc.colorStatus == 'partial') return 'partial';
-
-    // 5. ОДИН ресурс остановлен → partial (iOS: if resourceHotWaterStopped || resourceHeatingStopped)
-    if (hotWaterStopped || heatingStopped) return 'partial';
-
-    // 6. Нет деталей — iOS возвращает "partial" по умолчанию
-    return 'partial';
-  }
-
-  /// Возвращает статус с максимальным приоритетом (full > partial > normal)
-  static String _maxColorStatus(String a, String b) {
-    const priority = {'normal': 0, 'partial': 1, 'full': 2};
-    return (priority[a] ?? 0) >= (priority[b] ?? 0) ? a : b;
+  static MapDataState _withRecomputedHighlights(MapDataState s) {
+    final h = computeMapIncidentHighlights(
+      incidents: s.incidents,
+      boilerHouses: s.boilerHouses,
+      locations: s.locations,
+      pipeSegments: s.pipeSegments,
+      networkNodes: s.networkNodes,
+    );
+    return s.copyWith(
+      boilerHouseIdsWithIncidents: h.boilerHouseIdsWithIncidents,
+      locationIdsWithIncidents: h.locationIdsWithIncidents,
+      boilerHouseColorStatuses: h.boilerHouseColorStatuses,
+      locationColorStatuses: h.locationColorStatuses,
+      emergencySegmentIds: h.emergencySegmentIds,
+      emergencySegmentColorStatuses: h.emergencySegmentColorStatuses,
+      emergencyNodeIds: h.emergencyNodeIds,
+    );
   }
 
   /// Вычисляет ID домов (`SavedLocation.id`), подключённых к реальному графу `PipeSegment`
@@ -633,3 +553,214 @@ final boilerPhotosProvider =
     StreamProvider.family<List<PhotoInfo>, int>((ref, boilerHouseId) {
   return ref.watch(syncRepositoryProvider).watchBoilerPhotos(boilerHouseId);
 });
+
+/// Возвращает статус с максимальным приоритетом (`full > partial > normal`).
+String maxIncidentColorStatus(String a, String b) {
+  const priority = {'normal': 0, 'partial': 1, 'full': 2};
+  return (priority[a] ?? 0) >= (priority[b] ?? 0) ? a : b;
+}
+
+/// Определяет, относится ли инцидент к теплоснабжению / котлам / теплосети
+/// (в отличие от чисто УК-инцидента на доме без отключения ресурсов).
+bool isThermalOrSupplyIncident(IncidentResponse inc) {
+  return (inc.boilerHouseId != null && inc.boilerHouseId! > 0) ||
+      inc.supplyFullyStopped == true ||
+      inc.resourceHotWaterStopped == 1 ||
+      inc.resourceHeatingStopped == 1 ||
+      (inc.inactiveBoilerNumbers?.isNotEmpty ?? false) ||
+      inc.boilerStopped ||
+      inc.equipmentUnitId != null ||
+      inc.pipeSegmentId != null ||
+      inc.networkNodeId != null ||
+      inc.isTemporaryRepair;
+}
+
+/// Вычисляет цветовой статус активного инцидента (`normal` | `partial` | `full`):
+/// - `full` (красный): полная остановка подачи, остановка ОБОИХ ресурсов (ГВС + отопление),
+///   либо остановка ВСЕХ котлов котельной;
+/// - `partial` (оранжевый): остановка части котлов, одного ресурса (ГВС или отопление),
+///   либо активный инцидент БЕЗ отключения подачи/ресурсов;
+/// - `normal`: закрытый, решённый или ещё не начавшийся запланированный инцидент.
+String computeIncidentColorStatus(
+  IncidentResponse inc, {
+  int? totalBoilersCount,
+}) {
+  if (inc.status == IncidentStatus.resolved ||
+      inc.status == IncidentStatus.closed ||
+      inc.isScheduledLocal) {
+    return 'normal';
+  }
+  if (inc.supplyFullyStopped == true) return 'full';
+
+  final hotWaterStopped = inc.resourceHotWaterStopped == 1;
+  final heatingStopped = inc.resourceHeatingStopped == 1;
+  if (hotWaterStopped && heatingStopped) return 'full';
+
+  final stoppedBoilers = inc.inactiveBoilerNumbers?.length ?? 0;
+  final effectiveStoppedBoilers =
+      stoppedBoilers > 0 ? stoppedBoilers : (inc.boilerStopped ? 1 : 0);
+  if (effectiveStoppedBoilers > 0) {
+    final total = totalBoilersCount ?? inc.boilerHouse?.totalBoilersCount;
+    if (total != null && total > 0) {
+      return effectiveStoppedBoilers >= total ? 'full' : 'partial';
+    }
+    return inc.colorStatus == 'full' ? 'full' : 'partial';
+  }
+
+  // Один ресурс остановлен или инцидент без отключения — строго оранжевый (`partial`).
+  return 'partial';
+}
+
+/// Снимок цветовых статусов и активных маркеров карты по всем активным инцидентам.
+class MapIncidentHighlights {
+  final Set<int> boilerHouseIdsWithIncidents;
+  final Set<int> locationIdsWithIncidents;
+  final Map<int, String> boilerHouseColorStatuses;
+  final Map<int, String> locationColorStatuses;
+  final Set<int> emergencySegmentIds;
+  final Map<int, String> emergencySegmentColorStatuses;
+  final Set<int> emergencyNodeIds;
+
+  const MapIncidentHighlights({
+    required this.boilerHouseIdsWithIncidents,
+    required this.locationIdsWithIncidents,
+    required this.boilerHouseColorStatuses,
+    required this.locationColorStatuses,
+    required this.emergencySegmentIds,
+    required this.emergencySegmentColorStatuses,
+    required this.emergencyNodeIds,
+  });
+}
+
+/// Единый расчёт подсветки котельных, домов, труб и узлов по активным инцидентам.
+/// Гарантирует, что котельная красится в `full` (красный) при аварии / полной остановке
+/// и в `partial` (оранжевый) при частичном отключении или инциденте без отключения —
+/// как при прямом `inc.boilerHouseId`, так и когда инцидент привязан к участку/узлу
+/// теплосети или к домам этой котельной с отключением ресурсов.
+MapIncidentHighlights computeMapIncidentHighlights({
+  required List<IncidentResponse> incidents,
+  required List<BoilerHouseResponse> boilerHouses,
+  required List<SavedLocationResponse> locations,
+  required List<PipeSegmentModel> pipeSegments,
+  required List<NetworkNodeModel> networkNodes,
+}) {
+  final activeIncidents = incidents
+      .where(
+        (inc) =>
+            inc.status != IncidentStatus.resolved &&
+            inc.status != IncidentStatus.closed &&
+            !inc.isScheduledLocal,
+      )
+      .toList();
+
+  final totalBoilersByBhId = <int, int>{
+    for (final bh in boilerHouses)
+      if ((bh.totalBoilersCount ?? 0) > 0) bh.id: bh.totalBoilersCount!,
+  };
+  final locBoilerById = <int, int>{
+    for (final loc in locations)
+      if (loc.boilerHouseId != null && loc.boilerHouseId! > 0)
+        loc.id: loc.boilerHouseId!,
+  };
+  final segBoilerById = <int, int>{
+    for (final s in pipeSegments)
+      if (!s.isDeleted &&
+          s.backendId != null &&
+          s.boilerHouseId != null &&
+          s.boilerHouseId! > 0)
+        s.backendId!: s.boilerHouseId!,
+  };
+  final nodeBoilerById = <int, int>{
+    for (final n in networkNodes)
+      if (!n.isDeleted &&
+          n.backendId != null &&
+          n.boilerHouseId != null &&
+          n.boilerHouseId! > 0)
+        n.backendId!: n.boilerHouseId!,
+  };
+
+  final bhIds = <int>{};
+  final locIds = <int>{};
+  final bhColorStatuses = <int, String>{};
+  final locColorStatuses = <int, String>{};
+  final emergencySegIds = <int>{};
+  final emergencySegColors = <int, String>{};
+  final emergencyNdIds = <int>{};
+
+  for (final inc in activeIncidents) {
+    final incHouseIds = <int>{
+      ...?inc.affectedHouseIds,
+      if (inc.affectedHouseDetails != null)
+        for (final d in inc.affectedHouseDetails!) d.savedLocationId,
+    };
+    locIds.addAll(incHouseIds);
+
+    final incBhIds = <int>{};
+    if (inc.boilerHouseId != null && inc.boilerHouseId! > 0) {
+      incBhIds.add(inc.boilerHouseId!);
+    }
+    if (inc.pipeSegmentId != null) {
+      final segBh = segBoilerById[inc.pipeSegmentId!];
+      if (segBh != null) incBhIds.add(segBh);
+    }
+    if (inc.networkNodeId != null) {
+      final nodeBh = nodeBoilerById[inc.networkNodeId!];
+      if (nodeBh != null) incBhIds.add(nodeBh);
+    }
+    if (incBhIds.isEmpty && isThermalOrSupplyIncident(inc)) {
+      for (final locId in incHouseIds) {
+        final locBh = locBoilerById[locId];
+        if (locBh != null) incBhIds.add(locBh);
+      }
+    }
+
+    for (final bhId in incBhIds) {
+      final bhStatus = computeIncidentColorStatus(
+        inc,
+        totalBoilersCount: totalBoilersByBhId[bhId],
+      );
+      if (bhStatus == 'normal') continue;
+      bhIds.add(bhId);
+      bhColorStatuses[bhId] = maxIncidentColorStatus(
+        bhColorStatuses[bhId] ?? 'normal',
+        bhStatus,
+      );
+    }
+
+    final primaryTotalBoilers = inc.boilerHouseId != null
+        ? totalBoilersByBhId[inc.boilerHouseId!]
+        : (incBhIds.length == 1 ? totalBoilersByBhId[incBhIds.first] : null);
+    final incStatus = computeIncidentColorStatus(
+      inc,
+      totalBoilersCount: primaryTotalBoilers,
+    );
+    if (incStatus == 'normal') continue;
+
+    for (final locId in incHouseIds) {
+      locColorStatuses[locId] = maxIncidentColorStatus(
+        locColorStatuses[locId] ?? 'normal',
+        incStatus,
+      );
+    }
+    if (inc.pipeSegmentId != null) {
+      emergencySegIds.add(inc.pipeSegmentId!);
+      emergencySegColors[inc.pipeSegmentId!] = maxIncidentColorStatus(
+        emergencySegColors[inc.pipeSegmentId!] ?? 'normal',
+        incStatus,
+      );
+    }
+    if (inc.networkNodeId != null) {
+      emergencyNdIds.add(inc.networkNodeId!);
+    }
+  }
+
+  return MapIncidentHighlights(
+    boilerHouseIdsWithIncidents: bhIds,
+    locationIdsWithIncidents: locIds,
+    boilerHouseColorStatuses: bhColorStatuses,
+    locationColorStatuses: locColorStatuses,
+    emergencySegmentIds: emergencySegIds,
+    emergencySegmentColorStatuses: emergencySegColors,
+    emergencyNodeIds: emergencyNdIds,
+  );
+}
