@@ -7,6 +7,7 @@ import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../widgets/base_card.dart';
 import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../widgets/equipment/incident_equipment_defect_picker.dart';
@@ -95,6 +96,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     if ((preset != null && preset.isNotEmpty) || hasNetworkPreset) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
+        final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
         final controller = ref.read(
           incidentFormControllerProvider(widget.initialIncident).notifier,
         );
@@ -102,13 +104,24 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           controller.updateTitle(preset);
           final severity = IncidentTypeCatalog.suggestedSeverity(preset);
           if (severity != null) controller.updateSeverity(severity);
-          final (heating, hotWater) =
-              IncidentTypeCatalog.suggestedResources(preset);
-          if (heating) controller.updateStopHeating(true);
-          if (hotWater) controller.updateStopHotWater(true);
-          if (IncidentTypeCatalog.isManagementType(preset)) {
+          if (hasRso) {
+            final (heating, hotWater) =
+                IncidentTypeCatalog.suggestedResources(preset);
+            if (heating) controller.updateStopHeating(true);
+            if (hotWater) controller.updateStopHotWater(true);
+          } else {
+            controller.updateStopHeating(false);
+            controller.updateStopHotWater(false);
+          }
+          if (!hasRso || IncidentTypeCatalog.isManagementType(preset)) {
             controller.updateBoilerHouse(null);
           }
+        }
+        if (!hasRso) {
+          controller.updateBoilerHouse(null);
+          controller.updateStopHeating(false);
+          controller.updateStopHotWater(false);
+          return;
         }
         // Если инцидент создаётся с конкретного контура трубы (ГВС / Отопление / 4-трубная),
         // выставляем ровно те ресурсы, которые несёт этот контур.
@@ -360,6 +373,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           final isValid = _formKey.currentState!.validate();
                           debugPrint('🔘 [IncidentForm] validate() => $isValid');
                           if (isValid) {
+                            if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
+                              controller.updateBoilerHouse(null);
+                              controller.updateStopHotWater(false);
+                              controller.updateStopHeating(false);
+                            }
                             final success = await controller.save();
                             debugPrint('🔘 [IncidentForm] save() => $success');
                             if (success && context.mounted) {
@@ -387,6 +405,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                   final isValid = _formKey.currentState!.validate();
                                   debugPrint('🔘 [IncidentForm] validate() => $isValid');
                                   if (isValid) {
+                                    if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
+                                      controller.updateBoilerHouse(null);
+                                      controller.updateStopHotWater(false);
+                                      controller.updateStopHeating(false);
+                                    }
                                     final success = await controller.save(
                                       ifUnmodifiedSince: _conflictCtrl?.baseVersion,
                                       onConflict: (e) => _conflictCtrl?.handleHttpConflict(e) == true,
@@ -415,26 +438,30 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           builder: (context, constraints) {
             final isWide = constraints.maxWidth >= 1020;
             final hPad = AppTheme.pageHorizontalPadding(constraints.maxWidth);
+            final orgFn = ref.watch(currentOrganizationFunctionProvider);
+            final hasRso = orgFn.hasRso;
             final isManagementType =
                 IncidentTypeCatalog.isManagementType(state.title);
             final perms = ref.watch(permissionStateProvider);
-            final canOpenDigitalTwin =
-                perms.hasPermission(PermissionKey.boilerHouseRead) ||
-                    perms.hasPermission(PermissionKey.equipmentRead);
-            final selectedBoilerHouse = state.boilerHouseId == null
+            final canOpenDigitalTwin = hasRso &&
+                (perms.hasPermission(PermissionKey.boilerHouseRead) ||
+                    perms.hasPermission(PermissionKey.equipmentRead));
+            final selectedBoilerHouse = (!hasRso || state.boilerHouseId == null)
                 ? null
                 : mapData.boilerHouses
                     .where((bh) => bh.id == state.boilerHouseId)
                     .firstOrNull;
             final serverBoilerCount = selectedBoilerHouse?.totalBoilersCount;
-            final totalBoilers = !isManagementType && state.boilerHouseId != null
-                ? ((serverBoilerCount != null && serverBoilerCount > 0)
-                    ? serverBoilerCount
-                    : _localBoilerCount)
-                : 0;
+            final totalBoilers =
+                hasRso && !isManagementType && state.boilerHouseId != null
+                    ? ((serverBoilerCount != null && serverBoilerCount > 0)
+                        ? serverBoilerCount
+                        : _localBoilerCount)
+                    : 0;
             final allBoilersInactive =
                 totalBoilers > 0 && state.inactiveBoilers.length >= totalBoilers;
-            final existingVerif = (widget.initialIncident != null &&
+            final existingVerif = (hasRso &&
+                    widget.initialIncident != null &&
                     widget.initialIncident!.id > 0)
                 ? ref.watch(
                     incidentVerificationsSummaryProvider,
@@ -472,95 +499,62 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   value: state.title,
                   onPick: () => _pickType(state, controller),
                 ),
-                const SizedBox(height: 14),
-                if (isManagementType)
-                  Container(
-                    key: const ValueKey('incident_uk_no_boiler_banner'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppTheme.accent(context).withAlpha(18),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppTheme.accent(context).withAlpha(70),
+                if (hasRso) ...[
+                  const SizedBox(height: 14),
+                  if (isManagementType)
+                    Container(
+                      key: const ValueKey('incident_uk_no_boiler_banner'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.apartment_rounded,
-                          size: 18,
-                          color: AppTheme.accent(context),
+                      decoration: BoxDecoration(
+                        color: AppTheme.accent(context).withAlpha(18),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: AppTheme.accent(context).withAlpha(70),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Управляющая компания — котельная и свойства котлов не используются.',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: Theme.of(context).colorScheme.onSurface,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.apartment_rounded,
+                            size: 18,
+                            color: AppTheme.accent(context),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Управляющая компания — котельная и свойства котлов не используются.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  )
-                else ...[
-                  DropdownButtonFormField<int?>(
-                    key: ValueKey('incident_bh_dropdown_${state.boilerHouseId}'),
-                    initialValue: mapData.boilerHouses
-                            .any((bh) => bh.id == state.boilerHouseId)
-                        ? state.boilerHouseId
-                        : null,
-                    isExpanded: true,
-                    itemHeight: null,
-                    dropdownColor: Theme.of(context).colorScheme.surface,
-                    decoration: _inputDecoration('Котельная (необязательно для УК)'),
-                    selectedItemBuilder: (ctx) => [
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Без котельной (УК / общедомовой)',
-                          softWrap: true,
-                          style: TextStyle(
-                            color: Theme.of(ctx)
-                                .colorScheme
-                                .onSurface
-                                .withAlpha(185),
-                            fontSize: 13.5,
-                            height: 1.2,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
+                        ],
                       ),
-                      ...mapData.boilerHouses.map((bh) {
-                        return Align(
+                    )
+                  else ...[
+                    DropdownButtonFormField<int?>(
+                      key: ValueKey('incident_bh_dropdown_${state.boilerHouseId}'),
+                      initialValue: mapData.boilerHouses
+                              .any((bh) => bh.id == state.boilerHouseId)
+                          ? state.boilerHouseId
+                          : null,
+                      isExpanded: true,
+                      itemHeight: null,
+                      dropdownColor: Theme.of(context).colorScheme.surface,
+                      decoration: _inputDecoration('Котельная (необязательно для УК)'),
+                      selectedItemBuilder: (ctx) => [
+                        Align(
                           alignment: Alignment.centerLeft,
-                          child: Text(
-                            bh.address,
-                            softWrap: true,
-                            style: TextStyle(
-                              color: Theme.of(ctx).colorScheme.onSurface,
-                              fontSize: 13.5,
-                              height: 1.2,
-                            ),
-                          ),
-                        );
-                      }),
-                    ],
-                    items: [
-                      DropdownMenuItem<int?>(
-                        value: null,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
                           child: Text(
                             'Без котельной (УК / общедомовой)',
                             softWrap: true,
                             style: TextStyle(
-                              color: Theme.of(context)
+                              color: Theme.of(ctx)
                                   .colorScheme
                                   .onSurface
                                   .withAlpha(185),
@@ -570,54 +564,88 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                             ),
                           ),
                         ),
-                      ),
-                      ...mapData.boilerHouses.map((bh) {
-                        return DropdownMenuItem<int?>(
-                          value: bh.id,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
+                        ...mapData.boilerHouses.map((bh) {
+                          return Align(
+                            alignment: Alignment.centerLeft,
                             child: Text(
                               bh.address,
                               softWrap: true,
                               style: TextStyle(
-                                color: Theme.of(context).colorScheme.onSurface,
+                                color: Theme.of(ctx).colorScheme.onSurface,
                                 fontSize: 13.5,
                                 height: 1.2,
                               ),
                             ),
+                          );
+                        }),
+                      ],
+                      items: [
+                        DropdownMenuItem<int?>(
+                          value: null,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Text(
+                              'Без котельной (УК / общедомовой)',
+                              softWrap: true,
+                              style: TextStyle(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .onSurface
+                                    .withAlpha(185),
+                                fontSize: 13.5,
+                                height: 1.2,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
                           ),
-                        );
-                      }),
-                    ],
-                    onChanged: (v) {
-                      controller.updateBoilerHouse(v);
-                      setState(() => _localBoilerCount = 1);
-                    },
-                  ),
-                  if (state.boilerHouseId != null && state.boilerHouseId! > 0) ...[
-                    const SizedBox(height: 10),
-                    BoilerLiveTelemetryBanner(
-                      boilerHouseId: state.boilerHouseId!,
-                      boilerHouseAddress: selectedBoilerHouse?.address,
-                      canOpenDigitalTwin: canOpenDigitalTwin,
-                      compact: true,
-                    ),
-                  ],
-                  if (existingVerif != null) ...[
-                    const SizedBox(height: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.accent(context).withAlpha(
-                          Theme.of(context).brightness == Brightness.dark
-                              ? 24
-                              : 14,
                         ),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
+                        ...mapData.boilerHouses.map((bh) {
+                          return DropdownMenuItem<int?>(
+                            value: bh.id,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              child: Text(
+                                bh.address,
+                                softWrap: true,
+                                style: TextStyle(
+                                  color: Theme.of(context).colorScheme.onSurface,
+                                  fontSize: 13.5,
+                                  height: 1.2,
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                      onChanged: (v) {
+                        controller.updateBoilerHouse(v);
+                        setState(() => _localBoilerCount = 1);
+                      },
+                    ),
+                    if (state.boilerHouseId != null && state.boilerHouseId! > 0) ...[
+                      const SizedBox(height: 10),
+                      BoilerLiveTelemetryBanner(
+                        boilerHouseId: state.boilerHouseId!,
+                        boilerHouseAddress: selectedBoilerHouse?.address,
+                        canOpenDigitalTwin: canOpenDigitalTwin,
+                        compact: true,
+                      ),
+                    ],
+                    if (existingVerif != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.accent(context).withAlpha(
+                            Theme.of(context).brightness == Brightness.dark
+                                ? 24
+                                : 14,
+                          ),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
                           color: AppTheme.accent(context).withAlpha(65),
                           width: 0.75,
                         ),
@@ -660,18 +688,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                       ),
                     ),
                   ],
-                  if (state.boilerHouseId == null) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      'Для жалоб по УК (уборка, кровля, свет, лифт) котельную можно не выбирать.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Theme.of(context)
-                            .colorScheme
-                            .onSurface
-                            .withAlpha(145),
+                    if (state.boilerHouseId == null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Для жалоб по УК (уборка, кровля, свет, лифт) котельную можно не выбирать.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onSurface
+                              .withAlpha(145),
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ],
                 const SizedBox(height: 16),
@@ -977,56 +1006,58 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           );
 
           final resourcesSection = _buildSection(
-            title: 'ЗАТРОНУТЫЕ РЕСУРСЫ И ДОМА',
+            title: hasRso ? 'ЗАТРОНУТЫЕ РЕСУРСЫ И ДОМА' : 'ЗАТРОНУТЫЕ ДОМА',
             child: Column(
               children: [
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: IosSquircleIcon(icon: Icons.water_drop_rounded, color: AppTheme.accent(context), size: 32),
-                  title: Text('Остановить ГВС', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
-                  subtitle: Text(
-                    allBoilersInactive
-                        ? 'Остановлено: все котлы не работают'
-                        : (state.stopHotWater
-                            ? 'Жильцы без горячей воды'
-                            : 'Горячая вода подаётся'),
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
+                if (hasRso) ...[
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: IosSquircleIcon(icon: Icons.water_drop_rounded, color: AppTheme.accent(context), size: 32),
+                    title: Text('Остановить ГВС', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
+                    subtitle: Text(
+                      allBoilersInactive
+                          ? 'Остановлено: все котлы не работают'
+                          : (state.stopHotWater
+                              ? 'Жильцы без горячей воды'
+                              : 'Горячая вода подаётся'),
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
+                    ),
+                    value: state.stopHotWater,
+                    onChanged: allBoilersInactive
+                        ? null
+                        : (v) => controller.updateStopHotWater(
+                              v,
+                              totalBoilers: totalBoilers,
+                            ),
                   ),
-                  value: state.stopHotWater,
-                  onChanged: allBoilersInactive
-                      ? null
-                      : (v) => controller.updateStopHotWater(
-                            v,
-                            totalBoilers: totalBoilers,
-                          ),
-                ),
-                Divider(color: AppTheme.glassBorder(context)),
-                SwitchListTile.adaptive(
-                  contentPadding: EdgeInsets.zero,
-                  secondary: IosSquircleIcon(icon: Icons.local_fire_department_rounded, color: AppTheme.red(context), size: 32),
-                  title: Text('Остановить отопление', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
-                  subtitle: Text(
-                    allBoilersInactive
-                        ? 'Остановлено: все котлы не работают'
-                        : (state.stopHeating
-                            ? 'Жильцы без отопления'
-                            : 'Отопление подаётся'),
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
+                  Divider(color: AppTheme.glassBorder(context)),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: IosSquircleIcon(icon: Icons.local_fire_department_rounded, color: AppTheme.red(context), size: 32),
+                    title: Text('Остановить отопление', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
+                    subtitle: Text(
+                      allBoilersInactive
+                          ? 'Остановлено: все котлы не работают'
+                          : (state.stopHeating
+                              ? 'Жильцы без отопления'
+                              : 'Отопление подаётся'),
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(128), fontSize: 12),
+                    ),
+                    value: state.stopHeating,
+                    onChanged: allBoilersInactive
+                        ? null
+                        : (v) => controller.updateStopHeating(
+                              v,
+                              totalBoilers: totalBoilers,
+                            ),
                   ),
-                  value: state.stopHeating,
-                  onChanged: allBoilersInactive
-                      ? null
-                      : (v) => controller.updateStopHeating(
-                            v,
-                            totalBoilers: totalBoilers,
-                          ),
-                ),
-                if (!isManagementType && state.boilerHouseId != null) ...[
-                  Divider(color: AppTheme.glassBorder(context)),
-                  _buildHeatingNetworkLinkBlock(context, state, controller, mapData),
-                  _buildTemporaryRepairBlock(context, state, controller),
-                ] else
-                  Divider(color: AppTheme.glassBorder(context)),
+                  if (!isManagementType && state.boilerHouseId != null) ...[
+                    Divider(color: AppTheme.glassBorder(context)),
+                    _buildHeatingNetworkLinkBlock(context, state, controller, mapData),
+                    _buildTemporaryRepairBlock(context, state, controller),
+                  ] else
+                    Divider(color: AppTheme.glassBorder(context)),
+                ],
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const IosSquircleIcon(icon: Icons.apartment_rounded, color: AppTheme.systemIndigo, size: 32),
@@ -1051,7 +1082,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           );
 
           final showBoilersSection =
-              !isManagementType && state.boilerHouseId != null;
+              hasRso && !isManagementType && state.boilerHouseId != null;
           final boilersSection = !showBoilersSection
               ? const SizedBox.shrink()
               : _buildBoilerSection(context, state, controller, mapData);
@@ -1872,15 +1903,17 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     IncidentFormState state,
     IncidentFormController controller,
   ) async {
+    final orgFn = ref.read(currentOrganizationFunctionProvider);
     final picked = await IncidentTypePicker.show(
       context,
       selected: state.title.isEmpty ? null : state.title,
+      organizationFunction: orgFn,
     );
     if (picked == null) return;
     controller.updateTitle(picked);
 
     final isMgmt = IncidentTypeCatalog.isManagementType(picked);
-    if (isMgmt) {
+    if (!orgFn.hasRso || isMgmt) {
       // Управляющая компания котлами не занимается: сбрасываем котельную,
       // котлы, дефекты оборудования и привязку к теплосети.
       controller.updateBoilerHouse(null);
@@ -1890,6 +1923,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     final severity = IncidentTypeCatalog.suggestedSeverity(picked);
     if (severity != null && (isNew || state.severity.isEmpty)) {
       controller.updateSeverity(severity);
+    }
+    if (!orgFn.hasRso) {
+      controller.updateStopHeating(false);
+      controller.updateStopHotWater(false);
+      return;
     }
     if (isNew) {
       final (heating, hotWater) =
@@ -1918,28 +1956,34 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     IncidentFormController controller,
   ) {
     final mapData = ref.read(mapDataProvider);
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
     final boilerHouseById = {
-      for (final bh in mapData.boilerHouses) bh.id: bh.address,
+      if (hasRso)
+        for (final bh in mapData.boilerHouses) bh.id: bh.address,
     };
-    final baseHouses = state.boilerHouseId != null
-        ? mapData.locations
-            .where((loc) => loc.boilerHouseId == state.boilerHouseId)
-            .toList()
-        : mapData.locations
-            .where(
-              (loc) =>
-                  (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
-                  state.affectedHouseIds.contains(loc.id),
-            )
-            .toList();
+    final baseHouses = !hasRso
+        ? mapData.locations.toList()
+        : (state.boilerHouseId != null
+            ? mapData.locations
+                .where((loc) => loc.boilerHouseId == state.boilerHouseId)
+                .toList()
+            : mapData.locations
+                .where(
+                  (loc) =>
+                      (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
+                      state.affectedHouseIds.contains(loc.id),
+                )
+                .toList());
 
     if (baseHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            state.boilerHouseId != null
-                ? 'У выбранной котельной нет привязанных домов'
-                : 'Нет домов, привязанных к котельным',
+            !hasRso
+                ? 'В базе пока нет домов'
+                : (state.boilerHouseId != null
+                    ? 'У выбранной котельной нет привязанных домов'
+                    : 'Нет домов, привязанных к котельным'),
           ),
         ),
       );
@@ -2020,7 +2064,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
                           child: IosSearchBar(
                             controller: searchCtrl,
-                            hintText: 'Поиск по адресу, котельной или УК...',
+                            hintText: hasRso
+                                ? 'Поиск по адресу, котельной или УК...'
+                                : 'Поиск по адресу или УК...',
                             onChanged: (v) => setSheetState(() => searchQuery = v),
                             onClear: () => setSheetState(() => searchQuery = ''),
                           ),
@@ -2077,7 +2123,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                         modalState.affectedHouseIds.contains(house.id);
                                     final mc =
                                         (house.managementCompanyName ?? '').trim();
-                                    final bhAddr = state.boilerHouseId == null &&
+                                    final bhAddr = hasRso &&
+                                            state.boilerHouseId == null &&
                                             house.boilerHouseId != null
                                         ? (boilerHouseById[house.boilerHouseId!] ?? '')
                                             .trim()

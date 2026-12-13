@@ -26,6 +26,7 @@ class _TimelineEntry {
 
 class IncidentHeaderCard extends ConsumerWidget {
   final IncidentResponse incident;
+  final bool showRsoDetails;
   final VoidCallback? onStatusToggle;
   final VoidCallback? onEdit;
   final bool isTogglingStatus;
@@ -33,6 +34,7 @@ class IncidentHeaderCard extends ConsumerWidget {
   const IncidentHeaderCard({
     super.key,
     required this.incident,
+    this.showRsoDetails = true,
     this.onStatusToggle,
     this.onEdit,
     this.isTogglingStatus = false,
@@ -141,8 +143,8 @@ class IncidentHeaderCard extends ConsumerWidget {
       incident,
       totalResidentsInAffectedHouses: totalResidentsInHouses,
     );
-    final stopHotWater = outage.hotWaterStopped;
-    final stopHeating = outage.heatingStopped;
+    final stopHotWater = showRsoDetails && outage.hotWaterStopped;
+    final stopHeating = showRsoDetails && outage.heatingStopped;
 
     // Временная шкала (.toLocal())
     final createdStr = _formatDate(incident.createdAt);
@@ -180,23 +182,25 @@ class IncidentHeaderCard extends ConsumerWidget {
         ),
     ];
 
-    // Котлы
+    // Котлы (скрыты в режиме организации «Только УК»)
     String? boilersTitle;
     String? boilersSub;
     var isFullStop = false;
-    if (incident.supplyFullyStopped == true) {
-      isFullStop = true;
-      boilersTitle = 'Подача полностью прекращена';
-      boilersSub = 'Теплоноситель не поступает';
-    } else if (incident.inactiveBoilerNumbers != null &&
-        incident.inactiveBoilerNumbers!.isNotEmpty) {
-      final inactive = List<int>.from(incident.inactiveBoilerNumbers!)..sort();
-      final numsText = inactive.map((n) => '№$n').join(', ');
-      final total = incident.boilerHouse?.totalBoilersCount;
-      boilersTitle = total != null && total > 0
-          ? 'Не работают котлы $numsText из $total'
-          : 'Не работают котлы $numsText';
-      boilersSub = 'Частичное ограничение подачи';
+    if (showRsoDetails) {
+      if (incident.supplyFullyStopped == true) {
+        isFullStop = true;
+        boilersTitle = 'Подача полностью прекращена';
+        boilersSub = 'Теплоноситель не поступает';
+      } else if (incident.inactiveBoilerNumbers != null &&
+          incident.inactiveBoilerNumbers!.isNotEmpty) {
+        final inactive = List<int>.from(incident.inactiveBoilerNumbers!)..sort();
+        final numsText = inactive.map((n) => '№$n').join(', ');
+        final total = incident.boilerHouse?.totalBoilersCount;
+        boilersTitle = total != null && total > 0
+            ? 'Не работают котлы $numsText из $total'
+            : 'Не работают котлы $numsText';
+        boilersSub = 'Частичное ограничение подачи';
+      }
     }
 
     final hasAssigneeProfile =
@@ -259,7 +263,7 @@ class IncidentHeaderCard extends ConsumerWidget {
                             color: indigo,
                             icon: Icons.auto_mode_rounded,
                           ),
-                        if (outage.affectedResidentsLabel != null)
+                        if (showRsoDetails && outage.affectedResidentsLabel != null)
                           IosStatusPill(
                             label: outage.affectedResidentsLabel!,
                             color: outage.isFullOutage || isFullStop ? red : orange,
@@ -280,7 +284,8 @@ class IncidentHeaderCard extends ConsumerWidget {
                         height: 1.22,
                       ),
                     ),
-                    if (incident.boilerHouse?.address != null &&
+                    if (showRsoDetails &&
+                        incident.boilerHouse?.address != null &&
                         incident.boilerHouse!.address.trim().isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Row(
@@ -423,9 +428,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                     ),
 
                     // ── Состояние подачи ресурсов (отключённые + подаваемые) ──
-                    if (stopHotWater ||
-                        stopHeating ||
-                        outage.workingServicesLabel != null) ...[
+                    if (showRsoDetails &&
+                        (stopHotWater ||
+                            stopHeating ||
+                            outage.workingServicesLabel != null)) ...[
                       const SizedBox(height: 10),
                       Wrap(
                         spacing: 8,

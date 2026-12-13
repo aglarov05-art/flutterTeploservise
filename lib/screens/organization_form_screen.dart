@@ -8,9 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/organization_models.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/organization_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../widgets/organization_function_selector.dart';
 
 /// Создание организации (с первым администратором) или правка существующей.
 ///
@@ -48,6 +50,7 @@ class _OrganizationFormScreenState
 
   bool _isSaving = false;
   bool _isActive = true;
+  OrganizationFunction _organizationFunction = OrganizationFunction.both;
   bool _obscurePassword = true;
   LiveConflictController? _conflictCtrl;
   bool _suppressDirty = false;
@@ -63,6 +66,7 @@ class _OrganizationFormScreenState
     _ogrnController = TextEditingController(text: o?.ogrn ?? '');
     _requisitesController = TextEditingController(text: o?.requisites ?? '');
     _isActive = o?.isActive ?? true;
+    _organizationFunction = o?.organizationFunction ?? OrganizationFunction.both;
 
     _allControllers = [
       _nameController,
@@ -91,6 +95,7 @@ class _OrganizationFormScreenState
           'inn': _innController.text,
           'ogrn': _ogrnController.text,
           'requisites': _requisitesController.text,
+          'organization_function': _organizationFunction.apiValue,
           'is_active': _isActive,
         },
       )..attach(ref.read(realtimeEventBusProvider));
@@ -131,6 +136,13 @@ class _OrganizationFormScreenState
           break;
         case 'requisites':
           _requisitesController.text = value?.toString() ?? '';
+          break;
+        case 'organization_function':
+          if (value != null) {
+            setState(() {
+              _organizationFunction = OrganizationFunction.fromApi(value);
+            });
+          }
           break;
         case 'is_active':
           if (value is bool) setState(() => _isActive = value);
@@ -173,6 +185,7 @@ class _OrganizationFormScreenState
         _innController.text,
         _ogrnController.text,
         _requisitesController.text,
+        _organizationFunction.apiValue,
         '$_isActive',
         _adminFullNameController.text,
         _adminUsernameController.text,
@@ -313,11 +326,20 @@ class _OrganizationFormScreenState
             inn: _innController.text.trim(),
             ogrn: _ogrnController.text.trim(),
             requisites: _requisitesController.text.trim(),
+            organizationFunction: _organizationFunction,
             isActive: _isActive,
           ),
           ifUnmodifiedSince: _conflictCtrl?.baseVersion,
         );
         _conflictCtrl?.resetDirty(newBaseVersion: updated.updatedAt);
+        if (updated.id == TenantService.currentOrganizationId) {
+          await TenantService.setOrganizationFunction(
+            updated.organizationFunction,
+          );
+          ref
+              .read(currentOrganizationFunctionProvider.notifier)
+              .set(updated.organizationFunction);
+        }
         message = 'Организация обновлена';
       } else {
         await service.create(
@@ -326,6 +348,7 @@ class _OrganizationFormScreenState
             inn: _innController.text.trim(),
             ogrn: _ogrnController.text.trim(),
             requisites: _requisitesController.text.trim(),
+            organizationFunction: _organizationFunction,
             adminUsername: _adminUsernameController.text.trim(),
             adminPassword: _adminPasswordController.text,
             adminEmail: _adminEmailController.text.trim(),
@@ -477,13 +500,23 @@ class _OrganizationFormScreenState
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: _buildMainInfoSection(context)),
+                      Expanded(
+                        child: Column(
+                          children: [
+                            _buildMainInfoSection(context),
+                            const SizedBox(height: 20),
+                            _buildFunctionSection(context),
+                          ],
+                        ),
+                      ),
                       const SizedBox(width: 20),
                       Expanded(child: _buildFirstAdminSection(context)),
                     ],
                   )
                 else ...[
                   _buildMainInfoSection(context),
+                  const SizedBox(height: 20),
+                  _buildFunctionSection(context),
                   if (_isEditing) ...[
                     const SizedBox(height: 20),
                     _buildStatusSection(context),
@@ -560,6 +593,16 @@ class _OrganizationFormScreenState
                             showDot: true,
                           ),
                           IosStatusPill(
+                            label: _organizationFunction.shortLabel,
+                            color: organizationFunctionColor(
+                              context,
+                              _organizationFunction,
+                            ),
+                            icon: organizationFunctionIcon(
+                              _organizationFunction,
+                            ),
+                          ),
+                          IosStatusPill(
                             label: '${widget.organization!.usersCount} сотр.',
                             color: cs.onSurfaceVariant,
                             icon: Icons.people_outline_rounded,
@@ -567,13 +610,30 @@ class _OrganizationFormScreenState
                         ],
                       )
                     else
-                      Text(
-                        'Новая компания + первый администратор',
-                        style: TextStyle(
-                          color: cs.onSurface.withAlpha(150),
-                          fontSize: 13,
-                          height: 1.3,
-                        ),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          IosStatusPill(
+                            label: _organizationFunction.shortLabel,
+                            color: organizationFunctionColor(
+                              context,
+                              _organizationFunction,
+                            ),
+                            icon: organizationFunctionIcon(
+                              _organizationFunction,
+                            ),
+                          ),
+                          Text(
+                            'Новая компания + первый администратор',
+                            style: TextStyle(
+                              color: cs.onSurface.withAlpha(150),
+                              fontSize: 13,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
                       ),
                   ],
                 );
@@ -690,6 +750,26 @@ class _OrganizationFormScreenState
                 ),
               ),
             ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFunctionSection(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const IosSectionHeader('Функция организации'),
+        IosGlassCard(
+          padding: const EdgeInsets.all(12),
+          child: OrganizationFunctionSelector(
+            value: _organizationFunction,
+            onChanged: (fn) {
+              setState(() => _organizationFunction = fn);
+              _conflictCtrl?.markDirty('organization_function');
+              _syncDirtyState();
+            },
           ),
         ),
       ],

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../providers/incident_card_settings.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 
@@ -17,6 +18,19 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final visibility = ref.watch(incidentCardSettingsProvider);
     final notifier = ref.read(incidentCardSettingsProvider.notifier);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    const rsoOnlyKeys = {
+      'location',
+      'stoppedServices',
+      'boilerChips',
+      'population',
+      'telemetryVerification',
+    };
+    final visibleFields = hasRso
+        ? kIncidentCardFields
+        : kIncidentCardFields
+            .where((f) => !rsoOnlyKeys.contains(f.key))
+            .toList(growable: false);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
 
@@ -54,7 +68,7 @@ class IncidentCardSettingsSheet extends ConsumerWidget {
                   IosGroupedSection(
                     dividerIndent: 56,
                     children: [
-                      for (final field in kIncidentCardFields)
+                      for (final field in visibleFields)
                         SwitchListTile.adaptive(
                           value: visibility[field.key] ?? true,
                           onChanged: (value) => notifier.toggle(field.key, value),

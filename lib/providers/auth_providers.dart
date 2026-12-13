@@ -4,6 +4,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'connectivity_provider.dart';
+import '../models/organization_models.dart';
 import '../services/auth_service.dart';
 import '../services/background_process_gate.dart';
 import '../services/base_api_service.dart';
@@ -70,6 +71,7 @@ class AuthState {
 @riverpod
 class Auth extends _$Auth {
   StreamSubscription? _eventSubscription;
+  StreamSubscription? _orgEventSubscription;
 
   @override
   AuthState build() {
@@ -91,6 +93,9 @@ class Auth extends _$Auth {
         unawaited(TenantService.clear());
         unawaited(UserCacheService.clear());
         ref.read(currentOrganizationProvider.notifier).set(null);
+        ref
+            .read(currentOrganizationFunctionProvider.notifier)
+            .set(OrganizationFunction.both);
         ref.invalidate(currentUserProvider);
         ref.invalidate(mapDataProvider);
         ref.invalidate(mapSearchQueryProvider);
@@ -104,7 +109,34 @@ class Auth extends _$Auth {
         ref.read(permissionStateProvider.notifier).loadFromServer();
       }
     });
-    ref.onDispose(() => _eventSubscription?.cancel());
+    // Мгновенно применяем смену функции/названия организации по WebSocket
+    // (если суперадмин или админ организации переключил режим УК / РСО / УК + РСО).
+    _orgEventSubscription?.cancel();
+    _orgEventSubscription = eventBus.onEntity('organization').listen((event) {
+      final currentOrgId = TenantService.currentOrganizationId;
+      if (currentOrgId == null) return;
+      final data = event.entityData;
+      final incomingOrgId = event.entityId ??
+          (data?['id'] is num ? (data!['id'] as num).toInt() : null);
+      if (event.action == RealtimeAction.reload) {
+        ref.invalidate(currentUserProvider);
+        return;
+      }
+      if (incomingOrgId != null && incomingOrgId != currentOrgId) return;
+      if (data != null && data.containsKey('organization_function')) {
+        final fn = OrganizationFunction.fromApi(data['organization_function']);
+        unawaited(TenantService.setOrganizationFunction(fn));
+        ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
+        if (data['name'] is String && (data['name'] as String).isNotEmpty) {
+          state = state.copyWith(organizationName: data['name'] as String);
+        }
+        ref.invalidate(currentUserProvider);
+      }
+    });
+    ref.onDispose(() {
+      _eventSubscription?.cancel();
+      _orgEventSubscription?.cancel();
+    });
 
     _checkAuth();
     return AuthState(status: AuthStatus.initial, isLoading: true);
@@ -199,6 +231,9 @@ class Auth extends _$Auth {
       await UserCacheService.clear();
       ref.read(permissionStateProvider.notifier).clear();
       ref.read(currentOrganizationProvider.notifier).set(null);
+      ref
+          .read(currentOrganizationFunctionProvider.notifier)
+          .set(OrganizationFunction.both);
       state = state.copyWith(status: AuthStatus.unauthenticated, isLoading: false);
       return;
     }
@@ -272,11 +307,16 @@ class Auth extends _$Auth {
           await storage.saveRefreshToken(entry.refreshToken!);
         }
 
+        final offlineOrgFn = OrganizationFunction.fromApi(
+          entry.organizationFunction ?? user.organizationFunction,
+        );
         await TenantService.setOrganization(
           entry.organizationId,
           isSuperadmin: entry.isSuperadmin,
+          organizationFunction: offlineOrgFn,
         );
         ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
+        ref.read(currentOrganizationFunctionProvider.notifier).set(offlineOrgFn);
 
         await UserCacheService.saveUser(user);
         if (result.permissions != null) {
@@ -339,13 +379,16 @@ class Auth extends _$Auth {
             refreshToken: loginResponse.refreshToken,
             organizationId: loginResponse.organizationId,
             organizationName: loginResponse.organizationName,
+            organizationFunction: loginResponse.organizationFunction,
             isSuperadmin: loginResponse.isSuperadmin,
           );
 
-      // Организация сессии в глобальном состоянии: от неё зависит провайдер
-      // локальной БД (отдельный файл кэша на тенанта).
+      // Организация и функция сессии в глобальном состоянии: от них зависят
+      // локальная БД и видимость РСО/УК разделов.
       ref.read(currentOrganizationProvider.notifier)
           .set(TenantService.currentOrganizationId);
+      ref.read(currentOrganizationFunctionProvider.notifier)
+          .set(TenantService.currentOrganizationFunction);
       ref.invalidate(mapDataProvider);
       ref.invalidate(mapSearchQueryProvider);
       ref.invalidate(mapFilterProvider);
@@ -438,6 +481,9 @@ class Auth extends _$Auth {
     ref.read(permissionStateProvider.notifier).clear();
     await UserCacheService.clear();
     ref.read(currentOrganizationProvider.notifier).set(null);
+    ref
+        .read(currentOrganizationFunctionProvider.notifier)
+        .set(OrganizationFunction.both);
     ref.invalidate(currentUserProvider);
     ref.invalidate(mapDataProvider);
     ref.invalidate(mapSearchQueryProvider);

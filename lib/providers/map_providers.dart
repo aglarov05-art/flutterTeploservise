@@ -12,6 +12,7 @@ import '../services/heating_network_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import '../utils/ui_update_coalescer.dart';
@@ -420,8 +421,11 @@ MapDataState filteredMapData(Ref ref) {
   final dataState = ref.watch(mapDataProvider);
   final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
   final filter = ref.watch(mapFilterProvider);
+  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
 
-  var boilerHouses = dataState.boilerHouses.toList();
+  var boilerHouses = hasRso
+      ? dataState.boilerHouses.toList()
+      : <BoilerHouseResponse>[];
   var locations = dataState.locations.toList();
 
   // 1. Filter by Query
@@ -440,35 +444,37 @@ MapDataState filteredMapData(Ref ref) {
       );
       if (matches) {
         directlyMatchedLocIds.add(loc.id);
-        if (loc.boilerHouseId != null) {
+        if (hasRso && loc.boilerHouseId != null) {
           matchedBhIdsByHouse.add(loc.boilerHouseId!);
         }
       }
     }
 
-    boilerHouses = boilerHouses.where((bh) {
-      // Прямое совпадение по полям котельной (подстрока или нечёткий адрес)
-      final directMatch = bh.address.toLowerCase().contains(query) ||
-             AddressSearchHelper.fuzzyMatch(query, bh.address) ||
-             (bh.siteManager?.toLowerCase().contains(query) ?? false) ||
-             (bh.siteNumber?.toLowerCase().contains(query) ?? false);
-      // Косвенное совпадение: найден привязанный дом
-      final houseMatch = matchedBhIdsByHouse.contains(bh.id);
-      return directMatch || houseMatch;
-    }).toList();
+    if (hasRso) {
+      boilerHouses = boilerHouses.where((bh) {
+        // Прямое совпадение по полям котельной (подстрока или нечёткий адрес)
+        final directMatch = bh.address.toLowerCase().contains(query) ||
+            AddressSearchHelper.fuzzyMatch(query, bh.address) ||
+            (bh.siteManager?.toLowerCase().contains(query) ?? false) ||
+            (bh.siteNumber?.toLowerCase().contains(query) ?? false);
+        // Косвенное совпадение: найден привязанный дом
+        final houseMatch = matchedBhIdsByHouse.contains(bh.id);
+        return directMatch || houseMatch;
+      }).toList();
+    }
 
     // Собрать ID всех найденных котельных, чтобы включить их дома в результат
     final matchedBhIds = boilerHouses.map((bh) => bh.id).toSet();
 
     locations = locations.where((loc) =>
       directlyMatchedLocIds.contains(loc.id) ||
-      // Включаем дома, принадлежащие найденным котельным
-      (loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
+      // Включаем дома, принадлежащие найденным котельным (только в РСО-режимах)
+      (hasRso && loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
     ).toList();
   }
 
-  // 2. Filter by Section
-  if (filter.selectedSection != null) {
+  // 2. Filter by Section (только при наличии РСО)
+  if (hasRso && filter.selectedSection != null) {
     boilerHouses = boilerHouses.where((bh) => bh.siteNumber == filter.selectedSection).toList();
   }
 
@@ -525,11 +531,25 @@ MapDataState filteredMapData(Ref ref) {
     return a.id.compareTo(b.id);
   });
 
+  if (!hasRso) {
+    return dataState.copyWith(
+      boilerHouses: const [],
+      locations: locations,
+      pipeSegments: const [],
+      networkNodes: const [],
+      boilerHouseIdsWithIncidents: const {},
+      boilerHouseColorStatuses: const {},
+      emergencySegmentIds: const {},
+      emergencyNodeIds: const {},
+    );
+  }
   return dataState.copyWith(boilerHouses: boilerHouses, locations: locations);
 }
 
 @Riverpod(keepAlive: true)
 List<String> mapSections(Ref ref) {
+  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+  if (!hasRso) return const [];
   final dataState = ref.watch(mapDataProvider);
   final sections = dataState.boilerHouses
       .map((bh) => bh.siteNumber)
@@ -573,6 +593,14 @@ bool isThermalOrSupplyIncident(IncidentResponse inc) {
       inc.pipeSegmentId != null ||
       inc.networkNodeId != null ||
       inc.isTemporaryRepair;
+}
+
+/// Инцидент относится исключительно к котельной / теплосети (нет ни одного
+/// привязанного дома) — скрывается в режиме организации «Только УК».
+bool isBoilerOnlyIncident(IncidentResponse inc) {
+  final hasHouses = (inc.affectedHouseIds?.isNotEmpty ?? false) ||
+      (inc.affectedHouseDetails?.isNotEmpty ?? false);
+  return !hasHouses && isThermalOrSupplyIncident(inc);
 }
 
 /// Вычисляет цветовой статус активного инцидента (`normal` | `partial` | `full`):

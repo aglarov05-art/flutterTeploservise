@@ -15,6 +15,7 @@ import '../services/heating_network_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
@@ -650,16 +651,20 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
       });
     }
     final perms = ref.watch(permissionStateProvider);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canEdit = perms.hasPermission(PermissionKey.incidentUpdate);
-    final canReadBoilerHouse =
-        perms.hasPermission(PermissionKey.boilerHouseRead) ||
-            perms.hasPermission(PermissionKey.equipmentRead);
-    final verifSummary =
-        ref.watch(incidentVerificationsSummaryProvider)[widget.incidentId];
-    final resolvedBhId =
-        currentIncident?.boilerHouseId ?? verifSummary?.boilerHouseId;
-    final resolvedBhAddress =
-        currentIncident?.boilerHouse?.address ?? verifSummary?.boilerHouseAddress;
+    final canReadBoilerHouse = hasRso &&
+        (perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead));
+    final verifSummary = hasRso
+        ? ref.watch(incidentVerificationsSummaryProvider)[widget.incidentId]
+        : null;
+    final resolvedBhId = hasRso
+        ? (currentIncident?.boilerHouseId ?? verifSummary?.boilerHouseId)
+        : null;
+    final resolvedBhAddress = hasRso
+        ? (currentIncident?.boilerHouse?.address ?? verifSummary?.boilerHouseAddress)
+        : null;
     final statusBadge = currentIncident != null
         ? _statusBadgeFor(context, currentIncident)
         : null;
@@ -814,20 +819,22 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
 
                     final headerCard = IncidentHeaderCard(
                       incident: incident,
+                      showRsoDetails: hasRso,
                       onStatusToggle:
                           canEdit ? () => _toggleStatus(incident) : null,
                       onEdit: canEdit ? () => _openEdit(incident) : null,
                       isTogglingStatus: _togglingStatus,
                     );
 
-                    final canResolveClamp = canEdit ||
-                        ref
-                            .watch(permissionStateProvider)
-                            .hasPermission(PermissionKey.heatingNetworkWrite);
+                    final canResolveClamp = hasRso &&
+                        (canEdit ||
+                            ref
+                                .watch(permissionStateProvider)
+                                .hasPermission(PermissionKey.heatingNetworkWrite));
 
                     final leftCards = <Widget>[
                       headerCard,
-                      if (incident.isTemporaryRepair) ...[
+                      if (hasRso && incident.isTemporaryRepair) ...[
                         const SizedBox(height: 14),
                         _buildTemporaryRepairCard(
                           context,
@@ -842,7 +849,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           description: incident.description!,
                         ),
                       ],
-                      if (incident.boilerHouse != null) ...[
+                      if (hasRso && incident.boilerHouse != null) ...[
                         const SizedBox(height: 14),
                         BoilerHouseInfoCard(
                           boilerHouse: incident.boilerHouse!,
@@ -854,7 +861,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           canOpenDigitalTwin: canReadBoilerHouse,
                           onEquipmentChanged: _refresh,
                         ),
-                      ] else if (incident.boilerHouseId == null) ...[
+                      ] else if (hasRso && incident.boilerHouseId == null) ...[
                         const SizedBox(height: 14),
                         if (verifSummary?.boilerHouseId != null &&
                             verifSummary!.boilerHouseId! > 0)
@@ -967,7 +974,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                             ),
                           ),
                       ],
-                      if (incident.id > 0 &&
+                      if (hasRso &&
+                          incident.id > 0 &&
                           (incident.boilerHouseId != null ||
                               incident.isGisAppeal ||
                               (incident.affectedHouseIds?.isNotEmpty ?? false) ||
@@ -989,15 +997,16 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                               : null,
                         ),
                       ],
-                      if (incident.equipmentUnit != null ||
-                          incident.equipmentUnitImpacts.isNotEmpty ||
-                          incident.equipmentDefects.isNotEmpty ||
-                          (incident.powerLossPercent != null &&
-                              incident.powerLossPercent! > 0) ||
-                          (incident.powerLossMw != null &&
-                              incident.powerLossMw! > 0) ||
-                          (incident.boilerOperatingMode ?? '').isNotEmpty ||
-                          (incident.rootCauseSummary ?? '').isNotEmpty) ...[
+                      if (hasRso &&
+                          (incident.equipmentUnit != null ||
+                              incident.equipmentUnitImpacts.isNotEmpty ||
+                              incident.equipmentDefects.isNotEmpty ||
+                              (incident.powerLossPercent != null &&
+                                  incident.powerLossPercent! > 0) ||
+                              (incident.powerLossMw != null &&
+                                  incident.powerLossMw! > 0) ||
+                              (incident.boilerOperatingMode ?? '').isNotEmpty ||
+                              (incident.rootCauseSummary ?? '').isNotEmpty)) ...[
                         const SizedBox(height: 14),
                         IncidentEquipmentDefectsCard(
                           incident: incident,

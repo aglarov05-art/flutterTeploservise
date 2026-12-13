@@ -9,11 +9,13 @@ import '../ios_ui.dart';
 class HouseInfoCard extends StatelessWidget {
   final SavedLocationResponse location;
   final VoidCallback? onEdit;
+  final bool showThermalServices;
 
   const HouseInfoCard({
     super.key,
     required this.location,
     this.onEdit,
+    this.showThermalServices = true,
   });
 
   void _copy(BuildContext context, String text, String message) {
@@ -55,8 +57,8 @@ class HouseInfoCard extends StatelessWidget {
     final glassBorder = AppTheme.glassBorder(context);
     final subtleFill = AppTheme.subtleFill(context);
 
-    final hasHotWater = location.providesHotWater == true;
-    final hasHeating = location.providesHeating == true;
+    final hasHotWater = showThermalServices && location.providesHotWater == true;
+    final hasHeating = showThermalServices && location.providesHeating == true;
     final ukName = location.managementCompanyName?.trim() ?? '';
     final hasUk = ukName.isNotEmpty;
     final fiasHouse = location.fiasHouseGuid?.trim() ?? '';
@@ -168,7 +170,7 @@ class HouseInfoCard extends StatelessWidget {
                         color: orange,
                         icon: Icons.local_fire_department_rounded,
                       ),
-                    if (!hasHotWater && !hasHeating)
+                    if (showThermalServices && !hasHotWater && !hasHeating)
                       IosStatusPill(
                         label: 'Услуги не указаны',
                         color: cs.onSurfaceVariant,

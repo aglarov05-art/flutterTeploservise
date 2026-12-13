@@ -30,6 +30,9 @@ APIUserResponse _$APIUserResponseFromJson(Map<String, dynamic> json) =>
       notes: json['notes'] as String?,
       canEditOffline: json['can_edit_offline'] as bool? ?? false,
       avatarUrl: json['avatar_url'] as String?,
+      organizationId: (json['organization_id'] as num?)?.toInt(),
+      organizationName: json['organization_name'] as String?,
+      organizationFunction: json['organization_function'] as String?,
     );
 
 Map<String, dynamic> _$APIUserResponseToJson(APIUserResponse instance) =>
@@ -56,6 +59,9 @@ Map<String, dynamic> _$APIUserResponseToJson(APIUserResponse instance) =>
       'notes': instance.notes,
       'can_edit_offline': instance.canEditOffline,
       'avatar_url': instance.avatarUrl,
+      'organization_id': instance.organizationId,
+      'organization_name': instance.organizationName,
+      'organization_function': instance.organizationFunction,
     };
 
 APILoginResponse _$APILoginResponseFromJson(Map<String, dynamic> json) =>
@@ -65,6 +71,7 @@ APILoginResponse _$APILoginResponseFromJson(Map<String, dynamic> json) =>
       tokenType: json['token_type'] as String,
       organizationId: (json['organization_id'] as num?)?.toInt(),
       organizationName: json['organization_name'] as String?,
+      organizationFunction: json['organization_function'] as String?,
       isSuperadmin: json['is_superadmin'] as bool? ?? false,
     );
 
@@ -75,5 +82,6 @@ Map<String, dynamic> _$APILoginResponseToJson(APILoginResponse instance) =>
       'token_type': instance.tokenType,
       'organization_id': instance.organizationId,
       'organization_name': instance.organizationName,
+      'organization_function': instance.organizationFunction,
       'is_superadmin': instance.isSuperadmin,
     };

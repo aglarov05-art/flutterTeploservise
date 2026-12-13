@@ -7,9 +7,11 @@ import 'package:dio/dio.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../models/api_models.dart';
+import '../models/organization_models.dart';
 import '../models/user_role.dart';
 import '../models/permission_key.dart';
 import '../providers/auth_providers.dart';
+import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
 import '../providers/theme_provider.dart';
 import '../providers/map_tile_provider.dart';
@@ -17,6 +19,7 @@ import '../services/auth_service.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/incident_service.dart';
+import '../services/organization_service.dart';
 import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/base_api_service.dart';
@@ -35,6 +38,7 @@ import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
 import 'accounts_list_screen.dart';
 import 'accounts_mass_screen.dart';
@@ -100,6 +104,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     with RealtimeScreenMixin<SettingsScreen> {
   APIUserResponse? _currentUser;
   bool _isLoading = true;
+  bool _isUpdatingOrgFunction = false;
   final ValueNotifier<bool> _showPipesNotifier = ValueNotifier<bool>(true);
 
   final TextEditingController _searchController = TextEditingController();
@@ -117,7 +122,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     _loadCurrentUser();
     _searchFocusNode.addListener(_onFocusChange);
     subscribeRealtime(
-      {'user', 'user_permission'},
+      {'user', 'user_permission', 'organization'},
       onEvents: (_) => _loadCurrentUser(),
     );
   }
@@ -366,10 +371,55 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     super.dispose();
   }
 
+  Future<void> _updateCurrentOrgFunction(
+    BuildContext hostContext,
+    OrganizationFunction fn,
+  ) async {
+    if (_isUpdatingOrgFunction) return;
+    setState(() => _isUpdatingOrgFunction = true);
+    try {
+      final updated =
+          await ref.read(organizationServiceProvider).updateCurrentFunction(fn);
+      await TenantService.setOrganizationFunction(updated.organizationFunction);
+      ref
+          .read(currentOrganizationFunctionProvider.notifier)
+          .set(updated.organizationFunction);
+      ref.invalidate(currentUserProvider);
+      ref.invalidate(mapFilterProvider);
+      ref.invalidate(mapDataProvider);
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Функция организации: ${updated.organizationFunction.title}',
+            ),
+            backgroundColor: AppTheme.green(hostContext),
+          ),
+        );
+      }
+    } catch (e) {
+      if (hostContext.mounted) {
+        ScaffoldMessenger.of(hostContext).showSnackBar(
+          SnackBar(
+            content: Text('Не удалось сохранить функцию: ${_dioMessage(e)}'),
+            backgroundColor: AppTheme.red(hostContext),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isUpdatingOrgFunction = false);
+    }
+  }
+
   Future<void> _loadCurrentUser() async {
     try {
       final authService = ref.read(authServiceProvider);
       final user = await authService.getCurrentUser();
+      if (user.organizationFunction != null) {
+        final fn = OrganizationFunction.fromApi(user.organizationFunction);
+        await TenantService.setOrganizationFunction(fn);
+        ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
+      }
       if (mounted) {
         setState(() {
           _currentUser = user;
@@ -645,9 +695,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       final locService = ref.read(locationServiceProvider);
       final incService = ref.read(incidentServiceProvider);
 
+      final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
       await syncRepo.clearAllCachedData();
       await Future.wait([
-        bhService.getAllBoilerHouses(),
+        if (hasRso) bhService.getAllBoilerHouses(),
         locService.getAllSavedLocations(),
         incService.getAllIncidents(),
       ]);
@@ -836,6 +887,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final canMeterRead = perms.hasPermission(PermissionKey.meterRead);
     final isSuperadmin = TenantService.isSuperadmin;
     final isAdmin = perms.isAdmin;
+    final orgFunction = r.watch(currentOrganizationFunctionProvider);
+    final hasRso = orgFunction.hasRso;
+    final canChangeOrgFunction = isAdmin || isSuperadmin;
 
     final categories = <SettingsCategory>[
       // ── Группа 0: Рабочие модули ЖКХ ──────────────────────────────────
@@ -1135,7 +1189,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   SettingsEntry(
                     id: 'accounts_mass',
                     title: 'Лицевые счета по квартирам',
-                    subtitle: 'Массовое создание сразу по домам котельных или из таблицы',
+                    subtitle: hasRso
+                        ? 'Массовое создание сразу по домам котельных или из таблицы'
+                        : 'Массовое создание сразу по домам или из таблицы',
                     icon: Icons.playlist_add_rounded,
                     iconColor: Colors.indigo,
                     keywords: const [
@@ -1377,7 +1433,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               SettingsEntry(
                 id: 'report_payments_register',
                 title: 'Реестр оплат',
-                subtitle: 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом',
+                subtitle: hasRso
+                    ? 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом'
+                    : 'Кто оплатил, когда и за какой период · месяц / период · все дома или дом',
                 icon: Icons.payments_rounded,
                 iconColor: AppTheme.green(hostContext),
                 searchOnly: true,
@@ -1508,7 +1566,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   SettingsEntry(
                     id: 'data_import',
                     title: 'Импорт данных',
-                    subtitle: 'Загрузка котельных, домов и архивов (JSON, ZIP)',
+                    subtitle: hasRso
+                        ? 'Загрузка котельных, домов и архивов (JSON, ZIP)'
+                        : 'Загрузка домов и архивов (JSON, ZIP)',
                     icon: Icons.cloud_upload_outlined,
                     iconColor: const Color(0xFF00A8CC),
                     keywords: const [
@@ -1527,19 +1587,75 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           ],
         ),
 
-      if (canUserRead || canResidentRead || canDossierRead || canAnnouncementRead || canLocationRead || canMcRead || isSuperadmin)
-        SettingsCategory(
-          id: 'people_orgs',
-          title: 'Люди и справочники',
-          shortSummary: 'Сотрудники, жильцы, досье, объявления',
-          introDescription:
-              'Управление сотрудниками и правами доступа, базой жильцов, '
-              'досье и документами, срочными объявлениями, справочником адресов и УК.',
-          icon: Icons.people_alt_rounded,
-          color: const Color(0xFF32ADE6),
-          secondaryColor: const Color(0xFF0077B6),
-          groupIndex: 1,
-          subgroups: [
+      SettingsCategory(
+        id: 'people_orgs',
+        title: 'Люди и справочники',
+        shortSummary: 'Организация, сотрудники, жильцы, справочники',
+        introDescription:
+            'Настройка функции организации (УК / РСО), управление сотрудниками '
+            'и правами доступа, базой жильцов, досье, объявлениями и справочниками.',
+        icon: Icons.people_alt_rounded,
+        color: const Color(0xFF32ADE6),
+        secondaryColor: const Color(0xFF0077B6),
+        groupIndex: 1,
+        trailingLabel: orgFunction.shortLabel,
+        subgroups: [
+          SettingsSubgroup(
+            title: 'Функция организации',
+            footer: canChangeOrgFunction
+                ? 'Изменение применяется мгновенно для всех сотрудников организации.'
+                : 'Режим организации задаётся администратором или суперадмином.',
+            entries: [
+              SettingsEntry(
+                id: 'organization_function',
+                title: 'Функция организации',
+                subtitle: orgFunction.title,
+                icon: organizationFunctionIcon(orgFunction),
+                iconColor: organizationFunctionColor(hostContext, orgFunction),
+                keywords: const [
+                  'функция', 'организация', 'ук', 'рсо', 'управляющая компания',
+                  'ресурсоснабжающая', 'котельные', 'режим', 'профиль организации',
+                ],
+                customBuilder: (ctx) => Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if ((_currentUser?.organizationName ?? '').isNotEmpty) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                _currentUser!.organizationName!,
+                                style: TextStyle(
+                                  color: Theme.of(ctx).colorScheme.onSurface,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            IosStatusPill(
+                              label: orgFunction.shortLabel,
+                              color: organizationFunctionColor(ctx, orgFunction),
+                              icon: organizationFunctionIcon(orgFunction),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      OrganizationFunctionSelector(
+                        value: orgFunction,
+                        isSaving: _isUpdatingOrgFunction,
+                        onChanged: canChangeOrgFunction
+                            ? (fn) => _updateCurrentOrgFunction(hostContext, fn)
+                            : null,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
             if (canUserRead || canResidentRead || canDossierRead || canAnnouncementRead)
               SettingsSubgroup(
                 title: 'Пользователи и жильцы',
@@ -1620,7 +1736,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                     SettingsEntry(
                       id: 'address_book',
                       title: 'База адресов',
-                      subtitle: 'Дома без привязки к котельной',
+                      subtitle: hasRso
+                          ? 'Дома без привязки к котельной'
+                          : 'Все дома и адреса',
                       icon: Icons.home_work_outlined,
                       iconColor: Colors.cyan,
                       keywords: const [
@@ -1699,10 +1817,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       SettingsCategory(
         id: 'appearance',
         title: 'Оформление и карта',
-        shortSummary: 'Тема, подложка карты, теплотрассы',
-        introDescription:
-            'Настройте светлую или тёмную тему приложения, стиль подложки '
-            'карты и отображение теплотрасс.',
+        shortSummary: hasRso
+            ? 'Тема, подложка карты, теплотрассы'
+            : 'Тема и подложка карты',
+        introDescription: hasRso
+            ? 'Настройте светлую или тёмную тему приложения, стиль подложки '
+                'карты и отображение теплотрасс.'
+            : 'Настройте светлую или тёмную тему приложения и стиль подложки карты.',
         icon: Icons.palette_rounded,
         color: const Color(0xFFAF52DE),
         secondaryColor: const Color(0xFF8338B8),
@@ -1729,28 +1850,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             title: 'Карта',
             footer: 'Управление слоями и внешним видом карты объектов.',
             entries: [
-              SettingsEntry(
-                id: 'show_pipes',
-                title: 'Показать трубы',
-                subtitle: 'Отображение теплотрасс на карте',
-                icon: Icons.route_rounded,
-                iconColor: Colors.teal,
-                keywords: const [
-                  'трубы', 'теплотрассы', 'сети', 'слои', 'карта',
-                ],
-                customBuilder: (ctx) => ValueListenableBuilder<bool>(
-                  valueListenable: _showPipesNotifier,
-                  builder: (bCtx, showPipes, _) => _buildToggleRow(
-                    bCtx,
-                    icon: Icons.route_rounded,
-                    iconColor: Colors.teal,
-                    title: 'Показать трубы',
-                    subtitle: 'Отображение теплотрасс на карте',
-                    value: showPipes,
-                    onChanged: (v) => _showPipesNotifier.value = v,
+              if (hasRso)
+                SettingsEntry(
+                  id: 'show_pipes',
+                  title: 'Показать трубы',
+                  subtitle: 'Отображение теплотрасс на карте',
+                  icon: Icons.route_rounded,
+                  iconColor: Colors.teal,
+                  keywords: const [
+                    'трубы', 'теплотрассы', 'сети', 'слои', 'карта',
+                  ],
+                  customBuilder: (ctx) => ValueListenableBuilder<bool>(
+                    valueListenable: _showPipesNotifier,
+                    builder: (bCtx, showPipes, _) => _buildToggleRow(
+                      bCtx,
+                      icon: Icons.route_rounded,
+                      iconColor: Colors.teal,
+                      title: 'Показать трубы',
+                      subtitle: 'Отображение теплотрасс на карте',
+                      value: showPipes,
+                      onChanged: (v) => _showPipesNotifier.value = v,
+                    ),
                   ),
                 ),
-              ),
               SettingsEntry(
                 id: 'map_tile',
                 title: 'Подложка карты',
@@ -1787,7 +1909,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         subgroups: [
           SettingsSubgroup(
             title: 'Данные и офлайн',
-            footer: 'Полная пересинхронизация заново скачивает котельные, дома и инциденты.',
+            footer: hasRso
+                ? 'Полная пересинхронизация заново скачивает котельные, дома и инциденты.'
+                : 'Полная пересинхронизация заново скачивает дома и инциденты.',
             entries: [
               SettingsEntry(
                 id: 'sync_queue',
@@ -2394,6 +2518,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   Widget _buildProfileHeroCard(BuildContext context, APIUserResponse user) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final fullName = _fullUserName(user);
+    final orgFunction = ref.watch(currentOrganizationFunctionProvider);
+    final orgName = user.organizationName?.trim();
 
     return SettingsGlassGroup(
       dividerIndent: 16,
@@ -2443,6 +2569,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           color: onSurface.withAlpha(115),
                           fontSize: 12,
                         ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          IosStatusPill(
+                            label: orgFunction.shortLabel,
+                            color: organizationFunctionColor(
+                              context,
+                              orgFunction,
+                            ),
+                            icon: organizationFunctionIcon(orgFunction),
+                          ),
+                          if (orgName != null && orgName.isNotEmpty)
+                            Text(
+                              orgName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: onSurface.withAlpha(135),
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                        ],
                       ),
                     ],
                   ),

@@ -4,9 +4,11 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/incident_models.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
+import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 
 import '../services/user_service.dart';
 import '../models/user_role.dart';
@@ -206,13 +208,16 @@ class IncidentViewModel {
 final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>((ref) {
   final filteredAsync = ref.watch(filteredIncidentsProvider);
   final usersMap = ref.watch(usersMapProvider).value ?? {};
-  final verificationsMap = ref.watch(incidentVerificationsSummaryProvider);
+  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+  final verificationsMap = hasRso
+      ? ref.watch(incidentVerificationsSummaryProvider)
+      : const <int, IncidentTelemetryVerificationSummaryModel>{};
 
   return filteredAsync.whenData((incidents) {
     if (incidents.isEmpty) return [];
     return incidents.map((inc) {
       String? boilerHouseDetail;
-      if (inc.boilerHouse != null) {
+      if (hasRso && inc.boilerHouse != null) {
         final address = inc.boilerHouse!.address;
         final manager = inc.boilerHouse!.siteManager ?? '?';
         final site = inc.boilerHouse!.siteNumber ?? '?';
@@ -222,7 +227,8 @@ final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>
         inc,
         boilerHouseDetail,
         usersMap,
-        telemetryVerification: verificationsMap[inc.id],
+        telemetryVerification: hasRso ? verificationsMap[inc.id] : null,
+        hasRso: hasRso,
       );
     }).toList();
   });
@@ -233,6 +239,7 @@ IncidentViewModel _createViewModel(
   String? boilerHouseDetail,
   Map<int, dynamic> usersMap, {
   IncidentTelemetryVerificationSummaryModel? telemetryVerification,
+  bool hasRso = true,
 }) {
   // 1. Total Residents in affected houses + инженерная оценка реального отключения
   int totalResidentsInHouses = 0;
@@ -249,7 +256,7 @@ IncidentViewModel _createViewModel(
     inc,
     totalResidentsInAffectedHouses: totalResidentsInHouses,
   );
-  final totalResidents = outage.residentsWithoutServices;
+  final totalResidents = hasRso ? outage.residentsWithoutServices : 0;
 
   // 2. Assignee Name
   String? assigneeName;
@@ -297,7 +304,7 @@ IncidentViewModel _createViewModel(
   }
 
   // 4. Stopped Services (с учётом supplyFullyStopped)
-  final stoppedServicesText = outage.stoppedServicesText;
+  final stoppedServicesText = hasRso ? outage.stoppedServicesText : null;
 
   // 5. Broadcast Text — показываем конкретику, а не enum-имя
   String? broadcastText;
@@ -334,26 +341,30 @@ IncidentViewModel _createViewModel(
     }
   }
 
-  // 6. Информация о неработающих котлах
+  // 6. Информация о неработающих котлах (скрыта в режиме Только УК)
   String? boilersInfoText;
-  if (inc.supplyFullyStopped == true) {
-    boilersInfoText = '🔴 Подача полностью прекращена';
-  } else if (inc.inactiveBoilerNumbers != null && inc.inactiveBoilerNumbers!.isNotEmpty) {
-    final inactive = List<int>.from(inc.inactiveBoilerNumbers!)..sort();
-    final numsText = inactive.map((n) => '№$n').join(', ');
-    final total = inc.boilerHouse?.totalBoilersCount;
-    if (total != null && total > 0) {
-      boilersInfoText = '⚠️ Котлы $numsText из $total — не работают';
-    } else {
-      boilersInfoText = '⚠️ Котлы $numsText — не работают';
+  if (hasRso) {
+    if (inc.supplyFullyStopped == true) {
+      boilersInfoText = '🔴 Подача полностью прекращена';
+    } else if (inc.inactiveBoilerNumbers != null && inc.inactiveBoilerNumbers!.isNotEmpty) {
+      final inactive = List<int>.from(inc.inactiveBoilerNumbers!)..sort();
+      final numsText = inactive.map((n) => '№$n').join(', ');
+      final total = inc.boilerHouse?.totalBoilersCount;
+      if (total != null && total > 0) {
+        boilersInfoText = '⚠️ Котлы $numsText из $total — не работают';
+      } else {
+        boilersInfoText = '⚠️ Котлы $numsText — не работают';
+      }
     }
   }
 
   // 7. Локально вычисленный colorStatus — идентично map_providers._computeIncidentColorStatus
-  final resolvedColorStatus = _computeColorStatus(inc);
+  final resolvedColorStatus = hasRso
+      ? _computeColorStatus(inc)
+      : ((inc.severity?.trim() == '1') ? 'full' : 'partial');
 
   // 8. Номера неработающих котлов (отсортированные)
-  final inactiveBoilerNums = inc.inactiveBoilerNumbers != null
+  final inactiveBoilerNums = (hasRso && inc.inactiveBoilerNumbers != null)
       ? (List<int>.from(inc.inactiveBoilerNumbers!)..sort())
       : const <int>[];
 
@@ -418,20 +429,20 @@ IncidentViewModel _createViewModel(
     assigneeName: assigneeName,
     formattedTimestamp: formattedTimestamp,
     stoppedServicesText: stoppedServicesText,
-    affectedResidentsLabel: outage.affectedResidentsLabel,
-    workingServicesLabel: outage.workingServicesLabel,
+    affectedResidentsLabel: hasRso ? outage.affectedResidentsLabel : null,
+    workingServicesLabel: hasRso ? outage.workingServicesLabel : null,
     broadcastText: broadcastText,
     boilersInfoText: boilersInfoText,
     inactiveBoilerNumbers: inactiveBoilerNums,
-    totalBoilersCount: inc.boilerHouse?.totalBoilersCount ?? 0,
-    supplyFullyStopped: inc.supplyFullyStopped ?? false,
+    totalBoilersCount: hasRso ? (inc.boilerHouse?.totalBoilersCount ?? 0) : 0,
+    supplyFullyStopped: hasRso ? (inc.supplyFullyStopped ?? false) : false,
     resolvedColorStatus: resolvedColorStatus,
     affectedHousesText: affectedHousesText,
     descriptionText: descriptionText,
     lastChatMessageText: lastChatMessageText,
     lastChatMessageAuthor: lastChatMessageAuthor,
     lastChatMessageTime: lastChatMessageTime,
-    telemetryVerification: telemetryVerification,
+    telemetryVerification: hasRso ? telemetryVerification : null,
   );
 }
 
@@ -467,17 +478,22 @@ String _computeColorStatus(IncidentResponse inc) {
 final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((ref) {
   final allAsync = ref.watch(allIncidentsProvider);
   final filter = ref.watch(incidentFilterProvider);
+  final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
   // Свой id — из currentUserIdProvider (GET /users/me), единственного
   // источника. Прежде читался второй провайдер с именем authProvider,
   // который инициализировался лишь побочным эффектом импорта: пока его
   // состояние пустое, фильтр «мои инциденты» ничего не находил.
   final currentUserId = ref.watch(currentUserIdProvider);
-  final verificationsMap = filter.telemetryFilter == IncidentTelemetryFilter.all
-      ? const <int, IncidentTelemetryVerificationSummaryModel>{}
-      : ref.watch(incidentVerificationsSummaryProvider);
+  final verificationsMap =
+      (!hasRso || filter.telemetryFilter == IncidentTelemetryFilter.all)
+          ? const <int, IncidentTelemetryVerificationSummaryModel>{}
+          : ref.watch(incidentVerificationsSummaryProvider);
   
   return allAsync.whenData((incidents) {
     return incidents.where((inc) {
+      // В режиме «Только УК» скрываем чисто котельные/сетевые инциденты.
+      if (!hasRso && isBoilerOnlyIncident(inc)) return false;
+
       // 1. Search Query (по типу/заголовку, описанию, котельной, домам и номеру)
       if (filter.searchQuery.isNotEmpty) {
         final query = filter.searchQuery.trim().toLowerCase();
@@ -490,7 +506,8 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
               false;
           final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
               (inc.description?.toLowerCase().contains(query) ?? false) ||
-              (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false) ||
+              (hasRso &&
+                  (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false)) ||
               matchesHouses ||
               inc.id.toString().contains(query);
           if (!matches) return false;
@@ -523,28 +540,30 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
         }
       }
 
-      // 4. Resources
-      if (filter.stoppedHotWater != null) {
-        final isStopped = inc.resourceHotWaterStopped == 1;
-        if (isStopped != filter.stoppedHotWater) return false;
-      }
-      if (filter.stoppedHeating != null) {
-        final isStopped = inc.resourceHeatingStopped == 1;
-        if (isStopped != filter.stoppedHeating) return false;
-      }
+      // 4. Resources (только при наличии РСО)
+      if (hasRso) {
+        if (filter.stoppedHotWater != null) {
+          final isStopped = inc.resourceHotWaterStopped == 1;
+          if (isStopped != filter.stoppedHotWater) return false;
+        }
+        if (filter.stoppedHeating != null) {
+          final isStopped = inc.resourceHeatingStopped == 1;
+          if (isStopped != filter.stoppedHeating) return false;
+        }
 
-      // 5. Telemetry Verification (Фаза 5)
-      if (filter.telemetryFilter != IncidentTelemetryFilter.all) {
-        final v = verificationsMap[inc.id];
-        switch (filter.telemetryFilter) {
-          case IncidentTelemetryFilter.confirmed:
-            if (v == null || !v.isConfirmed) return false;
-          case IncidentTelemetryFilter.notConfirmed:
-            if (v == null || !v.isNotConfirmed) return false;
-          case IncidentTelemetryFilter.relapse:
-            if (v == null || !v.isRelapse) return false;
-          case IncidentTelemetryFilter.all:
-            break;
+        // 5. Telemetry Verification (Фаза 5)
+        if (filter.telemetryFilter != IncidentTelemetryFilter.all) {
+          final v = verificationsMap[inc.id];
+          switch (filter.telemetryFilter) {
+            case IncidentTelemetryFilter.confirmed:
+              if (v == null || !v.isConfirmed) return false;
+            case IncidentTelemetryFilter.notConfirmed:
+              if (v == null || !v.isNotConfirmed) return false;
+            case IncidentTelemetryFilter.relapse:
+              if (v == null || !v.isRelapse) return false;
+            case IncidentTelemetryFilter.all:
+              break;
+          }
         }
       }
 

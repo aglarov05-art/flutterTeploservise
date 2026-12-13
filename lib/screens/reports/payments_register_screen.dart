@@ -10,6 +10,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
@@ -600,6 +601,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     }
 
     if (!mounted) return;
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (!hasRso) {
+      boilerHouses = const [];
+    }
 
     final bhById = <int, Map<String, dynamic>>{};
     for (final bh in boilerHouses) {
@@ -1407,9 +1412,10 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                             label: 'Дом',
                             value: row['location_name'].toString(),
                           ),
-                        if ((row['boiler_house_name'] ?? '')
-                            .toString()
-                            .isNotEmpty)
+                        if (ref.read(currentOrganizationFunctionProvider).hasRso &&
+                            (row['boiler_house_name'] ?? '')
+                                .toString()
+                                .isNotEmpty)
                           IosDetailRow(
                             icon: Icons.local_fire_department_outlined,
                             iconColor: AppTheme.orange(ctx),

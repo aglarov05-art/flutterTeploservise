@@ -7,6 +7,7 @@ import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/offline_guard.dart';
+import '../widgets/organization_function_selector.dart';
 import 'backups_screen.dart';
 import 'organization_form_screen.dart';
 
@@ -456,6 +457,16 @@ class _OrganizationTile extends StatelessWidget {
                             color: green,
                             showDot: true,
                           ),
+                        IosStatusPill(
+                          label: org.organizationFunction.shortLabel,
+                          color: organizationFunctionColor(
+                            context,
+                            org.organizationFunction,
+                          ),
+                          icon: organizationFunctionIcon(
+                            org.organizationFunction,
+                          ),
+                        ),
                         if (!org.isActive)
                           IosStatusPill(
                             label: 'Отключена',

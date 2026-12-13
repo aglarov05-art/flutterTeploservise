@@ -16,6 +16,7 @@ import '../../screens/off_balance_screen.dart';
 import '../../services/location_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
@@ -323,8 +324,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     }
     final loc = liveLoc ?? initialLocation;
 
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     BoilerHouseResponse? linkedBH;
-    if (loc.boilerHouseId != null) {
+    if (hasRso && loc.boilerHouseId != null) {
       for (final bh in data.boilerHouses) {
         if (bh.id == loc.boilerHouseId) {
           linkedBH = bh;
@@ -396,6 +398,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
 
         final infoCard = HouseInfoCard(
           location: loc,
+          showThermalServices: hasRso,
           onEdit: () {
             Navigator.pop(sheetCtx);
             onEditLocation(loc);

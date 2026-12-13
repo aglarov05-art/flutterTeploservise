@@ -9,7 +9,10 @@ final organizationServiceProvider = Provider<OrganizationService>((ref) {
   return OrganizationService(dio);
 });
 
-/// Управление организациями. Все эндпоинты требуют is_superadmin на сервере.
+/// Управление организациями:
+/// - список/создание/полная правка — только суперадмин;
+/// - [getCurrent] — любой авторизованный сотрудник (своя организация);
+/// - [updateCurrentFunction] — админ организации или суперадмин.
 class OrganizationService {
   final Dio _dio;
 
@@ -23,6 +26,21 @@ class OrganizationService {
     return (response.data as List)
         .map((e) => OrganizationResponse.fromJson(e as Map<String, dynamic>))
         .toList();
+  }
+
+  Future<OrganizationResponse> getCurrent() async {
+    final response = await _dio.get('/organizations/current');
+    return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);
+  }
+
+  Future<OrganizationResponse> updateCurrentFunction(
+    OrganizationFunction fn,
+  ) async {
+    final response = await _dio.patch(
+      '/organizations/current/function',
+      data: {'organization_function': fn.apiValue},
+    );
+    return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);
   }
 
   Future<OrganizationResponse> getOne(int id) async {

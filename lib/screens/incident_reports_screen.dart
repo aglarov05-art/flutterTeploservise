@@ -245,7 +245,8 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   _stat('Завершено', s.finished, AppTheme.green(ctx)),
                   _stat('Осталось активными', s.stillActive,
                       s.stillActive > 0 ? AppTheme.red(ctx) : AppTheme.green(ctx)),
-                  _stat('Аварий на котельных', s.boilerFailures, AppTheme.red(ctx)),
+                  if (ref.read(currentOrganizationFunctionProvider).hasRso)
+                    _stat('Аварий на котельных', s.boilerFailures, AppTheme.red(ctx)),
                   if (s.plannedWorks > 0)
                     _stat('Плановых работ', s.plannedWorks, AppTheme.accent(ctx)),
                   _stat('Домов затронуто', s.housesAffected, AppTheme.accent(ctx)),
@@ -315,9 +316,14 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
                 Text(
                   [
-                    '${i['boiler_house']}',
-                    '${i['services']}',
-                    '${i['duration']}',
+                    if (ref.read(currentOrganizationFunctionProvider).hasRso &&
+                        (i['boiler_house']?.toString().trim().isNotEmpty ?? false))
+                      '${i['boiler_house']}',
+                    if (ref.read(currentOrganizationFunctionProvider).hasRso &&
+                        (i['services']?.toString().trim().isNotEmpty ?? false))
+                      '${i['services']}',
+                    if ((i['duration']?.toString().trim().isNotEmpty ?? false))
+                      '${i['duration']}',
                     if (inherited) 'принят с прошлой смены',
                   ].join(' · '),
                   style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(150)),
@@ -443,9 +449,10 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   const SizedBox(height: 22),
                   const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
                   _periodCard(cs),
-                  if (!ref.watch(permissionStateProvider).isLoaded ||
-                      ref.watch(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) ||
-                      ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentRead)) ...[
+                  if (ref.watch(currentOrganizationFunctionProvider).hasRso &&
+                      (!ref.watch(permissionStateProvider).isLoaded ||
+                          ref.watch(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) ||
+                          ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentRead))) ...[
                     const SizedBox(height: 22),
                     const IosSectionHeader(
                       'Аварийность участков теплосети',
@@ -500,7 +507,8 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             runSpacing: 6,
             children: [
               _chip('инцидентов', s.total, accent),
-              _chip('аварий', s.boilerFailures, AppTheme.red(context)),
+              if (ref.watch(currentOrganizationFunctionProvider).hasRso)
+                _chip('аварий', s.boilerFailures, AppTheme.red(context)),
               _chip('домов', s.housesAffected, AppTheme.orange(context)),
               _chip('не закрыто', s.stillActive,
                   s.stillActive > 0 ? AppTheme.red(context) : AppTheme.green(context)),
@@ -669,9 +677,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
         subtitle: Text(
           empty
               ? 'инцидентов не было'
-              : 'инцидентов ${s.total} · аварий ${s.boilerFailures} · '
-                  'домов ${s.housesAffected}'
-                  '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}',
+              : (ref.watch(currentOrganizationFunctionProvider).hasRso
+                  ? 'инцидентов ${s.total} · аварий ${s.boilerFailures} · '
+                      'домов ${s.housesAffected}'
+                      '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'
+                  : 'инцидентов ${s.total} · домов ${s.housesAffected}'
+                      '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'),
           style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
         ),
         trailing: Row(

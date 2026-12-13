@@ -12,6 +12,7 @@ import '../models/permission_key.dart';
 import '../providers/auth_providers.dart';
 import '../services/auth_service.dart';
 import '../services/device_id_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
@@ -557,6 +558,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                     ],
                   );
                 }
+                final orgFn = ref.watch(currentOrganizationFunctionProvider);
                 return IosGroupedSection(
                   header: 'Ваши права и доступ',
                   dividerIndent: 16,
@@ -569,8 +571,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         perms.hasPermission(PermissionKey.incidentUpdate)),
                     _buildPermissionRow('Удаление инцидентов',
                         perms.hasPermission(PermissionKey.incidentDelete)),
-                    _buildPermissionRow('Создание котельных',
-                        perms.hasPermission(PermissionKey.boilerHouseCreate)),
+                    if (orgFn.hasRso)
+                      _buildPermissionRow('Создание котельных',
+                          perms.hasPermission(PermissionKey.boilerHouseCreate)),
                     _buildPermissionRow('Управление пользователями',
                         perms.hasPermission(PermissionKey.userManagePermissions)),
                   ],

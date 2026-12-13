@@ -13,6 +13,7 @@ import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
@@ -42,15 +43,18 @@ class _HouseIncidentFormDialogState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final controller =
           ref.read(incidentFormControllerProvider(null).notifier);
+      final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
       controller.updateTitle('Инцидент по дому: ${widget.house.name}');
       controller.toggleHouse(widget.house.id);
-      if (widget.house.boilerHouseId != null) {
+      if (hasRso && widget.house.boilerHouseId != null) {
         controller.updateBoilerHouse(widget.house.boilerHouseId!);
         controller.updateStopHeating(true);
         controller.updateStopHotWater(true);
       } else {
         // Общедомовой / УК инцидент без привязки к котельной
         controller.updateBoilerHouse(null);
+        controller.updateStopHeating(false);
+        controller.updateStopHotWater(false);
       }
     });
   }
@@ -109,6 +113,11 @@ class _HouseIncidentFormDialogState
 
   Future<void> _submit(IncidentFormController controller) async {
     if (_formKey.currentState?.validate() ?? false) {
+      if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
+        controller.updateBoilerHouse(null);
+        controller.updateStopHotWater(false);
+        controller.updateStopHeating(false);
+      }
       final success = await controller.save();
       if (success && mounted) {
         Navigator.pop(context, true);
@@ -131,10 +140,12 @@ class _HouseIncidentFormDialogState
     final borderColor = AppTheme.glassBorder(context);
     final statusColor = _statusColor(context, state.status);
     final perms = ref.watch(permissionStateProvider);
-    final canOpenDigitalTwin =
-        perms.hasPermission(PermissionKey.boilerHouseRead) ||
-            perms.hasPermission(PermissionKey.equipmentRead);
-    final selectedBh = state.boilerHouseId == null
+    final orgFn = ref.watch(currentOrganizationFunctionProvider);
+    final hasRso = orgFn.hasRso;
+    final canOpenDigitalTwin = hasRso &&
+        (perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead));
+    final selectedBh = (!hasRso || state.boilerHouseId == null)
         ? null
         : ref
             .watch(mapDataProvider)
@@ -198,7 +209,9 @@ class _HouseIncidentFormDialogState
                         ),
                       ),
 
-                    if (state.boilerHouseId != null && state.boilerHouseId! > 0)
+                    if (hasRso &&
+                        state.boilerHouseId != null &&
+                        state.boilerHouseId! > 0)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 14),
                         child: BoilerLiveTelemetryBanner(
@@ -534,43 +547,47 @@ class _HouseIncidentFormDialogState
 
                     const SizedBox(height: 16),
                     IosGroupedSection(
-                      header: 'Затронутые ресурсы и дома',
+                      header: hasRso
+                          ? 'Затронутые ресурсы и дома'
+                          : 'Затронутые дома',
                       dividerIndent: 56,
                       children: [
-                        _buildToggleRow(
-                          'Остановить ГВС',
-                          Icons.water_drop_rounded,
-                          accent,
-                          state.stopHotWater,
-                          allBoilersInactive
-                              ? null
-                              : (v) => controller.updateStopHotWater(
-                                    v,
-                                    totalBoilers: totalBoilers,
-                                  ),
-                          subtitle: allBoilersInactive
-                              ? 'Остановлено: все котлы не работают'
-                              : (state.stopHotWater
-                                  ? 'Жильцы без горячей воды'
-                                  : 'Горячая вода подаётся'),
-                        ),
-                        _buildToggleRow(
-                          'Остановить отопление',
-                          Icons.local_fire_department_rounded,
-                          red,
-                          state.stopHeating,
-                          allBoilersInactive
-                              ? null
-                              : (v) => controller.updateStopHeating(
-                                    v,
-                                    totalBoilers: totalBoilers,
-                                  ),
-                          subtitle: allBoilersInactive
-                              ? 'Остановлено: все котлы не работают'
-                              : (state.stopHeating
-                                  ? 'Жильцы без отопления'
-                                  : 'Отопление подаётся'),
-                        ),
+                        if (hasRso) ...[
+                          _buildToggleRow(
+                            'Остановить ГВС',
+                            Icons.water_drop_rounded,
+                            accent,
+                            state.stopHotWater,
+                            allBoilersInactive
+                                ? null
+                                : (v) => controller.updateStopHotWater(
+                                      v,
+                                      totalBoilers: totalBoilers,
+                                    ),
+                            subtitle: allBoilersInactive
+                                ? 'Остановлено: все котлы не работают'
+                                : (state.stopHotWater
+                                    ? 'Жильцы без горячей воды'
+                                    : 'Горячая вода подаётся'),
+                          ),
+                          _buildToggleRow(
+                            'Остановить отопление',
+                            Icons.local_fire_department_rounded,
+                            red,
+                            state.stopHeating,
+                            allBoilersInactive
+                                ? null
+                                : (v) => controller.updateStopHeating(
+                                      v,
+                                      totalBoilers: totalBoilers,
+                                    ),
+                            subtitle: allBoilersInactive
+                                ? 'Остановлено: все котлы не работают'
+                                : (state.stopHeating
+                                    ? 'Жильцы без отопления'
+                                    : 'Отопление подаётся'),
+                          ),
+                        ],
                         _buildRow(
                           'Затронутые дома',
                           '',
@@ -602,7 +619,7 @@ class _HouseIncidentFormDialogState
                     ),
 
                     // ─── СОСТОЯНИЕ КОТЛОВ ───
-                    _buildBoilerSection(context, state, controller),
+                    if (hasRso) _buildBoilerSection(context, state, controller),
 
                     const SizedBox(height: 16),
                     IosGroupedSection(
@@ -1012,15 +1029,17 @@ class _HouseIncidentFormDialogState
     IncidentFormState state,
     IncidentFormController controller,
   ) async {
+    final orgFn = ref.read(currentOrganizationFunctionProvider);
     final picked = await IncidentTypePicker.show(
       context,
       selected: state.title.isEmpty ? null : state.title,
+      organizationFunction: orgFn,
     );
     if (picked == null) return;
     controller.updateTitle(picked);
 
     final isMgmt = IncidentTypeCatalog.isManagementType(picked);
-    if (isMgmt) {
+    if (!orgFn.hasRso || isMgmt) {
       // Управляющая компания котлами не занимается: сбрасываем котельную и котлы
       controller.updateBoilerHouse(null);
     } else if (state.boilerHouseId == null &&
@@ -1034,6 +1053,11 @@ class _HouseIncidentFormDialogState
     // приоритет в работе. Значения остаются правимыми.
     final severity = IncidentTypeCatalog.suggestedSeverity(picked);
     if (severity != null) controller.updateSeverity(severity);
+    if (!orgFn.hasRso) {
+      controller.updateStopHeating(false);
+      controller.updateStopHotWater(false);
+      return;
+    }
     final (heating, hotWater) = IncidentTypeCatalog.suggestedResources(picked);
     if (isMgmt) {
       controller.updateStopHeating(heating);
@@ -2015,25 +2039,30 @@ class _HouseIncidentFormDialogState
     IncidentFormController controller,
   ) async {
     final mapData = ref.read(mapDataProvider);
-    final relevantHouses = state.boilerHouseId != null
-        ? mapData.locations
-            .where((loc) => loc.boilerHouseId == state.boilerHouseId)
-            .toList()
-        : mapData.locations
-            .where(
-              (loc) =>
-                  (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
-                  state.affectedHouseIds.contains(loc.id),
-            )
-            .toList();
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    final relevantHouses = !hasRso
+        ? mapData.locations.toList()
+        : (state.boilerHouseId != null
+            ? mapData.locations
+                .where((loc) => loc.boilerHouseId == state.boilerHouseId)
+                .toList()
+            : mapData.locations
+                .where(
+                  (loc) =>
+                      (loc.boilerHouseId != null && loc.boilerHouseId! > 0) ||
+                      state.affectedHouseIds.contains(loc.id),
+                )
+                .toList());
 
     if (relevantHouses.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            state.boilerHouseId != null
-                ? 'Нет домов привязанных к этой котельной'
-                : 'Нет домов, привязанных к котельным',
+            !hasRso
+                ? 'В базе пока нет домов'
+                : (state.boilerHouseId != null
+                    ? 'Нет домов привязанных к этой котельной'
+                    : 'Нет домов, привязанных к котельным'),
           ),
         ),
       );

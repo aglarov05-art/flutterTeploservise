@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
@@ -294,6 +295,8 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              // Поиск по локальному набору домов не требует сетевого подбора контуров.
+              isOfflineProvider.overrideWithValue(true),
               mapDataProvider.overrideWith(() => _FakeMapData(state)),
               allIncidentsProvider.overrideWith(
                 (ref) => Stream.value(const <IncidentResponse>[]),

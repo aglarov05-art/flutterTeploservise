@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
+import '../models/organization_models.dart';
+import 'tenant_service.dart';
 import '../providers/user_presence_provider.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
@@ -276,6 +278,11 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final authService = ref.watch(authServiceProvider);
   try {
     final user = await authService.getCurrentUser();
+    if (user.organizationFunction != null) {
+      final fn = OrganizationFunction.fromApi(user.organizationFunction);
+      await TenantService.setOrganizationFunction(fn);
+      ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
+    }
     await UserCacheService.saveUser(user);
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
     await ref.read(offlineAuthVaultProvider).updateUserProfile(
@@ -288,7 +295,14 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   } catch (e) {
     if (isNetworkError(e)) {
       final cached = await UserCacheService.getCachedUser();
-      if (cached != null) return cached;
+      if (cached != null) {
+        if (cached.organizationFunction != null) {
+          final fn = OrganizationFunction.fromApi(cached.organizationFunction);
+          await TenantService.setOrganizationFunction(fn);
+          ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
+        }
+        return cached;
+      }
     }
     rethrow;
   }

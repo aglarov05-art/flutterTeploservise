@@ -33,6 +33,7 @@ import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
@@ -3195,7 +3196,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     final perms = ref.read(permissionStateProvider);
-    if (_selectedBoilerHouse == null) {
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (hasRso && _selectedBoilerHouse == null) {
       // Create Boiler House
       if (!perms.hasPermission(PermissionKey.boilerHouseCreate)) {
         if (mounted) {
@@ -3218,7 +3220,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         }
       }
     } else {
-      // Create House linked to selected Boiler House
+      // Create House (linked to selected Boiler House or standalone in UK-only mode)
       if (!perms.hasPermission(PermissionKey.savedLocationCreate)) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -3231,7 +3233,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         context: context,
         builder: (context) => HouseFormDialog(
           position: point,
-          boilerHouseId: _selectedBoilerHouse!.id,
+          boilerHouseId: hasRso ? (_selectedBoilerHouse?.id ?? 0) : 0,
         ),
       );
       
@@ -3323,11 +3325,31 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final sections = ref.watch(mapSectionsProvider);
     final editorState = ref.watch(networkEditorProvider);
     final permState = ref.watch(permissionStateProvider);
-    final canReadNetwork = permState.hasPermission(PermissionKey.heatingNetworkRead);
-    final canWriteNetwork = permState.hasPermission(PermissionKey.heatingNetworkWrite);
-    final canCreateBoilerHouse = permState.hasPermission(PermissionKey.boilerHouseCreate);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final canReadNetwork =
+        hasRso && permState.hasPermission(PermissionKey.heatingNetworkRead);
+    final canWriteNetwork =
+        hasRso && permState.hasPermission(PermissionKey.heatingNetworkWrite);
+    final canCreateBoilerHouse =
+        hasRso && permState.hasPermission(PermissionKey.boilerHouseCreate);
     final canEditHouses = permState.hasPermission(PermissionKey.savedLocationCreate) ||
         permState.hasPermission(PermissionKey.savedLocationUpdate);
+    if (!hasRso && _selectedBoilerHouse != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedBoilerHouse != null) {
+          _clearBoilerHouseFilter();
+        }
+      });
+    }
+    if (!hasRso &&
+        editorState.isActive &&
+        editorState.tool != NetworkEditorTool.drawHouseBuilding) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(networkEditorProvider.notifier).exitEditor();
+        }
+      });
+    }
     if (permState.isLoaded &&
         !canWriteNetwork &&
         !_loggedMissingNetworkPerm &&
@@ -3768,8 +3790,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               ),
                             ),
                           ),
-                    if (mapVisualData.emergencySegmentIds.isNotEmpty ||
-                        mapVisualData.emergencyNodeIds.isNotEmpty)
+                    if (canReadNetwork &&
+                        (mapVisualData.emergencySegmentIds.isNotEmpty ||
+                            mapVisualData.emergencyNodeIds.isNotEmpty))
                       MarkerLayer(
                         rotate: true,
                         markers: buildEmergencyDefectMarkers(
@@ -3932,11 +3955,17 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     const SizedBox(height: 8),
                     Consumer(
                       builder: (context, ref, _) {
-                        // Live active incidents (исключаем resolved/closed)
+                        // Live active incidents (исключаем resolved/closed; для УК — и чисто котельные)
                         final activeIncidents = ref.watch(allIncidentsProvider).whenOrNull(
                           data: (incidents) => incidents.where((i) {
                             final s = i.status;
-                            return s != IncidentStatus.resolved && s != IncidentStatus.closed;
+                            if (s == IncidentStatus.resolved || s == IncidentStatus.closed) {
+                              return false;
+                            }
+                            if (!hasRso && isBoilerOnlyIncident(i)) {
+                              return false;
+                            }
+                            return true;
                           }).toList(),
                         );
                         final activeCount = activeIncidents?.length ?? 0;
@@ -3986,12 +4015,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         return button;
                       },
                     ),
-                    if (ref
-                            .watch(permissionStateProvider)
-                            .hasPermission(PermissionKey.boilerHouseRead) ||
-                        ref
-                            .watch(permissionStateProvider)
-                            .hasPermission(PermissionKey.equipmentRead)) ...[
+                    if (hasRso &&
+                        (ref
+                                .watch(permissionStateProvider)
+                                .hasPermission(PermissionKey.boilerHouseRead) ||
+                            ref
+                                .watch(permissionStateProvider)
+                                .hasPermission(PermissionKey.equipmentRead))) ...[
                       const SizedBox(height: 8),
                       _buildTopButton(
                         label: 'Двойник',
@@ -4169,8 +4199,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   child: RepaintBoundary(
                     child: _buildBottomRightMapControls(
                       isCompact: isCompact,
-                      showNetworkEditor:
-                          canWriteNetwork || canCreateBoilerHouse || canEditHouses,
+                      showNetworkEditor: hasRso &&
+                          (canWriteNetwork || canCreateBoilerHouse || canEditHouses),
                     ),
                   ),
                 );
@@ -4202,10 +4232,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 child: Center(
                   child: _CollapsedSheetPill(
                     sheetController: _sheetController,
-                    label: (_selectedBoilerHouse?.address.trim().isNotEmpty ??
-                            false)
-                        ? _selectedBoilerHouse!.address.trim()
-                        : 'Объекты',
+                    label: !hasRso
+                        ? 'Дома'
+                        : ((_selectedBoilerHouse?.address.trim().isNotEmpty ??
+                                false)
+                            ? _selectedBoilerHouse!.address.trim()
+                            : 'Объекты'),
                     incidentCount: _selectedBoilerHouse != null
                         ? _activeIncidentsForBoilerHouse(
                             mapData,
@@ -4216,7 +4248,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               (inc) =>
                                   inc.status != IncidentStatus.resolved &&
                                   inc.status != IncidentStatus.closed &&
-                                  !inc.isScheduledLocal,
+                                  !inc.isScheduledLocal &&
+                                  (hasRso || !isBoilerOnlyIncident(inc)),
                             )
                             .length,
                     onExpand: _expandSheet,
@@ -4854,11 +4887,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final searchQuery = ref.watch(mapSearchQueryProvider);
     final filter = ref.watch(mapFilterProvider);
     final rawMapData = ref.watch(mapDataProvider);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final showInlineToggle = sheetWidth >= 560;
 
     final int problemCount;
-    if (_selectedBoilerHouse != null) {
+    if (!hasRso) {
+      problemCount = rawMapData.locations
+          .where((loc) => _activeIncidentsForHouse(rawMapData, loc.id).isNotEmpty)
+          .length;
+    } else if (_selectedBoilerHouse != null) {
       final bhId = _selectedBoilerHouse!.id;
       problemCount = rawMapData.locations
           .where((loc) => loc.boilerHouseId == bhId)
@@ -4897,7 +4935,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               style: TextStyle(color: onSurface, fontSize: 14),
               decoration: InputDecoration(
                 filled: false,
-                hintText: _selectedBoilerHouse != null
+                hintText: (!hasRso || _selectedBoilerHouse != null)
                     ? 'Адрес дома, УК, кадастровый номер…'
                     : 'Название, адрес дома, начальник, участок…',
                 hintStyle: TextStyle(
@@ -4932,7 +4970,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
 
     final showSectionChips =
-        _selectedBoilerHouse == null && sections.isNotEmpty;
+        hasRso && _selectedBoilerHouse == null && sections.isNotEmpty;
     final showMobileFilterRow = !showInlineToggle &&
         (_selectedBoilerHouse == null || filter.showOnlyIncidents);
 
@@ -5699,8 +5737,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   Widget _buildHouseCallout(MapDataState data) {
     final loc = _tappedItem as SavedLocationResponse;
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     
-    final linkedBH = loc.boilerHouseId != null 
+    final linkedBH = (hasRso && loc.boilerHouseId != null)
         ? data.boilerHouses.cast<BoilerHouseResponse?>().firstWhere(
             (bh) => bh!.id == loc.boilerHouseId, 
             orElse: () => null,
@@ -5790,59 +5829,63 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           if (houseIncidents.isEmpty)
                             _buildStatusRow(
                               Icons.check_circle_rounded,
-                              'Отопление и ГВС подаются',
+                              hasRso
+                                  ? 'Отопление и ГВС подаются'
+                                  : 'Нет активных инцидентов',
                               AppTheme.green(context),
                             )
                           else ...[
                             _buildStatusRow(
                               Icons.warning_amber_rounded,
                               _formatIncidentCount(houseIncidents.length),
-                              outage.isFullOutage
+                              (hasRso && outage.isFullOutage)
                                   ? AppTheme.red(context)
                                   : AppTheme.orange(context),
                             ),
-                            const SizedBox(height: 3),
-                            if (outage.hotWaterStopped) ...[
-                              _buildStatusRow(
-                                Icons.water_drop_rounded,
-                                'ГВС отключено',
-                                AppTheme.red(context),
-                              ),
+                            if (hasRso) ...[
                               const SizedBox(height: 3),
-                            ],
-                            if (outage.heatingStopped) ...[
-                              _buildStatusRow(
-                                Icons.local_fire_department_rounded,
-                                'Отопление отключено',
-                                AppTheme.red(context),
-                              ),
-                              const SizedBox(height: 3),
-                            ],
-                            if (outage.workingServicesLabel != null) ...[
-                              _buildStatusRow(
-                                Icons.check_circle_rounded,
-                                outage.workingServicesLabel!,
-                                AppTheme.green(context),
-                              ),
-                              const SizedBox(height: 3),
-                            ],
-                            if (outage.affectedResidentsLabel != null) ...[
-                              _buildStatusRow(
-                                Icons.people_rounded,
-                                outage.affectedResidentsLabel!,
-                                outage.isFullOutage
-                                    ? AppTheme.red(context)
-                                    : AppTheme.orange(context),
-                              ),
-                              const SizedBox(height: 3),
-                            ],
-                            if (outage.hasActiveTemporaryRepair) ...[
-                              _buildStatusRow(
-                                Icons.build_rounded,
-                                'Врем. ремонт: ${outage.temporaryRepairTitle ?? 'Хомут'}',
-                                const Color(0xFFD97706),
-                              ),
-                              const SizedBox(height: 3),
+                              if (outage.hotWaterStopped) ...[
+                                _buildStatusRow(
+                                  Icons.water_drop_rounded,
+                                  'ГВС отключено',
+                                  AppTheme.red(context),
+                                ),
+                                const SizedBox(height: 3),
+                              ],
+                              if (outage.heatingStopped) ...[
+                                _buildStatusRow(
+                                  Icons.local_fire_department_rounded,
+                                  'Отопление отключено',
+                                  AppTheme.red(context),
+                                ),
+                                const SizedBox(height: 3),
+                              ],
+                              if (outage.workingServicesLabel != null) ...[
+                                _buildStatusRow(
+                                  Icons.check_circle_rounded,
+                                  outage.workingServicesLabel!,
+                                  AppTheme.green(context),
+                                ),
+                                const SizedBox(height: 3),
+                              ],
+                              if (outage.affectedResidentsLabel != null) ...[
+                                _buildStatusRow(
+                                  Icons.people_rounded,
+                                  outage.affectedResidentsLabel!,
+                                  outage.isFullOutage
+                                      ? AppTheme.red(context)
+                                      : AppTheme.orange(context),
+                                ),
+                                const SizedBox(height: 3),
+                              ],
+                              if (outage.hasActiveTemporaryRepair) ...[
+                                _buildStatusRow(
+                                  Icons.build_rounded,
+                                  'Врем. ремонт: ${outage.temporaryRepairTitle ?? 'Хомут'}',
+                                  const Color(0xFFD97706),
+                                ),
+                                const SizedBox(height: 3),
+                              ],
                             ],
                           ],
                           if (linkedBH != null) ...[
@@ -6315,16 +6358,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
     required int columns,
     required bool isWide,
   }) {
-    if (_selectedBoilerHouse != null) {
-      // Внутри выбранной котельной берём ВСЕ её дома напрямую из rawMapData
-      // (с учётом глобального тумблера «С инцидентами»), а затем фильтруем
-      // локальным поисковым запросом через `_houseMatches`: так дома никогда не
-      // теряются из-за расхождения фильтра котельных и фильтра домов.
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    if (!hasRso || _selectedBoilerHouse != null) {
+      // В режиме «Только УК» показываем сразу все дома организации; в режиме РСО
+      // при выбранной котельной — дома этой котельной.
       final rawData = ref.watch(mapDataProvider);
       final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
       final queryFiltered = rawData.locations
-          .where((loc) => loc.boilerHouseId == _selectedBoilerHouse!.id)
+          .where((loc) =>
+              !hasRso || loc.boilerHouseId == _selectedBoilerHouse!.id)
           .where(
             (loc) =>
                 !mapFilter.showOnlyIncidents ||
@@ -6415,7 +6458,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
             iconColor: AppTheme.green(context),
             title: 'Нет домов с инцидентами',
             subtitle: query.isEmpty
-                ? 'По выбранной котельной нет домов с активными инцидентами'
+                ? (hasRso
+                    ? 'По выбранной котельной нет домов с активными инцидентами'
+                    : 'Нет домов с активными инцидентами')
                 : 'По запросу «$query» нет домов с активными инцидентами',
             action: FilledButton.tonal(
               onPressed: () {
@@ -6432,14 +6477,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
             icon: Icons.search_off_rounded,
             iconColor: AppTheme.accent(context),
             title: 'Дома не найдены',
-            subtitle: 'По запросу «$query» нет совпадений в этой котельной',
+            subtitle: hasRso
+                ? 'По запросу «$query» нет совпадений в этой котельной'
+                : 'По запросу «$query» дома не найдены',
           );
         } else {
           emptyWidget = IosEmptyState(
             icon: Icons.home_work_outlined,
             iconColor: AppTheme.accent(context),
-            title: 'Нет привязанных домов',
-            subtitle: 'Удерживайте точку на карте, чтобы добавить дом к котельной',
+            title: hasRso ? 'Нет привязанных домов' : 'Список домов пока пуст',
+            subtitle: hasRso
+                ? 'Удерживайте точку на карте, чтобы добавить дом к котельной'
+                : 'Удерживайте точку на карте, чтобы добавить дом',
           );
         }
         slivers.add(SliverToBoxAdapter(child: emptyWidget));
@@ -6930,12 +6979,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
 
-    final hotWaterStopped = houseIncidents.any(
-      (i) => i.resourceHotWaterStopped == 1 || i.supplyFullyStopped == true,
-    );
-    final heatingStopped = houseIncidents.any(
-      (i) => i.resourceHeatingStopped == 1 || i.supplyFullyStopped == true,
-    );
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final hotWaterStopped = hasRso &&
+        houseIncidents.any(
+          (i) => i.resourceHotWaterStopped == 1 || i.supplyFullyStopped == true,
+        );
+    final heatingStopped = hasRso &&
+        houseIncidents.any(
+          (i) => i.resourceHeatingStopped == 1 || i.supplyFullyStopped == true,
+        );
 
     final latestIncident = hasIncident ? houseIncidents.first : null;
     final latestTitle = latestIncident != null

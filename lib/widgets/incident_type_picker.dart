@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../models/organization_models.dart';
 import '../utils/app_theme.dart';
 import '../utils/incident_types.dart';
 import 'ios_ui.dart';
 
-/// Выбор типа инцидента: две колонки — УК и ресурсоснабжение.
+/// Выбор типа инцидента: две колонки — УК и ресурсоснабжение (или одна колонка
+/// в зависимости от функции организации: Только УК / Только РСО / УК + РСО).
 ///
 /// Прежний селектор был одним плоским списком из 22 строк, целиком про
 /// ресурсоснабжение: типы УК (подъезд, лифт, кровля, уборка) в него не
@@ -17,10 +19,24 @@ class IncidentTypePicker extends StatefulWidget {
   /// Уже выбранный тип — подсвечивается в списке.
   final String? selected;
 
-  const IncidentTypePicker({super.key, this.selected});
+  /// Функция текущей организации — определяет видимые колонки каталога:
+  /// - [OrganizationFunction.uk]   → только типы УК;
+  /// - [OrganizationFunction.rso]  → только типы РСО;
+  /// - [OrganizationFunction.both] → обе колонки.
+  final OrganizationFunction organizationFunction;
+
+  const IncidentTypePicker({
+    super.key,
+    this.selected,
+    this.organizationFunction = OrganizationFunction.both,
+  });
 
   /// Показывает селектор. Возвращает тип или `null`.
-  static Future<String?> show(BuildContext context, {String? selected}) {
+  static Future<String?> show(
+    BuildContext context, {
+    String? selected,
+    OrganizationFunction organizationFunction = OrganizationFunction.both,
+  }) {
     return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -28,7 +44,10 @@ class IncidentTypePicker extends StatefulWidget {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
-      builder: (_) => IncidentTypePicker(selected: selected),
+      builder: (_) => IncidentTypePicker(
+        selected: selected,
+        organizationFunction: organizationFunction,
+      ),
     );
   }
 
@@ -38,28 +57,42 @@ class IncidentTypePicker extends StatefulWidget {
 
 class _IncidentTypePickerState extends State<IncidentTypePicker>
     with SingleTickerProviderStateMixin {
-  late TabController _tabs;
+  TabController? _tabs;
   final _search = TextEditingController();
   String _query = '';
+
+  bool get _showBothTabs =>
+      widget.organizationFunction == OrganizationFunction.both;
+
+  List<IncidentTypeGroup> get _visibleGroups => switch (widget.organizationFunction) {
+        OrganizationFunction.uk => IncidentTypeCatalog.managementGroups,
+        OrganizationFunction.rso => IncidentTypeCatalog.resourceGroups,
+        OrganizationFunction.both => [
+            ...IncidentTypeCatalog.resourceGroups,
+            ...IncidentTypeCatalog.managementGroups,
+          ],
+      };
 
   @override
   void initState() {
     super.initState();
-    // Открываем на той вкладке, откуда пришёл уже выбранный тип: иначе
-    // при правке инцидента УК оператор попадал бы на чужую колонку.
-    final isManagement = IncidentTypeCatalog.managementGroups
-        .any((g) => g.types.contains(widget.selected));
-    _tabs = TabController(
-      length: 2,
-      initialIndex: isManagement ? 1 : 0,
-      vsync: this,
-    );
+    if (_showBothTabs) {
+      // Открываем на той вкладке, откуда пришёл уже выбранный тип: иначе
+      // при правке инцидента УК оператор попадал бы на чужую колонку.
+      final isManagement = IncidentTypeCatalog.managementGroups
+          .any((g) => g.types.contains(widget.selected));
+      _tabs = TabController(
+        length: 2,
+        initialIndex: isManagement ? 1 : 0,
+        vsync: this,
+      );
+    }
     _search.addListener(() => setState(() => _query = _search.text.trim()));
   }
 
   @override
   void dispose() {
-    _tabs.dispose();
+    _tabs?.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -93,25 +126,28 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
                 hintText: 'Поиск по типам...',
               ),
             ),
-            // При поиске вкладки не нужны: ищем сразу по обеим зонам,
-            // иначе оператор не найдёт тип, набрав его в «не той» колонке.
+            // При поиске вкладки не нужны; при режиме Только УК / Только РСО
+            // сразу показываем список доступной зоны без лишней вкладки.
             if (_query.isEmpty) ...[
-              TabBar(
-                controller: _tabs,
-                tabs: const [
-                  Tab(text: 'Ресурсоснабжение'),
-                  Tab(text: 'Управляющая компания'),
-                ],
-              ),
-              Expanded(
-                child: TabBarView(
+              if (_showBothTabs && _tabs != null) ...[
+                TabBar(
                   controller: _tabs,
-                  children: [
-                    _groupList(IncidentTypeCatalog.resourceGroups),
-                    _groupList(IncidentTypeCatalog.managementGroups),
+                  tabs: const [
+                    Tab(text: 'Ресурсоснабжение'),
+                    Tab(text: 'Управляющая компания'),
                   ],
                 ),
-              ),
+                Expanded(
+                  child: TabBarView(
+                    controller: _tabs,
+                    children: [
+                      _groupList(IncidentTypeCatalog.resourceGroups),
+                      _groupList(IncidentTypeCatalog.managementGroups),
+                    ],
+                  ),
+                ),
+              ] else
+                Expanded(child: _groupList(_visibleGroups)),
             ] else
               Expanded(child: _searchResults()),
           ],
@@ -145,7 +181,10 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
   }
 
   Widget _searchResults() {
-    final found = IncidentTypeCatalog.allTypes
+    final allowedTypes = [
+      for (final g in _visibleGroups) ...g.types,
+    ];
+    final found = allowedTypes
         .where((t) => t.toLowerCase().contains(_query.toLowerCase()))
         .toList();
     if (found.isEmpty) {

@@ -6,6 +6,7 @@ import '../../models/boiler_house_models.dart';
 import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../screens/incident_detail_screen.dart';
+import '../../services/tenant_service.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
@@ -517,7 +518,7 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
   }
 }
 
-class _IncidentListItem extends StatelessWidget {
+class _IncidentListItem extends ConsumerWidget {
   final IncidentResponse incident;
   final String? dateText;
   final String? assigneeName;
@@ -535,7 +536,7 @@ class _IncidentListItem extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final cs = Theme.of(context).colorScheme;
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
@@ -585,9 +586,11 @@ class _IncidentListItem extends StatelessWidget {
     final isLongDescription = descriptionText.length > 160 ||
         '\n'.allMatches(descriptionText).length >= 3;
 
-    final hotWaterStopped = incident.resourceHotWaterStopped == 1;
-    final heatingStopped = incident.resourceHeatingStopped == 1;
-    final fullStopOnly = incident.supplyFullyStopped == true &&
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final hotWaterStopped = hasRso && incident.resourceHotWaterStopped == 1;
+    final heatingStopped = hasRso && incident.resourceHeatingStopped == 1;
+    final fullStopOnly = hasRso &&
+        incident.supplyFullyStopped == true &&
         !hotWaterStopped &&
         !heatingStopped;
     final resourcePillColor = isActive ? red : cs.onSurfaceVariant;

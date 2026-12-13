@@ -4,6 +4,7 @@ import 'base_api_service.dart';
 import 'secure_storage_service.dart';
 import 'device_id_service.dart';
 import '../models/api_models.dart';
+import '../models/organization_models.dart';
 import 'tenant_service.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
@@ -47,11 +48,13 @@ class AuthService {
         await _storage.saveRefreshToken(loginResponse.refreshToken!);
       }
 
-      // MULTI-TENANCY: запоминаем организацию ДО первых запросов и до
+      // MULTI-TENANCY: запоминаем организацию и её функцию ДО первых запросов и до
       // открытия локальной БД — её имя файла зависит от тенанта.
       await TenantService.setOrganization(
         loginResponse.organizationId,
         isSuperadmin: loginResponse.isSuperadmin,
+        organizationFunction:
+            OrganizationFunction.fromApi(loginResponse.organizationFunction),
       );
       
       // Отправка session event "login" с геолокацией (best-effort, не блокирует вход)

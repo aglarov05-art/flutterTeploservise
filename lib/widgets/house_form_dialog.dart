@@ -11,6 +11,7 @@ import '../models/user_role.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
@@ -1511,28 +1512,30 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
                         const _SectionHeader('Услуги и управление'),
                         _buildSection([
-                          _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
-                          _buildDivider(),
-                          _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
-                          _buildDivider(),
-                          _buildInputRow(
-                            Icons.whatshot_rounded,
-                            orange,
-                            'Нагрузка отопления, Гкал/ч',
-                            _heatLoadHeatingController,
-                            hint: '0.420',
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          ),
-                          _buildDivider(),
-                          _buildInputRow(
-                            Icons.hot_tub_rounded,
-                            accent,
-                            'Нагрузка ГВС, Гкал/ч',
-                            _heatLoadDhwController,
-                            hint: '0.180',
-                            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                          ),
-                          _buildDivider(),
+                          if (ref.watch(currentOrganizationFunctionProvider).hasRso) ...[
+                            _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
+                            _buildDivider(),
+                            _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
+                            _buildDivider(),
+                            _buildInputRow(
+                              Icons.whatshot_rounded,
+                              orange,
+                              'Нагрузка отопления, Гкал/ч',
+                              _heatLoadHeatingController,
+                              hint: '0.420',
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            ),
+                            _buildDivider(),
+                            _buildInputRow(
+                              Icons.hot_tub_rounded,
+                              accent,
+                              'Нагрузка ГВС, Гкал/ч',
+                              _heatLoadDhwController,
+                              hint: '0.180',
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                            ),
+                            _buildDivider(),
+                          ],
                           _buildSwitchRow(
                             Icons.domain_disabled_rounded,
                             orange,

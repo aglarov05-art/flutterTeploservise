@@ -70,6 +70,7 @@ class OfflineAuthVaultEntry {
   final String? refreshToken;
   final int? organizationId;
   final String? organizationName;
+  final String? organizationFunction;
   final bool isSuperadmin;
   final Map<String, dynamic>? userJson;
   final Map<String, dynamic>? permissionsJson;
@@ -84,6 +85,7 @@ class OfflineAuthVaultEntry {
     this.refreshToken,
     this.organizationId,
     this.organizationName,
+    this.organizationFunction,
     this.isSuperadmin = false,
     this.userJson,
     this.permissionsJson,
@@ -97,6 +99,7 @@ class OfflineAuthVaultEntry {
     String? refreshToken,
     int? organizationId,
     String? organizationName,
+    String? organizationFunction,
     bool? isSuperadmin,
     Map<String, dynamic>? userJson,
     Map<String, dynamic>? permissionsJson,
@@ -111,6 +114,7 @@ class OfflineAuthVaultEntry {
       refreshToken: refreshToken ?? this.refreshToken,
       organizationId: organizationId ?? this.organizationId,
       organizationName: organizationName ?? this.organizationName,
+      organizationFunction: organizationFunction ?? this.organizationFunction,
       isSuperadmin: isSuperadmin ?? this.isSuperadmin,
       userJson: userJson ?? this.userJson,
       permissionsJson: permissionsJson ?? this.permissionsJson,
@@ -127,6 +131,7 @@ class OfflineAuthVaultEntry {
         'refreshToken': refreshToken,
         'organizationId': organizationId,
         'organizationName': organizationName,
+        'organizationFunction': organizationFunction,
         'isSuperadmin': isSuperadmin,
         'userJson': userJson,
         'permissionsJson': permissionsJson,
@@ -143,6 +148,7 @@ class OfflineAuthVaultEntry {
       refreshToken: json['refreshToken'] as String?,
       organizationId: (json['organizationId'] as num?)?.toInt(),
       organizationName: json['organizationName'] as String?,
+      organizationFunction: json['organizationFunction'] as String?,
       isSuperadmin: json['isSuperadmin'] as bool? ?? false,
       userJson: json['userJson'] is Map
           ? Map<String, dynamic>.from(json['userJson'] as Map)
@@ -249,6 +255,7 @@ class OfflineAuthVaultService {
     String? refreshToken,
     int? organizationId,
     String? organizationName,
+    String? organizationFunction,
     bool isSuperadmin = false,
   }) async {
     final key = entryKey(serverBaseUrl, username);
@@ -266,6 +273,8 @@ class OfflineAuthVaultService {
       refreshToken: refreshToken ?? existing?.refreshToken,
       organizationId: organizationId,
       organizationName: organizationName ?? existing?.organizationName,
+      organizationFunction:
+          organizationFunction ?? existing?.organizationFunction,
       isSuperadmin: isSuperadmin,
       userJson: existing?.userJson,
       permissionsJson: existing?.permissionsJson,
@@ -286,6 +295,9 @@ class OfflineAuthVaultService {
     final existing = entries[key];
     if (existing == null) return;
     entries[key] = existing.copyWith(
+      organizationName: user.organizationName ?? existing.organizationName,
+      organizationFunction:
+          user.organizationFunction ?? existing.organizationFunction,
       userJson: user.toJson(),
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );

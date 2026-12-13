@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/organization_models.dart';
 import '../utils/app_logger.dart';
 
 /// Текущая организация (tenant) на устройстве.
@@ -16,20 +17,27 @@ import '../utils/app_logger.dart';
 ///     выхода и входа под другой организацией (APNs доставляет с задержкой,
 ///     WebSocket переподключается). Клиент сверяет `organization_id` в
 ///     payload со своей организацией и молча отбрасывает чужое.
+///   * **функция организации.** УК / РСО / УК + РСО определяет, какие
+///     разделы карты, инцидентов и отчётов показывать пользователю.
 ///
 /// Значение читается синхронно (`currentOrganizationId`) — оно нужно в
 /// момент открытия файла БД, до любых await.
 class TenantService {
   static const _prefsKey = 'current_organization_id';
   static const _superadminKey = 'current_is_superadmin';
+  static const _orgFunctionKey = 'current_organization_function';
 
   /// Кэш в памяти: открытие БД не может ждать SharedPreferences.
   static int? _cached;
   static bool _superadmin = false;
+  static OrganizationFunction _orgFunction = OrganizationFunction.both;
 
   /// Организация текущей сессии. null — не определена (не вошли, или
   /// суперадмин без привязки).
   static int? get currentOrganizationId => _cached;
+
+  /// Функция организации текущей сессии (УК / РСО / УК + РСО).
+  static OrganizationFunction get currentOrganizationFunction => _orgFunction;
 
   /// Суперадмин — владелец сервиса, видит список организаций и создаёт новые.
   ///
@@ -45,7 +53,12 @@ class TenantService {
       final value = prefs.getInt(_prefsKey);
       _cached = value;
       _superadmin = prefs.getBool(_superadminKey) ?? false;
-      logDebug('🏢 [Tenant] Восстановлена организация: $value (sa=$_superadmin)');
+      _orgFunction =
+          OrganizationFunction.fromApi(prefs.getString(_orgFunctionKey));
+      logDebug(
+        '🏢 [Tenant] Восстановлена организация: $value '
+        '(sa=$_superadmin, fn=${_orgFunction.apiValue})',
+      );
       return value;
     } catch (e) {
       logDebug('⚠️ [Tenant] Не удалось восстановить организацию: $e');
@@ -54,29 +67,59 @@ class TenantService {
   }
 
   /// Запоминает организацию после входа.
-  static Future<void> setOrganization(int? orgId, {bool isSuperadmin = false}) async {
+  static Future<void> setOrganization(
+    int? orgId, {
+    bool isSuperadmin = false,
+    OrganizationFunction? organizationFunction,
+  }) async {
     _cached = orgId;
     _superadmin = isSuperadmin;
+    if (orgId == null) {
+      _orgFunction = OrganizationFunction.both;
+    } else if (organizationFunction != null) {
+      _orgFunction = organizationFunction;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       if (orgId == null) {
         await prefs.remove(_prefsKey);
+        await prefs.remove(_orgFunctionKey);
       } else {
         await prefs.setInt(_prefsKey, orgId);
+        await prefs.setString(_orgFunctionKey, _orgFunction.apiValue);
       }
       if (isSuperadmin) {
         await prefs.setBool(_superadminKey, true);
       } else {
         await prefs.remove(_superadminKey);
       }
-      logDebug('🏢 [Tenant] Организация сессии: $orgId (sa=$isSuperadmin)');
+      logDebug(
+        '🏢 [Tenant] Организация сессии: $orgId '
+        '(sa=$isSuperadmin, fn=${_orgFunction.apiValue})',
+      );
     } catch (e) {
       logDebug('⚠️ [Tenant] Не удалось сохранить организацию: $e');
     }
   }
 
+  /// Обновляет функцию текущей организации (например, после `/users/me` или WS).
+  static Future<void> setOrganizationFunction(OrganizationFunction fn) async {
+    _orgFunction = fn;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_orgFunctionKey, fn.apiValue);
+      logDebug('🏢 [Tenant] Функция организации: ${fn.apiValue}');
+    } catch (e) {
+      logDebug('⚠️ [Tenant] Не удалось сохранить функцию организации: $e');
+    }
+  }
+
   /// Сбрасывает при выходе.
-  static Future<void> clear() => setOrganization(null, isSuperadmin: false);
+  static Future<void> clear() => setOrganization(
+        null,
+        isSuperadmin: false,
+        organizationFunction: OrganizationFunction.both,
+      );
 
   /// Относится ли событие к текущей организации.
   ///
@@ -115,3 +158,21 @@ class CurrentOrganization extends Notifier<int?> {
 
 final currentOrganizationProvider =
     NotifierProvider<CurrentOrganization, int?>(CurrentOrganization.new);
+
+/// Реактивная функция текущей организации (УК / РСО / УК + РСО).
+///
+/// Все экраны (карта, инциденты, карточка дома, отчёты, настройки) читают
+/// именно этот провайдер, чтобы мгновенно перестраиваться при смене режима.
+class CurrentOrganizationFunction extends Notifier<OrganizationFunction> {
+  @override
+  OrganizationFunction build() => TenantService.currentOrganizationFunction;
+
+  void set(OrganizationFunction fn) {
+    if (state != fn) state = fn;
+  }
+}
+
+final currentOrganizationFunctionProvider =
+    NotifierProvider<CurrentOrganizationFunction, OrganizationFunction>(
+  CurrentOrganizationFunction.new,
+);

@@ -44,6 +44,12 @@ class APIUserResponse {
   final bool canEditOffline;
   @JsonKey(name: 'avatar_url')
   final String? avatarUrl;
+  @JsonKey(name: 'organization_id')
+  final int? organizationId;
+  @JsonKey(name: 'organization_name')
+  final String? organizationName;
+  @JsonKey(name: 'organization_function')
+  final String? organizationFunction;
 
   APIUserResponse({
     required this.id,
@@ -68,6 +74,9 @@ class APIUserResponse {
     this.notes,
     this.canEditOffline = false,
     this.avatarUrl,
+    this.organizationId,
+    this.organizationName,
+    this.organizationFunction,
   });
 
   factory APIUserResponse.fromJson(Map<String, dynamic> json) => _$APIUserResponseFromJson(json);
@@ -114,6 +123,8 @@ class APILoginResponse {
   final int? organizationId;
   @JsonKey(name: 'organization_name')
   final String? organizationName;
+  @JsonKey(name: 'organization_function')
+  final String? organizationFunction;
   @JsonKey(name: 'is_superadmin', defaultValue: false)
   final bool isSuperadmin;
 
@@ -123,6 +134,7 @@ class APILoginResponse {
     required this.tokenType,
     this.organizationId,
     this.organizationName,
+    this.organizationFunction,
     this.isSuperadmin = false,
   });
 

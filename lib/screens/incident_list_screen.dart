@@ -7,12 +7,14 @@ import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/incident_providers.dart';
+import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
 import '../services/incident_schedule_manager.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
@@ -137,13 +139,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     ref.watch(incidentScheduleManagerProvider);
 
     final rawViewModelsAsync = ref.watch(incidentViewModelsProvider);
-    final hasScope = _scopeLocationId != null || _scopeBoilerHouseId != null;
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final hasScope = _scopeLocationId != null || (hasRso && _scopeBoilerHouseId != null);
     final viewModelsAsync = hasScope
         ? rawViewModelsAsync.whenData(
             (list) => list.where((vm) => _matchesScope(vm.raw)).toList(),
           )
         : rawViewModelsAsync;
-    final allUnscoped = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
+    final allUnscopedRaw = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
+    final allUnscoped = hasRso
+        ? allUnscopedRaw
+        : allUnscopedRaw.where((inc) => !isBoilerOnlyIncident(inc)).toList();
     final allRaw = hasScope
         ? allUnscoped.where(_matchesScope).toList()
         : allUnscoped;
@@ -161,9 +167,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         .length;
 
     final activeFiltersCount = (filterState.period != IncidentPeriod.allTime ? 1 : 0) +
-        (filterState.stoppedHotWater == true ? 1 : 0) +
-        (filterState.stoppedHeating == true ? 1 : 0) +
-        (filterState.telemetryFilter != IncidentTelemetryFilter.all ? 1 : 0);
+        (hasRso && filterState.stoppedHotWater == true ? 1 : 0) +
+        (hasRso && filterState.stoppedHeating == true ? 1 : 0) +
+        (hasRso && filterState.telemetryFilter != IncidentTelemetryFilter.all ? 1 : 0);
 
     // Счётчики по сегментам
     int activeCount = 0;
@@ -185,7 +191,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final isWideScreen = screenWidth >= 880;
     final scopeSubtitle = _scopeLocationName != null
         ? 'Дом: $_scopeLocationName'
-        : (_scopeBoilerHouseName != null ? 'Котельная: $_scopeBoilerHouseName' : null);
+        : (hasRso && _scopeBoilerHouseName != null ? 'Котельная: $_scopeBoilerHouseName' : null);
 
     return Scaffold(
       appBar: AppBar(
@@ -413,15 +419,18 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final cs = Theme.of(context).colorScheme;
     final unreadCounts = ref.watch(unreadCountsProvider);
     final perms = ref.watch(permissionStateProvider);
-    final canReadBoilerHouse =
-        perms.hasPermission(PermissionKey.boilerHouseRead) ||
-            perms.hasPermission(PermissionKey.equipmentRead);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final canReadBoilerHouse = hasRso &&
+        (perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead));
     final overdueCount = viewModels.where((v) => v.raw.isOverdue).length;
     final unreadIncidents = viewModels.where((v) => (unreadCounts[v.raw.id] ?? 0) > 0).length;
-    final relapseCount =
-        viewModels.where((v) => v.telemetryVerification?.isRelapse == true).length;
-    final confirmedTelemCount =
-        viewModels.where((v) => v.telemetryVerification?.isConfirmed == true).length;
+    final relapseCount = hasRso
+        ? viewModels.where((v) => v.telemetryVerification?.isRelapse == true).length
+        : 0;
+    final confirmedTelemCount = hasRso
+        ? viewModels.where((v) => v.telemetryVerification?.isConfirmed == true).length
+        : 0;
     final notifier = ref.read(incidentFilterProvider.notifier);
 
     final chips = <Widget>[
@@ -467,7 +476,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             _scopeLocationName = null;
           }),
         ),
-      if (_scopeBoilerHouseId != null)
+      if (hasRso && _scopeBoilerHouseId != null)
         _removableFilterChip(
           context,
           label: 'Котельная: ${_scopeBoilerHouseName ?? '#$_scopeBoilerHouseId'}',
@@ -477,7 +486,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             _scopeBoilerHouseName = null;
           }),
         ),
-      if (_scopeBoilerHouseId != null && canReadBoilerHouse)
+      if (hasRso && _scopeBoilerHouseId != null && canReadBoilerHouse)
         GestureDetector(
           onTap: () => _openDigitalTwin(
             _scopeBoilerHouseId!,
@@ -489,7 +498,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             icon: Icons.view_in_ar_rounded,
           ),
         ),
-      if (filterState.telemetryFilter != IncidentTelemetryFilter.all)
+      if (hasRso && filterState.telemetryFilter != IncidentTelemetryFilter.all)
         _removableFilterChip(
           context,
           label: switch (filterState.telemetryFilter) {
@@ -521,14 +530,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           color: AppTheme.accent(context),
           onRemove: () => notifier.setPeriod(IncidentPeriod.allTime),
         ),
-      if (filterState.stoppedHotWater == true)
+      if (hasRso && filterState.stoppedHotWater == true)
         _removableFilterChip(
           context,
           label: 'ГВС остановлено',
           color: AppTheme.accent(context),
           onRemove: () => notifier.setStoppedHotWater(null),
         ),
-      if (filterState.stoppedHeating == true)
+      if (hasRso && filterState.stoppedHeating == true)
         _removableFilterChip(
           context,
           label: 'Отопление остановлено',
@@ -798,14 +807,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final inc = vm.raw;
     final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
     final perms = ref.read(permissionStateProvider);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
     final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
-    final canReadBoilerHouse =
-        perms.hasPermission(PermissionKey.boilerHouseRead) ||
-            perms.hasPermission(PermissionKey.equipmentRead);
-    final resolvedBhId = inc.boilerHouseId ?? vm.telemetryVerification?.boilerHouseId;
-    final resolvedBhAddr =
-        inc.boilerHouse?.address ?? vm.telemetryVerification?.boilerHouseAddress;
+    final canReadBoilerHouse = hasRso &&
+        (perms.hasPermission(PermissionKey.boilerHouseRead) ||
+            perms.hasPermission(PermissionKey.equipmentRead));
+    final resolvedBhId =
+        hasRso ? (inc.boilerHouseId ?? vm.telemetryVerification?.boilerHouseId) : null;
+    final resolvedBhAddr = hasRso
+        ? (inc.boilerHouse?.address ?? vm.telemetryVerification?.boilerHouseAddress)
+        : null;
     final canOpenTwin = canReadBoilerHouse && resolvedBhId != null && resolvedBhId > 0;
 
     Widget? popupMenu;
@@ -914,13 +926,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       trailingMenu: popupMenu,
       fieldVisibility: ref.read(incidentCardSettingsProvider),
       title: inc.title ?? 'Инцидент №${inc.id}',
-      location: inc.boilerHouse?.address != null
-          ? 'Котельная: ${inc.boilerHouse!.address}'
-          : (inc.boilerHouseId == null
-              ? (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
-                  ? 'УК · ${vm.affectedHousesText}'
-                  : 'Без котельной (УК)')
-              : 'Неизвестная локация'),
+      location: hasRso
+          ? (inc.boilerHouse?.address != null
+              ? 'Котельная: ${inc.boilerHouse!.address}'
+              : (inc.boilerHouseId == null
+                  ? (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
+                      ? 'УК · ${vm.affectedHousesText}'
+                      : 'Без котельной (УК)')
+                  : 'Неизвестная локация'))
+          : (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
+              ? ''
+              : 'Управляющая компания'),
       timestamp: vm.formattedTimestamp,
       statusText: inc.isScheduledLocal
           ? 'Запланирован'
@@ -1200,18 +1216,22 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   }
 
   Future<void> _createIncident() async {
-    final type = await IncidentTypePicker.show(context);
+    final orgFn = ref.read(currentOrganizationFunctionProvider);
+    final type = await IncidentTypePicker.show(
+      context,
+      organizationFunction: orgFn,
+    );
     if (type == null || !mounted) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (context) => IncidentFormScreen(
           presetTitle: type,
-          presetBoilerHouseId: _scopeBoilerHouseId,
+          presetBoilerHouseId: orgFn.hasRso ? _scopeBoilerHouseId : null,
         ),
       ),
     );
-    if (mounted) _refreshTelemetryCaches(_scopeBoilerHouseId);
+    if (mounted && orgFn.hasRso) _refreshTelemetryCaches(_scopeBoilerHouseId);
   }
 
   Future<void> _editIncident(IncidentResponse incident) async {
