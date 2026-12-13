@@ -48,6 +48,7 @@ import '../widgets/heating_network/network_node_sheet.dart';
 import '../widgets/heating_network/pipe_segment_mini_card.dart';
 import '../widgets/heating_network/pipe_segment_sheet.dart';
 import '../widgets/heating_network/schematic_line_mini_card.dart';
+import '../widgets/heating_network/segment_end_node_picker.dart';
 import '../widgets/heating_network/temporary_repair_mini_card.dart';
 import '../providers/map_tile_provider.dart';
 import '../services/chat_read_service.dart';
@@ -2790,6 +2791,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
         ? (edState.aimCoordinate ?? camera.center)
         : null;
 
+    // Проверяем трассу ДО выбора типа узла: иначе после выбора ничего не происходило
+    // (ошибка «слишком короткий участок» терялась), и казалось, что выбрать ничего нельзя.
+    final effectivePts = List<LatLng>.from(edState.draftPoints);
+    final endPt = endSnap?.point ?? fallbackEnd;
+    if (endPt != null &&
+        (effectivePts.isEmpty || haversineDistanceM(effectivePts.last, endPt) >= 0.3)) {
+      effectivePts.add(endPt);
+    }
+    if (effectivePts.length < 2 || calculatePolylineLengthM(effectivePts) < 0.3) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            edState.draftPoints.isEmpty
+                ? 'Сначала поставьте начальную точку трассы'
+                : 'Поставьте ещё хотя бы одну точку трассы, затем нажмите «Завершить»',
+          ),
+        ),
+      );
+      return;
+    }
+
     NetworkNodeType? chosenEndType;
     if (endSnap?.node != null) {
       chosenEndType = endSnap!.node!.nodeType;
@@ -2798,76 +2820,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
     } else if (endSnap?.location != null) {
       chosenEndType = NetworkNodeType.buildingEntry;
     } else {
-      chosenEndType = await showModalBottomSheet<NetworkNodeType>(
-        context: context,
-        backgroundColor: Colors.transparent,
-        builder: (ctx) {
-          final theme = Theme.of(ctx);
-          return Container(
-            decoration: BoxDecoration(
-              color: theme.scaffoldBackgroundColor,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-            ),
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Чем заканчивается этот участок?',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  ListTile(
-                    leading: const Icon(Icons.crop_square_rounded),
-                    title: const Text('Тепловая камера (ТК)'),
-                    subtitle: const Text('Подземная ж/б камера с задвижками и ветвлением'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.heatChamber),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.change_history_rounded),
-                    title: const Text('Узел перехода / Стык смены трубы'),
-                    subtitle: const Text('Смена диаметра, материала или ремонтная врезка'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.junction),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.call_split_rounded),
-                    title: const Text('Бескамерный тройник (ответвление)'),
-                    subtitle: const Text('Ответвление в грунте без строительства камеры'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.tee),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.apartment_rounded, color: HeatingNetworkPalette.steelPpm),
-                    title: const Text('ЦТП (Центральный тепловой пункт)'),
-                    subtitle: const Text('Узел преобразования и распределения теплоносителя'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.ctp),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.settings_rounded, color: HeatingNetworkPalette.stainlessOrPp),
-                    title: const Text('ПНС (Повысительная насосная станция)'),
-                    subtitle: const Text('Станция поддержания напора в магистрали'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.pns),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.anchor_rounded, color: HeatingNetworkPalette.steelBare),
-                    title: const Text('Неподвижная опора (НО)'),
-                    subtitle: const Text('Жёсткая фиксация трубопровода'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.fixedSupport),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.u_turn_right_rounded, color: HeatingNetworkPalette.steelPpuOc),
-                    title: const Text('Компенсатор'),
-                    subtitle: const Text('Сальниковый, сильфонный или П-образный'),
-                    onTap: () => Navigator.pop(ctx, NetworkNodeType.compensator),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
+      setState(() => _isSegmentSheetOpen = true);
+      try {
+        chosenEndType = await showSegmentEndNodePicker(context);
+      } finally {
+        if (mounted) setState(() => _isSegmentSheetOpen = false);
+      }
       if (chosenEndType == null || !mounted) return;
     }
 
@@ -2877,7 +2835,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
       endSnap: endSnap,
       fallbackEndPoint: fallbackEnd,
     );
-    if (draft == null || !mounted) return;
+    if (!mounted) return;
+    if (draft == null) {
+      final err = ref.read(networkEditorProvider).errorMessage;
+      if (err != null && err.isNotEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      }
+      return;
+    }
 
     await _openSegmentSheet(
       draft.segment,
