@@ -4303,7 +4303,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
             ),
 
           if (mapData.isLoading)
-            const Center(child: CircularProgressIndicator()),
+            const Center(child: CircularProgressIndicator())
+          else if (!offlineTiles &&
+              !editorState.isActive &&
+              !_isMenuOpen &&
+              rawMapData.error != null &&
+              rawMapData.locations.isEmpty &&
+              rawMapData.boilerHouses.isEmpty)
+            Center(
+              child: FilledButton.tonalIcon(
+                onPressed: () => ref.invalidate(mapDataProvider),
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Повторить загрузку объектов'),
+              ),
+            ),
         ],
       ),
     );

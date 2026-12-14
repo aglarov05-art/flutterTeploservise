@@ -12,7 +12,6 @@ import 'offline_media_cache.dart';
 import 'tenant_service.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
-import '../utils/single_flight_cache.dart';
 
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -28,7 +27,7 @@ class LocationService {
   final Dio _dio;
   final SyncRepository _syncRepository;
   final bool _hasRso;
-  final SingleFlightCache<List<SavedLocationResponse>> _allLocationsFlight;
+  final SnapshotLoader<List<SavedLocationResponse>> _allLocationsFlight;
 
   LocationService(
     this._dio,
@@ -37,12 +36,12 @@ class LocationService {
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
   }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
-       _allLocationsFlight = SingleFlightCache<List<SavedLocationResponse>>(
+       _allLocationsFlight = SnapshotLoader<List<SavedLocationResponse>>(
+          _syncRepository,
+          'saved_location',
           ttl: singleFlightTtl,
           clock: clock,
         );
-
-  int _lastSnapshotVersion = 0;
 
   void invalidateAllLocationsCache() => _allLocationsFlight.invalidate();
 
@@ -54,14 +53,8 @@ class LocationService {
   }
 
   Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) {
-    final current = _syncRepository.snapshotVersion('saved_location');
-    if (_lastSnapshotVersion != current) {
-      _allLocationsFlight.invalidate();
-      _lastSnapshotVersion = current;
-    }
     return _allLocationsFlight.run(
-      () async {
-        final version = _syncRepository.snapshotVersion('saved_location');
+      fetch: (checkCurrent) async {
         final allLocations = <SavedLocationResponse>[];
         final ids = <int>{};
         int skip = 0;
@@ -76,6 +69,7 @@ class LocationService {
             'off_balance': 'all',
             if (forceRefresh) 'force_refresh': true,
           });
+          checkCurrent();
           if (response.extra[offlineCacheExtraKey] == true) {
             throw StateError('Offline page is not an authoritative snapshot');
           }
@@ -91,15 +85,11 @@ class LocationService {
           skip += limit;
         }
 
-        await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
-          // Cache to local DB
-          await _syncRepository.upsertSavedLocations(allLocations);
-
-          // Remove local locations that no longer exist on the server
-          await _syncRepository.reconcileSavedLocations(allLocations.map((l) => l.id).toList());
-        });
-
         return allLocations;
+      },
+      install: (rows) async {
+        await _syncRepository.upsertSavedLocations(rows);
+        await _syncRepository.reconcileSavedLocations(rows.map((row) => row.id).toList());
       },
       forceRefresh: forceRefresh,
     );

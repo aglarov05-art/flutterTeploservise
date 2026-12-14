@@ -12,7 +12,6 @@ import 'offline_media_cache.dart';
 import 'device_id_service.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
-import '../utils/single_flight_cache.dart';
 
 final boilerHouseServiceProvider = Provider<BoilerHouseService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -25,7 +24,7 @@ class BoilerHouseService {
   final Dio _dio;
   final SyncRepository _syncRepository;
   final DeviceIdService? _deviceIdService;
-  final SingleFlightCache<List<BoilerHouseResponse>> _allBoilerHousesFlight;
+  final SnapshotLoader<List<BoilerHouseResponse>> _allBoilerHousesFlight;
 
   BoilerHouseService(
     this._dio,
@@ -33,12 +32,12 @@ class BoilerHouseService {
     this._deviceIdService,
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
-  ]) : _allBoilerHousesFlight = SingleFlightCache<List<BoilerHouseResponse>>(
+  ]) : _allBoilerHousesFlight = SnapshotLoader<List<BoilerHouseResponse>>(
+          _syncRepository,
+          'boiler_house',
           ttl: singleFlightTtl,
           clock: clock,
         );
-
-  int _lastSnapshotVersion = 0;
 
   void invalidateAllBoilerHousesCache() => _allBoilerHousesFlight.invalidate();
 
@@ -68,14 +67,8 @@ class BoilerHouseService {
   }
 
   Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) {
-    final current = _syncRepository.snapshotVersion('boiler_house');
-    if (_lastSnapshotVersion != current) {
-      _allBoilerHousesFlight.invalidate();
-      _lastSnapshotVersion = current;
-    }
     return _allBoilerHousesFlight.run(
-      () async {
-        final version = _syncRepository.snapshotVersion('boiler_house');
+      fetch: (checkCurrent) async {
         final allBhs = <BoilerHouseResponse>[];
         final ids = <int>{};
         int skip = 0;
@@ -86,6 +79,7 @@ class BoilerHouseService {
             'skip': skip,
             'limit': limit,
           });
+          checkCurrent();
           if (response.extra[offlineCacheExtraKey] == true) {
             throw StateError('Offline page is not an authoritative snapshot');
           }
@@ -101,15 +95,11 @@ class BoilerHouseService {
           skip += limit;
         }
 
-        await _syncRepository.applySnapshotIfCurrent('boiler_house', version, () async {
-          // Cache to local DB
-          await _syncRepository.upsertBoilerHouses(allBhs);
-
-          // Remove local boiler houses that no longer exist on the server
-          await _syncRepository.reconcileBoilerHouses(allBhs.map((b) => b.id).toList());
-        });
-
         return allBhs;
+      },
+      install: (rows) async {
+        await _syncRepository.upsertBoilerHouses(rows);
+        await _syncRepository.reconcileBoilerHouses(rows.map((row) => row.id).toList());
       },
       forceRefresh: forceRefresh,
     );

@@ -74,6 +74,33 @@ class AuthState {
 class Auth extends _$Auth {
   StreamSubscription? _eventSubscription;
   StreamSubscription? _orgEventSubscription;
+  Future<void> _transition = Future.value();
+
+  /// Serialize cleanup and activation even when the user submits the next
+  /// login while logout is still removing local profile data.
+  Future<void> _changeSession(Future<void> Function() change) {
+    final pending = _transition.then((_) async {
+      if (ref.mounted) await change();
+    });
+    _transition = pending.catchError((Object _) {});
+    return pending;
+  }
+
+  void _invalidateSessionViews() {
+    ref.invalidate(currentUserProvider);
+    ref.invalidate(mapDataProvider);
+    ref.invalidate(mapSearchQueryProvider);
+    ref.invalidate(mapFilterProvider);
+    ref.invalidate(usersWithPresenceProvider);
+  }
+
+  void _publishSignedOut() {
+    state = AuthState(status: AuthStatus.unauthenticated);
+    ref.read(offlineIdentityProvider.notifier).clear();
+    ref.read(currentOrganizationProvider.notifier).set(null);
+    ref.read(currentOrganizationFunctionProvider.notifier).set(OrganizationFunction.both);
+    _invalidateSessionViews();
+  }
 
   @override
   AuthState build() {
@@ -82,9 +109,15 @@ class Auth extends _$Auth {
     _eventSubscription?.cancel();
     _eventSubscription = eventBus.appEvents.listen((event) {
       if (event == AppEvent.logout) {
-        logDebug('🔑 [Auth] Received logout event — redirecting to login');
-        unawaited(_resetSession('auth_event_logout'));
+        final coordinator = ref.read(tokenRefreshCoordinatorProvider);
+        final generation = coordinator.generation;
+        if (state.status != AuthStatus.authenticated || coordinator.active) return;
+        unawaited(_changeSession(() async {
+          if (generation != coordinator.generation || state.status != AuthStatus.authenticated) return;
+          await _resetSession('auth_event_logout');
+        }));
       } else if (event == AppEvent.permissionsStale) {
+        if (state.status != AuthStatus.authenticated) return;
         // Сервер отказал по правам → наш снэпшот устарел. Перечитываем, и
         // UI сам скроет то, чего больше нет (кнопки, пункты меню).
         logDebug('🔐 [Auth] Permissions stale — reloading from server');
@@ -96,9 +129,9 @@ class Auth extends _$Auth {
     _orgEventSubscription?.cancel();
     _orgEventSubscription = eventBus.onEntity('organization').listen((event) {
       final currentOrgId = TenantService.currentOrganizationId;
-      if (currentOrgId == null) return;
+      if (currentOrgId == null || state.status != AuthStatus.authenticated) return;
       final data = event.entityData;
-      final incomingOrgId = event.entityId ??
+      final incomingOrgId = event.entityIdInt ??
           (data?['id'] is num ? (data!['id'] as num).toInt() : null);
       if (event.action == RealtimeAction.reload) {
         ref.invalidate(currentUserProvider);
@@ -131,11 +164,12 @@ class Auth extends _$Auth {
   }
 
   /// Переключение сервера не удаляет офлайн-очереди и сохранённые профили.
-  Future<void> resetForServerSwitch() async {
-    final cleanup = _resetSession('server_switch');
-    await ref.read(secureStorageServiceProvider).clearAuthData();
-    await cleanup;
-  }
+  Future<void> resetForServerSwitch() => _changeSession(() async {
+    await Future.wait([
+      _resetSession('server_switch'),
+      ref.read(secureStorageServiceProvider).clearAuthData(),
+    ]);
+  });
 
   Future<void> _resetSession(String reason) async {
     ref.read(tokenRefreshCoordinatorProvider).invalidateSession();
@@ -150,24 +184,13 @@ class Auth extends _$Auth {
     } catch (_) {
       logDebug('⚠️ [Auth] WebSocket disconnect failed during session reset');
     }
-    state = AuthState(status: AuthStatus.unauthenticated);
-    ref.read(offlineIdentityProvider.notifier).clear();
-    final cleanup = Future.wait([
+    await Future.wait([
       if (revoke) ref.read(offlineAuthVaultProvider).removeActiveEntry(),
       TenantService.clear(),
       UserCacheService.clear(),
       ref.read(permissionStateProvider.notifier).clear(),
     ]);
-    ref.read(currentOrganizationProvider.notifier).set(null);
-    ref
-        .read(currentOrganizationFunctionProvider.notifier)
-        .set(OrganizationFunction.both);
-    ref.invalidate(currentUserProvider);
-    ref.invalidate(mapDataProvider);
-    ref.invalidate(mapSearchQueryProvider);
-    ref.invalidate(mapFilterProvider);
-    ref.invalidate(usersWithPresenceProvider);
-    await cleanup;
+    if (ref.mounted) _publishSignedOut();
   }
 
   Future<bool> _hasNetworkInterface() async {
@@ -185,6 +208,7 @@ class Auth extends _$Auth {
     final token = await storage.getAccessToken();
     if (!stillChecking()) return;
     if (token == null) {
+      ref.read(tokenRefreshCoordinatorProvider).invalidateSession();
       state = state.copyWith(status: AuthStatus.unauthenticated, isLoading: false);
       return;
     }
@@ -358,6 +382,8 @@ class Auth extends _$Auth {
         }
         if (entry.refreshToken != null && entry.refreshToken!.isNotEmpty) {
           await storage.saveRefreshToken(entry.refreshToken!);
+        } else {
+          await storage.deleteRefreshToken();
         }
 
         final offlineOrgFn = OrganizationFunction.fromApi(
@@ -368,10 +394,6 @@ class Auth extends _$Auth {
           isSuperadmin: entry.isSuperadmin,
           organizationFunction: offlineOrgFn,
         );
-        await ref.read(offlineIdentityProvider.notifier).activate(user.id);
-        ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
-        ref.read(currentOrganizationFunctionProvider.notifier).set(offlineOrgFn);
-
         await UserCacheService.saveUser(user);
         await ref.read(permissionStateProvider.notifier).clear();
         if (result.permissions != null) {
@@ -380,12 +402,12 @@ class Auth extends _$Auth {
               .restoreSnapshot(result.permissions!);
         }
 
-        ref.invalidate(currentUserProvider);
-        ref.invalidate(mapDataProvider);
-        ref.invalidate(mapSearchQueryProvider);
-        ref.invalidate(mapFilterProvider);
-        ref.invalidate(usersWithPresenceProvider);
         ref.read(serverReachabilityProvider.notifier).reportFailure();
+        await ref.read(offlineIdentityProvider.notifier).activate(user.id);
+        ref.read(tokenRefreshCoordinatorProvider).activateSession();
+        ref.read(currentOrganizationProvider.notifier).set(entry.organizationId);
+        ref.read(currentOrganizationFunctionProvider.notifier).set(offlineOrgFn);
+        _invalidateSessionViews();
 
         logDebug('📴 [AuthProvider] Offline login succeeded for ${user.username}');
         state = state.copyWith(
@@ -398,10 +420,17 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> login(String username, String password) async {
-    state = state.copyWith(isLoading: true, errorMessage: null);
+  Future<void> login(String username, String password) =>
+      _changeSession(() => _login(username, password));
 
-    final offlineNow = ref.read(isOfflineProvider) || !(await _hasNetworkInterface()) ||
+  Future<void> _login(String username, String password) async {
+    if (state.status == AuthStatus.authenticated) return;
+    state = AuthState(status: AuthStatus.unauthenticated, isLoading: true);
+    await ref.read(tokenRefreshCoordinatorProvider).prepareLogin();
+
+    // При входе на другой сервер статус предыдущего может ещё быть
+    // unreachable. Если сеть есть, проверяем выбранный адрес до входа офлайн.
+    final offlineNow = ref.read(noNetworkInterfaceProvider) || !(await _hasNetworkInterface()) ||
         (ref.read(serverReachabilityProvider) != ServerReachability.reachable &&
             !await ref.read(serverReachabilityProvider.notifier).probeStartupFast());
     if (offlineNow) {
@@ -423,7 +452,6 @@ class Auth extends _$Auth {
       // Профиль и права предыдущего пользователя чистим ТОЛЬКО после того,
       // как сервер подтвердил новый вход (чтобы сетевой сбой не сломал офлайн-вход).
       await UserCacheService.clear();
-      ref.invalidate(currentUserProvider);
       await ref.read(permissionStateProvider.notifier).clear();
 
       // Сохраняем солёный хэш и метаданные сессии для будущего офлайн-входа.
@@ -441,16 +469,14 @@ class Auth extends _$Auth {
 
       await ref.read(offlineIdentityProvider.notifier).activate(
           OfflineIdentityNotifier.subject(loginResponse.accessToken));
+      ref.read(tokenRefreshCoordinatorProvider).activateSession();
       // Организация и функция сессии в глобальном состоянии: от них зависят
       // локальная БД и видимость РСО/УК разделов.
       ref.read(currentOrganizationProvider.notifier)
           .set(TenantService.currentOrganizationId);
       ref.read(currentOrganizationFunctionProvider.notifier)
           .set(TenantService.currentOrganizationFunction);
-      ref.invalidate(mapDataProvider);
-      ref.invalidate(mapSearchQueryProvider);
-      ref.invalidate(mapFilterProvider);
-      ref.invalidate(usersWithPresenceProvider);
+      _invalidateSessionViews();
       state = state.copyWith(
         status: AuthStatus.authenticated,
         isLoading: false,
@@ -479,7 +505,10 @@ class Auth extends _$Auth {
     }
   }
 
-  Future<void> logout({bool clearOfflineVault = false}) async {
+  Future<void> logout({bool clearOfflineVault = false}) =>
+      _changeSession(() => _logout(clearOfflineVault));
+
+  Future<void> _logout(bool clearOfflineVault) async {
     // >>> LAST GASP: Отправляем финальный pong с GPS ДО очистки токенов
     try {
       final realtimeService = ref.read(realtimeServiceProvider);
@@ -520,20 +549,10 @@ class Auth extends _$Auth {
       BackgroundProcessMode.login,
       reason: 'logout_complete',
     );
-    state = AuthState(status: AuthStatus.unauthenticated);
-    ref.read(offlineIdentityProvider.notifier).clear();
-    // Права — часть сессии: без сброса следующий пользователь на этой машине
-    // получил бы их из кэша предыдущего.
-    await ref.read(permissionStateProvider.notifier).clear();
-    await UserCacheService.clear();
-    ref.read(currentOrganizationProvider.notifier).set(null);
-    ref
-        .read(currentOrganizationFunctionProvider.notifier)
-        .set(OrganizationFunction.both);
-    ref.invalidate(currentUserProvider);
-    ref.invalidate(mapDataProvider);
-    ref.invalidate(mapSearchQueryProvider);
-    ref.invalidate(mapFilterProvider);
-    ref.invalidate(usersWithPresenceProvider);
+    await Future.wait([
+      ref.read(permissionStateProvider.notifier).clear(),
+      UserCacheService.clear(),
+    ]);
+    if (ref.mounted) _publishSignedOut();
   }
 }

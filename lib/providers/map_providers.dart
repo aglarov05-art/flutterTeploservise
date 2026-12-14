@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import '../database/offline_identity.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
@@ -156,25 +157,23 @@ class MapData extends _$MapData {
     final coalescer = UIUpdateCoalescer(window: Duration.zero);
     _uiCoalescer = coalescer;
     _pendingUpdater = null;
-    // КРИТИЧНО сбросить флаг загрузки.
-    //
-    // При смене организации провайдер пересоздаётся (его цепочка зависит
-    // от currentOrganizationProvider → databaseProvider). Если прошлый
-    // экземпляр был уничтожен В СЕРЕДИНЕ загрузки, _isFetching оставался
-    // true, и _fetchInitialData() нового экземпляра сразу выходил по
-    // проверке «уже загружаю». Новая БД оставалась пустой: дома и
-    // котельные появлялись только после перезапуска приложения.
-    _isFetching = false;
+    // Riverpod сохраняет Notifier при смене базы. Каждая подписка и загрузка
+    // принадлежат Ref конкретной сборки, даже при быстром входе A → B → A.
+    final owner = ref;
+    final identity = ref.watch(offlineIdentityProvider);
+    _fetching = null;
     _fetchRetryCount = 0;
     final syncRepo = ref.watch(syncRepositoryProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso));
     
     // 1. Subscribe to local DB streams for reactive updates
     final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
+      if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(boilerHouses: bhs, isLoading: false),
+        s.copyWith(boilerHouses: bhs, isLoading: s.isLoading && _fetching != null && bhs.isEmpty),
       ));
     }, onError: (e) {
+      if (!owner.mounted) return;
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
     
@@ -182,24 +181,29 @@ class MapData extends _$MapData {
       // До поиска и отбора по графу, чтобы ни один слой карты не включал
       // снятые дома, в том числе из кэша до миграции.
       final activeLocs = locs.where((l) => !l.isOffBalanceFor(hasRso: hasRso)).toList();
+      if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(locations: activeLocs, isLoading: false),
+        s.copyWith(locations: activeLocs, isLoading: s.isLoading && _fetching != null && activeLocs.isEmpty),
       ));
     }, onError: (e) {
+      if (!owner.mounted) return;
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
 
     // 2. Subscribe to incidents stream for reactive pin coloring
     final incSub = syncRepo.watchAllIncidents().listen((incidents) {
+      if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
-        s.copyWith(incidents: incidents, isLoading: false),
+        s.copyWith(incidents: incidents, isLoading: s.isLoading && _fetching != null),
       ));
     }, onError: (e) {
+      if (!owner.mounted) return;
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
 
     // 2.5. Подписка на граф тепловых сетей (в одном такте с домами и котельными)
     final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
+      if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(
           networkNodes: nodes,
@@ -209,6 +213,7 @@ class MapData extends _$MapData {
     }, onError: (_) {});
 
     final netSegsSub = syncRepo.watchActivePipeSegments().listen((segments) {
+      if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(
           pipeSegments: segments,
@@ -220,8 +225,7 @@ class MapData extends _$MapData {
     
     ref.onDispose(() {
       _disposed = true;
-      // Снимаем флаг: иначе следующий экземпляр решит, что загрузка идёт.
-      _isFetching = false;
+      _fetching = null;
       _retryTimer?.cancel();
       coalescer.dispose();
       if (identical(_uiCoalescer, coalescer)) {
@@ -235,8 +239,9 @@ class MapData extends _$MapData {
       netSegsSub.cancel();
     });
 
-    // 3. Kick off initial fetch from the backend API to populate the local DB
-    _fetchInitialData();
+    // При выходе ещё смонтированная карта может перестроиться на гостевой БД.
+    // Защищённые запросы разрешены только после активации новой учётной записи.
+    if (identity.user != null) unawaited(_fetchInitialData());
 
     return MapDataState(isLoading: true);
   }
@@ -273,79 +278,64 @@ class MapData extends _$MapData {
     }
   }
 
-  bool _isFetching = false;
+  Future<void>? _fetching;
   int _fetchRetryCount = 0;
   static const _maxFetchRetries = 2;
 
-  Future<void> _fetchInitialData() async {
-    if (_isFetching) {
-      logDebug('⏭️ [MapData] _fetchInitialData already in progress, skipping');
-      return;
-    }
-    if (_disposed) return;
-    if (_isOfflineSafe()) {
-      logDebug('📴 [MapData] Offline — serving map straight from Drift without network fetch');
-      return;
-    }
-    _isFetching = true;
+  /// История изменений могла опередить полную загрузку новой базы.
+  /// Если она всё ещё идёт, сначала дожидаемся её и повторяем только пропуски.
+  Future<void> reconcileAfterSync() async {
+    final owner = ref;
+    await _fetching;
+    if (!owner.mounted || owner.read(offlineIdentityProvider).user == null) return;
+    await _fetchInitialData(missingOnly: true);
+  }
 
-    try {
-      final syncRepo = ref.read(syncRepositoryProvider);
-      await syncRepo.deduplicateSavedLocations();
-
-      final bhService = ref.read(boilerHouseServiceProvider);
-      final locService = ref.read(locationServiceProvider);
-      final incService = ref.read(incidentServiceProvider);
-
-      // Граф теплосети подгружаем параллельно и изолированно только если есть право
-      // heating_network.read (либо права ещё не загружены), чтобы не слать лишний 403.
-      bool canReadNetwork = true;
-      try {
-        final perms = ref.read(permissionStateProvider);
-        if (perms.isLoaded && !perms.hasPermission(PermissionKey.heatingNetworkRead)) {
-          canReadNetwork = false;
-        }
-      } catch (_) {}
-      HeatingNetworkService? netService;
-      if (canReadNetwork) {
-        try {
-          netService = ref.read(heatingNetworkServiceProvider);
-        } catch (_) {}
-      }
-      if (netService != null) {
-        unawaited(
-          netService.fetchFullNetwork().catchError(
-                (_) => (nodes: const <NetworkNodeModel>[], segments: const <PipeSegmentModel>[]),
-              ),
-        );
-      }
-
-      await Future.wait([
-        bhService.getAllBoilerHouses(),
-        locService.getAllSavedLocations(),
-        incService.getAllIncidents(),
-      ]);
-      _fetchRetryCount = 0; // Reset on success
-      logDebug('✅ [MapData] Initial data fetch complete');
-    } catch (e) {
-      if (_disposed) return; // Provider уничтожен (logout) — не ретраим
-      logDebug('⚠️ [MapData] Initial data fetch failed: $e');
-      _fetchRetryCount++;
-      if (_fetchRetryCount <= _maxFetchRetries) {
-        final delay = Duration(seconds: _fetchRetryCount * 5);
-        logDebug('🔄 [MapData] Retry $_fetchRetryCount/$_maxFetchRetries in ${delay.inSeconds}s');
-        _retryTimer?.cancel();
-        _retryTimer = Timer(delay, () {
-          _isFetching = false;
-          if (!_disposed) _fetchInitialData();
+  Future<void> _fetchInitialData({bool missingOnly = false}) {
+    if (_disposed || _isOfflineSafe()) return Future.value();
+    final owner = ref;
+    return _fetching ??= _loadCollections(owner, missingOnly: missingOnly)
+        .whenComplete(() {
+          if (!owner.mounted) return;
+          _fetching = null;
+          // Пустые первые события Drift ещё не означают, что у новой
+          // организации нет объектов. Снимаем индикатор и для пустого ответа.
+          if (state.isLoading) state = state.copyWith(isLoading: false);
         });
-        return; // Don't reset _isFetching yet
-      } else {
-        logDebug('❌ [MapData] Max retries reached, giving up');
-      }
-    } finally {
-      if (_fetchRetryCount == 0 || _fetchRetryCount > _maxFetchRetries) {
-        _isFetching = false;
+  }
+
+  Future<void> _loadCollections(Ref owner, {required bool missingOnly}) async {
+    _retryTimer?.cancel();
+    try {
+      final repo = owner.read(syncRepositoryProvider);
+      if (!missingOnly) await repo.deduplicateSavedLocations();
+      if (!owner.mounted || _isOfflineSafe()) return;
+
+      final permissions = owner.read(permissionStateProvider);
+      bool needed(String scope, String permission) =>
+          (!missingOnly || !repo.hasInstalledSnapshot(scope)) &&
+          (!permissions.isLoaded || permissions.hasPermission(permission));
+      await Future.wait<void>([
+        if (needed('boiler_house', PermissionKey.boilerHouseRead))
+          owner.read(boilerHouseServiceProvider).getAllBoilerHouses().then<void>((_) {}),
+        if (needed('saved_location', PermissionKey.savedLocationRead))
+          owner.read(locationServiceProvider).getAllSavedLocations().then<void>((_) {}),
+        if (needed('incident', PermissionKey.incidentRead))
+          owner.read(incidentServiceProvider).getAllIncidents().then<void>((_) {}),
+        if (needed('heating_network', PermissionKey.heatingNetworkRead))
+          owner.read(heatingNetworkServiceProvider).fetchFullNetwork().then<void>((_) {}),
+      ]);
+      if (!owner.mounted) return;
+      _fetchRetryCount = 0;
+      if (state.error != null) state = state.copyWith(error: null);
+    } catch (e) {
+      if (!owner.mounted) return;
+      logDebug('⚠️ [MapData] Initial data fetch failed: $e');
+      state = state.copyWith(error: e.toString(), isLoading: false);
+      if (++_fetchRetryCount <= _maxFetchRetries) {
+        _retryTimer = Timer(Duration(seconds: _fetchRetryCount * 5), () {
+          if (owner.mounted) unawaited(_fetchInitialData(missingOnly: true));
+        });
       }
     }
   }

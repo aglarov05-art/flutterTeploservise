@@ -44,8 +44,10 @@ class AuthService {
       final loginResponse = APILoginResponse.fromJson(response.data);
       
       await _storage.saveAccessToken(loginResponse.accessToken);
-      if (loginResponse.refreshToken != null) {
+      if (loginResponse.refreshToken?.isNotEmpty == true) {
         await _storage.saveRefreshToken(loginResponse.refreshToken!);
+      } else {
+        await _storage.deleteRefreshToken();
       }
 
       // MULTI-TENANCY: запоминаем организацию и её функцию ДО первых запросов и до
@@ -58,7 +60,7 @@ class AuthService {
       );
       
       // Отправка session event "login" с геолокацией (best-effort, не блокирует вход)
-      _sendSessionEventAsync('login');
+      _sendSessionEventAsync('login', loginResponse.accessToken);
       
       return loginResponse;
     } on DioException catch (e) {
@@ -99,9 +101,9 @@ class AuthService {
   // MARK: - Session Events (Login/Logout)
 
   /// Fire-and-forget session event (для login — не блокирует UI)
-  void _sendSessionEventAsync(String event) {
+  void _sendSessionEventAsync(String event, String session) {
     Future(() async {
-      await _doSendSessionEvent(event);
+      await _doSendSessionEvent(event, session: session);
     });
   }
 
@@ -111,11 +113,12 @@ class AuthService {
   }
 
   /// Общая логика отправки session event
-  Future<void> _doSendSessionEvent(String event) async {
+  Future<void> _doSendSessionEvent(String event, {String? session}) async {
     try {
       final deviceInfo = await _deviceIdService.getDeviceInfo();
       final deviceId = await _deviceIdService.getDeviceId();
       final position = await _deviceIdService.quickLocationFix();
+      if (session != null && await _storage.getAccessToken() != session) return;
       
       await _dio.post('/auth/session-event', data: {
         'event': event,

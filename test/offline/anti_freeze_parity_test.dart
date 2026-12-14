@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
@@ -510,10 +511,15 @@ void main() {
               'created_at': '2026-01-01T00:00:00Z',
             },
           ]));
+      adapter.on('GET', '/api/v1/heating-network/full', (_) =>
+          const FakeReply(200, {'nodes': [], 'segments': []}));
       adapter.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, []));
 
       final container = ProviderContainer(
         overrides: [
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 1, user: 5, suffix: '_test', folder: 'test'),
+          ),
           databaseProvider.overrideWithValue(db),
           dioProvider.overrideWithValue(fakeDio(adapter)),
           isOfflineProvider.overrideWithValue(false),

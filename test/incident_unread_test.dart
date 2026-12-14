@@ -2,8 +2,15 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/widgets/incident_card.dart';
+
+class _TestIdentity extends OfflineIdentityNotifier {
+  void selectOrg(int org) {
+    state = (org: org, user: 7, suffix: '_u7', folder: 'org_$org');
+  }
+}
 
 class _FakeChatReadService extends ChatReadService {
   int markReadCalls = 0;
@@ -93,6 +100,68 @@ void main() {
   });
 
   group('UnreadCountsNotifier open-incident lifecycle & race protection', () {
+    test('При смене организации старые счётчики и открытые чаты сбрасываются', () async {
+      final fake = _FakeChatReadService();
+      final container = ProviderContainer(overrides: [
+        offlineIdentityProvider.overrideWith(_TestIdentity.new),
+        chatReadServiceProvider.overrideWithValue(fake),
+      ]);
+      addTearDown(container.dispose);
+      final identity = container.read(offlineIdentityProvider.notifier) as _TestIdentity;
+      identity.selectOrg(1);
+      final notifier = container.read(unreadCountsProvider.notifier);
+      await notifier.enterIncident(42);
+      notifier.incrementUnread(11);
+      identity.selectOrg(2);
+      expect(container.read(unreadCountsProvider), isEmpty);
+      final current = container.read(unreadCountsProvider.notifier);
+      expect(current.isIncidentOpen(42), isFalse);
+      current.handleIncomingComment(42);
+      expect(container.read(unreadCountsProvider), {42: 1});
+    });
+
+    test('Опоздавший ответ со счётчиками из прежней организации игнорируется', () async {
+      final fake = _FakeChatReadService(stubItems: [
+        UnreadCountItem(
+          incidentId: 11, unreadCount: 3, totalComments: 3,
+          maxCommentId: 4, lastReadCommentId: 1,
+        ),
+      ]);
+      final container = ProviderContainer(overrides: [
+        offlineIdentityProvider.overrideWith(_TestIdentity.new),
+        chatReadServiceProvider.overrideWithValue(fake),
+      ]);
+      addTearDown(container.dispose);
+      final identity = container.read(offlineIdentityProvider.notifier) as _TestIdentity;
+      identity.selectOrg(1);
+      final previous = container.read(unreadCountsProvider.notifier).fetchAll();
+      identity.selectOrg(2);
+      container.read(unreadCountsProvider.notifier).incrementUnread(22);
+      await previous;
+      expect(container.read(unreadCountsProvider), {22: 1});
+    });
+
+    test('Прочтение в прежней организации не скрывает новый счётчик', () async {
+      final fake = _FakeChatReadService(stubItems: [
+        UnreadCountItem(
+          incidentId: 11, unreadCount: 1, totalComments: 3,
+          maxCommentId: 4, lastReadCommentId: 3,
+        ),
+      ]);
+      final container = ProviderContainer(overrides: [
+        offlineIdentityProvider.overrideWith(_TestIdentity.new),
+        chatReadServiceProvider.overrideWithValue(fake),
+      ]);
+      addTearDown(container.dispose);
+      final identity = container.read(offlineIdentityProvider.notifier) as _TestIdentity;
+      identity.selectOrg(1);
+      final pending = container.read(unreadCountsProvider.notifier).markAsRead(11);
+      identity.selectOrg(2);
+      await pending;
+      await container.read(unreadCountsProvider.notifier).fetchAll();
+      expect(container.read(unreadCountsProvider), {11: 1});
+    });
+
     test('инкрементирует счётчик закрытого инцидента, очищает при входе и не мигает для открытого', () async {
       final fakeService = _FakeChatReadService(
         stubItems: [

@@ -12,7 +12,6 @@ import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/offline_write.dart';
-import '../utils/single_flight_cache.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -24,19 +23,20 @@ final heatingNetworkServiceProvider = Provider<HeatingNetworkService>((ref) {
   return HeatingNetworkService(dio, syncRepo, deviceIdService);
 });
 
+typedef _NetworkSnapshot = ({List<NetworkNodeModel> nodes, List<PipeSegmentModel> segments});
+
 class HeatingNetworkService {
   final Dio _dio;
   final SyncRepository _syncRepository;
   final DeviceIdService? _deviceIdService;
-  final SingleFlightCache<({List<NetworkNodeModel> nodes, List<PipeSegmentModel> segments})>
-      _fullFetchFlight;
+  final SnapshotLoader<_NetworkSnapshot> _fullFetchFlight;
 
   HeatingNetworkService(
     this._dio,
     this._syncRepository, [
     this._deviceIdService,
     Duration singleFlightTtl = const Duration(seconds: 3),
-  ]) : _fullFetchFlight = SingleFlightCache(ttl: singleFlightTtl);
+  ]) : _fullFetchFlight = SnapshotLoader(_syncRepository, 'heating_network', ttl: singleFlightTtl);
 
   void invalidateCache() => _fullFetchFlight.invalidate();
 
@@ -82,11 +82,18 @@ class HeatingNetworkService {
     int? boilerHouseId,
     bool forceRefresh = false,
   }) {
-    if (boilerHouseId != null) {
-      return _fetchFullNetworkImpl(boilerHouseId: boilerHouseId);
-    }
-    return _fullFetchFlight.run(
-      () => _fetchFullNetworkImpl(),
+    final full = boilerHouseId == null;
+    final loader = full
+        ? _fullFetchFlight
+        : SnapshotLoader<_NetworkSnapshot>(_syncRepository, 'heating_network');
+    return loader.run(
+      fetch: (checkCurrent) => _fetchFullNetworkImpl(checkCurrent, boilerHouseId: boilerHouseId),
+      install: (data) => _syncRepository.upsertServerNetworkGraph(
+        data.nodes,
+        data.segments,
+        reconcileMissing: full,
+      ),
+      complete: full,
       forceRefresh: forceRefresh,
     );
   }
@@ -110,16 +117,17 @@ class HeatingNetworkService {
     );
   }
 
-  Future<({List<NetworkNodeModel> nodes, List<PipeSegmentModel> segments})> _fetchFullNetworkImpl({
+  Future<_NetworkSnapshot> _fetchFullNetworkImpl(
+    void Function() checkCurrent, {
     int? boilerHouseId,
   }) async {
-    final version = _syncRepository.snapshotVersion('heating_network');
     final resp = await _dio.get(
       '/heating-network/full',
       queryParameters: {
         'boiler_house_id': ?boilerHouseId,
       },
     );
+    checkCurrent();
     final data = Map<String, dynamic>.from(resp.data as Map);
     if (resp.extra[offlineCacheExtraKey] == true) {
       throw StateError('Offline response is not an authoritative snapshot');
@@ -130,12 +138,6 @@ class HeatingNetworkService {
     final segments = (data['segments'] as List)
         .map((e) => PipeSegmentModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-    await _syncRepository.applySnapshotIfCurrent('heating_network', version,
-        () => _syncRepository.upsertServerNetworkGraph(
-          nodes,
-          segments,
-          reconcileMissing: boilerHouseId == null,
-        ));
     return (nodes: nodes, segments: segments);
   }
 

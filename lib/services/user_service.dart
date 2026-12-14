@@ -279,8 +279,15 @@ final usersMapProvider = Provider<AsyncValue<Map<int, APIUserResponse>>>((ref) {
 final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final authService = ref.watch(authServiceProvider);
   final identity = ref.watch(offlineIdentityProvider);
+  final session = ref.watch(tokenRefreshCoordinatorProvider);
+  final generation = session.generation;
+  bool current() => ref.mounted && session.active && generation == session.generation &&
+      identity == ref.read(offlineIdentityProvider);
+  bool matches(APIUserResponse user) => user.id == identity.user &&
+      (user.organizationId == null || user.organizationId == identity.org);
+  if (!current()) throw StateError('Сессия завершена');
   final cachedProfile = UserCacheService.current;
-  if (cachedProfile != null && cachedProfile.id == identity.user &&
+  if (cachedProfile != null && matches(cachedProfile) &&
       UserCacheService.canUseOfflineRead(cachedProfile) &&
       ref.read(serverReachabilityProvider) != ServerReachability.reachable) {
     ref.listen(serverReachabilityProvider, (_, next) {
@@ -290,32 +297,35 @@ final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   }
   try {
     final user = await authService.getCurrentUser();
-    if (!ref.mounted) return user;
+    if (!current() || (identity.user != null && !matches(user))) {
+      throw StateError('Профиль не принадлежит текущей сессии');
+    }
     if (user.organizationFunction != null) {
       final fn = OrganizationFunction.fromApi(user.organizationFunction);
       await TenantService.setOrganizationFunction(fn);
-      if (!ref.mounted) return user;
+      if (!current()) throw StateError('Сессия изменилась');
       ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
     }
     await UserCacheService.saveUser(user);
-    if (!ref.mounted) return user;
+    if (!current()) throw StateError('Сессия изменилась');
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
     await ref.read(offlineAuthVaultProvider).updateUserProfile(
           serverBaseUrl: AppConstants.baseUrl,
           user: user,
         );
     // Офлайн-кэш другого пользователя этого устройства — удалить.
-    if (!ref.mounted) return user;
+    if (!current()) throw StateError('Сессия изменилась');
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
+    if (!current()) throw StateError('Сессия изменилась');
     return user;
   } catch (e) {
-    if (isNetworkError(e)) {
+    if (current() && isNetworkError(e)) {
       final cached = await UserCacheService.getCachedUser();
-      if (cached != null && cached.id == identity.user && UserCacheService.canUseOfflineRead(cached) && ref.mounted) {
+      if (cached != null && matches(cached) && UserCacheService.canUseOfflineRead(cached) && current()) {
         if (cached.organizationFunction != null) {
           final fn = OrganizationFunction.fromApi(cached.organizationFunction);
           await TenantService.setOrganizationFunction(fn);
-          if (!ref.mounted) return cached;
+          if (!current()) throw StateError('Сессия изменилась');
           ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
         }
         return cached;

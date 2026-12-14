@@ -7,6 +7,41 @@ const online = process.argv[2] === 'online';
 const settings = process.argv[2] === 'settings';
 const url = 'http://127.0.0.1:' + port + '/';
 
+// Bootstrap can use HTTP or WebSocket. The first login may already have
+// downloaded the account, in which case the next login reuses its revision.
+function observeBootstrap(page) {
+  let accountId;
+  const documentAccounts = new Set();
+  const observe = data => {
+    if (!Array.isArray(data?.items)) return;
+    if (data.section === 'accounts') {
+      const account = data.items.find(a => a.fio === marker && a.account_number === '009314');
+      if (account) accountId = account.id;
+    } else if (data.section === 'payment_documents') {
+      for (const doc of data.items) documentAccounts.add(doc.account_id);
+    }
+  };
+  page.on('response', response => {
+    if (response.ok() && new URL(response.url()).pathname === '/api/v1/sync/bootstrap') {
+      response.json().then(observe).catch(() => {}); // logout may cancel the response
+    }
+  });
+  page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
+    if (typeof payload !== 'string' || !payload.includes('section')) return;
+    const frame = JSON.parse(payload);
+    if (frame.type === 'result' && frame.status === 200 && frame.body) {
+      observe(JSON.parse(frame.body));
+    }
+  }));
+  return async () => {
+    const deadline = Date.now() + 45000;
+    while (!accountId || !documentAccounts.has(accountId)) {
+      assert(Date.now() < deadline, 'Bootstrap did not deliver the test account and its payment document');
+      await page.waitForTimeout(100);
+    }
+  };
+}
+
 async function main() {
   assert(profile && marker && /^\d+$/.test(port));
   const context = await chromium.launchPersistentContext(profile, {
@@ -16,6 +51,7 @@ async function main() {
   try {
     if (!online) await context.setOffline(true);
     const page = await context.newPage();
+    const waitForBootstrap = online ? observeBootstrap(page) : null;
     page.setDefaultTimeout(22000);
     const errors = [];
     const paths = [];
@@ -50,6 +86,12 @@ async function main() {
       throw Error('Could not enter ' + name);
     };
     const tree = () => page.locator('body').ariaSnapshot();
+    const login = async username => {
+      await fill('Логин', username);
+      await fill('Пароль', process.env.PWA_PASSWORD);
+      await page.waitForTimeout(320);
+      await click('ВОЙТИ');
+    };
     if (online) {
       await click('Единый оператор');
       await click('Добавить сервер');
@@ -59,10 +101,7 @@ async function main() {
       await click('Сохранить и подключиться');
       await click('PWA Test');
       await page.waitForTimeout(580);
-      await fill('Логин', process.env.PWA_LOGIN);
-      await fill('Пароль', process.env.PWA_PASSWORD);
-      await page.waitForTimeout(320);
-      await click('ВОЙТИ');
+      await login(process.env.PWA_LOGIN);
       console.log('Login submitted to the private server');
       await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
     }
@@ -78,9 +117,36 @@ async function main() {
     await menuButton.waitFor({ timeout: 32000 });
     if (online) {
       assert(paths.includes('200 /api/v1/auth/login'));
-      // Allow initial bootstrap to persist accounts before the process is stopped.
-      // The accounts screen itself is only visited after a complete cold restart.
-      await page.waitForTimeout(4400);
+      const other = process.env.PWA_OTHER_MARKER;
+      assert(other && process.env.PWA_OTHER_LOGIN);
+      const checkMap = async (label, count, excluded) => {
+        await menuButton.waitFor();
+        await page.getByRole('group', {
+          name: new RegExp('Котельная ' + label + ' Домов: ' + count + '\\b'),
+        }).first().waitFor();
+        await page.getByRole('button', { name: 'Инциденты 1', exact: true }).waitFor();
+        assert(!(await tree()).includes(excluded));
+      };
+      const switchAccount = async username => {
+        await menuButton.click({ delay: 80 });
+        await click(/^Настройки$/);
+        await click(/^Выйти из аккаунта$/);
+        await click(/^Выйти$/);
+        await page.getByRole('textbox', { name: 'Логин' }).waitFor();
+        await login(username);
+      };
+      await checkMap(marker, 1, other);
+      await switchAccount(process.env.PWA_OTHER_LOGIN);
+      await checkMap(other, 2, marker);
+      await switchAccount(process.env.PWA_LOGIN);
+      await checkMap(marker, 1, other);
+      assert.equal(paths.filter(p => p === '200 /api/v1/auth/login').length, 3);
+      assert.deepEqual(paths.filter(p => p.startsWith('401 ')), []);
+      console.log('PASS: A → B → A in one window, correct houses, boiler and incident counts');
+      // Accounts are committed before the next section (payment documents).
+      // Only the subsequent cold, offline start may open the accounts screen.
+      await waitForBootstrap();
+      console.log('PASS: bootstrap delivered the test account and its payment document');
     } else {
       await page.getByRole('group', { name: /автономно|Нет интернета/ }).first().waitFor();
       assert.equal(paths.length, 0);

@@ -2,17 +2,21 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+
+import '../offline/fake_adapter.dart';
 
 class _StubDeviceIdService extends DeviceIdService {
   _StubDeviceIdService() : super(SecureStorageService());
@@ -72,8 +76,15 @@ void main() {
       bhService = _CountingBoilerHouseService();
       locService = _CountingLocationService();
       incService = _CountingIncidentService();
+      final adapter = FakeAdapter();
+      adapter.on('GET', '/api/v1/heating-network/full', (_) =>
+          const FakeReply(200, {'nodes': [], 'segments': []}));
       container = ProviderContainer(
         overrides: [
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 1, user: 5, suffix: '_test', folder: 'test'),
+          ),
+          dioProvider.overrideWithValue(fakeDio(adapter)),
           databaseProvider.overrideWithValue(db),
           deviceIdServiceProvider.overrideWithValue(_StubDeviceIdService()),
           boilerHouseServiceProvider.overrideWithValue(bhService),
@@ -87,6 +98,18 @@ void main() {
     tearDown(() async {
       container.dispose();
       await db.close();
+    });
+
+    test('При выходе карта гостя не запрашивает защищённые данные', () async {
+      container.read(offlineIdentityProvider.notifier).clear();
+      final sub = container.listen(mapDataProvider, (_, _) {});
+      addTearDown(sub.close);
+      await container.read(mapDataProvider.notifier).reconcileAfterSync();
+      await db.select(db.savedLocations).get();
+      await container.pump();
+      expect(bhService.getAllCalls, 0);
+      expect(locService.getAllCalls, 0);
+      expect(incService.getAllCalls, 0);
     });
 
     test(

@@ -16,15 +16,33 @@ final incidentServiceProvider = Provider<IncidentService>((ref) {
   return IncidentService(dio, syncRepository, deviceIdService);
 });
 
+typedef _IncidentSnapshot = ({List<IncidentResponse> rows, bool haveLastComment});
+
 class IncidentService {
   final Dio _dio;
   final SyncRepository _syncRepository;
   final DeviceIdService _deviceIdService;
 
-  IncidentService(this._dio, this._syncRepository, this._deviceIdService);
+  final SnapshotLoader<_IncidentSnapshot> _allIncidentsFlight;
+
+  IncidentService(this._dio, this._syncRepository, this._deviceIdService)
+      : _allIncidentsFlight = SnapshotLoader(_syncRepository, 'incident');
 
   Future<List<IncidentResponse>> getAllIncidents() async {
-    final version = _syncRepository.snapshotVersion('incident');
+    final snapshot = await _allIncidentsFlight.run(
+      fetch: _fetchAllIncidents,
+      install: (data) async {
+        await _syncRepository.upsertIncidents(
+          data.rows,
+          reconcileLastComments: data.haveLastComment,
+        );
+        await _syncRepository.reconcileIncidents(data.rows.map((row) => row.id).toList());
+      },
+    );
+    return snapshot.rows;
+  }
+
+  Future<_IncidentSnapshot> _fetchAllIncidents(void Function() checkCurrent) async {
     final incidents = <IncidentResponse>[];
     final ids = <int>{};
     const limit = 1000;
@@ -34,6 +52,7 @@ class IncidentService {
         'skip': skip,
         'limit': limit,
       });
+      checkCurrent();
       if (response.extra[offlineCacheExtraKey] == true) {
         throw StateError('Offline response is not an authoritative snapshot');
       }
@@ -48,14 +67,7 @@ class IncidentService {
       }
       if (batch.length < limit) break;
     }
-    await _syncRepository.applySnapshotIfCurrent('incident', version, () async {
-      await _syncRepository.upsertIncidents(
-        incidents,
-        reconcileLastComments: haveLastComment,
-      );
-      await _syncRepository.reconcileIncidents(ids.toList());
-    });
-    return incidents;
+    return (rows: incidents, haveLastComment: haveLastComment);
   }
 
   Future<IncidentResponse> getIncident(int id, {bool requireServer = false}) async {
@@ -101,6 +113,7 @@ class IncidentService {
       options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     final res = IncidentResponse.fromJson(response.data);
+    _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents([res]);
     return res;
   }
@@ -124,6 +137,7 @@ class IncidentService {
       ),
     );
     final incident = IncidentResponse.fromJson(response.data);
+    _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents([incident]);
     return incident;
   }
@@ -154,6 +168,7 @@ class IncidentService {
       ),
     );
     final incident = IncidentResponse.fromJson(response.data);
+    _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents([incident]);
     return incident;
   }
@@ -173,6 +188,7 @@ class IncidentService {
         rethrow;
       }
     }
+    _allIncidentsFlight.invalidate();
     await _syncRepository.deleteIncident(id);
   }
 
@@ -184,6 +200,7 @@ class IncidentService {
     final incidents = (response.data as List)
         .map((e) => IncidentResponse.fromJson(e))
         .toList();
+    _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents(incidents);
     return incidents;
   }
@@ -196,6 +213,7 @@ class IncidentService {
     final resultList = (response.data as List)
         .map((e) => IncidentResponse.fromJson(e))
         .toList();
+    _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents(resultList);
     return resultList;
   }
@@ -242,6 +260,7 @@ class IncidentService {
         //    чтобы UI загрузчика обновился сразу через Drift stream.
         final photoInfo = PhotoInfo.fromJson(response.data);
         await cacheUploadedMedia(_syncRepository.photoBlobs, response);
+        _allIncidentsFlight.invalidate();
         await _syncRepository.upsertIncidentPhotos(incidentId, [photoInfo]);
         debugPrint('[Service] Local DB updated with new photo (id=${photoInfo.id})');
 
@@ -251,6 +270,7 @@ class IncidentService {
         try {
           final incidentResponse = await _dio.get('/incidents/$incidentId');
           final fullIncident = IncidentResponse.fromJson(incidentResponse.data);
+          _allIncidentsFlight.invalidate();
           await _syncRepository.upsertIncidents([fullIncident]);
           debugPrint('[Service] Full incident re-fetched and synced (photos=${fullIncident.photos?.length ?? 0})');
         } catch (fetchError) {
@@ -280,6 +300,7 @@ class IncidentService {
         rethrow;
       }
     }
+    _allIncidentsFlight.invalidate();
     await _syncRepository.deleteIncidentPhoto(photoId);
   }
 }

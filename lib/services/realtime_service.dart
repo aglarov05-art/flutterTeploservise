@@ -183,6 +183,12 @@ class RealtimeService {
       _nudgePingCompleter!.complete(false);
     }
     _nudgePingCompleter = null;
+    if (mode == BackgroundProcessMode.login || mode == BackgroundProcessMode.transitioning) {
+      // Подключение следующего пользователя не является восстановлением
+      // соединения предыдущего. У новой базы свой запуск синхронизации.
+      _hadSuccessfulConnection = false;
+      _retryCount = 0;
+    }
     disconnect();
   }
 

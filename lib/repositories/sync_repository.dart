@@ -14,17 +14,116 @@ import '../utils/heating_network_geometry.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
+import '../utils/single_flight_cache.dart';
 import 'offline_outbox_repository.dart';
 import '../services/offline_blob_store.dart';
 import '../services/tenant_service.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
-  return SyncRepository(
+  final repository = SyncRepository(
     db,
     hasRso: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso)),
   );
+  ref.onDispose(() => repository._retired = true);
+  return repository;
 });
+
+/// За время выгрузки изменился справочник. Отброшенный ответ нельзя
+/// принимать за успешно установленный снимок и отмечать раздел загруженным.
+class SnapshotSuperseded implements Exception {
+  final String scope;
+  const SnapshotSuperseded(this.scope);
+
+  @override
+  String toString() => 'Данные раздела $scope изменились во время загрузки';
+}
+
+/// Все читатели одного сервиса делят загрузку текущей версии, включая повтор.
+/// Версия меняется по WS, поколение запроса ещё и при ручном обновлении.
+class SnapshotLoader<T extends Object> {
+  final SyncRepository _repository;
+  final String _scope;
+  final SingleFlightCache<T> _flight;
+  int? _version;
+  int _generation = 0;
+  int _readers = 0;
+  T? _completed;
+
+  SnapshotLoader(
+    this._repository,
+    this._scope, {
+    Duration ttl = Duration.zero,
+    DateTime Function()? clock,
+  }) : _flight = SingleFlightCache<T>(ttl: ttl, clock: clock);
+
+  void invalidate() {
+    _generation++;
+    _completed = null;
+    _flight.invalidate();
+  }
+
+  Future<T> run({
+    required Future<T> Function(void Function() checkCurrent) fetch,
+    required Future<void> Function(T snapshot) install,
+    bool forceRefresh = false,
+    bool complete = true,
+  }) async {
+    _readers++;
+    int? superseded;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        _repository._ensureActive();
+        final version = _repository.snapshotVersion(_scope);
+        if (_version != version || (forceRefresh && attempt == 0)) {
+          invalidate();
+          _version = version;
+        }
+        final generation = _generation;
+        // Пока завершался старый GET, другой читатель мог уже установить
+        // новую версию. Не запускаем третий GET даже для данных без TTL.
+        final completed = _completed;
+        if (completed != null && superseded != null && superseded != generation) {
+          return completed;
+        }
+        void checkCurrent() {
+          _repository._ensureActive();
+          if (generation != _generation || version != _repository.snapshotVersion(_scope)) {
+            throw SnapshotSuperseded(_scope);
+          }
+        }
+
+        try {
+          final result = await _flight.run(() async {
+            final snapshot = await fetch(checkCurrent);
+            checkCurrent();
+            final applied = await _repository.applySnapshotIfCurrent(_scope, version, () async {
+              checkCurrent();
+              await install(snapshot);
+              checkCurrent();
+            });
+            if (!applied) throw SnapshotSuperseded(_scope);
+            checkCurrent();
+            if (complete) _repository._installedSnapshots.add(_scope);
+            // Для инцидентов делим только текущий запрос, не держим всю историю.
+            if (_flight.ttl == Duration.zero) _flight.invalidate();
+            return snapshot;
+          });
+          checkCurrent();
+          if (_readers > 1) _completed = result;
+          return result;
+        } on SnapshotSuperseded {
+          superseded = generation;
+          // Следующая попытка присоединяется к уже начатой новой выгрузке.
+          // Ошибки сети, прав и смену сессии здесь не повторяем.
+        }
+      }
+      throw SnapshotSuperseded(_scope);
+    } finally {
+      if (--_readers == 0) _completed = null;
+    }
+  }
+}
 
 class SyncRepository {
   final AppDatabase _db;
@@ -32,6 +131,21 @@ class SyncRepository {
 
   SyncRepository(this._db, {bool? hasRso})
       : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso;
+
+  bool _retired = false;
+  final _installedSnapshots = <String>{};
+
+  /// Полная коллекция уже установлена в этой сессии, включая пустой список.
+  bool hasInstalledSnapshot(String scope) => !_retired && _installedSnapshots.contains(scope);
+
+  void _forgetSnapshot(String scope) {
+    _installedSnapshots.remove(scope);
+    invalidateSnapshot(scope);
+  }
+
+  void _ensureActive() {
+    if (_retired) throw StateError('Сессия загрузки данных завершена');
+  }
 
   // Snapshot tokens are registered before a GET. A later realtime mutation
   // invalidates an older response even when the last row has been deleted.
@@ -1506,6 +1620,7 @@ class SyncRepository {
   /// непривязанные к котельным, их бывают тысячи, и список приходит с
   /// сервера заново при первом же запросе.
   Future<void> clearSavedLocations() async {
+    _forgetSnapshot('saved_location');
     await (_db.delete(_db.affectedHouses)).go();
     await (_db.delete(_db.housePhotos)).go();
     await _db.delete(_db.savedLocations).go();
@@ -1514,6 +1629,8 @@ class SyncRepository {
 
   /// Полная очистка кэша домов и котельных для принудительной пересинхронизации
   Future<void> clearAllCachedData() async {
+    _forgetSnapshot('saved_location');
+    _forgetSnapshot('boiler_house');
     await _db.transaction(() async {
       await _db.delete(_db.savedLocations).go();
       await _db.delete(_db.boilerHouses).go();
@@ -1527,6 +1644,9 @@ class SyncRepository {
   Future<void> clearAllDomainCacheTables({List<String> scopes = const []}) async {
     final normalized = scopes.map((s) => s.toLowerCase()).toSet();
     final isFull = normalized.isEmpty || normalized.contains('all');
+    for (final scope in const ['saved_location', 'boiler_house', 'incident']) {
+      if (isFull || normalized.contains(scope)) _forgetSnapshot(scope);
+    }
 
     await _db.transaction(() async {
       if (isFull || normalized.contains('incident')) {

@@ -226,13 +226,15 @@ enum TokenRefreshResult {
 final tokenRefreshCoordinatorProvider = Provider<TokenRefreshCoordinator>((ref) {
   final storageService = ref.watch(secureStorageServiceProvider);
   final offlineVault = ref.watch(offlineAuthVaultProvider);
-  return TokenRefreshCoordinator(
+  final coordinator = TokenRefreshCoordinator(
     storageService,
     onTokensRefreshed: (access, refresh) => offlineVault.updateTokens(
       accessToken: access,
       refreshToken: refresh,
     ),
   );
+  ref.onDispose(coordinator.invalidateSession);
+  return coordinator;
 });
 
 class TokenRefreshCoordinator {
@@ -243,8 +245,45 @@ class TokenRefreshCoordinator {
 
   Completer<TokenRefreshResult>? _refreshCompleter;
 
-  /// Продолжение старого запроса больше не должно записывать пару после выхода.
-  void invalidateSession() => _refreshCompleter = null;
+  // Refreshing a token keeps the same session. Logout, server changes and
+  // login change this value even when a user logs back into the same account.
+  int _generation = 0;
+  bool _active = true;
+  Future<void>? _clearing;
+  int get generation => _generation;
+  bool get active => _active;
+
+  void invalidateSession() {
+    _generation++;
+    _active = false;
+    _refreshCompleter = null;
+  }
+
+  Future<void> prepareLogin() async {
+    invalidateSession();
+    await _clearing;
+  }
+
+  void activateSession() {
+    _generation++;
+    _active = true;
+    _refreshCompleter = null;
+  }
+
+  /// A simultaneous 401 can clear credentials only once. A new login waits
+  /// for both storage operations, including deletion of the refresh token.
+  Future<bool> rejectSession(int requestGeneration) async {
+    if (!_active || requestGeneration != _generation) return false;
+    invalidateSession();
+    final rejected = _generation;
+    final clearing = _clearing = _storageService.clearAuthData();
+    try {
+      await clearing;
+      return rejected == _generation;
+    } finally {
+      if (identical(_clearing, clearing)) _clearing = null;
+    }
+  }
 
   TokenRefreshCoordinator(
     this._storageService, {
@@ -290,6 +329,7 @@ class TokenRefreshCoordinator {
     required String baseUrl,
     String? failedAccessToken,
   }) async {
+    if (!_active) return TokenRefreshResult.networkError;
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
     }
@@ -412,6 +452,24 @@ class AuthInterceptor extends Interceptor {
               onTokensRefreshed: onTokensRefreshed,
             );
 
+  static const _generationKey = 'auth_session_generation';
+
+  bool _sameSession(RequestOptions options) =>
+      options.extra[_generationKey] == _refreshCoordinator.generation;
+
+  DioException _cancelled(RequestOptions options) => DioException.requestCancelled(
+    requestOptions: options,
+    reason: 'Сессия изменилась',
+    stackTrace: StackTrace.current,
+  );
+
+  Future<void> _rejectSession(RequestOptions options) async {
+    final stamp = options.extra[_generationKey];
+    if (stamp is int && await _refreshCoordinator.rejectSession(stamp)) {
+      _eventBus.fireAppEvent(AppEvent.logout);
+    }
+  }
+
   static bool _isPublicOrAuthPath(String path) =>
       path == AppConstants.login ||
       path == AppConstants.refresh ||
@@ -424,6 +482,7 @@ class AuthInterceptor extends Interceptor {
     required String accessToken,
   }) async {
     final deviceId = await _deviceIdService.getDeviceId();
+    if (!_sameSession(opts)) throw _cancelled(opts);
     logDebug(
       '🔄 [AuthInterceptor] Retrying ${opts.method} ${opts.path} with fresh token',
     );
@@ -466,22 +525,33 @@ class AuthInterceptor extends Interceptor {
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
+    // Preserve the original stamp when RetryInterceptor replays a request.
+    options.extra[_generationKey] ??= _refreshCoordinator.generation;
+    if (!_sameSession(options) ||
+        (!_refreshCoordinator.active && !_isPublicOrAuthPath(options.path) &&
+            !options.path.startsWith('/auth/'))) {
+      return handler.reject(_cancelled(options));
+    }
     final isAuthEndpoint =
         options.path == AppConstants.login || options.path == AppConstants.refresh;
     if (!isAuthEndpoint) {
       var token = await _storageService.getAccessToken();
+      if (!_sameSession(options)) return handler.reject(_cancelled(options));
       if ((token == null || token.isEmpty) &&
           !_isPublicOrAuthPath(options.path)) {
         // Если access_token отсутствует, но refresh_token цел — тихо восстанавливаем
         // токен ДО отправки запроса (исключает холостые 401 Not authenticated).
         final refresh = await _storageService.getRefreshToken();
+        if (!_sameSession(options)) return handler.reject(_cancelled(options));
         if (refresh != null && refresh.isNotEmpty) {
           final baseUrl = options.baseUrl.isNotEmpty
               ? options.baseUrl
               : AppConstants.baseUrl;
           final res = await _refreshCoordinator.refreshToken(baseUrl: baseUrl);
+          if (!_sameSession(options)) return handler.reject(_cancelled(options));
           if (res == TokenRefreshResult.success) {
             token = await _storageService.getAccessToken();
+            if (!_sameSession(options)) return handler.reject(_cancelled(options));
           }
         }
       }
@@ -491,6 +561,7 @@ class AuthInterceptor extends Interceptor {
     }
 
     final deviceId = await _deviceIdService.getDeviceId();
+    if (!_sameSession(options)) return handler.reject(_cancelled(options));
     options.headers['X-Device-Id'] = deviceId;
 
     // Many backend endpoints require device_id as a query parameter
@@ -502,10 +573,22 @@ class AuthInterceptor extends Interceptor {
   }
 
   @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    if (!_sameSession(response.requestOptions)) {
+      return handler.reject(_cancelled(response.requestOptions));
+    }
+    handler.next(response);
+  }
+
+  @override
   Future<void> onError(
     DioException err,
     ErrorInterceptorHandler handler,
   ) async {
+    final options = err.requestOptions;
+    if (!_sameSession(options)) return handler.next(_cancelled(options));
+    if (!_refreshCoordinator.active) return handler.next(err);
+
     // 403 permission_denied — сервер отказал по правам. Перечитываем права.
     if (err.response?.statusCode == 403) {
       final detail = err.response?.data;
@@ -527,8 +610,7 @@ class AuthInterceptor extends Interceptor {
 
       // Don't refresh for the refresh endpoint itself (avoid infinite loop)
       if (path == AppConstants.refresh) {
-        await _storageService.clearAuthData();
-        _eventBus.fireAppEvent(AppEvent.logout);
+        await _rejectSession(options);
         return handler.next(err);
       }
 
@@ -546,6 +628,7 @@ class AuthInterceptor extends Interceptor {
         // Запрос ушёл без Authorization (например, гонка при входе или потеря
         // access_token на диске). Проверяем, появился ли токен или есть ли refresh_token.
         final currentAccess = await _storageService.getAccessToken();
+        if (!_sameSession(options)) return handler.next(_cancelled(options));
         if (currentAccess != null &&
             currentAccess.isNotEmpty &&
             !TokenRefreshCoordinator.isAccessTokenExpiringSoon(
@@ -558,8 +641,10 @@ class AuthInterceptor extends Interceptor {
               baseUrl: baseUrl,
               accessToken: currentAccess,
             );
+            if (!_sameSession(options)) return handler.next(_cancelled(options));
             return handler.resolve(response);
           } catch (retryError) {
+            if (!_sameSession(options)) return handler.next(_cancelled(options));
             if (retryError is DioException) {
               return handler.next(retryError);
             }
@@ -568,13 +653,14 @@ class AuthInterceptor extends Interceptor {
         }
 
         final storedRefresh = await _storageService.getRefreshToken();
+        if (!_sameSession(options)) return handler.next(_cancelled(options));
         if (storedRefresh == null || storedRefresh.isEmpty) {
           // Токенов в хранилище нет вообще, а защищённый экран ещё открыт:
           // выводим на экран входа вместо вечного «зомби»-состояния с 401.
           logDebug(
             '🔑 [AuthInterceptor] 401 on $path with no stored tokens — firing logout',
           );
-          _eventBus.fireAppEvent(AppEvent.logout);
+          await _rejectSession(options);
           return handler.next(err);
         }
       }
@@ -589,12 +675,13 @@ class AuthInterceptor extends Interceptor {
         baseUrl: baseUrl,
         failedAccessToken: sentBearer,
       );
+      if (!_sameSession(options)) return handler.next(_cancelled(options));
       if (refreshResult == TokenRefreshResult.success) {
         try {
           final newToken = await _storageService.getAccessToken();
+          if (!_sameSession(options)) return handler.next(_cancelled(options));
           if (newToken == null || newToken.isEmpty) {
-            await _storageService.clearAuthData();
-            _eventBus.fireAppEvent(AppEvent.logout);
+            await _rejectSession(options);
             return handler.next(err);
           }
           final response = await _retryWithToken(
@@ -602,8 +689,10 @@ class AuthInterceptor extends Interceptor {
             baseUrl: baseUrl,
             accessToken: newToken,
           );
+          if (!_sameSession(options)) return handler.next(_cancelled(options));
           return handler.resolve(response);
         } catch (retryError) {
+          if (!_sameSession(options)) return handler.next(_cancelled(options));
           if (retryError is DioException) {
             final detail = retryError.response?.data;
             logDebug(
@@ -620,8 +709,7 @@ class AuthInterceptor extends Interceptor {
         return handler.next(err);
       } else {
         // Подтверждённый 401 от сервера на refresh — сессия действительно отозвана.
-        await _storageService.clearAuthData();
-        _eventBus.fireAppEvent(AppEvent.logout);
+        await _rejectSession(options);
         return handler.next(err);
       }
     }
