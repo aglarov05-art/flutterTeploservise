@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
@@ -985,6 +986,30 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     );
   }
 
+  Future<void> _copyMessage(String text) async {
+    if (text.trim().isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Сообщение скопировано'),
+            duration: Duration(milliseconds: 1500),
+          ),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Не удалось скопировать текст'),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
+  }
+
   Widget _buildBubble(
     BuildContext context,
     WhatsappDialogMessage m,
@@ -1078,6 +1103,25 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                         color: m.deliveryStatus == 'failed'
                             ? AppTheme.red(context)
                             : cs.onSurface.withAlpha(140),
+                      ),
+                    ),
+                  ],
+                  if (m.text.trim().isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: 'Копировать сообщение',
+                      child: InkWell(
+                        key: Key('wa_msg_copy_btn_${m.id}'),
+                        onTap: () => _copyMessage(m.text),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 13,
+                            color: cs.onSurface.withAlpha(145),
+                          ),
+                        ),
                       ),
                     ),
                   ],

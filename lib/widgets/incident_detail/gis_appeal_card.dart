@@ -39,6 +39,7 @@ class GisAppealCard extends ConsumerStatefulWidget {
 
 class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late TextEditingController _answer;
+  final FocusNode _answerFocusNode = FocusNode();
   late TextEditingController _execName;
   late TextEditingController _execGuid;
   late bool _markDone;
@@ -129,7 +130,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     _execGuid = TextEditingController(
       text: widget.incident.gisAnswerExecutorGuid ?? '',
     );
-    _markDone = widget.incident.gisAnswerMarkDone ?? false;
+    _markDone = widget.incident.gisAnswerMarkDone ?? true;
     _autoSend = widget.incident.gisAnswerAutoSend ?? true;
     _initConflictController();
 
@@ -173,7 +174,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       _answer.text = nextInc.gisAnswerText ?? '';
       _execName.text = nextInc.gisAnswerExecutorName ?? '';
       _execGuid.text = nextInc.gisAnswerExecutorGuid ?? '';
-      _markDone = nextInc.gisAnswerMarkDone ?? false;
+      _markDone = nextInc.gisAnswerMarkDone ?? true;
       _autoSend = nextInc.gisAnswerAutoSend ?? true;
       _dirty = false;
       _suppressDirty = false;
@@ -218,7 +219,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           'gis_answer_text': nextInc.gisAnswerText ?? '',
           'gis_answer_executor_name': nextInc.gisAnswerExecutorName ?? '',
           'gis_answer_executor_guid': nextInc.gisAnswerExecutorGuid ?? '',
-          'gis_answer_mark_done': nextInc.gisAnswerMarkDone ?? false,
+          'gis_answer_mark_done': nextInc.gisAnswerMarkDone ?? true,
           'gis_answer_auto_send': nextInc.gisAnswerAutoSend ?? true,
           'account_id': nextInc.accountId,
           ...GisPretrialDraft.fromIncident(nextInc).fields,
@@ -232,9 +233,15 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   void dispose() {
     _conflictCtrl.dispose();
     _answer.dispose();
+    _answerFocusNode.dispose();
     _execName.dispose();
     _execGuid.dispose();
     super.dispose();
+  }
+
+  void _focusAnswerForEdit() {
+    _answerFocusNode.requestFocus();
+    _answer.selection = TextSelection.collapsed(offset: _answer.text.length);
   }
 
   bool get _canWrite =>
@@ -414,9 +421,17 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
       if (!mounted || _saved.id != id) return;
+      final savedText = updated.gisAnswerText ?? '';
+      if (_answer.text != savedText) {
+        _suppressDirty = true;
+        _answer.text = savedText;
+        _suppressDirty = false;
+      }
       setState(() {
         _saved = updated;
         _notice = GisPretrialDraft.fromIncident(updated);
+        _markDone = updated.gisAnswerMarkDone ?? _markDone;
+        _autoSend = updated.gisAnswerAutoSend ?? _autoSend;
         _dirty = false;
       });
       _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
@@ -802,11 +817,44 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 ),
               ),
             ),
+            ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _answer,
+              builder: (_, value, _) {
+                final hasText = value.text.trim().isNotEmpty;
+                if (!hasText) return const SizedBox.shrink();
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (canEdit) ...[
+                      IosCircleIconButton(
+                        key: const Key('gis_answer_edit_btn'),
+                        icon: Icons.edit_outlined,
+                        tooltip: 'Редактировать ответ',
+                        size: 30,
+                        iconSize: 15,
+                        onPressed: _saving ? null : _focusAnswerForEdit,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    IosCircleIconButton(
+                      key: const Key('gis_answer_copy_btn'),
+                      icon: Icons.copy_rounded,
+                      tooltip: 'Копировать ответ',
+                      size: 30,
+                      iconSize: 15,
+                      onPressed: () =>
+                          _copyText(_answer.text, 'Ответ на обращение'),
+                    ),
+                  ],
+                );
+              },
+            ),
           ],
         ),
         const SizedBox(height: 12),
         TextField(
           controller: _answer,
+          focusNode: _answerFocusNode,
           readOnly: !canEdit || _saving,
           maxLines: MediaQuery.sizeOf(context).width >= 760 ? 22 : 14,
           minLines: 6,

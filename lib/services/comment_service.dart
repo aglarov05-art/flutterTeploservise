@@ -149,6 +149,21 @@ class CommentService {
     return resp.data ?? const <int>[];
   }
 
+  /// Редактирование текста собственного отправленного комментария.
+  Future<IncidentComment> updateComment(
+    int incidentId,
+    int commentId,
+    String text,
+  ) async {
+    final response = await _dio.patch(
+      '/incidents/$incidentId/comments/$commentId',
+      data: {'text': text},
+    );
+    return IncidentComment.fromJson(
+      Map<String, dynamic>.from(response.data as Map),
+    );
+  }
+
   /// Удаление комментария.
   ///
   /// Сервер разрешает автору удалить свой комментарий всегда, чужой — только

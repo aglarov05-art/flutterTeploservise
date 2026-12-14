@@ -1,8 +1,8 @@
 import 'package:universal_io/universal_io.dart';
-import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
@@ -58,6 +58,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   Uint8List? _pendingAttachmentBytes;
   String? _pendingAttachmentName;
   bool _restoringDraft = false;
+  IncidentComment? _editingComment;
+  String? _savedDraftBeforeEdit;
   final Set<int> _temporarilyRevealedIds = {};
   late final UnreadCountsNotifier _unreadNotifier;
 
@@ -94,7 +96,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   }
 
   void _onDraftChanged() {
-    if (_restoringDraft) return;
+    if (_restoringDraft || _editingComment != null) return;
     ChatDraftStorage.save(
       organizationId: _orgId,
       incidentId: widget.incidentId,
@@ -130,6 +132,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       _pendingAttachmentPath = null;
       _pendingAttachmentBytes = null;
       _pendingAttachmentName = null;
+      _editingComment = null;
+      _savedDraftBeforeEdit = null;
       _controller.clear();
       _restoreDraft();
     }
@@ -447,6 +451,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                               prev.residentId != comment.residentId);
 
                       final canDelete = isMine || canDeleteAny;
+                      final canEdit = isMine &&
+                          canCreate &&
+                          !comment.isPendingLocal &&
+                          !comment.isFailedLocal &&
+                          comment.id > 0;
 
                       return Column(
                         children: [
@@ -455,6 +464,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                             comment,
                             isMine: isMine,
                             showAvatar: showAvatar,
+                            canEdit: canEdit,
                             canDelete: canDelete,
                           ),
                         ],
@@ -506,6 +516,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (_editingComment != null)
+              _buildEditingBanner(accent, onSurface),
             IncidentComposerBar(
               key: ValueKey(widget.incidentId),
               controller: _controller,
@@ -516,7 +528,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 enabled: !_sending,
               ),
             ),
-            if (_hasPendingAttachment) ...[
+            if (_hasPendingAttachment && _editingComment == null) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -558,7 +570,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                if (widget.incidentId > 0)
+                if (widget.incidentId > 0 && _editingComment == null)
                   IconButton(
                     key: const Key('chat_attach_btn'),
                     tooltip: 'Прикрепить фото или файл',
@@ -603,7 +615,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       ),
                       decoration: InputDecoration(
                         filled: false,
-                        hintText: 'Сообщение...',
+                        hintText: _editingComment != null
+                            ? 'Изменить сообщение...'
+                            : 'Сообщение...',
                         hintStyle: TextStyle(
                           color: onSurface.withAlpha(95),
                           fontSize: 15.5,
@@ -625,8 +639,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 ValueListenableBuilder<TextEditingValue>(
                   valueListenable: _controller,
                   builder: (context, value, _) {
+                    final isEditing = _editingComment != null;
                     final hasPayload = value.text.trim().isNotEmpty ||
-                        _hasPendingAttachment;
+                        (!isEditing && _hasPendingAttachment);
                     final active = hasPayload && !_sending;
 
                     return AnimatedContainer(
@@ -661,7 +676,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                                     ),
                                   )
                                 : Icon(
-                                    Icons.arrow_upward_rounded,
+                                    isEditing
+                                        ? Icons.check_rounded
+                                        : Icons.arrow_upward_rounded,
                                     color: active
                                         ? Colors.white
                                         : onSurface.withAlpha(90),
@@ -918,6 +935,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     IncidentComment comment, {
     required bool isMine,
     required bool showAvatar,
+    required bool canEdit,
     required bool canDelete,
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -1004,6 +1022,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         : (Color.lerp(AppTheme.systemMint, onSurface, 0.42) ?? AppTheme.systemMint);
 
     final canReport = !isMine && !isPending && !isFailed && comment.id > 0;
+    final canCopy = comment.text.trim().isNotEmpty;
 
     final deleteButton = canDelete && AppTheme.isDesktopPlatform
         ? Tooltip(
@@ -1042,9 +1061,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           )
         : null;
 
-    final VoidCallback? onBubbleContextMenu = (canDelete || canReport)
+    final VoidCallback? onBubbleContextMenu = (canCopy || canEdit || canDelete || canReport)
         ? () => _showMessageActions(
               comment,
+              canCopy: canCopy,
+              canEdit: canEdit,
               canDelete: canDelete,
               canReport: canReport,
             )
@@ -1180,6 +1201,52 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (canCopy)
+                              Tooltip(
+                                message: 'Копировать сообщение',
+                                child: InkWell(
+                                  key: Key('chat_copy_btn_${comment.id}'),
+                                  onTap: () => _copyComment(comment),
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    child: Icon(
+                                      Icons.copy_rounded,
+                                      size: 13.5,
+                                      color: timeColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (canEdit)
+                              Tooltip(
+                                message: 'Редактировать сообщение',
+                                child: InkWell(
+                                  key: Key('chat_edit_btn_${comment.id}'),
+                                  onTap: () => _startEditing(comment),
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    child: Icon(
+                                      Icons.edit_outlined,
+                                      size: 13.5,
+                                      color: timeColor,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (canCopy || canEdit) const SizedBox(width: 4),
+                            if (comment.isEdited) ...[
+                              Text(
+                                'изм.',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontStyle: FontStyle.italic,
+                                  color: timeColor,
+                                ),
+                              ),
+                              const SizedBox(width: 4),
+                            ],
                             Text(
                               _formatTime(comment.createdAt),
                               style: TextStyle(
@@ -1286,18 +1353,123 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
   }
 
+  Widget _buildEditingBanner(Color accent, Color onSurface) {
+    final editing = _editingComment!;
+    return Container(
+      key: const Key('chat_editing_banner'),
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: accent.withAlpha(20),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withAlpha(70)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.edit_rounded, size: 15, color: accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Редактирование сообщения',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: accent,
+                  ),
+                ),
+                Text(
+                  editing.text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: onSurface.withAlpha(165),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            key: const Key('chat_edit_cancel_btn'),
+            tooltip: 'Отменить редактирование',
+            onPressed: _sending ? null : _cancelEditing,
+            icon: Icon(Icons.close_rounded, size: 18, color: onSurface.withAlpha(160)),
+            constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+            padding: EdgeInsets.zero,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _copyComment(IncidentComment comment) async {
+    if (comment.text.trim().isEmpty) return;
+    try {
+      await Clipboard.setData(ClipboardData(text: comment.text));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Сообщение скопировано'),
+            duration: Duration(milliseconds: 1500),
+          ),
+        );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('Не удалось скопировать текст'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+    }
+  }
+
+  void _startEditing(IncidentComment comment) {
+    if (_sending) return;
+    final previousDraft =
+        _editingComment == null ? _controller.text : _savedDraftBeforeEdit;
+    setState(() {
+      _savedDraftBeforeEdit = previousDraft;
+      _editingComment = comment;
+    });
+    _restoringDraft = true;
+    _controller.text = comment.text;
+    _controller.selection = TextSelection.collapsed(offset: comment.text.length);
+    _restoringDraft = false;
+    _focusNode.requestFocus();
+  }
+
+  void _cancelEditing() {
+    if (_editingComment == null) return;
+    final restored = _savedDraftBeforeEdit ?? '';
+    setState(() {
+      _editingComment = null;
+      _savedDraftBeforeEdit = null;
+    });
+    _restoringDraft = true;
+    _controller.text = restored;
+    _controller.selection = TextSelection.collapsed(offset: restored.length);
+    _restoringDraft = false;
+  }
+
   Future<void> _showMessageActions(
     IncidentComment comment, {
+    required bool canCopy,
+    required bool canEdit,
     required bool canDelete,
     required bool canReport,
   }) async {
     final authorKey = canReport
         ? ChatHiddenUsersNotifier.authorKeyForComment(comment)
         : null;
-    if (canDelete && !canReport) {
-      await _confirmDelete(comment);
-      return;
-    }
 
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -1305,6 +1477,20 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (canCopy)
+              ListTile(
+                key: const ValueKey('chat_action_copy'),
+                leading: Icon(Icons.copy_rounded, color: AppTheme.accent(ctx)),
+                title: const Text('Копировать текст'),
+                onTap: () => Navigator.pop(ctx, 'copy'),
+              ),
+            if (canEdit)
+              ListTile(
+                key: const ValueKey('chat_action_edit'),
+                leading: Icon(Icons.edit_outlined, color: AppTheme.accent(ctx)),
+                title: const Text('Редактировать сообщение'),
+                onTap: () => Navigator.pop(ctx, 'edit'),
+              ),
             if (canReport)
               ListTile(
                 key: const ValueKey('chat_action_report'),
@@ -1338,7 +1524,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       ),
     );
     if (!mounted) return;
-    if (action == 'report') {
+    if (action == 'copy') {
+      await _copyComment(comment);
+    } else if (action == 'edit') {
+      _startEditing(comment);
+    } else if (action == 'report') {
       await _reportComment(comment);
     } else if (action == 'hide_user' && authorKey != null) {
       await _hideUserMessages(comment, authorKey);
@@ -1423,6 +1613,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
     if (!confirmed || !mounted) return;
 
+    if (_editingComment?.id == comment.id) {
+      _cancelEditing();
+    }
+
     try {
       await ref
           .read(incidentChatProvider(widget.incidentId).notifier)
@@ -1440,6 +1634,43 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   Future<void> _send() async {
     if (_sending) return;
+    final editing = _editingComment;
+    if (editing != null) {
+      final text = _controller.text.trim();
+      if (text.isEmpty) return;
+      if (text == editing.text.trim()) {
+        _cancelEditing();
+        return;
+      }
+      setState(() => _sending = true);
+      try {
+        await ref
+            .read(incidentChatProvider(widget.incidentId).notifier)
+            .editComment(editing.id, text);
+        if (!mounted) return;
+        _cancelEditing();
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('Сообщение изменено'),
+              duration: Duration(milliseconds: 1500),
+            ),
+          );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Не удалось изменить: ${ErrorMessageMapper.map(e)}'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      } finally {
+        if (mounted) setState(() => _sending = false);
+      }
+      return;
+    }
+
     final text = _controller.text.trim();
     final attPath = _pendingAttachmentPath;
     final attBytes = _pendingAttachmentBytes;

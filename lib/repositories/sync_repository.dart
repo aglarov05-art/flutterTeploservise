@@ -405,6 +405,7 @@ class SyncRepository {
       incidentId: row.incidentId ?? 0,
       text: row.commentText,
       createdAt: row.createdAt.toIso8601String(),
+      updatedAt: row.updatedAt?.toIso8601String(),
       // Сохраняем «пусто» как пусто: userId == 0 для жильца означало бы
       // сотрудника с нулевым id, и `isMine` в чате сравнивал бы 0 == 0.
       userId: isStaff ? uid : null,
@@ -442,6 +443,9 @@ class SyncRepository {
             incidentId: Value(comment.incidentId),
             commentText: comment.text,
             createdAt: DateTime.tryParse(comment.createdAt) ?? DateTime.now(),
+            updatedAt: Value(
+              comment.updatedAt != null ? DateTime.tryParse(comment.updatedAt!) : null,
+            ),
             isSystemMessage: Value(comment.isSystemMessage),
             userId: Value(comment.userId),
             // Имя берём по цепочке сотрудник → жилец → имя в самом

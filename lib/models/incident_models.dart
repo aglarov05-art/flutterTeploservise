@@ -866,6 +866,8 @@ class IncidentComment {
   final String text;
   @JsonKey(name: 'created_at')
   final String createdAt;
+  @JsonKey(name: 'updated_at')
+  final String? updatedAt;
   @JsonKey(name: 'user_id')
   final int? userId;
   final IncidentCommentAuthor? author;
@@ -918,6 +920,7 @@ class IncidentComment {
     required this.incidentId,
     required this.text,
     required this.createdAt,
+    this.updatedAt,
     this.userId,
     this.author,
     this.residentAuthor,
@@ -934,6 +937,8 @@ class IncidentComment {
     this.localOutboxError,
     this.localAttachmentPath,
   });
+
+  bool get isEdited => updatedAt != null && updatedAt!.isNotEmpty;
 
   bool get isPendingLocal =>
       localOutboxStatus == 'pending' ||

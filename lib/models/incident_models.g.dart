@@ -628,6 +628,7 @@ IncidentComment _$IncidentCommentFromJson(Map<String, dynamic> json) =>
       incidentId: (json['incident_id'] as num).toInt(),
       text: json['text'] as String,
       createdAt: json['created_at'] as String,
+      updatedAt: json['updated_at'] as String?,
       userId: (json['user_id'] as num?)?.toInt(),
       author: json['author'] == null
           ? null
@@ -655,6 +656,7 @@ Map<String, dynamic> _$IncidentCommentToJson(IncidentComment instance) =>
       'incident_id': instance.incidentId,
       'text': instance.text,
       'created_at': instance.createdAt,
+      'updated_at': instance.updatedAt,
       'user_id': instance.userId,
       'author': instance.author,
       'resident_author': instance.residentAuthor,

@@ -9258,7 +9258,7 @@ class $IncidentsTable extends Incidents
     defaultConstraints: GeneratedColumn.constraintIsAlways(
       'CHECK ("gis_answer_mark_done" IN (0, 1))',
     ),
-    defaultValue: const Constant(false),
+    defaultValue: const Constant(true),
   );
   static const VerificationMeta _gisAnswerAutoSendMeta = const VerificationMeta(
     'gisAnswerAutoSend',
@@ -13722,6 +13722,17 @@ class $IncidentCommentsTable extends IncidentComments
     type: DriftSqlType.dateTime,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> updatedAt = GeneratedColumn<DateTime>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _idMeta = const VerificationMeta('id');
   @override
   late final GeneratedColumn<String> id = GeneratedColumn<String>(
@@ -13873,6 +13884,7 @@ class $IncidentCommentsTable extends IncidentComments
   List<GeneratedColumn> get $columns => [
     backendId,
     createdAt,
+    updatedAt,
     id,
     isSystemMessage,
     commentText,
@@ -13912,6 +13924,12 @@ class $IncidentCommentsTable extends IncidentComments
       );
     } else if (isInserting) {
       context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
     }
     if (data.containsKey('id')) {
       context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
@@ -14036,6 +14054,10 @@ class $IncidentCommentsTable extends IncidentComments
         DriftSqlType.dateTime,
         data['${effectivePrefix}created_at'],
       )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}updated_at'],
+      ),
       id: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}id'],
@@ -14101,6 +14123,7 @@ class IncidentCommentDb extends DataClass
     implements Insertable<IncidentCommentDb> {
   final int backendId;
   final DateTime createdAt;
+  final DateTime? updatedAt;
   final String id;
   final bool isSystemMessage;
   final String commentText;
@@ -14117,6 +14140,7 @@ class IncidentCommentDb extends DataClass
   const IncidentCommentDb({
     required this.backendId,
     required this.createdAt,
+    this.updatedAt,
     required this.id,
     required this.isSystemMessage,
     required this.commentText,
@@ -14136,6 +14160,9 @@ class IncidentCommentDb extends DataClass
     final map = <String, Expression>{};
     map['backend_id'] = Variable<int>(backendId);
     map['created_at'] = Variable<DateTime>(createdAt);
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<DateTime>(updatedAt);
+    }
     map['id'] = Variable<String>(id);
     map['is_system_message'] = Variable<bool>(isSystemMessage);
     map['comment_text'] = Variable<String>(commentText);
@@ -14176,6 +14203,9 @@ class IncidentCommentDb extends DataClass
     return IncidentCommentsCompanion(
       backendId: Value(backendId),
       createdAt: Value(createdAt),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
       id: Value(id),
       isSystemMessage: Value(isSystemMessage),
       commentText: Value(commentText),
@@ -14220,6 +14250,7 @@ class IncidentCommentDb extends DataClass
     return IncidentCommentDb(
       backendId: serializer.fromJson<int>(json['backendId']),
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
+      updatedAt: serializer.fromJson<DateTime?>(json['updatedAt']),
       id: serializer.fromJson<String>(json['id']),
       isSystemMessage: serializer.fromJson<bool>(json['isSystemMessage']),
       commentText: serializer.fromJson<String>(json['commentText']),
@@ -14243,6 +14274,7 @@ class IncidentCommentDb extends DataClass
     return <String, dynamic>{
       'backendId': serializer.toJson<int>(backendId),
       'createdAt': serializer.toJson<DateTime>(createdAt),
+      'updatedAt': serializer.toJson<DateTime?>(updatedAt),
       'id': serializer.toJson<String>(id),
       'isSystemMessage': serializer.toJson<bool>(isSystemMessage),
       'commentText': serializer.toJson<String>(commentText),
@@ -14264,6 +14296,7 @@ class IncidentCommentDb extends DataClass
   IncidentCommentDb copyWith({
     int? backendId,
     DateTime? createdAt,
+    Value<DateTime?> updatedAt = const Value.absent(),
     String? id,
     bool? isSystemMessage,
     String? commentText,
@@ -14280,6 +14313,7 @@ class IncidentCommentDb extends DataClass
   }) => IncidentCommentDb(
     backendId: backendId ?? this.backendId,
     createdAt: createdAt ?? this.createdAt,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
     id: id ?? this.id,
     isSystemMessage: isSystemMessage ?? this.isSystemMessage,
     commentText: commentText ?? this.commentText,
@@ -14312,6 +14346,7 @@ class IncidentCommentDb extends DataClass
     return IncidentCommentDb(
       backendId: data.backendId.present ? data.backendId.value : this.backendId,
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       id: data.id.present ? data.id.value : this.id,
       isSystemMessage: data.isSystemMessage.present
           ? data.isSystemMessage.value
@@ -14355,6 +14390,7 @@ class IncidentCommentDb extends DataClass
     return (StringBuffer('IncidentCommentDb(')
           ..write('backendId: $backendId, ')
           ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('id: $id, ')
           ..write('isSystemMessage: $isSystemMessage, ')
           ..write('commentText: $commentText, ')
@@ -14376,6 +14412,7 @@ class IncidentCommentDb extends DataClass
   int get hashCode => Object.hash(
     backendId,
     createdAt,
+    updatedAt,
     id,
     isSystemMessage,
     commentText,
@@ -14396,6 +14433,7 @@ class IncidentCommentDb extends DataClass
       (other is IncidentCommentDb &&
           other.backendId == this.backendId &&
           other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt &&
           other.id == this.id &&
           other.isSystemMessage == this.isSystemMessage &&
           other.commentText == this.commentText &&
@@ -14414,6 +14452,7 @@ class IncidentCommentDb extends DataClass
 class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   final Value<int> backendId;
   final Value<DateTime> createdAt;
+  final Value<DateTime?> updatedAt;
   final Value<String> id;
   final Value<bool> isSystemMessage;
   final Value<String> commentText;
@@ -14430,6 +14469,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   const IncidentCommentsCompanion({
     this.backendId = const Value.absent(),
     this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.id = const Value.absent(),
     this.isSystemMessage = const Value.absent(),
     this.commentText = const Value.absent(),
@@ -14447,6 +14487,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   IncidentCommentsCompanion.insert({
     this.backendId = const Value.absent(),
     required DateTime createdAt,
+    this.updatedAt = const Value.absent(),
     required String id,
     this.isSystemMessage = const Value.absent(),
     required String commentText,
@@ -14466,6 +14507,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   static Insertable<IncidentCommentDb> custom({
     Expression<int>? backendId,
     Expression<DateTime>? createdAt,
+    Expression<DateTime>? updatedAt,
     Expression<String>? id,
     Expression<bool>? isSystemMessage,
     Expression<String>? commentText,
@@ -14483,6 +14525,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     return RawValuesInsertable({
       if (backendId != null) 'backend_id': backendId,
       if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
       if (id != null) 'id': id,
       if (isSystemMessage != null) 'is_system_message': isSystemMessage,
       if (commentText != null) 'comment_text': commentText,
@@ -14503,6 +14546,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
   IncidentCommentsCompanion copyWith({
     Value<int>? backendId,
     Value<DateTime>? createdAt,
+    Value<DateTime?>? updatedAt,
     Value<String>? id,
     Value<bool>? isSystemMessage,
     Value<String>? commentText,
@@ -14520,6 +14564,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     return IncidentCommentsCompanion(
       backendId: backendId ?? this.backendId,
       createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
       id: id ?? this.id,
       isSystemMessage: isSystemMessage ?? this.isSystemMessage,
       commentText: commentText ?? this.commentText,
@@ -14545,6 +14590,9 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     }
     if (createdAt.present) {
       map['created_at'] = Variable<DateTime>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<DateTime>(updatedAt.value);
     }
     if (id.present) {
       map['id'] = Variable<String>(id.value);
@@ -14595,6 +14643,7 @@ class IncidentCommentsCompanion extends UpdateCompanion<IncidentCommentDb> {
     return (StringBuffer('IncidentCommentsCompanion(')
           ..write('backendId: $backendId, ')
           ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('id: $id, ')
           ..write('isSystemMessage: $isSystemMessage, ')
           ..write('commentText: $commentText, ')
@@ -43587,6 +43636,7 @@ typedef $$IncidentCommentsTableCreateCompanionBuilder =
     IncidentCommentsCompanion Function({
       Value<int> backendId,
       required DateTime createdAt,
+      Value<DateTime?> updatedAt,
       required String id,
       Value<bool> isSystemMessage,
       required String commentText,
@@ -43605,6 +43655,7 @@ typedef $$IncidentCommentsTableUpdateCompanionBuilder =
     IncidentCommentsCompanion Function({
       Value<int> backendId,
       Value<DateTime> createdAt,
+      Value<DateTime?> updatedAt,
       Value<String> id,
       Value<bool> isSystemMessage,
       Value<String> commentText,
@@ -43672,6 +43723,11 @@ class $$IncidentCommentsTableFilterComposer
 
   ColumnFilters<DateTime> get createdAt => $composableBuilder(
     column: $table.createdAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -43778,6 +43834,11 @@ class $$IncidentCommentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<DateTime> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get id => $composableBuilder(
     column: $table.id,
     builder: (column) => ColumnOrderings(column),
@@ -43876,6 +43937,9 @@ class $$IncidentCommentsTableAnnotationComposer
 
   GeneratedColumn<DateTime> get createdAt =>
       $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
 
   GeneratedColumn<String> get id =>
       $composableBuilder(column: $table.id, builder: (column) => column);
@@ -43989,6 +44053,7 @@ class $$IncidentCommentsTableTableManager
               ({
                 Value<int> backendId = const Value.absent(),
                 Value<DateTime> createdAt = const Value.absent(),
+                Value<DateTime?> updatedAt = const Value.absent(),
                 Value<String> id = const Value.absent(),
                 Value<bool> isSystemMessage = const Value.absent(),
                 Value<String> commentText = const Value.absent(),
@@ -44005,6 +44070,7 @@ class $$IncidentCommentsTableTableManager
               }) => IncidentCommentsCompanion(
                 backendId: backendId,
                 createdAt: createdAt,
+                updatedAt: updatedAt,
                 id: id,
                 isSystemMessage: isSystemMessage,
                 commentText: commentText,
@@ -44023,6 +44089,7 @@ class $$IncidentCommentsTableTableManager
               ({
                 Value<int> backendId = const Value.absent(),
                 required DateTime createdAt,
+                Value<DateTime?> updatedAt = const Value.absent(),
                 required String id,
                 Value<bool> isSystemMessage = const Value.absent(),
                 required String commentText,
@@ -44039,6 +44106,7 @@ class $$IncidentCommentsTableTableManager
               }) => IncidentCommentsCompanion.insert(
                 backendId: backendId,
                 createdAt: createdAt,
+                updatedAt: updatedAt,
                 id: id,
                 isSystemMessage: isSystemMessage,
                 commentText: commentText,

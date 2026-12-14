@@ -410,6 +410,25 @@ class IncidentChat extends _$IncidentChat {
     await ref.read(offlineOutboxRepositoryProvider).deleteItem(outboxId);
   }
 
+  /// Редактирует текст собственного отправленного комментария и обновляет локальный кэш.
+  Future<IncidentComment> editComment(int commentId, String text) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      throw ArgumentError('Текст сообщения не может быть пустым');
+    }
+    if (commentId <= 0 || incidentId <= 0) {
+      throw StateError('Можно редактировать только отправленные сообщения');
+    }
+    final session = ref;
+    final commentService = ref.read(commentServiceProvider);
+    final syncRepo = ref.read(syncRepositoryProvider);
+    final updated = await commentService.updateComment(incidentId, commentId, trimmed);
+    await syncRepo.upsertComments(incidentId, [updated]);
+    await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
+    if (session.mounted) ref.invalidate(chatFreshnessProvider(incidentId));
+    return updated;
+  }
+
   /// Удаляет комментарий (локальный из outbox/pending_changes или серверный).
   Future<void> deleteComment(int commentId, {int? outboxId}) async {
     if (outboxId != null) {

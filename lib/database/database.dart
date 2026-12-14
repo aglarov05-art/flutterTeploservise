@@ -203,7 +203,7 @@ class Incidents extends Table {
   TextColumn get gisAnswerText => text().nullable()();
   TextColumn get gisAnswerExecutorGuid => text().nullable()();
   TextColumn get gisAnswerExecutorName => text().nullable()();
-  BoolColumn get gisAnswerMarkDone => boolean().nullable().withDefault(const Constant(false))();
+  BoolColumn get gisAnswerMarkDone => boolean().nullable().withDefault(const Constant(true))();
   BoolColumn get gisAnswerAutoSend => boolean().nullable().withDefault(const Constant(true))();
   TextColumn get gisAnswerAt => text().nullable()();
 
@@ -275,6 +275,7 @@ class AffectedHouses extends Table {
 class IncidentComments extends Table {
   IntColumn get backendId => integer().withDefault(const Constant(0))();
   DateTimeColumn get createdAt => dateTime()();
+  DateTimeColumn get updatedAt => dateTime().nullable()();
   TextColumn get id => text()(); // UUID
   BoolColumn get isSystemMessage => boolean().withDefault(const Constant(false))();
   TextColumn get commentText => text()();
@@ -1025,7 +1026,8 @@ class AppDatabase extends _$AppDatabase {
   // 34: 3D HOUSE BUILDING FOOTPRINT: колонки gis_house_kind и additional_data_json в saved_locations.
   // 35: суммы допуслуг и версия ПД, индексы для офлайн-запросов и очередей.
   // 36: привязка ЛС и снимок досудебного уведомления в ответе ГИС ЖКХ.
-  int get schemaVersion => 36;
+  // 37: редактирование комментариев чата (updated_at) и дефолт gis_answer_mark_done=true.
+  int get schemaVersion => 37;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
