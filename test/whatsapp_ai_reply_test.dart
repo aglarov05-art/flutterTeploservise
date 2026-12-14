@@ -25,6 +25,7 @@ const _verify = '$_dialog/ai-verification';
 const _question = 'Как передать показания?';
 const _answer = 'Уточните, пожалуйста, тип счётчика.';
 const _button = 'Подготовить ответ';
+const _draftField = Key('incident_ai_reply_text');
 const _field = Key('wa_dialog_reply_input');
 const _send = Key('wa_dialog_reply_send_btn');
 
@@ -218,10 +219,20 @@ void main() {
       });
       expect(find.text(_answer), findsOneWidget);
       expect(_text(tester), isEmpty);
+      await tester.enterText(find.byKey(_draftField), 'Первая правка');
       await _tap(tester, 'Новый вариант');
       expect((api.aiCalls.last.data as Map)['force_regenerate'], isTrue);
+      expect(find.text('Первая правка'), findsNothing);
+      expect(find.text(_answer), findsOneWidget);
+      expect(
+        jsonEncode(api.aiCalls.last.data),
+        isNot(contains('Первая правка')),
+      );
+      const edited = 'Здравствуйте!\nКакой у вас счётчик?';
+      await tester.enterText(find.byKey(_draftField), edited);
+      expect(_text(tester), isEmpty);
       await _tap(tester, 'Вставить');
-      expect(_text(tester), _answer);
+      expect(_text(tester), edited);
       expect(api.calls.where((r) => r.method == 'POST').map((r) => r.path), [
         _generate,
         _generate,
@@ -256,16 +267,21 @@ void main() {
       expect(tester.widget<FilledButton>(insert).onPressed, isNull);
       await _tap(tester, 'Вариант 2');
       expect(tester.widget<FilledButton>(insert).onPressed, isNotNull);
+      await tester.enterText(find.byKey(_draftField), 'Исправлено');
       expect(_text(tester), 'Здравствуйте!');
       await _tap(tester, 'Groq');
+      expect(find.byKey(_draftField), findsNothing);
+      expect(find.text('Исправлено'), findsNothing);
       expect(find.text(second), findsNothing);
       expect(insert, findsNothing);
       await _tap(tester, 'Сформировать');
       expect(tester.widget<FilledButton>(insert).onPressed, isNull);
       await _tap(tester, _answer);
+      const edited = 'Уточните тип счётчика.';
+      await tester.enterText(find.byKey(_draftField), edited);
       await _tap(tester, 'Вставить');
       await _tap(tester, 'Добавить ниже');
-      expect(_text(tester), 'Здравствуйте!\n\n$_answer');
+      expect(_text(tester), 'Здравствуйте!\n\n$edited');
       expect(api.sent, isEmpty);
       expect(tester.takeException(), isNull);
     },
@@ -373,6 +389,36 @@ void main() {
       expect(_text(tester), isEmpty);
     },
   );
+
+  testWidgets('Новый вопрос закрывает развёрнутый редактор ответа ИИ', (
+    tester,
+  ) async {
+    final api = _Api();
+    await _open(tester, api);
+    await tester.enterText(find.byKey(_field), 'Оператор');
+    await _tap(tester, _button);
+    await _tap(tester, 'Сформировать');
+    final expand = find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.byKey(const Key('incident_text_expand')),
+    );
+    await tester.ensureVisible(expand);
+    await _settle(tester);
+    await tester.tap(expand);
+    await _settle(tester);
+    final editor = find.byKey(const Key('incident_text_expanded_field'));
+    await tester.enterText(editor, 'Старая правка');
+    api.messages.add(_incoming(20, 'Новый вопрос'));
+    await tester.pump(const Duration(seconds: 5));
+    await _settle(tester);
+    expect(editor, findsNothing);
+    expect(find.text('Старая правка'), findsNothing);
+    expect(find.textContaining('Сообщение жильца изменилось'), findsOneWidget);
+    expect(find.text('Вставить'), findsNothing);
+    expect(_text(tester), 'Оператор');
+    expect(api.sent, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Новый вопрос в момент выбора замены сохраняет прежний текст', (
     tester,

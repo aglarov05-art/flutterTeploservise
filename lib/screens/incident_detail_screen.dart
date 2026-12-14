@@ -31,6 +31,7 @@ import '../widgets/incident_detail/incident_chat_card.dart';
 import '../widgets/incident_detail/incident_description_card.dart';
 import '../widgets/incident_detail/incident_header_card.dart';
 import '../widgets/incident_detail/incident_photos_card.dart';
+import '../widgets/incident_print_sheet.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_digital_twin_screen.dart';
 import 'incident_chat_screen.dart';
@@ -669,39 +670,74 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
         ? _statusBadgeFor(context, currentIncident)
         : null;
     final isOfflineTemp = widget.incidentId < 0;
+    final compactHeader = MediaQuery.sizeOf(context).width < 570;
+    final canPrint = canPrintIncidents(perms);
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         titleSpacing: 8,
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                'Инцидент #${widget.incidentId}',
-                overflow: TextOverflow.ellipsis,
+        title: compactHeader
+            ? FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Инцидент #${widget.incidentId}'),
+                    if (statusBadge != null)
+                      Text(
+                        [statusBadge.$1, if (isOfflineTemp) 'Офлайн'].join(' · '),
+                        style: TextStyle(
+                          color: statusBadge.$2,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Инцидент #${widget.incidentId}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (statusBadge != null) ...[
+                    const SizedBox(width: 8),
+                    IosStatusPill(
+                      label: statusBadge.$1,
+                      color: statusBadge.$2,
+                      showDot: true,
+                    ),
+                  ],
+                  if (isOfflineTemp) ...[
+                    const SizedBox(width: 6),
+                    IosStatusPill(
+                      label: 'Офлайн',
+                      color: AppTheme.orange(context),
+                      icon: Icons.cloud_upload_outlined,
+                    ),
+                  ],
+                ],
+              ),
+        actions: [
+          if (currentIncident != null && canPrint) ...[
+            IosCircleIconButton(
+              key: const Key('incident_detail_print'),
+              icon: Icons.print_rounded,
+              tooltip: 'Печать и PDF',
+              iconColor: AppTheme.accent(context),
+              onPressed: () => showIncidentPrintSheet(
+                context,
+                ref,
+                incidents: [currentIncident],
               ),
             ),
-            if (statusBadge != null) ...[
-              const SizedBox(width: 8),
-              IosStatusPill(
-                label: statusBadge.$1,
-                color: statusBadge.$2,
-                showDot: true,
-              ),
-            ],
-            if (isOfflineTemp) ...[
-              const SizedBox(width: 6),
-              IosStatusPill(
-                label: 'Офлайн',
-                color: AppTheme.orange(context),
-                icon: Icons.cloud_upload_outlined,
-              ),
-            ],
+            const SizedBox(width: 6),
           ],
-        ),
-        actions: [
           if (currentIncident != null && canEdit) ...[
             IosCircleIconButton(
               icon: Icons.edit_rounded,
@@ -711,8 +747,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
             ),
             const SizedBox(width: 6),
           ],
-          _buildRefreshAction(context),
-          const SizedBox(width: 6),
+          if (!compactHeader || !canPrint || currentIncident == null) ...[
+            _buildRefreshAction(context),
+            const SizedBox(width: 6),
+          ],
           IosCirclePopupMenuButton<String>(
             icon: Icons.more_horiz_rounded,
             tooltip: 'Ещё',

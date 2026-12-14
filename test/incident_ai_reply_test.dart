@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -301,6 +302,9 @@ Future<void> _tap(
 }
 
 Finder _key(String key) => find.byKey(ValueKey(key));
+
+Finder _sheetAction(String key) =>
+    find.descendant(of: find.byType(BottomSheet), matching: _key(key));
 
 String _text(WidgetTester tester) =>
     tester.widget<TextField>(find.byType(TextField).first).controller!.text;
@@ -785,6 +789,99 @@ void main() {
   );
 
   testWidgets(
+    'На 320 px можно стереть ответ, скопировать всю правку и закрыть без вставки',
+    (tester) async {
+      final api = await _open(tester, width: 320, text: _initialText);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      final editor = _key('incident_ai_reply_text');
+      final insert = find.widgetWithText(FilledButton, 'Вставить');
+      final controller = tester.widget<TextField>(editor).controller!;
+      expect(controller.text, _draft);
+      expect(tester.testTextInput.isVisible, isFalse);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.enterText(editor, ' \n ');
+      await _settle(tester);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      final text = 'Здравствуйте!\n\n${'$_draft\n' * 40}Хорошего дня!';
+      await tester.enterText(editor, text);
+      controller.selection = const TextSelection(
+        baseOffset: 0,
+        extentOffset: 5,
+      );
+      await _settle(tester);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNotNull);
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = call.arguments['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final copy = _sheetAction('incident_text_copy');
+      await tester.ensureVisible(copy);
+      await _settle(tester);
+      await tester.tap(copy);
+      await _settle(tester);
+      expect(copied, text);
+      expect(_text(tester), _initialText);
+      await _tap(tester, 'Отмена');
+      expect(_text(tester), _initialText);
+      expect(_autoSend(tester), isTrue);
+      expect(api.requests, hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Правка в развёрнутом редакторе остаётся в черновике до вставки',
+    (tester) async {
+      final api = await _open(tester, width: 1280);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      final editor = _key('incident_ai_reply_text');
+      await tester.enterText(editor, 'Здравствуйте!\n\n$_draft');
+      final expand = _sheetAction('incident_text_expand');
+      await tester.ensureVisible(expand);
+      await _settle(tester);
+      await tester.tap(expand);
+      await _settle(tester);
+      final expanded = _key('incident_text_expanded_field');
+      expect(
+        tester.widget<TextField>(expanded).controller!.text,
+        'Здравствуйте!\n\n$_draft',
+      );
+      const edited = 'Здравствуйте!\n\nПроверим сведения.';
+      await tester.enterText(expanded, edited);
+      await _tap(tester, 'Готово');
+      expect(tester.widget<TextField>(editor).controller!.text, edited);
+      expect(_text(tester), isEmpty);
+      expect(_autoSend(tester), isTrue);
+      await _tap(tester, 'Вставить');
+      expect(_text(tester), edited);
+      expect(_autoSend(tester), isFalse);
+      final reopen = _key('incident_composer_expand');
+      await tester.ensureVisible(reopen);
+      await _settle(tester);
+      await tester.tap(reopen);
+      await _settle(tester);
+      expect(tester.widget<TextField>(expanded).controller!.text, edited);
+      expect(find.text('Выделить всё'), findsOneWidget);
+      const finalText = 'Здравствуйте! Проверим сведения и сообщим результат.';
+      await tester.enterText(expanded, finalText);
+      await _tap(tester, 'Готово');
+      expect(_text(tester), finalText);
+      expect(_autoSend(tester), isFalse);
+      expect(api.requests, hasLength(2));
+    },
+  );
+
+  testWidgets(
     'ГИС на 320 px требует явный выбор, сбрасывает его и вставляет только выбранный ответ',
     (tester) async {
       const second = 'Здравствуйте!\n\nУточните, пожалуйста, адрес дома.';
@@ -805,19 +902,42 @@ void main() {
       expect(find.text(_draft), findsOneWidget);
       expect(find.text(second), findsOneWidget);
       expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      final editor = _key('incident_ai_reply_text');
+      expect(editor, findsNothing);
       await _tap(tester, second);
       expect(tester.widget<FilledButton>(insert).onPressed, isNotNull);
+      await tester.enterText(editor, 'Старая правка');
       expect(_text(tester), _initialText);
       await _tap(tester, 'Новый вариант');
+      expect(editor, findsNothing);
+      expect(find.text('Старая правка'), findsNothing);
       expect(find.text(_draft), findsNothing);
       expect(find.text(_nextDraft), findsOneWidget);
       expect(tester.widget<FilledButton>(insert).onPressed, isNull);
       await _tap(tester, 'Вариант 1');
+      await tester.enterText(editor, 'Первая правка');
       await _tap(tester, second);
+      expect(tester.widget<TextField>(editor).controller!.text, second);
+      const edited = 'Уточните, пожалуйста, адрес дома.';
+      await tester.enterText(editor, edited);
+      const selected = TextSelection(baseOffset: 10, extentOffset: 20);
+      tester.widget<TextField>(editor).controller!.selection = selected;
+      await _tap(tester, 'Вариант 1');
+      expect(
+        tester.widget<TextField>(editor).controller!.text,
+        'Первая правка',
+      );
+      await tester.enterText(editor, '');
+      await _settle(tester);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      await _tap(tester, 'Вариант 2');
+      expect(tester.widget<TextField>(editor).controller!.text, edited);
+      expect(tester.widget<TextField>(editor).controller!.selection, selected);
+      expect(_sheetAction('incident_text_copy'), findsOneWidget);
       await _tap(tester, 'Вставить');
       expect(_text(tester), _initialText);
       await _tap(tester, 'Заменить');
-      expect(_text(tester), second);
+      expect(_text(tester), edited);
       expect(_autoSend(tester), isFalse);
       expect(api.requests.map((r) => r.method), ['GET', 'POST', 'POST']);
       expect(tester.takeException(), isNull);
@@ -914,8 +1034,12 @@ void main() {
       );
       await _tap(tester, 'Сформировать');
       expect((api.requests.last.data as Map)['provider'], 'google_chromium');
+      await tester.enterText(
+        _key('incident_ai_reply_text'),
+        'Проверим сведения.',
+      );
       await _tap(tester, 'Вставить');
-      expect(_text(tester), _draft);
+      expect(_text(tester), 'Проверим сведения.');
       expect(
         find.textContaining('Черновик готов (Браузер Google)'),
         findsOneWidget,
@@ -1129,6 +1253,12 @@ void main() {
     api.failDraft = false;
     await _tap(tester, 'Сформировать');
     expect(find.text(_draft), findsOneWidget);
+    await tester.enterText(_key('incident_ai_reply_text'), 'Правка сотрудника');
+    api.failDraft = true;
+    await _tap(tester, 'Новый вариант');
+    expect(find.text('Сервис временно занят'), findsOneWidget);
+    expect(find.text('Правка сотрудника'), findsOneWidget);
+    expect(_text(tester), _initialText);
   });
 
   testWidgets('Настройки недоступны сотруднику даже при прямом открытии', (

@@ -22,6 +22,7 @@ import '../widgets/gis_appeals_actions.dart';
 import '../widgets/incident_card.dart';
 import '../widgets/incident_card_settings_sheet.dart';
 import '../widgets/incident_filter_sheet.dart';
+import '../widgets/incident_print_sheet.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_digital_twin_screen.dart';
@@ -199,7 +200,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Журнал инцидентов'),
+                  const Text('Журнал инцидентов', maxLines: 1, overflow: TextOverflow.ellipsis),
                   Text(
                     scopeSubtitle,
                     maxLines: 1,
@@ -212,7 +213,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   ),
                 ],
               )
-            : const Text('Журнал инцидентов'),
+            : const Text('Журнал инцидентов', maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [
           if ((canImportGis || canExportGis) && isWideScreen) ...[
             GisAppealsExchangeBar(
@@ -244,6 +245,30 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               ),
             ),
             const SizedBox(width: 8),
+          ],
+          if (canPrintIncidents(perms)) ...[
+            IosCircleIconButton(
+              key: const Key('incident_list_print'),
+              icon: Icons.print_rounded,
+              tooltip: 'Печать журнала и PDF',
+              size: 34,
+              iconSize: 18,
+              iconColor: AppTheme.accent(context),
+              onPressed: allRaw.isEmpty
+                  ? null
+                  : () => showIncidentPrintSheet(
+                      context,
+                      ref,
+                      incidents: allRaw,
+                      filtered: [
+                        for (final vm in viewModelsAsync.asData?.value ??
+                            const <IncidentViewModel>[])
+                          vm.raw,
+                      ],
+                      scope: scopeSubtitle,
+                    ),
+            ),
+            const SizedBox(width: 6),
           ],
           Badge(
             isLabelVisible: hiddenFieldsCount > 0,

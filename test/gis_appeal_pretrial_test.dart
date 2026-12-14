@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/gis_pretrial_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -21,6 +22,7 @@ import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/gis_appeal_card.dart';
+import 'package:teploservice_flutter/widgets/incident_detail/gis_pretrial_panel.dart';
 
 const account = GisPretrialAccount(
   id: 10,
@@ -42,6 +44,7 @@ class _Service extends Fake implements IncidentService {
   bool conflict = false;
   double amount = 45230.50;
   int previews = 0;
+  Completer<void>? pendingPreview;
   String? warning;
   String? updateVersion;
   String? search;
@@ -107,6 +110,7 @@ class _Service extends Fake implements IncidentService {
     bool includeBreakdown = true,
   }) async {
     previews++;
+    if (pendingPreview != null) await pendingPreview!.future;
     this.deadline = deadline?.toIso8601String().split('T').first;
     final code = !linked
         ? 'no_account'
@@ -621,28 +625,128 @@ void main() {
     expect(api.updates.single.gisAnswerPretrialRegenerate, isTrue);
   });
 
-  testWidgets('После кассовой операции долг проверяется повторно', (t) async {
-    final api = await _open(t, status: 'draft');
-    api.amount = 0;
+  testWidgets(
+    'Фоновая проверка долга сохраняет высоту и раскрытый ответ',
+    (t) async {
+      final api = await _open(t, status: 'draft', width: 1200);
+      await t.enterText(find.byType(TextField), 'Новый ответ');
+      await _tap(t, 'Показать полный ответ');
+      const full = 'Новый ответ$gisAnswerSeparator$notice';
+      final panel = find.byType(GisPretrialPanel);
+      final size = t.getSize(panel);
+      expect(_canSave(t), isTrue);
+      expect(find.text(full), findsOneWidget);
+      final request = api.pendingPreview = Completer<void>();
+      final scope = ProviderScope.containerOf(
+        t.element(find.byType(GisAppealCard)),
+      );
+      scope
+          .read(realtimeEventBusProvider)
+          .publish(
+            RealtimeDomainEvent(
+              entityType: 'cashier_operation',
+              action: RealtimeAction.create,
+              rawAction: 'create',
+              receivedAt: DateTime.now(),
+              entityData: {'account_id': account.id},
+            ),
+          );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pump();
+      expect(api.previews, 2);
+      expect(t.getSize(panel), size);
+      expect(find.text(full), findsOneWidget);
+      expect(find.textContaining('45 230,50 ₽'), findsOneWidget);
+      expect(_canSave(t), isFalse);
+      expect(_switch(t).onChanged, isNull);
+      for (final label in [
+        'Копировать полный ответ',
+        'Предпросмотр PDF',
+        'Сменить Л/С',
+        'Подготовить заявление на судебный приказ',
+      ]) {
+        expect(
+          t
+              .widget<TextButton>(find.widgetWithText(TextButton, label))
+              .onPressed,
+          isNull,
+          reason: label,
+        );
+      }
+      request.complete();
+      await t.pumpAndSettle();
+      expect(t.getSize(panel), size);
+      expect(find.text(full), findsOneWidget);
+      expect(_canSave(t), isTrue);
+
+      api.amount = 0;
+      await t.tap(find.byTooltip('Обновить данные о долге'));
+      await t.pumpAndSettle();
+      expect(find.text('Задолженности нет (0,00 ₽)'), findsOneWidget);
+      expect(find.text(full), findsNothing);
+      expect(_canSave(t), isFalse);
+      final settledSize = t.getSize(panel);
+      final recheck = api.pendingPreview = Completer<void>();
+      await t.tap(find.byTooltip('Обновить данные о долге'));
+      await t.pump();
+      await t.pump();
+      expect(t.getSize(panel), settledSize);
+      expect(find.text('Задолженности нет (0,00 ₽)'), findsOneWidget);
+      expect(find.text('Показать полный ответ'), findsNothing);
+      recheck.complete();
+      await t.pumpAndSettle();
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets('При смене пользователя старые данные сразу скрываются', (
+    t,
+  ) async {
+    final api = await _open(t);
+    final request = api.pendingPreview = Completer<void>();
     final scope = ProviderScope.containerOf(
       t.element(find.byType(GisAppealCard)),
     );
-    scope
-        .read(realtimeEventBusProvider)
-        .publish(
-          RealtimeDomainEvent(
-            entityType: 'cashier_operation',
-            action: RealtimeAction.create,
-            rawAction: 'create',
-            receivedAt: DateTime.now(),
-            entityData: {'account_id': account.id},
-          ),
-        );
-    await t.pump(const Duration(milliseconds: 350));
-    await t.pumpAndSettle();
+    scope.read(offlineIdentityProvider.notifier).state = (
+      org: 20,
+      user: 21,
+      suffix: '_new',
+      folder: 'new',
+    );
+    await t.pump();
+    await t.pump();
     expect(api.previews, 2);
-    expect(find.text('Задолженности нет (0,00 ₽)'), findsOneWidget);
-    expect(_canSave(t), isFalse);
+    expect(find.textContaining('009314'), findsNothing);
+    expect(find.textContaining('45 230,50 ₽'), findsNothing);
+    request.complete();
+    await t.pumpAndSettle();
+  });
+
+  testWidgets('Ошибка проверки не запускает цикл повторных загрузок', (
+    t,
+  ) async {
+    final api = await _open(t, status: 'draft', canConfirm: true);
+    final request = api.pendingPreview = Completer<void>();
+    final confirm = find.byKey(const ValueKey('gis_pretrial_confirm'));
+    expect(t.widget<TextButton>(confirm).onPressed, isNotNull);
+    await t.tap(find.byTooltip('Обновить данные о долге'));
+    await t.pump();
+    await t.pump();
+    expect(t.widget<TextButton>(confirm).onPressed, isNull);
+    request.completeError(Exception('Ошибка проверки'));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(api.previews, 2);
+    expect(find.textContaining('Не удалось проверить долг'), findsOneWidget);
+    expect(find.textContaining('009314'), findsNothing);
+    expect(t.widget<TextButton>(confirm).onPressed, isNull);
+    api.pendingPreview = null;
+    await t.tap(find.byTooltip('Обновить данные о долге'));
+    await t.pumpAndSettle();
+    expect(api.previews, 3);
+    expect(t.widget<TextButton>(confirm).onPressed, isNotNull);
   });
 
   testWidgets('После повторного изменения долга требуется новое согласование', (

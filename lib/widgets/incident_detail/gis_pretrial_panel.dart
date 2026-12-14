@@ -56,7 +56,7 @@ final _previewProvider = FutureProvider.autoDispose
             deadline: DateTime.tryParse(key.deadline ?? ''),
             includeBreakdown: key.breakdown,
           );
-    });
+    }, retry: (_, _) => null);
 
 /// Поля редактируются локально. Текст, сумму и PDF создаёт только сервер.
 class GisPretrialDraft {
@@ -150,8 +150,12 @@ class GisPretrialReview {
 
   void refresh(WidgetRef ref) =>
       ref.invalidate(_previewProvider(_key(incident, draft)));
-  GisPretrialPreview? get preview =>
-      result?.isLoading == true ? null : result?.asData?.value;
+  bool get loading => result?.isLoading == true;
+
+  // При invalidate того же расчёта Riverpod сохраняет AsyncData для показа.
+  // При смене пользователя (пересчёт зависимости) или ошибке asData == null.
+  // До окончания проверки старый расчёт нельзя использовать для действий.
+  GisPretrialPreview? get preview => result?.asData?.value;
   bool get locked =>
       const {'sent', 'delivered'}.contains(incident.gisAnswerPretrialStatus);
   bool get enabled => locked || draft.enabled;
@@ -185,6 +189,7 @@ class GisPretrialReview {
     separator: preview?.answerSeparator ?? gisAnswerSeparator,
   );
   String? get expectedSha256 {
+    if (loading) return null;
     final text = preview?.pretrialTextPreview;
     return text == null ? null : sha256.convert(utf8.encode(text)).toString();
   }
@@ -202,6 +207,7 @@ class GisPretrialReview {
   bool get validNotice =>
       locked ||
       (!offline &&
+          !loading &&
           eligible &&
           confirmed &&
           !expired &&
@@ -214,6 +220,7 @@ class GisPretrialReview {
   bool get canCopy =>
       canSave &&
       !offline &&
+      !loading &&
       answer.isNotEmpty &&
       (!locked ||
           (eligible &&
@@ -332,6 +339,9 @@ class GisPretrialPanel extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final data = review.preview;
+    final loading = review.loading;
+    final failed = review.result?.hasError == true;
+    final initialLoad = loading && data == null && !failed;
     final inc = review.incident;
     final account = data?.accountSummary;
     final linked =
@@ -341,6 +351,7 @@ class GisPretrialPanel extends ConsumerWidget {
         inc.gisAnswerPretrialEnabled &&
         const {'draft', 'exported', 'sent'}.contains(status);
     final canConfirm =
+        !loading &&
         linked &&
         review.today != null &&
         !hasChanges &&
@@ -348,7 +359,8 @@ class GisPretrialPanel extends ConsumerWidget {
         inc.gisAnswerPretrialDebtNoticeId != null &&
         (inc.gisAnswerPretrialPdfSha256 ?? '').isNotEmpty;
     final draft = review.draft;
-    final editable = canEdit && !review.locked && !review.offline;
+    final showEdit = canEdit && !review.locked && !review.offline;
+    final editable = showEdit && !loading;
     final theme = Theme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final red = dark ? Colors.red.shade200 : Colors.red.shade900;
@@ -360,12 +372,11 @@ class GisPretrialPanel extends ConsumerWidget {
     final over = review.length - review.limit;
     final count = review.operatorText.runes.length;
     final today = review.today;
-    final loading = review.result?.isLoading == true;
-    final failed = review.result?.hasError == true;
     final hasBlock = (review.noticeText ?? '').isNotEmpty;
     final longAnswer = review.length > (data?.reviewAnswerLen ?? 4000);
     final canPreview =
         !review.offline &&
+        !loading &&
         (review.locked
             ? inc.gisAnswerPretrialAttachmentId != null
             : review.eligible && review.confirmed && !review.expired);
@@ -402,7 +413,10 @@ class GisPretrialPanel extends ConsumerWidget {
                 ),
             ],
           ),
-          if (loading) const LinearProgressIndicator(minHeight: 2),
+          SizedBox(
+            height: 2,
+            child: loading ? const LinearProgressIndicator() : null,
+          ),
           if (review.offline)
             _message(
               'Нет связи с сервером. Для проверки долга и формирования PDF нужен интернет.'
@@ -448,9 +462,9 @@ class GisPretrialPanel extends ConsumerWidget {
                 ),
               ),
           ],
-          if (editable && data != null)
+          if (showEdit && data != null)
             TextButton.icon(
-              onPressed: () => _pickAccount(context),
+              onPressed: editable ? () => _pickAccount(context) : null,
               icon: const Icon(Icons.link, size: 18),
               label: Text(
                 inc.accountId == null ? 'Привязать Л/С' : 'Сменить Л/С',
@@ -518,7 +532,7 @@ class GisPretrialPanel extends ConsumerWidget {
               ),
             if (draft.enabled &&
                 !review.offline &&
-                (review.eligible || loading)) ...[
+                (review.eligible || initialLoad)) ...[
               if (review.stale && review.eligible) ...[
                 if (!review.regenerate)
                   OutlinedButton.icon(
@@ -608,7 +622,7 @@ class GisPretrialPanel extends ConsumerWidget {
                     : 'Подтвердить отправку',
               ),
             ),
-          if (review.enabled && (hasBlock || loading))
+          if (review.enabled && (hasBlock || initialLoad))
             ExpansionTile(
               key: ValueKey('gis-full-answer-${inc.id}'),
               tilePadding: EdgeInsets.zero,
@@ -624,6 +638,7 @@ class GisPretrialPanel extends ConsumerWidget {
                     review.locked || review.offline
                         ? review.noticeText!
                         : review.answer,
+                    enableInteractiveSelection: !loading,
                     style: theme.textTheme.bodySmall,
                   )
                 else
@@ -675,16 +690,18 @@ class GisPretrialPanel extends ConsumerWidget {
                   .hasPermission(PermissionKey.accountRead))
             TextButton.icon(
               key: const ValueKey('gis_pretrial_court_order'),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => PaymentDocumentsScreen(
-                    accountId: account.id,
-                    accountNumber: account.accountNumber,
-                    fio: account.fio,
-                    openCourtOrder: true,
-                  ),
-                ),
-              ),
+              onPressed: loading
+                  ? null
+                  : () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => PaymentDocumentsScreen(
+                          accountId: account.id,
+                          accountNumber: account.accountNumber,
+                          fio: account.fio,
+                          openCourtOrder: true,
+                        ),
+                      ),
+                    ),
               icon: const Icon(Icons.balance_rounded, size: 18),
               label: const Text('Подготовить заявление на судебный приказ'),
             ),

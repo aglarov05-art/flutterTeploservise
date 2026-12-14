@@ -13,6 +13,7 @@ import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../incident_ai_reply.dart';
+import '../incident_text_editor.dart';
 import '../ios_ui.dart';
 import '../live_conflict_guard.dart';
 import 'gis_pretrial_panel.dart';
@@ -142,7 +143,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       _conflictCtrl.markDirty('gis_answer_executor_guid');
       if (!_dirty) setState(() => _dirty = true);
     });
+    var previousAnswer = _answer.text;
     _answer.addListener(() {
+      // Перемещение курсора и выделение не изменяют черновик.
+      if (previousAnswer == _answer.text) return;
+      previousAnswer = _answer.text;
       if (_suppressDirty) return;
       if (_answer.text != (_saved.gisAnswerText ?? '')) {
         _conflictCtrl.markDirty('gis_answer_text');
@@ -803,12 +808,15 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         TextField(
           controller: _answer,
           readOnly: !canEdit || _saving,
-          maxLines: 10,
-          minLines: 3,
+          maxLines: MediaQuery.sizeOf(context).width >= 760 ? 22 : 14,
+          minLines: 6,
+          keyboardType: TextInputType.multiline,
+          textInputAction: TextInputAction.newline,
+          textCapitalization: TextCapitalization.sentences,
           // Портал ограничивает текст ответа 10 000 символами.
           maxLength: 10000,
           maxLengthEnforcement: MaxLengthEnforcement.none,
-          style: TextStyle(fontSize: 14, color: onSurface, height: 1.4),
+          style: TextStyle(fontSize: 16, color: onSurface, height: 1.45),
           decoration: InputDecoration(
             hintText: 'Что сделано по обращению — этот текст уйдёт заявителю',
             isDense: true,
@@ -822,12 +830,18 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         if (canEdit)
           ListenableBuilder(
             listenable: _conflictCtrl,
-            builder: (_, _) => IncidentAiReplyButton(
-              incidentId: _saved.id,
+            builder: (_, _) => IncidentComposerBar(
+              key: ValueKey(_saved.id),
               controller: _answer,
-              gis: true,
-              enabled: _canWrite,
-              onInserted: _insertAiDraft,
+              enabled: !_saving,
+              characterLimit: 10000,
+              child: IncidentAiReplyButton(
+                incidentId: _saved.id,
+                controller: _answer,
+                gis: true,
+                enabled: _canWrite,
+                onInserted: _insertAiDraft,
+              ),
             ),
           ),
         const SizedBox(height: 12),

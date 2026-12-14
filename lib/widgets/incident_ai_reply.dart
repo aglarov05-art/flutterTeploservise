@@ -13,6 +13,7 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'incident_ai_controls.dart';
+import 'incident_text_editor.dart';
 import 'ios_ui.dart';
 
 enum _Insertion { replace, append }
@@ -259,6 +260,8 @@ class _IncidentAiReplySheet extends ConsumerStatefulWidget {
 class _IncidentAiReplySheetState
     extends IncidentAiState<_IncidentAiReplySheet> {
   final _instruction = TextEditingController();
+  final _reply = TextEditingController();
+  final _edits = <String, TextEditingValue>{};
   final _resultStart = GlobalKey();
   late IncidentAiEngine _engine;
   late IncidentAiTone _tone;
@@ -292,6 +295,7 @@ class _IncidentAiReplySheetState
   @override
   void dispose() {
     _instruction.dispose();
+    _reply.dispose();
     super.dispose();
   }
 
@@ -310,11 +314,27 @@ class _IncidentAiReplySheetState
     if (mounted && busy) setState(() => _verification = frame);
   }
 
-  void _reset() {
-    _draft = null;
+  @override
+  void onAccessLost() => _setDraft();
+
+  void _setDraft([IncidentAiDraft? draft]) {
+    _draft = draft;
     _selectedVariant = null;
+    _edits.clear();
+    _reply.text = draft == null || draft.hasVariants ? '' : draft.text;
     _reason = null;
     error = null;
+  }
+
+  void _selectVariant(String? value) {
+    if (busy || value == null || value == _selectedVariant) return;
+    setState(() {
+      if (_selectedVariant case final previous?) {
+        _edits[previous] = _reply.value.copyWith(composing: TextRange.empty);
+      }
+      _selectedVariant = value;
+      _reply.value = _edits[value] ?? TextEditingValue(text: value);
+    });
   }
 
   Future<void> _generate() async {
@@ -326,7 +346,6 @@ class _IncidentAiReplySheetState
     }
     FocusScope.of(context).unfocus();
     _reason = null;
-    _selectedVariant = null;
     final source = widget.source;
     final provider = config.allowUserOverride ? _engine : null;
     final verify = config.usesBrowser(_engine) ? _showVerification : null;
@@ -350,7 +369,7 @@ class _IncidentAiReplySheetState
               cancelToken: token,
               onVerification: verify,
             ),
-      (draft) => _draft = draft,
+      _setDraft,
     );
     if (!mounted) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -366,13 +385,19 @@ class _IncidentAiReplySheetState
     });
   }
 
+  void _insert(IncidentAiDraft draft) {
+    final text = _reply.text;
+    if (busy || draft != _draft || text.trim().isEmpty) return;
+    Navigator.pop<_ChosenDraft>(context, (
+      text: text,
+      provider: draft.providerLabel(settings!),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final draft = _draft;
-    final text = draft != null && draft.hasVariants
-        ? _selectedVariant
-        : draft?.text;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -430,17 +455,14 @@ class _IncidentAiReplySheetState
                                 onPressed: _generate,
                                 child: const Text('Новый вариант'),
                               ),
-                              FilledButton(
-                                onPressed: text == null
-                                    ? null
-                                    : () =>
-                                          Navigator.pop<_ChosenDraft>(context, (
-                                            text: text,
-                                            provider: draft.providerLabel(
-                                              settings!,
-                                            ),
-                                          )),
-                                child: const Text('Вставить'),
+                              ValueListenableBuilder(
+                                valueListenable: _reply,
+                                builder: (context, value, _) => FilledButton(
+                                  onPressed: value.text.trim().isEmpty
+                                      ? null
+                                      : () => _insert(draft),
+                                  child: const Text('Вставить'),
+                                ),
                               ),
                             ],
                           ],
@@ -486,7 +508,7 @@ class _IncidentAiReplySheetState
                 _reason = null;
                 if (_engine == engine) return;
                 _engine = engine;
-                _reset();
+                _setDraft();
               }),
       ),
       if (!config.allowUserOverride)
@@ -518,7 +540,7 @@ class _IncidentAiReplySheetState
               ? null
               : (tone) => setState(() {
                   _tone = tone;
-                  _reset();
+                  _setDraft();
                 }),
         ),
       ],
@@ -538,7 +560,7 @@ class _IncidentAiReplySheetState
           border: OutlineInputBorder(),
         ),
         onChanged: (_) {
-          if (_draft != null || error != null) setState(_reset);
+          if (_draft != null || error != null) setState(_setDraft);
         },
       ),
       Text(
@@ -583,7 +605,7 @@ class _IncidentAiReplySheetState
         if (draft.hasVariants)
           _variantPicker(theme, draft.variants)
         else
-          SelectableText(draft.text),
+          _replyEditor(),
         const SizedBox(height: 8),
         Text(
           'Проверьте факты. Черновик не отправится автоматически.',
@@ -593,40 +615,89 @@ class _IncidentAiReplySheetState
     ];
   }
 
-  Widget _variantPicker(ThemeData theme, List<String> variants) {
+  Widget _replyEditor() => Column(
+    // При смене варианта не переносим прокрутку, фокус и историю отмены.
+    key: ValueKey((_draft, _selectedVariant)),
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      TextField(
+        key: const ValueKey('incident_ai_reply_text'),
+        controller: _reply,
+        enabled: !busy,
+        keyboardType: TextInputType.multiline,
+        textInputAction: TextInputAction.newline,
+        style: const TextStyle(fontSize: 16, height: 1.45),
+        textCapitalization: TextCapitalization.sentences,
+        minLines: 5,
+        maxLines: MediaQuery.sizeOf(context).width < 600 ? 14 : 18,
+        decoration: const InputDecoration(
+          labelText: 'Текст ответа',
+          alignLabelWithHint: true,
+        ),
+      ),
+      IncidentTextActions(
+        controller: _reply,
+        title: 'Редактировать ответ',
+        enabled: !busy,
+      ),
+    ],
+  );
+
+  Widget _variantPicker(ThemeData theme, List<String> variants) =>
+      RadioGroup<String>(
+        groupValue: _selectedVariant,
+        onChanged: _selectVariant,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            Text('Выберите вариант ответа', style: theme.textTheme.titleMedium),
+            for (final (index, text) in variants.indexed)
+              _variantCard(theme, index, text),
+          ],
+        ),
+      );
+
+  Widget _variantCard(ThemeData theme, int index, String text) {
+    final selected = text == _selectedVariant;
     final colors = theme.colorScheme;
-    return RadioGroup<String>(
-      groupValue: _selectedVariant,
-      onChanged: (value) => setState(() => _selectedVariant = value),
+    final preview = _edits[text]?.text ?? text;
+    return Material(
+      color: selected
+          ? colors.primary.withValues(alpha: 0.08)
+          : Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: selected ? colors.primary : colors.outline),
+      ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 8,
         children: [
-          Text('Выберите вариант ответа', style: theme.textTheme.titleMedium),
-          for (final (index, text) in variants.indexed)
-            RadioListTile<String>(
-              value: text,
-              enabled: !busy,
-              selected: text == _selectedVariant,
-              activeColor: colors.primary,
-              selectedTileColor: colors.primary.withValues(alpha: 0.08),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                  color: text == _selectedVariant
-                      ? colors.primary
-                      : colors.outline,
-                ),
-              ),
-              titleAlignment: ListTileTitleAlignment.top,
-              contentPadding: const EdgeInsets.only(left: 4, right: 12),
-              horizontalTitleGap: 4,
-              minVerticalPadding: 12,
-              title: Text(
-                'Вариант ${index + 1}',
-                style: theme.textTheme.titleSmall,
-              ),
-              subtitle: Text(text, style: theme.textTheme.bodyMedium),
+          RadioListTile<String>(
+            value: text,
+            enabled: !busy,
+            selected: selected,
+            activeColor: colors.primary,
+            titleAlignment: ListTileTitleAlignment.top,
+            contentPadding: const EdgeInsets.only(left: 4, right: 12),
+            horizontalTitleGap: 4,
+            minVerticalPadding: 12,
+            title: Text(
+              'Вариант ${index + 1}',
+              style: theme.textTheme.titleSmall,
+            ),
+            subtitle: selected
+                ? null
+                : Text(
+                    preview.trim().isEmpty ? 'Нет текста' : preview,
+                    style: theme.textTheme.bodyMedium,
+                    maxLines: 5,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+          ),
+          if (selected)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: _replyEditor(),
             ),
         ],
       ),

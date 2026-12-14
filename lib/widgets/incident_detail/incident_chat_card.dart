@@ -17,6 +17,7 @@ import '../../utils/offline_write.dart';
 import '../base_card.dart';
 import '../chat_report_dialog.dart';
 import '../incident_ai_reply.dart';
+import '../incident_text_editor.dart';
 import '../ios_ui.dart';
 import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
@@ -285,10 +286,15 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
 
           // ── Поле ввода или read-only плашка ──
           if (canCreate) ...[
-            IncidentAiReplyButton(
-              incidentId: widget.incidentId,
+            IncidentComposerBar(
+              key: ValueKey(widget.incidentId),
               controller: _controller,
               enabled: !_sending,
+              child: IncidentAiReplyButton(
+                incidentId: widget.incidentId,
+                controller: _controller,
+                enabled: !_sending,
+              ),
             ),
             _buildInputRow(context, accent, onSurface, isDark),
           ] else
@@ -301,7 +307,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   Widget _buildStatusShell(BuildContext context, {required Widget child}) {
     return Container(
       width: double.infinity,
-      height: 148,
+      constraints: const BoxConstraints(minHeight: 148),
       decoration: BoxDecoration(
         color: AppTheme.subtleFill(context),
         borderRadius: BorderRadius.circular(16),
@@ -975,7 +981,6 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
       children: [
         Expanded(
           child: Container(
-            constraints: const BoxConstraints(maxHeight: 104),
             decoration: BoxDecoration(
               color: AppTheme.subtleFill(context),
               borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
@@ -987,13 +992,15 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
             child: TextField(
               controller: _controller,
               enabled: !_sending,
-              minLines: 1,
-              maxLines: 4,
-              keyboardType: TextInputType.text,
-              textInputAction: TextInputAction.send,
+              minLines: 2,
+              maxLines: 10,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              textCapitalization: TextCapitalization.sentences,
               style: TextStyle(
                 color: onSurface,
-                fontSize: 14.5,
+                fontSize: 16,
+                height: 1.4,
               ),
               decoration: InputDecoration(
                 filled: false,
@@ -1012,7 +1019,6 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                 focusedBorder: InputBorder.none,
                 disabledBorder: InputBorder.none,
               ),
-              onSubmitted: (_) => _send(),
             ),
           ),
         ),

@@ -26,6 +26,7 @@ import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../widgets/chat_report_dialog.dart';
 import '../widgets/incident_ai_reply.dart';
+import '../widgets/incident_text_editor.dart';
 import '../widgets/ios_ui.dart';
 import '../services/offline_blob_store.dart';
 import '../widgets/pending_photo_image.dart';
@@ -505,10 +506,15 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            IncidentAiReplyButton(
-              incidentId: widget.incidentId,
+            IncidentComposerBar(
+              key: ValueKey(widget.incidentId),
               controller: _controller,
               enabled: !_sending,
+              child: IncidentAiReplyButton(
+                incidentId: widget.incidentId,
+                controller: _controller,
+                enabled: !_sending,
+              ),
             ),
             if (_hasPendingAttachment) ...[
               Container(
@@ -569,7 +575,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 const SizedBox(width: 4),
                 Expanded(
                   child: Container(
-                    constraints: const BoxConstraints(maxHeight: 120),
+                    constraints: BoxConstraints(
+                      maxHeight: ((MediaQuery.sizeOf(context).height -
+                          MediaQuery.viewInsetsOf(context).bottom) * 0.30)
+                          .clamp(54.0, 236.0),
+                    ),
                     decoration: BoxDecoration(
                       color: AppTheme.subtleFill(context),
                       borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
@@ -584,8 +594,9 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       focusNode: _focusNode,
                       enabled: !_sending,
                       minLines: 1,
-                      maxLines: 5,
-                      keyboardType: TextInputType.text,
+                      maxLines: 10,
+                      keyboardType: TextInputType.multiline,
+                      textCapitalization: TextCapitalization.sentences,
                       style: TextStyle(
                         color: onSurface,
                         fontSize: 15.5,
@@ -606,8 +617,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                           vertical: 10,
                         ),
                       ),
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _send(),
+                      textInputAction: TextInputAction.newline,
                     ),
                   ),
                 ),
