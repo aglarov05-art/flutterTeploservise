@@ -16,7 +16,6 @@ import '../providers/user_presence_provider.dart';
 import '../widgets/user_profile_sheet.dart' show watchUserRemoval;
 import '../providers/theme_provider.dart';
 import '../providers/map_tile_provider.dart';
-import '../services/auth_service.dart';
 import '../services/boiler_house_service.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -101,10 +100,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen>
-    with RealtimeScreenMixin<SettingsScreen> {
-  APIUserResponse? _currentUser;
-  bool _isLoading = true;
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _isUpdatingOrgFunction = false;
   final ValueNotifier<bool> _showPipesNotifier = ValueNotifier<bool>(true);
 
@@ -120,12 +116,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   @override
   void initState() {
     super.initState();
-    _loadCurrentUser();
     _searchFocusNode.addListener(_onFocusChange);
-    subscribeRealtime(
-      {'user', 'user_permission', 'organization'},
-      onEvents: (_) => _loadCurrentUser(),
-    );
   }
 
   void _onFocusChange() {
@@ -409,28 +400,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
       }
     } finally {
       if (mounted) setState(() => _isUpdatingOrgFunction = false);
-    }
-  }
-
-  Future<void> _loadCurrentUser() async {
-    try {
-      final authService = ref.read(authServiceProvider);
-      final user = await authService.getCurrentUser();
-      if (user.organizationFunction != null) {
-        final fn = OrganizationFunction.fromApi(user.organizationFunction);
-        await TenantService.setOrganizationFunction(fn);
-        ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
-      }
-      if (mounted) {
-        setState(() {
-          _currentUser = user;
-          _isLoading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _isLoading = false);
-      }
     }
   }
 
@@ -814,6 +783,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   /// Строит единое дерево категорий, подкатегорий и пунктов настроек с учётом
   /// текущих прав пользователя, темы и статуса очереди синхронизации.
   List<SettingsCategory> _buildCatalog(BuildContext hostContext, WidgetRef r) {
+    final organizationName = r.watch(currentUserProvider).asData?.value.organizationName;
     final perms = r.watch(permissionStateProvider);
     final counts = r.watch(pendingCountsProvider).value ?? const PendingCounts();
     final currentTheme = r.watch(themeControllerProvider);
@@ -1577,12 +1547,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if ((_currentUser?.organizationName ?? '').isNotEmpty) ...[
+                      if (organizationName != null && organizationName.isNotEmpty) ...[
                         Row(
                           children: [
                             Expanded(
                               child: Text(
-                                _currentUser!.organizationName!,
+                                organizationName,
                                 style: TextStyle(
                                   color: Theme.of(ctx).colorScheme.onSurface,
                                   fontSize: 14.5,
@@ -2107,11 +2077,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
             title: Text(standalone.title),
             centerTitle: true,
           ),
-          body: _isLoading
-              ? Center(
-                  child: CircularProgressIndicator(color: AppTheme.accent(context)),
-                )
-              : SettingsCategoryBody(category: standalone),
+          body: SettingsCategoryBody(category: standalone),
         );
       }
     }
@@ -2119,29 +2085,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       body: SafeArea(
-        child: _isLoading
-            ? Center(
-                child: CircularProgressIndicator(color: AppTheme.accent(context)),
-              )
-            : LayoutBuilder(
-                builder: (context, constraints) {
-                  final isSplitView = constraints.maxWidth >= 860;
-                  if (isSplitView) {
-                    return _buildSplitLayout(
-                      context,
-                      categories: categories,
-                      isDark: isDark,
-                      onSurface: onSurface,
-                    );
-                  }
-                  return _buildMobileLayout(
-                    context,
-                    categories: categories,
-                    isDark: isDark,
-                    onSurface: onSurface,
-                  );
-                },
-              ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isSplitView = constraints.maxWidth >= 860;
+            if (isSplitView) {
+              return _buildSplitLayout(
+                context,
+                categories: categories,
+                isDark: isDark,
+                onSurface: onSurface,
+              );
+            }
+            return _buildMobileLayout(
+              context,
+              categories: categories,
+              isDark: isDark,
+              onSurface: onSurface,
+            );
+          },
+        ),
       ),
     );
   }
@@ -2321,6 +2283,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     String? selectedCategoryId,
     bool showQuickChips = false,
   }) {
+    final currentUser = ref.watch(currentUserProvider).asData?.value;
     final counts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
     final grouped = <int, List<SettingsCategory>>{};
     for (final cat in categories) {
@@ -2343,8 +2306,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         ],
 
         // ── Карточка профиля (Apple Account-style) ──
-        if (_currentUser != null) ...[
-          _buildProfileHeroCard(context, _currentUser!),
+        if (currentUser != null) ...[
+          _buildProfileHeroCard(context, currentUser),
           const SizedBox(height: 16),
         ],
 
@@ -2601,9 +2564,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final normQ = normalizeSettingsQuery(_searchQuery);
 
     // Также позволяем находить Профиль и Выход через поиск.
-    final matchesProfile = _currentUser != null &&
+    final currentUser = ref.watch(currentUserProvider).asData?.value;
+    final matchesProfile = currentUser != null &&
         ('профиль аккаунт аватар фото логин пароль личные данные'.contains(normQ) ||
-            normalizeSettingsQuery(_fullUserName(_currentUser!)).contains(normQ));
+            normalizeSettingsQuery(_fullUserName(currentUser)).contains(normQ));
     final matchesLogout = 'выйти выход разлогиниться смена аккаунта'.contains(normQ);
 
     final totalFound =
@@ -2663,7 +2627,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         iconColor: AppTheme.green(context),
         title: 'Профиль',
         breadcrumb: 'Аккаунт',
-        subtitle: '${_fullUserName(_currentUser!)} · ${_currentUser!.role.title}',
+        subtitle: '${_fullUserName(currentUser)} · ${currentUser.role.title}',
         onTap: () {
           _searchFocusNode.unfocus();
           _pushScreen(context, const ProfileScreen());
@@ -3414,26 +3378,17 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                           .hasPermission(PermissionKey.userUpdate))
                   ? null
                   : (newValue) async {
-                // Allow re-activation of deactivated users
-                // Prevent self-deactivation
-                final authService = ref.read(authServiceProvider);
-                try {
-                  final me = await authService.getCurrentUser();
-                  if (me.id == user.id) {
-                    if (mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: const Text('Невозможно деактивировать самого себя'),
-                          backgroundColor: AppTheme.red(context),
-                        ),
-                      );
-                    }
-                    return;
-                  }
-                } catch (_) {}
-
-                // Проверка выше делает сетевой запрос — экран мог закрыться.
-                if (!mounted) return;
+                final me = ref.read(currentUserProvider).asData?.value;
+                if (me == null || me.id == user.id) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(me == null
+                          ? 'Дождитесь загрузки своего профиля'
+                          : 'Невозможно деактивировать самого себя'),
+                    ),
+                  );
+                  return;
+                }
 
                 if (!newValue) {
                   // Confirm deactivation

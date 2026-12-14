@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -60,16 +61,13 @@ import 'package:teploservice_flutter/screens/subsidies_screen.dart';
 import 'package:teploservice_flutter/screens/sync_queue_screen.dart';
 import 'package:teploservice_flutter/screens/tariffs_screen.dart';
 import 'package:teploservice_flutter/screens/whatsapp_broadcast_screen.dart';
-import 'package:teploservice_flutter/services/auth_service.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
-import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
-import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
-import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/offline_guard.dart';
 
@@ -87,27 +85,16 @@ class _Permissions extends PermissionStateNotifier {
   );
 }
 
-class _Session extends AuthService {
-  _Session(Dio dio)
-    : super(
-        dio,
-        SecureStorageService(),
-        DeviceIdService(SecureStorageService()),
-      );
-  APIUserResponse get user => employee;
-  static final employee = APIUserResponse(
-    id: 7,
-    organizationId: 1,
-    username: 'admin',
-    email: 'a@example.test',
-    role: UserRole.admin,
-    createdAt: '2026-01-01T00:00:00Z',
-    canEditOffline: true,
-  );
-  @override
-  Future<APIUserResponse> getCurrentUser() async => user;
-}
-
+final _employee = APIUserResponse(
+  id: 7,
+  organizationId: 1,
+  username: 'admin',
+  fullName: 'Петрова Анна',
+  email: 'a@example.test',
+  role: UserRole.admin,
+  createdAt: '2026-01-01T00:00:00Z',
+  canEditOffline: true,
+);
 // Пункты меню карты, категорий настроек и организации. Каждый экран
 // открывается впервые с уже отключённой сетью в отдельном ProviderScope.
 const _screens = <Widget>[
@@ -183,15 +170,19 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     await TenantService.setOrganization(1, isSuperadmin: true);
+    await UserCacheService.saveUser(_employee);
   });
-  tearDown(TenantService.clear);
+  tearDown(() async {
+    await UserCacheService.clear();
+    await TenantService.clear();
+  });
 
   for (final width in [1280, 390]) {
     for (final complete in [true, false]) {
       for (final screen in [
         ..._screens,
         const WebSocketDiagnosticsSheet(),
-        UserProfileScreen(user: _Session.employee),
+        UserProfileScreen(user: _employee),
         for (final type in const [
           'turnover',
           'debtors',
@@ -230,7 +221,6 @@ void main() {
                 OfflineCacheInterceptor(() => store, () => true),
               );
             addTearDown(() => dio.close(force: true));
-            final auth = _Session(dio);
             await tester.runAsync(() async {
               await db.transaction(() async {
                 if (!complete) return;
@@ -264,7 +254,7 @@ void main() {
                       ),
                     );
                 await store.putRecords(OfflineCollections.user, [
-                  OfflineRecord('7', auth.user.toJson()),
+                  OfflineRecord('7', _employee.toJson()),
                 ]);
                 await store.putRecords(OfflineCollections.account, [
                   const OfflineRecord('1', {
@@ -318,23 +308,30 @@ void main() {
               });
             });
 
+            // Единственная копия профиля хранится на устройстве. Прямой
+            // запрос /users/me без сети должен приводить к провалу теста.
+            final container = ProviderContainer(
+              overrides: [
+                databaseProvider.overrideWithValue(db),
+                dioProvider.overrideWithValue(dio),
+                offlineCacheStoreProvider.overrideWithValue(store),
+                connectivityProvider.overrideWithValue(
+                  const AsyncData([ConnectivityResult.none]),
+                ),
+                isOfflineProvider.overrideWithValue(true),
+                permissionStateProvider.overrideWith(_Permissions.new),
+                serverReachabilityProvider.overrideWith(
+                  () => ServerReachabilityNotifier(() async => false),
+                ),
+              ],
+            );
+            addTearDown(container.dispose);
+            await container
+                .read(offlineIdentityProvider.notifier)
+                .activate(_employee.id);
             await tester.pumpWidget(
-              ProviderScope(
-                overrides: [
-                  currentUserProvider.overrideWith((_) async => auth.user),
-                  authServiceProvider.overrideWithValue(auth),
-                  databaseProvider.overrideWithValue(db),
-                  dioProvider.overrideWithValue(dio),
-                  offlineCacheStoreProvider.overrideWithValue(store),
-                  connectivityProvider.overrideWithValue(
-                    const AsyncData([ConnectivityResult.none]),
-                  ),
-                  isOfflineProvider.overrideWithValue(true),
-                  permissionStateProvider.overrideWith(_Permissions.new),
-                  serverReachabilityProvider.overrideWith(
-                    () => ServerReachabilityNotifier(() async => false),
-                  ),
-                ],
+              UncontrolledProviderScope(
+                container: container,
                 child: MaterialApp(
                   theme: AppTheme.darkTheme,
                   supportedLocales: const [Locale('ru')],
@@ -376,6 +373,17 @@ void main() {
             }
 
             verify('first');
+            if (screen is ProfileScreen ||
+                (screen is SettingsScreen &&
+                    screen.standaloneCategoryId == null)) {
+              expect(find.text(_employee.fullName!), findsWidgets);
+            }
+            if (screen is ProfileScreen) {
+              expect(find.text(_employee.username), findsWidgets);
+              expect(find.text('ВАШИ ПРАВА И ДОСТУП'), findsOneWidget);
+              expect(find.text('Требуется интернет'), findsNWidgets(2));
+              expect(find.byIcon(Icons.camera_alt_rounded), findsNothing);
+            }
             if (screen is PermissionEditorScreen) {
               expect(find.byType(SwitchListTile), findsNothing);
               expect(

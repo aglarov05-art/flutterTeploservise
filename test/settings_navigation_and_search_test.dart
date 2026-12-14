@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,25 +9,9 @@ import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/screens/settings/settings_catalog.dart';
 import 'package:teploservice_flutter/screens/settings/settings_ios_widgets.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
-import 'package:teploservice_flutter/services/auth_service.dart';
-import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
-import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
-
-class _FakeAuthService extends AuthService {
-  final APIUserResponse _user;
-
-  _FakeAuthService(this._user)
-      : super(
-          Dio(),
-          SecureStorageService(),
-          DeviceIdService(SecureStorageService()),
-        );
-
-  @override
-  Future<APIUserResponse> getCurrentUser() async => _user;
-}
 
 class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
@@ -183,7 +166,7 @@ void main() {
     }) {
       return ProviderScope(
         overrides: [
-          authServiceProvider.overrideWithValue(_FakeAuthService(_makeTestUser())),
+          currentUserProvider.overrideWith((_) async => _makeTestUser()),
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
           ),

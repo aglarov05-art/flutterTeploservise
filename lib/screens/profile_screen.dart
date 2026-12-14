@@ -10,17 +10,15 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/api_models.dart';
 import '../models/permission_key.dart';
 import '../providers/auth_providers.dart';
-import '../services/auth_service.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/device_id_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/permission_service.dart';
-import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
 import '../utils/platform_info.dart';
-import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/logout_confirm.dart';
@@ -33,67 +31,33 @@ class ProfileScreen extends ConsumerStatefulWidget {
   ConsumerState<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends ConsumerState<ProfileScreen>
-    with RealtimeScreenMixin<ProfileScreen> {
-  APIUserResponse? _user;
+class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   String? _deviceId;
   DeviceInfoData? _deviceInfo;
   Position? _lastPosition;
-  bool _isLoading = true;
-  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _loadData();
-    subscribeRealtime(
-      {'user', 'user_permission'},
-      onEvents: (_) => _loadData(silent: true),
-      where: (e) =>
-          e.action == RealtimeAction.reload ||
-          _user == null ||
-          e.affectsId(_user!.id),
-    );
+    final device = ref.read(deviceIdServiceProvider);
+    _loadOptional(device.getDeviceId, (id) => _deviceId = id);
+    _loadOptional(device.getDeviceInfo, (info) => _deviceInfo = info);
+    _loadOptional(Geolocator.getLastKnownPosition, (pos) => _lastPosition = pos);
   }
 
-  Future<void> _loadData({bool silent = false}) async {
+  // У браузера может не быть GPS или доступа к хранилищу устройства.
+  // Эти поля не должны задерживать или блокировать показ самого профиля.
+  Future<void> _loadOptional<T>(
+    Future<T> Function() load,
+    ValueChanged<T> apply,
+  ) async {
+    final T value;
     try {
-      final authService = ref.read(authServiceProvider);
-      final deviceIdService = ref.read(deviceIdServiceProvider);
-
-      final results = await Future.wait([
-        authService.getCurrentUser(),
-        deviceIdService.getDeviceId(),
-        deviceIdService.getDeviceInfo(),
-      ]);
-
-      if (mounted) {
-        setState(() {
-          _user = results[0] as APIUserResponse;
-          _deviceId = results[1] as String;
-          _deviceInfo = results[2] as DeviceInfoData;
-          _error = null;
-          _isLoading = false;
-        });
-      }
-      
-      // Загружаем GPS-координаты отдельно (может потребовать разрешений)
-      try {
-        final position = await Geolocator.getLastKnownPosition();
-        if (mounted && position != null) {
-          setState(() => _lastPosition = position);
-        }
-      } catch (_) {
-        // GPS недоступен — не критично
-      }
-    } catch (e) {
-      if (mounted && (!silent || _user == null)) {
-        setState(() {
-          _error = 'Ошибка загрузки профиля';
-          _isLoading = false;
-        });
-      }
+      value = await load();
+    } catch (_) {
+      return;
     }
+    if (mounted) setState(() => apply(value));
   }
 
   Future<void> _showChangePasswordDialog() async {
@@ -318,9 +282,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       }
 
       if (mounted) {
-        setState(() {
-          _user = updatedUser;
-        });
+        ref.invalidate(currentUserProvider);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Аватар обновлён'),
@@ -370,30 +332,30 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
           ),
         ],
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  title: _error!,
-                  action: FilledButton(
-                    onPressed: () {
-                      setState(() {
-                        _isLoading = true;
-                        _error = null;
-                      });
-                      _loadData();
-                    },
-                    child: const Text('Повторить'),
-                  ),
-                )
-              : _buildContent(),
+      body: ref.watch(currentUserProvider).when(
+        data: _buildContent,
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (error, stack) {
+          final offline = ref.watch(isOfflineProvider);
+          return IosEmptyState(
+            icon: offline ? Icons.cloud_off_rounded : Icons.error_outline_rounded,
+            iconColor: offline ? AppTheme.orange(context) : AppTheme.red(context),
+            title: offline
+                ? 'На устройстве нет сохранённого профиля'
+                : 'Не удалось загрузить профиль',
+            subtitle: offline ? 'Подключитесь к сети, чтобы загрузить данные.' : null,
+            action: FilledButton(
+              onPressed: () => ref.invalidate(currentUserProvider),
+              child: const Text('Повторить'),
+            ),
+          );
+        },
+      ),
     );
   }
 
-  Widget _buildContent() {
-    final user = _user!;
+  Widget _buildContent(APIUserResponse user) {
+    final offline = ref.watch(isOfflineProvider);
     final role = user.role;
     final fio = _buildFIO(user);
     final onSurface = Theme.of(context).colorScheme.onSurface;
@@ -427,26 +389,27 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                               ),
                             ),
                           ),
-                          Positioned(
-                            bottom: 0,
-                            right: 0,
-                            child: GestureDetector(
-                              onTap: () => _pickAndUploadAvatar(user),
-                              child: Container(
-                                padding: const EdgeInsets.all(6),
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Theme.of(context).colorScheme.surface,
-                                    width: 2.5,
+                          if (!offline)
+                            Positioned(
+                              bottom: 0,
+                              right: 0,
+                              child: GestureDetector(
+                                onTap: () => _pickAndUploadAvatar(user),
+                                child: Container(
+                                  padding: const EdgeInsets.all(6),
+                                  decoration: BoxDecoration(
+                                    color: accent,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: Theme.of(context).colorScheme.surface,
+                                      width: 2.5,
+                                    ),
                                   ),
+                                  child: const Icon(Icons.camera_alt_rounded,
+                                      color: Colors.white, size: 14),
                                 ),
-                                child: const Icon(Icons.camera_alt_rounded,
-                                    color: Colors.white, size: 14),
                               ),
                             ),
-                          ),
                         ],
                       ),
                     ),
@@ -539,19 +502,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                               const SizedBox(width: 10),
                               const Expanded(
                                 child: Text(
-                                  'Права не загружены с сервера — показать их нечем',
+                                  'Список прав появится после синхронизации',
                                   style: TextStyle(fontSize: 14),
                                 ),
                               ),
                             ]),
-                            const SizedBox(height: 10),
-                            FilledButton.tonalIcon(
-                              onPressed: () => ref
-                                  .read(permissionStateProvider.notifier)
-                                  .loadFromServer(),
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Загрузить права'),
-                            ),
+                            if (!offline) ...[
+                              const SizedBox(height: 10),
+                              FilledButton.tonalIcon(
+                                onPressed: () => ref
+                                    .read(permissionStateProvider.notifier)
+                                    .loadFromServer(),
+                                icon: const Icon(Icons.refresh_rounded, size: 18),
+                                label: const Text('Загрузить права'),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -590,15 +555,21 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                     icon: Icons.lock_reset_rounded,
                     iconColor: accent,
                     title: 'Сменить пароль',
-                    subtitle: 'Обновить пароль входа в систему',
-                    onTap: _showChangePasswordDialog,
+                    subtitle: offline
+                        ? 'Требуется интернет'
+                        : 'Обновить пароль входа в систему',
+                    showChevron: !offline,
+                    onTap: offline ? null : _showChangePasswordDialog,
                   ),
                   IosNavTile(
                     icon: Icons.person_remove_outlined,
                     iconColor: AppTheme.red(context),
                     title: 'Удаление аккаунта',
-                    subtitle: 'Деактивировать и удалить учётную запись',
-                    onTap: () {
+                    subtitle: offline
+                        ? 'Требуется интернет'
+                        : 'Деактивировать и удалить учётную запись',
+                    showChevron: !offline,
+                    onTap: offline ? null : () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
                           builder: (_) => const AccountDeletionScreen(),
