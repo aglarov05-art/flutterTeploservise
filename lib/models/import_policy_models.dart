@@ -854,6 +854,7 @@ class ImportPolicySchema {
             ('address', 'Адрес помещения', ['gis_ls', 'apartments', 'xls', 'data_import'], null),
             ('gis_premises_type', 'Тип помещения', ['gis_mkd', 'gis_ls', 'gis_portal', 'apartments'], null),
             ('gis_premises_number', 'Номер квартиры / помещения', ['gis_mkd', 'gis_ls', 'gis_portal', 'apartments', 'xls'], null),
+            ('gis_premise_unique_number', 'Уникальный номер помещения ГИС ЖКХ', ['gis_ls', 'gis_portal'], null),
             ('gis_room_number', 'Номер комнаты', ['gis_mkd', 'gis_ls', 'gis_portal', 'apartments'], null),
             ('gis_entrance_number', 'Номер подъезда', ['gis_mkd', 'apartments'], null),
             ('gis_premises_characteristic', 'Характеристика помещения', ['gis_mkd', 'apartments'], null),

@@ -13,6 +13,7 @@
 /// 100% Web-совместим, 0 `dart:io`, честные прочерки при отсутствии датчиков.
 library;
 
+import '../../../utils/error_message_mapper.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -21,7 +22,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../models/telemetry_models.dart';
 import '../../../services/file_export_helper.dart';
+import '../../../providers/boiler_digital_twin_provider.dart';
+import '../../../services/equipment_service.dart';
 import '../../../services/telemetry_service.dart';
+import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
 
@@ -64,13 +68,14 @@ enum _EfficiencyViewMode {
   rating,
 }
 
-class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
+class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
+    with RealtimeScreenMixin<TwinEfficiencyTab> {
   String _period = '7d';
   DateTime? _customFrom;
   DateTime? _customTo;
   _EfficiencyViewMode _viewMode = _EfficiencyViewMode.boiler;
-  _EfficiencyChartMetric _chartMetric = _EfficiencyChartMetric.efficiency;
-  int? _hoveredDayIdx;
+  int _reportRequest = 0;
+  int _summaryRequest = 0;
 
   BoilerEfficiencyReportModel? _report;
   List<BoilerEfficiencySummaryItemModel>? _summary;
@@ -92,6 +97,18 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
     super.initState();
     _report = widget.initialReport;
     _summary = widget.initialSummary;
+    subscribeRealtime(
+      twinEvents,
+      where: (e) => _viewMode == _EfficiencyViewMode.rating || affectsBoilerHouse(e, widget.boilerHouseId),
+      readsFromServer: true,
+      onEvents: (_) {
+        if (_viewMode == _EfficiencyViewMode.rating) {
+          _loadSummary(silent: true);
+        } else {
+          _load(silent: true);
+        }
+      },
+    );
     if (widget.initialReport != null) {
       _period = widget.initialReport!.period;
     } else {
@@ -104,9 +121,7 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialReport != null && widget.initialReport != oldWidget.initialReport) {
       _report = widget.initialReport;
-      _hoveredDayIdx = null;
     } else if (widget.boilerHouseId != oldWidget.boilerHouseId && widget.initialReport == null) {
-      _hoveredDayIdx = null;
       _load();
     }
     if (widget.initialSummary != null && widget.initialSummary != oldWidget.initialSummary) {
@@ -114,12 +129,13 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
     }
   }
 
-  Future<void> _load() async {
-    if (widget.initialReport != null) return;
+  Future<void> _load({bool silent = false}) async {
+    if (!mounted || widget.initialReport != null) return;
+    final request = ++_reportRequest;
     setState(() {
-      _loading = true;
+      if (!silent) _report = null;
+      _loading = _report == null;
       _error = null;
-      _hoveredDayIdx = null;
     });
     try {
       final rep = await ref.read(telemetryServiceProvider).fetchEfficiencyReport(
@@ -128,26 +144,28 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
             dateFrom: _period == 'custom' ? _customFrom : null,
             dateTo: _period == 'custom' ? _customTo : null,
           );
-      if (mounted) {
+      if (mounted && request == _reportRequest) {
         setState(() {
           _report = rep;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _reportRequest) {
         setState(() {
-          _error = e.toString();
+          if (!silent || _report == null) _error = ErrorMessageMapper.map(e);
           _loading = false;
         });
       }
     }
   }
 
-  Future<void> _loadSummary() async {
-    if (widget.initialSummary != null) return;
+  Future<void> _loadSummary({bool silent = false}) async {
+    if (!mounted || widget.initialSummary != null) return;
+    final request = ++_summaryRequest;
     setState(() {
-      _loadingSummary = true;
+      if (!silent) _summary = null;
+      _loadingSummary = _summary == null;
       _summaryError = null;
     });
     try {
@@ -156,16 +174,16 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
             dateFrom: _period == 'custom' ? _customFrom : null,
             dateTo: _period == 'custom' ? _customTo : null,
           );
-      if (mounted) {
+      if (mounted && request == _summaryRequest) {
         setState(() {
           _summary = list;
           _loadingSummary = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _summaryRequest) {
         setState(() {
-          _summaryError = e.toString();
+          if (!silent || _summary == null) _summaryError = ErrorMessageMapper.map(e);
           _loadingSummary = false;
         });
       }
@@ -188,10 +206,11 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
         _customFrom = null;
         _customTo = null;
       }
-      _hoveredDayIdx = null;
     });
-    if (_viewMode == _EfficiencyViewMode.rating) {
-      _loadSummary();
+    if (widget.initialSummary == null) {
+      ++_summaryRequest;
+      _summary = null;
+      if (_viewMode == _EfficiencyViewMode.rating) _loadSummary();
     }
     _load();
   }
@@ -217,10 +236,11 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
       _period = 'custom';
       _customFrom = DateTime(picked.start.year, picked.start.month, picked.start.day);
       _customTo = DateTime(picked.end.year, picked.end.month, picked.end.day, 23, 59, 59);
-      _hoveredDayIdx = null;
     });
-    if (_viewMode == _EfficiencyViewMode.rating) {
-      _loadSummary();
+    if (widget.initialSummary == null) {
+      ++_summaryRequest;
+      _summary = null;
+      if (_viewMode == _EfficiencyViewMode.rating) _loadSummary();
     }
     _load();
   }
@@ -397,7 +417,7 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
               const SizedBox(height: 12),
 
               // Интерактивный график динамики по дням
-              _buildDailyChartCard(context, report, accent, green, orange, red),
+              DailyEfficiencyChart(series: report.dailySeries, benchmark: report.benchmark),
             ],
           ],
         );
@@ -920,284 +940,6 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
     );
   }
 
-  Widget _buildDailyChartCard(
-    BuildContext context,
-    BoilerEfficiencyReportModel report,
-    Color accent,
-    Color green,
-    Color orange,
-    Color red,
-  ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
-    final series = report.dailySeries;
-
-    double? pickValue(EfficiencyDailyPointModel p) {
-      switch (_chartMetric) {
-        case _EfficiencyChartMetric.efficiency:
-          return p.efficiencyPct;
-        case _EfficiencyChartMetric.gas:
-          return p.specificGasM3Gcal;
-        case _EfficiencyChartMetric.electric:
-          return p.specificElectricKwhGcal;
-        case _EfficiencyChartMetric.water:
-          return p.specificWaterM3Gcal;
-      }
-    }
-
-    double pickNorm() {
-      switch (_chartMetric) {
-        case _EfficiencyChartMetric.efficiency:
-          return report.benchmark.normEfficiencyPct;
-        case _EfficiencyChartMetric.gas:
-          return report.benchmark.normGasM3PerGcal;
-        case _EfficiencyChartMetric.electric:
-          return report.benchmark.normElectricKwhPerGcal;
-        case _EfficiencyChartMetric.water:
-          return report.benchmark.normWaterM3PerGcal;
-      }
-    }
-
-    final normVal = pickNorm();
-    final higherIsBetter = _chartMetric == _EfficiencyChartMetric.efficiency;
-    final values = series.map(pickValue).toList();
-    final hasAnyMetricValues = values.any((v) => v != null);
-    final decimals = _chartMetric == _EfficiencyChartMetric.water ? 2 : 1;
-
-    final selectedPoint = (_hoveredDayIdx != null &&
-            _hoveredDayIdx! >= 0 &&
-            _hoveredDayIdx! < series.length)
-        ? series[_hoveredDayIdx!]
-        : null;
-
-    void updateHover(Offset localPos, double width) {
-      if (series.isEmpty) return;
-      const leftPad = 46.0;
-      const rightPad = 16.0;
-      final plotW = math.max(10.0, width - leftPad - rightPad);
-      final clampedX = (localPos.dx - leftPad).clamp(0.0, plotW);
-      final idx = series.length == 1
-          ? 0
-          : ((clampedX / plotW) * (series.length - 1)).round().clamp(0, series.length - 1);
-      if (idx != _hoveredDayIdx) {
-        setState(() => _hoveredDayIdx = idx);
-      }
-    }
-
-    return IosGlassCard(
-      padding: const EdgeInsets.all(14),
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final isCompact = box.maxWidth < 620;
-          final metricSelector = ConstrainedBox(
-            constraints: BoxConstraints(
-              minWidth: isCompact ? 0 : 260,
-              maxWidth: isCompact ? double.infinity : 320,
-            ),
-            child: _IosKeyedSegmentedControl<_EfficiencyChartMetric>(
-              segments: {
-                for (final m in _EfficiencyChartMetric.values) m: m.shortLabel,
-              },
-              selected: _chartMetric,
-              keyBuilder: (m) => ValueKey('eff_chart_${m.name}'),
-              onChanged: (m) {
-                HapticFeedback.selectionClick();
-                setState(() {
-                  _chartMetric = m;
-                  _hoveredDayIdx = null;
-                });
-              },
-            ),
-          );
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (isCompact) ...[
-                Row(
-                  children: [
-                    IosSquircleIcon(
-                      icon: Icons.stacked_line_chart_rounded,
-                      color: accent,
-                      size: 30,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Динамика по дням (${_chartMetric.label})',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                          color: onSurface,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                metricSelector,
-              ] else
-                Row(
-                  children: [
-                    IosSquircleIcon(
-                      icon: Icons.stacked_line_chart_rounded,
-                      color: accent,
-                      size: 30,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Динамика по дням (${_chartMetric.label})',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          color: onSurface,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    metricSelector,
-                  ],
-                ),
-              const SizedBox(height: 10),
-
-              if (selectedPoint != null) ...[
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.06)
-                        : Colors.black.withValues(alpha: 0.035),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
-                  ),
-                  child: Wrap(
-                    spacing: 12,
-                    runSpacing: 4,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        _shortDate(selectedPoint.date),
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w800,
-                          color: accent,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      Text(
-                        'Факт: ${TelemetryFormat.numRu(pickValue(selectedPoint), decimals: decimals)} ${_chartMetric.unit}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: onSurface,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      Text(
-                        'Тепло: ${TelemetryFormat.numRu(selectedPoint.heatGcal, decimals: 2)} Гкал',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: onSurface.withValues(alpha: 0.72),
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                      if (selectedPoint.overrunRub != null)
-                        Text(
-                          'Эффект: ${_formatRub(selectedPoint.overrunRub, signed: true)}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: selectedPoint.overrunRub! > 0 ? red : green,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      Text(
-                        'Охват: ${TelemetryFormat.numRu(selectedPoint.coveredHours, decimals: 1)} ч',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: onSurface.withValues(alpha: 0.56),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-              ],
-
-              if (series.isEmpty || !hasAnyMetricValues)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Center(
-                    child: Text(
-                      series.isEmpty
-                          ? 'Нет суточных точек за выбранный период'
-                          : 'Нет данных датчика «${_chartMetric.shortLabel}» за выбранный период',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: onSurface.withValues(alpha: 0.58),
-                      ),
-                    ),
-                  ),
-                )
-              else ...[
-                LayoutBuilder(
-                  builder: (context, chartBox) {
-                    return MouseRegion(
-                      onHover: (ev) => updateHover(ev.localPosition, chartBox.maxWidth),
-                      onExit: (_) => setState(() => _hoveredDayIdx = null),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTapDown: (d) => updateHover(d.localPosition, chartBox.maxWidth),
-                        onHorizontalDragUpdate: (d) =>
-                            updateHover(d.localPosition, chartBox.maxWidth),
-                        onHorizontalDragEnd: (_) => setState(() => _hoveredDayIdx = null),
-                        child: SizedBox(
-                          height: 200,
-                          width: double.infinity,
-                          child: CustomPaint(
-                            painter: _DailyEfficiencyChartPainter(
-                              labels: series.map((e) => _shortDate(e.date)).toList(),
-                              values: values,
-                              normValue: normVal,
-                              higherIsBetter: higherIsBetter,
-                              selectedIndex: _hoveredDayIdx,
-                              lineColor: accent,
-                              goodColor: green,
-                              badColor: red,
-                              gridColor: onSurface.withValues(alpha: 0.10),
-                              textColor: onSurface.withValues(alpha: 0.62),
-                              normColor: orange,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 14,
-                  runSpacing: 4,
-                  children: [
-                    Text(
-                      '— Пунктир: норматив ${TelemetryFormat.numRu(normVal, decimals: decimals)} ${_chartMetric.unit}',
-                      style: TextStyle(fontSize: 11.5, color: orange, fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      'Наведите или нажмите на график для деталей по дню',
-                      style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.52)),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          );
-        },
-      ),
-    );
-  }
-
   Widget _buildOrgRatingView(
     BuildContext context, {
     required bool isCompact,
@@ -1534,6 +1276,300 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab> {
       ),
     );
   }
+}
+
+/// Норматив задаётся для одной котельной. В сводном отчёте объекты
+/// могут иметь разные нормативы, поэтому общей линии нормы нет.
+class DailyEfficiencyChart extends StatefulWidget {
+  final List<EfficiencyDailyPointModel> series;
+  final BoilerEfficiencyBenchmarkModel? benchmark;
+
+  const DailyEfficiencyChart({super.key, required this.series, this.benchmark});
+
+  @override
+  State<DailyEfficiencyChart> createState() => _DailyEfficiencyChartState();
+}
+
+class _DailyEfficiencyChartState extends State<DailyEfficiencyChart> {
+  _EfficiencyChartMetric _chartMetric = _EfficiencyChartMetric.efficiency;
+  int? _hoveredDayIdx;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppTheme.accent(context);
+    final green = AppTheme.green(context);
+    final orange = AppTheme.orange(context);
+    final red = AppTheme.red(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final onSurface = Theme.of(context).colorScheme.onSurface;
+    final series = widget.series;
+
+    double? pickValue(EfficiencyDailyPointModel p) {
+      switch (_chartMetric) {
+        case _EfficiencyChartMetric.efficiency:
+          return p.efficiencyPct;
+        case _EfficiencyChartMetric.gas:
+          return p.specificGasM3Gcal;
+        case _EfficiencyChartMetric.electric:
+          return p.specificElectricKwhGcal;
+        case _EfficiencyChartMetric.water:
+          return p.specificWaterM3Gcal;
+      }
+    }
+
+    double? pickNorm() {
+      switch (_chartMetric) {
+        case _EfficiencyChartMetric.efficiency:
+          return widget.benchmark?.normEfficiencyPct;
+        case _EfficiencyChartMetric.gas:
+          return widget.benchmark?.normGasM3PerGcal;
+        case _EfficiencyChartMetric.electric:
+          return widget.benchmark?.normElectricKwhPerGcal;
+        case _EfficiencyChartMetric.water:
+          return widget.benchmark?.normWaterM3PerGcal;
+      }
+    }
+
+    final normVal = pickNorm();
+    final higherIsBetter = _chartMetric == _EfficiencyChartMetric.efficiency;
+    final values = series.map(pickValue).toList();
+    final hasAnyMetricValues = values.any((v) => v != null);
+    final decimals = _chartMetric == _EfficiencyChartMetric.water ? 2 : 1;
+
+    final selectedPoint = (_hoveredDayIdx != null &&
+            _hoveredDayIdx! >= 0 &&
+            _hoveredDayIdx! < series.length)
+        ? series[_hoveredDayIdx!]
+        : null;
+
+    void updateHover(Offset localPos, double width) {
+      if (series.isEmpty) return;
+      const leftPad = 46.0;
+      const rightPad = 16.0;
+      final plotW = math.max(10.0, width - leftPad - rightPad);
+      final clampedX = (localPos.dx - leftPad).clamp(0.0, plotW);
+      final idx = series.length == 1
+          ? 0
+          : ((clampedX / plotW) * (series.length - 1)).round().clamp(0, series.length - 1);
+      if (idx != _hoveredDayIdx) {
+        setState(() => _hoveredDayIdx = idx);
+      }
+    }
+
+    return IosGlassCard(
+      padding: const EdgeInsets.all(14),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final isCompact = box.maxWidth < 620;
+          final metricSelector = ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: isCompact ? 0 : 260,
+              maxWidth: isCompact ? double.infinity : 320,
+            ),
+            child: _IosKeyedSegmentedControl<_EfficiencyChartMetric>(
+              segments: {
+                for (final m in _EfficiencyChartMetric.values) m: m.shortLabel,
+              },
+              selected: _chartMetric,
+              keyBuilder: (m) => ValueKey('eff_chart_${m.name}'),
+              onChanged: (m) {
+                HapticFeedback.selectionClick();
+                setState(() {
+                  _chartMetric = m;
+                  _hoveredDayIdx = null;
+                });
+              },
+            ),
+          );
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (isCompact) ...[
+                Row(
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.stacked_line_chart_rounded,
+                      color: accent,
+                      size: 30,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Динамика по дням (${_chartMetric.label})',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: onSurface,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                metricSelector,
+              ] else
+                Row(
+                  children: [
+                    IosSquircleIcon(
+                      icon: Icons.stacked_line_chart_rounded,
+                      color: accent,
+                      size: 30,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Динамика по дням (${_chartMetric.label})',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: onSurface,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    metricSelector,
+                  ],
+                ),
+              const SizedBox(height: 10),
+
+              if (selectedPoint != null) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.06)
+                        : Colors.black.withValues(alpha: 0.035),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
+                  ),
+                  child: Wrap(
+                    spacing: 12,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        _TwinEfficiencyTabState._shortDate(selectedPoint.date),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w800,
+                          color: accent,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        'Факт: ${TelemetryFormat.numRu(pickValue(selectedPoint), decimals: decimals)} ${_chartMetric.unit}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: onSurface,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Text(
+                        'Тепло: ${TelemetryFormat.numRu(selectedPoint.heatGcal, decimals: 2)} Гкал',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: onSurface.withValues(alpha: 0.72),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (selectedPoint.overrunRub != null)
+                        Text(
+                          'Эффект: ${_TwinEfficiencyTabState._formatRub(selectedPoint.overrunRub, signed: true)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: selectedPoint.overrunRub! > 0 ? red : green,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      if (selectedPoint.coveredHours > 0) Text(
+                        'Охват: ${TelemetryFormat.numRu(selectedPoint.coveredHours, decimals: 1)} ч',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: onSurface.withValues(alpha: 0.56),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+
+              if (series.isEmpty || !hasAnyMetricValues)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 20),
+                  child: Center(
+                    child: Text(
+                      series.isEmpty
+                          ? 'Нет суточных точек за выбранный период'
+                          : 'Нет данных датчика «${_chartMetric.shortLabel}» за выбранный период',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: onSurface.withValues(alpha: 0.58),
+                      ),
+                    ),
+                  ),
+                )
+              else ...[
+                LayoutBuilder(
+                  builder: (context, chartBox) {
+                    return MouseRegion(
+                      onHover: (ev) => updateHover(ev.localPosition, chartBox.maxWidth),
+                      onExit: (_) => setState(() => _hoveredDayIdx = null),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (d) => updateHover(d.localPosition, chartBox.maxWidth),
+                        onHorizontalDragUpdate: (d) =>
+                            updateHover(d.localPosition, chartBox.maxWidth),
+                        onHorizontalDragEnd: (_) => setState(() => _hoveredDayIdx = null),
+                        child: SizedBox(
+                          height: 200,
+                          width: double.infinity,
+                          child: CustomPaint(
+                            painter: _DailyEfficiencyChartPainter(
+                              labels: series.map((e) => _TwinEfficiencyTabState._shortDate(e.date)).toList(),
+                              values: values,
+                              normValue: normVal,
+                              higherIsBetter: higherIsBetter,
+                              selectedIndex: _hoveredDayIdx,
+                              lineColor: accent,
+                              goodColor: green,
+                              badColor: red,
+                              gridColor: onSurface.withValues(alpha: 0.10),
+                              textColor: onSurface.withValues(alpha: 0.62),
+                              normColor: orange,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 14,
+                  runSpacing: 4,
+                  children: [
+                    if (normVal != null) Text(
+                      '— Пунктир: норматив ${TelemetryFormat.numRu(normVal, decimals: decimals)} ${_chartMetric.unit}',
+                      style: TextStyle(fontSize: 11.5, color: orange, fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      'Наведите или нажмите на график для деталей по дню',
+                      style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.52)),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
 }
 
 /// iOS 27.2.1 Liquid Glass Segmented Control с поддержкой ValueKey на каждом сегменте.
@@ -1908,7 +1944,7 @@ class _BalanceStatTile extends StatelessWidget {
 class _DailyEfficiencyChartPainter extends CustomPainter {
   final List<String> labels;
   final List<double?> values;
-  final double normValue;
+  final double? normValue;
   final bool higherIsBetter;
   final int? selectedIndex;
   final Color lineColor;
@@ -1944,7 +1980,8 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
     final nums = values.whereType<double>().toList();
     if (nums.isEmpty) return;
 
-    final allVals = [...nums, normValue];
+    final norm = normValue;
+    final allVals = [...nums, ?norm];
     double minV = allVals.reduce(math.min);
     double maxV = allVals.reduce(math.max);
     final span = math.max(1.0, maxV - minV);
@@ -1978,18 +2015,20 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
     }
 
     // Линия норматива (пунктир)
-    final normY = yFor(normValue).clamp(topPad, topPad + plotH);
-    final normPaint = Paint()
-      ..color = normColor
-      ..strokeWidth = 1.6;
-    double x = leftPad;
-    while (x < leftPad + plotW) {
-      canvas.drawLine(
-        Offset(x, normY),
-        Offset(math.min(x + 6, leftPad + plotW), normY),
-        normPaint,
-      );
-      x += 10;
+    if (norm != null) {
+      final normY = yFor(norm).clamp(topPad, topPad + plotH);
+      final normPaint = Paint()
+        ..color = normColor
+        ..strokeWidth = 1.6;
+      double x = leftPad;
+      while (x < leftPad + plotW) {
+        canvas.drawLine(
+          Offset(x, normY),
+          Offset(math.min(x + 6, leftPad + plotW), normY),
+          normPaint,
+        );
+        x += 10;
+      }
     }
 
     // Точки и траектория
@@ -1998,7 +2037,6 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
     final path = Path();
     final fillPath = Path();
     bool started = false;
-    double? firstX;
     double? lastX;
     final dotOffsets = <(int, Offset, bool)>[];
 
@@ -2007,19 +2045,23 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
       final v = values[i];
       if (v != null) {
         final cy = yFor(v).clamp(topPad, topPad + plotH);
-        final isOk = higherIsBetter ? v >= normValue : v <= normValue;
+        final isOk = norm == null || (higherIsBetter ? v >= norm : v <= norm);
         dotOffsets.add((i, Offset(cx, cy), isOk));
         if (!started) {
           path.moveTo(cx, cy);
           fillPath.moveTo(cx, topPad + plotH);
           fillPath.lineTo(cx, cy);
-          firstX = cx;
           started = true;
         } else {
           path.lineTo(cx, cy);
           fillPath.lineTo(cx, cy);
         }
         lastX = cx;
+      } else if (started) {
+        // Разрыв в данных не соединяем с соседними измерениями.
+        fillPath.lineTo(lastX!, topPad + plotH);
+        fillPath.close();
+        started = false;
       }
 
       final step = math.max(1, (count / 6).ceil());
@@ -2043,9 +2085,11 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
       }
     }
 
-    if (started && dotOffsets.length >= 2 && firstX != null && lastX != null) {
-      fillPath.lineTo(lastX, topPad + plotH);
-      fillPath.close();
+    if (dotOffsets.length >= 2) {
+      if (started && lastX != null) {
+        fillPath.lineTo(lastX, topPad + plotH);
+        fillPath.close();
+      }
       canvas.drawPath(
         fillPath,
         Paint()
@@ -2085,7 +2129,7 @@ class _DailyEfficiencyChartPainter extends CustomPainter {
 
     for (final (idx, pos, isOk) in dotOffsets) {
       final isSel = idx == selectedIndex;
-      final dotColor = isOk ? goodColor : badColor;
+      final dotColor = norm == null ? lineColor : (isOk ? goodColor : badColor);
       if (isSel) {
         canvas.drawCircle(pos, 9.0, Paint()..color = dotColor.withValues(alpha: 0.22));
       }

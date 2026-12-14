@@ -5,13 +5,19 @@ import '../services/user_service.dart';
 import 'connectivity_provider.dart';
 import 'user_presence_provider.dart';
 
+final canReadOfflineProvider = Provider<bool>((ref) {
+  final me = ref.watch(currentUserProvider);
+  return UserCacheService.canUseOfflineRead(me.value ?? (me.isLoading ? UserCacheService.current : null));
+});
+
 /// Может ли текущий пользователь редактировать данные без интернета.
 /// Админы всегда могут. Остальные — только если `canEditOffline == true`.
 ///
 /// Источник — currentUserProvider (GET /users/me + UserCacheService),
 /// дополненный мгновенным WS-снимком из usersWithPresenceProvider для текущего user.id.
 final canEditOfflineProvider = Provider<bool>((ref) {
-  final me = ref.watch(currentUserProvider).value;
+  final profile = ref.watch(currentUserProvider);
+  final me = profile.value ?? (profile.isLoading ? UserCacheService.current : null);
   if (me == null) return false;
   final users = ref.watch(usersWithPresenceProvider.select((s) => s.users));
   APIUserResponse? liveMe;

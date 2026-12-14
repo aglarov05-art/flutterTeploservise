@@ -2,15 +2,25 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
+import '../models/location_models.dart' show noBoilerBalanceReason, requiresBoilerAssignment;
 import '../utils/app_logger.dart';
+import 'offline_blob_store.dart';
+import 'tenant_service.dart';
 
 final offlineCacheStoreProvider = Provider<OfflineCacheStore>((ref) {
-  return OfflineCacheStore(ref.watch(databaseProvider));
+  return OfflineCacheStore(
+    ref.watch(databaseProvider),
+    organizationId: ref.watch(currentOrganizationProvider),
+    hasRso: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso)),
+  );
 });
 
 /// Коллекции предзагруженных записей ([CachedRecords.collection]).
 class OfflineCollections {
   static const account = 'account';
+  static const incidentAttachment = 'incident_attachment';
+  static const incidentComment = 'incident_comment';
+  static const chatReadPending = 'chat_read_pending';
   static const paymentDocument = 'payment_document';
   static const managementCompany = 'management_company';
   static const user = 'user';
@@ -31,6 +41,102 @@ class OfflineCollections {
   static const houseDocument = 'house_document';
   static const legalCase = 'legal_case';
   static const receiptReconcile = 'receipt_reconcile';
+  static const receiptReconcileBatch = 'receipt_reconcile_batch';
+  static const xlsPaymentDetail = 'xls_payment_detail';
+  static const cashierOperation = 'cashier_operation';
+  static const accountExtraService = 'account_extra_service';
+  static const accountPhone = 'account_phone';
+  static const residentProfile = 'resident_profile';
+  static const residentDocument = 'resident_document';
+  static const gisParam = 'gis_param';
+  static const gisEntrance = 'gis_entrance';
+  static const gisLift = 'gis_lift';
+  static const gisRoom = 'gis_room';
+  static const gisBasis = 'gis_basis';
+  static const houseWork = 'house_work';
+  static const workPlan = 'work_plan';
+  static const workReport = 'work_report';
+  static const networkNode = 'network_node';
+  static const pipeSegment = 'pipe_segment';
+  static const pipeInspection = 'pipe_inspection';
+  static const boilerEquipment = 'boiler_equipment';
+  static const equipmentComponent = 'equipment_component';
+  static const equipmentDocument = 'equipment_document';
+  static const equipmentChangeLog = 'equipment_change_log';
+  static const equipmentTables = {boilerEquipment, equipmentComponent, equipmentDocument, equipmentChangeLog};
+  static const telemetryLatest = 'telemetry_latest';
+  static const telemetryEvent = 'telemetry_event';
+  static const maintenanceTask = 'maintenance_task';
+  static const actionLog = 'action_log';
+  static const whatsappDirectory = 'whatsapp_directory';
+  static const whatsappDelivery = 'whatsapp_delivery';
+  static const whatsappMessage = 'whatsapp_message';
+  static const whatsappEvent = 'whatsapp_event';
+  static const whatsappCampaign = 'whatsapp_campaign';
+  static const whatsappConversation = 'whatsapp_conversation';
+
+  /// Сервер перечисляет только доступные пользователю разделы в /sync/status.
+  /// Для каждого известного раздела фиксируем локальную коллекцию, корень
+  /// запросов (для защиты от гонок с WS) и подпись индикатора прогресса.
+  static const bootstrap = <String, (String, String, String)>{
+    'incident_comments': (incidentComment, '/incidents', 'История чатов'),
+    'incident_attachments': (incidentAttachment, '/incidents', 'Документы инцидентов'),
+    'accounts': (account, '/accounts', 'Лицевые счета'),
+    'payment_documents': (paymentDocument, '/payment-documents', 'Платёжные документы'),
+    'xls_payment_details': (xlsPaymentDetail, '/payment-documents', 'Платежи из XLS'),
+    'cashier_operations': (cashierOperation, '/payment-documents', 'Операции кассы'),
+    'account_extra_services': (accountExtraService, '/extra-services', 'Услуги абонентов'),
+    'account_phones': (accountPhone, '/accounts', 'Телефоны'),
+    'meters': (meter, '/meters', 'Приборы учёта'),
+    'meter_values': (meterValue, '/meters', 'Показания приборов'),
+    'meter_readings': (meterReading, '/meter-readings', 'История показаний'),
+    'benefits': (benefit, '/benefits', 'Льготы'),
+    'subsidies': (subsidy, '/subsidies', 'Субсидии'),
+    'debt_notices': (debtNotice, '/debt-notices', 'Претензии'),
+    'legal_cases': (legalCase, '/legal-cases', 'Судебные дела'),
+    'payment_promises': (paymentPromise, '/activity-monitor', 'Обещания оплаты'),
+    'receipt_reconcile': (receiptReconcile, '/receipt-reconcile', 'Сверка чеков'),
+    'receipt_reconcile_batches': (receiptReconcileBatch, '/receipt-reconcile', 'Пакеты чеков'),
+    'residents': (resident, '/residents', 'Жильцы'),
+    'resident_profiles': (residentProfile, '/resident-dossiers', 'Досье жильцов'),
+    'resident_documents': (residentDocument, '/resident-dossiers', 'Документы жильцов'),
+    'announcements': (residentAnnouncement, '/announcements', 'Объявления'),
+    'gis_params': (gisParam, '/gis', 'Параметры ГИС'),
+    'gis_entrances': (gisEntrance, '/gis', 'Подъезды'),
+    'gis_lifts': (gisLift, '/gis', 'Лифты'),
+    'gis_rooms': (gisRoom, '/gis', 'Помещения'),
+    'gis_bases': (gisBasis, '/gis', 'Основания'),
+    'gis_executors': (gisExecutor, '/gis', 'Исполнители'),
+    'gis_pd_penalties': ('gis_pd_penalty', '/gis', 'Пени'),
+    'gis_pd_debts': ('gis_pd_debt', '/gis', 'Долги'),
+    'gis_pd_energy': ('gis_pd_energy', '/gis', 'Энергоресурсы'),
+    'gis_pd_requisites': ('gis_pd_requisite', '/gis', 'Реквизиты ПД'),
+    'gis_pd_service_statuses': ('gis_pd_service_status', '/gis', 'Статусы услуг'),
+    'gis_pd_payment_notices': ('gis_pd_payment_notice', '/gis', 'Извещения'),
+    'house_documents': (houseDocument, '/house-documents', 'Документы домов'),
+    'house_works': (houseWork, '/house-works', 'Работы по домам'),
+    'work_plans': (workPlan, '/work-plans', 'Планы работ'),
+    'work_reports': (workReport, '/work-reports', 'Отчёты о работах'),
+    'network_nodes': (networkNode, '/heating-network', 'Узлы теплосетей'),
+    'pipe_segments': (pipeSegment, '/heating-network', 'Участки теплосетей'),
+    'pipe_inspections': (pipeInspection, '/heating-network', 'Осмотры теплосетей'),
+    'boiler_equipment': (boilerEquipment, '/equipment', 'Оборудование'),
+    'equipment_components': (equipmentComponent, '/equipment', 'Узлы оборудования'),
+    'equipment_documents': (equipmentDocument, '/equipment', 'Схемы и паспорта'),
+    'equipment_change_logs': (equipmentChangeLog, '/equipment', 'История обслуживания'),
+    'telemetry_latest': (telemetryLatest, '/telemetry', 'Снимки котельных'),
+    'telemetry_events': (telemetryEvent, '/boiler-houses', 'События котельных'),
+    'maintenance_tasks': (maintenanceTask, '/boiler-houses', 'Техническое обслуживание'),
+    'action_logs_recent': (actionLog, '/action-logs', 'Журнал действий'),
+    'whatsapp_directory': (whatsappDirectory, '/whatsapp', 'Получатели WhatsApp'),
+    'whatsapp_deliveries': (whatsappDelivery, '/whatsapp', 'Доставка сообщений'),
+    'whatsapp_events': (whatsappEvent, '/whatsapp', 'Журнал рассылок'),
+    'whatsapp_messages': (whatsappMessage, '/whatsapp', 'История переписки'),
+    'whatsapp_campaigns': (whatsappCampaign, '/whatsapp', 'Рассылки'),
+    'whatsapp_conversations': (whatsappConversation, '/whatsapp', 'Диалоги'),
+  };
+
+  static final sectionNames = {for (final item in bootstrap.entries) item.value.$1: item.key};
 }
 
 /// Запись для [OfflineCacheStore.putRecords].
@@ -53,8 +159,208 @@ class OfflineRecord {
 ///   который пользователь ни разу не открывал. См. [OfflineResolver].
 class OfflineCacheStore {
   final AppDatabase _db;
+  AppDatabase get database => _db;
 
-  OfflineCacheStore(this._db);
+  final int? organizationId;
+  final bool hasRso;
+  OfflineCacheStore(this._db, {this.organizationId, this.hasRso = false});
+
+  // Состояние дома обновляется независимо от снимков ЛС и ПД. Заглушки
+  // при неполной синхронизации не содержат достоверной привязки.
+  String get houseOffBalanceSql => hasRso
+      ? 'CASE WHEN h.backend_id IS NOT NULL AND coalesce(h.boiler_house_id,0)=0 THEN 1 ELSE h.is_off_balance END'
+      : 'h.is_off_balance';
+
+  static const documentLocationSql = r"coalesce(a.parent_id,json_extract(d.body,'$.location_id'))";
+  static const documentSourceSql = '''
+    FROM cached_records d
+    LEFT JOIN cached_records a ON a.collection='account' AND a.record_id=cast(d.parent_id AS TEXT)
+    LEFT JOIN saved_locations h ON h.backend_id=$documentLocationSql AND h.is_stub=0
+  ''';
+
+  String get documentOffBalanceSql =>
+      "coalesce($houseOffBalanceSql,json_extract(d.body,'\$.is_off_balance'),json_extract(a.body,'\$.is_off_balance'),0)";
+
+  // A GET started before a WS mutation must not restore a stale response.
+  // Tokens are local to the database handle, so an org switch fences old reads.
+  final _versions = <String, int>{};
+  int _epoch = 0;
+
+  String _root(String path) => path.split('/').where((s) => s.isNotEmpty).firstOrNull ?? '';
+  Object version(String path) => (this, _epoch, _versions[_root(path)] ?? 0);
+
+  Future<bool> saveIfCurrent(String path, Object token, Future<void> Function() save) =>
+      _db.transaction(() async {
+        if (token != version(path)) return false;
+        await save();
+        return true;
+      });
+
+  static String? warmSection(String collection) => switch (collection) {
+    OfflineCollections.account => 'accounts',
+    OfflineCollections.paymentDocument => 'payment_documents',
+    OfflineCollections.user => 'users',
+    OfflineCollections.managementCompany => 'management_companies',
+    OfflineCollections.tariff || OfflineCollections.extraService => 'tariffs',
+    OfflineCollections.orgRequisites => 'org_requisites',
+    OfflineCollections.cashierShift => 'cashier_shift',
+    _ => OfflineCollections.sectionNames[collection],
+  };
+
+  static int? parentFor(String collection, Map<String, dynamic> data, {int? fallback}) {
+    final field = switch (collection) {
+      OfflineCollections.whatsappDelivery || OfflineCollections.whatsappEvent => 'campaign_id',
+      OfflineCollections.whatsappMessage => 'conversation_id',
+      OfflineCollections.account ||
+      OfflineCollections.houseDocument ||
+      OfflineCollections.meter ||
+      OfflineCollections.houseWork ||
+      OfflineCollections.workPlan ||
+      OfflineCollections.workReport ||
+      OfflineCollections.gisLift ||
+      OfflineCollections.gisEntrance => 'location_id',
+      OfflineCollections.incidentComment || OfflineCollections.incidentAttachment => 'incident_id',
+      'gis_pd_penalty' ||
+      'gis_pd_debt' ||
+      'gis_pd_energy' ||
+      'gis_pd_requisite' ||
+      OfflineCollections.cashierOperation => 'payment_document_id',
+      OfflineCollections.pipeInspection => 'pipe_segment_id',
+      OfflineCollections.telemetryEvent ||
+      OfflineCollections.telemetryLatest ||
+      OfflineCollections.boilerEquipment ||
+      OfflineCollections.equipmentComponent ||
+      OfflineCollections.equipmentDocument ||
+      OfflineCollections.equipmentChangeLog ||
+      OfflineCollections.maintenanceTask => 'boiler_house_id',
+      OfflineCollections.meterValue => 'meter_id',
+      OfflineCollections.paymentDocument ||
+      OfflineCollections.benefit ||
+      OfflineCollections.subsidy ||
+      OfflineCollections.debtNotice ||
+      OfflineCollections.paymentPromise ||
+      OfflineCollections.meterReading ||
+      OfflineCollections.resident ||
+      OfflineCollections.residentDocument ||
+      OfflineCollections.residentProfile ||
+      OfflineCollections.xlsPaymentDetail ||
+      OfflineCollections.accountPhone ||
+      OfflineCollections.accountExtraService ||
+      OfflineCollections.gisRoom ||
+      OfflineCollections.gisBasis ||
+      OfflineCollections.legalCase ||
+      OfflineCollections.receiptReconcile => 'account_id',
+      _ => null,
+    };
+    if (field == null || !data.containsKey(field)) return fallback;
+    return int.tryParse(data[field].toString());
+  }
+
+  Future<Set<int>> pendingAccountIds() async {
+    final rows =
+        await (_db.select(_db.pendingChanges)..where(
+              (r) =>
+                  r.entityType.equals(OfflineCollections.account) &
+                  r.syncStatus.isNotIn(const ['synced', 'resolved']),
+            ))
+            .get();
+    return {
+      for (final row in rows)
+        if (row.entityId != null) row.entityId!,
+    };
+  }
+
+  Future<void> invalidateAllHttp() async {
+    _epoch++;
+    await _db.delete(_db.httpCacheEntries).go();
+  }
+
+  /// При отзыве доступа нельзя сохранять даже оптимистичные копии. Сами
+  /// команды, вложения к ним и ключи идемпотентности остаются в очереди.
+  /// Точный HTTP-кэш может содержать данные сразу из нескольких разделов.
+  Future<void> purgeRevoked(Set<String> collections) async {
+    if (collections.isEmpty) return;
+    final sections = collections.map(warmSection).whereType<String>().toSet();
+    await _db.transaction(() async {
+      await invalidateAllHttp();
+      await OfflineBlobStore(_db).clearCache();
+      if (collections.contains(OfflineCollections.telemetryLatest)) {
+        await _db.delete(_db.boilerTelemetryLatestLocal).go();
+      }
+      if (collections.contains(OfflineCollections.boilerEquipment)) {
+        await (_db.delete(_db.boilerEquipmentUnitsLocal)..where((r) => r.syncStatus.equals('synced'))).go();
+      }
+      if (collections.contains(OfflineCollections.equipmentComponent)) {
+        await (_db.delete(_db.equipmentComponentsLocal)..where((r) => r.syncStatus.equals('synced'))).go();
+      }
+      if (collections.contains(OfflineCollections.equipmentDocument)) {
+        await (_db.delete(_db.equipmentDocumentsLocal)..where((r) => r.backendId.isBiggerThanValue(0))).go();
+      }
+      if (collections.contains(OfflineCollections.equipmentChangeLog)) {
+        await (_db.delete(_db.equipmentChangeLogsLocal)..where((r) => r.backendId.isBiggerThanValue(0))).go();
+      }
+      if (collections.contains(OfflineCollections.incidentComment)) {
+        await (_db.delete(_db.cachedRecords)..where((r) => r.collection.equals(OfflineCollections.chatReadPending))).go();
+        await (_db.delete(_db.incidentComments)..where((r) => r.backendId.isBiggerThanValue(0))).go();
+        await (_db.delete(_db.syncMetadata)..where((r) => r.syncKey.like('chat_synced_at_%'))).go();
+      }
+      await (_db.delete(_db.cachedRecords)..where(
+            (r) =>
+                r.collection.isIn(collections) |
+                (r.collection.equals(_revisions) & r.recordId.isIn(sections)),
+          ))
+          .go();
+      await (_db.delete(_db.syncMetadata)..where(
+            (r) => r.syncKey.isIn([
+              'offline:all',
+              for (final section in sections) 'offline:$section',
+              if (collections.contains(OfflineCollections.paymentDocument)) 'offline:payment_documents_full',
+              if (collections.contains(OfflineCollections.tariff)) 'offline:billing_periods',
+              if (collections.contains('custom_report_preset')) 'offline:presets',
+            ]),
+          ))
+          .go();
+    });
+  }
+
+  /// Запоминаем состав разрешённых разделов, включая ещё не загруженные.
+  /// Тогда отзыв прав удаляет и ответы, открытые до первого полного прогрева.
+  Future<void> checkAccess(Map<String, bool> readable) async {
+    const key = 'readable_collections';
+    final saved = await getRecord(_revisions, key);
+    final removed = <String>{};
+    for (final entry in readable.entries) {
+      if (!entry.value &&
+          (saved?[entry.key] == true || saved?[entry.key] == null && await hasCollection(entry.key))) {
+        removed.add(entry.key);
+      }
+    }
+    final changed =
+        saved == null ||
+        saved.length != readable.length ||
+        readable.entries.any((entry) => saved[entry.key] != entry.value);
+    if (removed.isEmpty && !changed) return;
+    await _db.transaction(() async {
+      await purgeRevoked(removed);
+      await putRecords(_revisions, [OfflineRecord(key, Map<String, dynamic>.of(readable))]);
+    });
+  }
+
+  Future<void> invalidateRecords(String collection, {Set<int> preserve = const {}}) async {
+    await replaceRecords(collection, const [], preserve: preserve);
+    final section = warmSection(collection);
+    if (section != null) {
+      await deleteRecord(_revisions, section);
+      await (_db.delete(_db.syncMetadata)..where(
+            (t) => t.syncKey.isIn([
+              'offline:$section',
+              'offline:all',
+              if (collection == OfflineCollections.paymentDocument) 'offline:payment_documents_full',
+            ]),
+          ))
+          .go();
+    }
+  }
 
   /// Предел числа ответов в HTTP-кэше: при превышении удаляются самые
   /// старые. Ключи с параметрами поиска размножаются быстро.
@@ -71,7 +377,9 @@ class OfflineCacheStore {
   /// [body] — уже сериализованный JSON ответа.
   Future<void> putHttp(String key, String path, String body, int statusCode) async {
     try {
-      await _db.into(_db.httpCacheEntries).insertOnConflictUpdate(
+      await _db
+          .into(_db.httpCacheEntries)
+          .insertOnConflictUpdate(
             HttpCacheEntriesCompanion.insert(
               cacheKey: key,
               path: path,
@@ -87,9 +395,7 @@ class OfflineCacheStore {
 
   Future<HttpCacheEntryDb?> getHttp(String key) async {
     try {
-      return await (_db.select(_db.httpCacheEntries)
-            ..where((t) => t.cacheKey.equals(key)))
-          .getSingleOrNull();
+      return await (_db.select(_db.httpCacheEntries)..where((t) => t.cacheKey.equals(key))).getSingleOrNull();
     } catch (e) {
       logDebug('⚠️ [OfflineCache] HTTP read failed: $e');
       return null;
@@ -98,38 +404,40 @@ class OfflineCacheStore {
 
   /// Удаляет HTTP-кэш по префиксу пути (например `/tariffs`, `/payment-documents`).
   /// Вызывается при получении WS-события, чтобы кэш GET-ответов не отдавал устаревшие данные.
-  Future<void> invalidateHttpByPathPrefix(String pathPrefix) async {
-    try {
-      await (_db.delete(_db.httpCacheEntries)
-            ..where((t) => t.path.like('$pathPrefix%')))
-          .go();
-    } catch (e) {
-      logDebug('⚠️ [OfflineCache] HTTP invalidate failed for $pathPrefix: $e');
+  Future<void> invalidateHttpByPathPrefix(String pathPrefix) => invalidateHttpPrefixes([pathPrefix]);
+
+  /// Fence every affected request before yielding, then scan the HTTP cache once.
+  Future<void> invalidateHttpPrefixes(Iterable<String> prefixes) async {
+    final unique = prefixes.toSet();
+    if (unique.isEmpty) return;
+    for (final root in unique.map(_root).toSet()) {
+      _versions[root] = (_versions[root] ?? 0) + 1;
     }
+    final paths = unique.where((p) => !unique.any((other) => p != other && p.startsWith('$other/')));
+    await (_db.delete(
+      _db.httpCacheEntries,
+    )..where((t) => paths.map((path) => t.path.like('$path%')).reduce((a, b) => a | b))).go();
   }
 
   /// Реактивный поток записей коллекции из Drift (`CachedRecords`).
-  Stream<List<Map<String, dynamic>>> watchRecords(
-    String collection, {
-    int? parentId,
-  }) {
-    final q = _db.select(_db.cachedRecords)
-      ..where((t) => t.collection.equals(collection));
+  Stream<List<Map<String, dynamic>>> watchRecords(String collection, {int? parentId}) {
+    final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (parentId != null) {
       q.where((t) => t.parentId.equals(parentId));
     }
-    return q.watch().map((rows) => [
-          for (final r in rows) ?_decode(r.body),
-        ]);
+    return q.watch().map((rows) => [for (final r in rows) ?_decode(r.body)]);
   }
 
   /// Удаляет устаревшие ответы и держит кэш в пределах [maxHttpEntries].
   Future<void> pruneHttp() async {
     try {
+      // A process terminated in the middle of a warm-up cannot run finally.
+      final abandoned = DateTime.now().subtract(const Duration(days: 1));
+      await (_db.delete(
+        _db.cachedRecords,
+      )..where((r) => r.collection.like('stage:%') & r.savedAt.isSmallerThanValue(abandoned))).go();
       final cutoff = DateTime.now().subtract(httpEntryTtl);
-      await (_db.delete(_db.httpCacheEntries)
-            ..where((t) => t.savedAt.isSmallerThanValue(cutoff)))
-          .go();
+      await (_db.delete(_db.httpCacheEntries)..where((t) => t.savedAt.isSmallerThanValue(cutoff))).go();
       await _db.customStatement(
         'DELETE FROM ${_db.httpCacheEntries.actualTableName} '
         'WHERE cache_key NOT IN ('
@@ -165,6 +473,28 @@ class OfflineCacheStore {
     });
   }
 
+  /// Pages are staged under a private collection. Readers keep the previous
+  /// complete snapshot until the final transaction swaps the entire window.
+  Future<void> publishStaged(String stage, String collection, Set<int> dirty) async {
+    await _db.transaction(() async {
+      final keys = {...dirty, ...await pendingMutationIds(collection)}.map((id) => id.toString()).toList();
+      final del = _db.delete(_db.cachedRecords)
+        ..where((r) => r.collection.equals(collection) & r.recordId.like('-%').not());
+      final update = _db.update(_db.cachedRecords)..where((r) => r.collection.equals(stage));
+      if (keys.isNotEmpty) {
+        del.where((r) => r.recordId.isNotIn(keys));
+        update.where((r) => r.recordId.isNotIn(keys));
+      }
+      await del.go();
+      await update.write(CachedRecordsCompanion(collection: Value(collection)));
+      await markWarmed(warmSection(collection)!);
+    });
+  }
+
+  Future<void> discardStaged(String stage) async {
+    await (_db.delete(_db.cachedRecords)..where((r) => r.collection.equals(stage))).go();
+  }
+
   /// Полная замена коллекции (или её части с данным [parentId]) свежими
   /// данными с сервера — так уходят записи, удалённые на сервере.
   Future<void> replaceRecords(
@@ -172,6 +502,7 @@ class OfflineCacheStore {
     List<OfflineRecord> records, {
     int? parentId,
     DateTime? olderThan,
+    Set<int> preserve = const {},
   }) async {
     await _db.transaction(() async {
       final del = _db.delete(_db.cachedRecords)
@@ -182,9 +513,150 @@ class OfflineCacheStore {
         ..where((t) => t.recordId.like('-%').not());
       if (parentId != null) del.where((t) => t.parentId.equals(parentId));
       if (olderThan != null) del.where((t) => t.savedAt.isSmallerThanValue(olderThan));
+      final keys = {...preserve, ...await pendingMutationIds(collection)}.map((id) => id.toString()).toSet();
+      if (keys.isNotEmpty) del.where((t) => t.recordId.isNotIn(keys));
       await del.go();
-      await putRecords(collection, records);
+      await putRecords(
+        collection,
+        keys.isEmpty ? records : records.where((r) => !keys.contains(r.id)).toList(),
+      );
     });
+  }
+
+  /// Даже удалённые локально записи нужно защищать до подтверждения сервера.
+  /// Пустой список в CachedRecords сам по себе не отличает удаление от промаха.
+  Future<Set<int>> pendingMutationIds(String collection) async {
+    final q = _db.select(_db.offlineOutbox)
+      ..where((r) => r.status.equals('synced').not() & r.operationType.equals('mutation:$collection'));
+    final owner = await _ownerId();
+    if (owner != null) q.where((r) => r.userId.equals(owner));
+    if (organizationId != null) q.where((r) => r.organizationId.equals(organizationId!));
+    return {for (final row in await q.get()) ?row.docId};
+  }
+
+  Future<int?> _ownerId() async => (await (_db.select(
+    _db.syncMetadata,
+  )..where((r) => r.syncKey.equals(_ownerKey))).getSingleOrNull())?.lastActionId;
+
+  /// Исключаем оплаты, подтверждённые снимком сервера до получения
+  /// ответа на POST. Полный журнал кассы для печати дома не загружаем.
+  Future<List<OfflineOutboxDb>> pendingCashierOperations({int? docId}) async {
+    final userId = await _ownerId();
+    if (userId == null || userId <= 0 || organizationId == null) return [];
+    final q = _db.select(_db.offlineOutbox)
+      ..where(
+        (r) =>
+            r.organizationId.equals(organizationId!) &
+            r.userId.equals(userId) &
+            r.operationType.like('cashier!_%', escapeChar: '!') &
+            r.status.isIn(const ['pending', 'syncing']),
+      );
+    if (docId != null) q.where((r) => r.docId.equals(docId));
+    q.orderBy([(r) => OrderingTerm.asc(r.id)]);
+    final pending = await q.get();
+    final docs = {for (final item in pending) ?item.docId};
+    if (docs.isEmpty) return [];
+    final confirmed = <String>{};
+    final ids = docs.toList();
+    for (var i = 0; i < ids.length; i += 500) {
+      final batch = ids.skip(i).take(500);
+      for (final row in await getRecords(OfflineCollections.cashierOperation, parentIds: batch)) {
+        if (row['client_tx_id'] case final String key) confirmed.add(key);
+      }
+    }
+    return [for (final item in pending)
+      if (item.docId != null && !confirmed.contains(item.idempotencyKey)) item];
+  }
+
+  /// Операции, принятые кассиром на этом устройстве, дополняют снимок
+  /// сервера только в границах его сессии. Повторы с тем же client_tx_id
+  /// не учитываются второй раз при обрыве сети после фиксации платежа.
+  Future<List<Map<String, dynamic>>> cashierOperations({int? docId}) async {
+    final rows = await getRecords(OfflineCollections.cashierOperation, parentId: docId);
+    final pending = await pendingCashierOperations(docId: docId);
+    for (final item in pending) {
+      final data = _decode(item.payloadJson);
+      final doc = await getRecord(OfflineCollections.paymentDocument, '${item.docId}');
+      final created = item.clientCreatedAt.toIso8601String();
+      rows.add({
+        ...?data,
+        'id': -item.id,
+        'payment_document_id': item.docId,
+        'account_id': doc?['account_id'],
+        'account_number': item.accountNumber ?? doc?['account_number'],
+        'location_id': doc?['location_id'],
+        'boiler_house_id': doc?['boiler_house_id'],
+        'operation_type': item.operationType == 'cashier_pay_auto'
+            ? 'payment'
+            : item.operationType.substring('cashier_'.length),
+        'operation_label': '${item.title} · ожидает отправки',
+        'client_tx_id': item.idempotencyKey,
+        'tx_group_id': item.idempotencyKey,
+        'payment_date': data?['payment_date'] ?? created.substring(0, 10),
+        'created_at': created,
+        'created_by': item.userId,
+        'amount': item.amount ?? data?['amount'],
+        'is_undone': false,
+        '_local_pending': true,
+      });
+    }
+    return rows;
+  }
+
+  static const _revisions = 'bootstrap_revisions';
+
+  /// A completed empty section still needs the next create event. Only
+  /// revisions published together with their data count as complete.
+  Future<Set<String>> installedProjections(Set<String> scopes, {required bool full}) async {
+    final candidates = <String>{
+      for (final name in OfflineCollections.sectionNames.keys)
+        if (full || scopes.contains(name)) name,
+      if (scopes.contains('account')) OfflineCollections.accountPhone,
+      if (scopes.contains('meter_value')) OfflineCollections.meterReading,
+      if (scopes.contains('payment_document')) OfflineCollections.xlsPaymentDetail,
+      if (scopes.contains('extra_service_subscriber')) OfflineCollections.accountExtraService,
+      if (scopes.contains('receipt_reconcile')) OfflineCollections.receiptReconcileBatch,
+      if (scopes.contains('gis_parameter')) OfflineCollections.gisParam,
+      if (scopes.contains('gis_account_basis')) OfflineCollections.gisBasis,
+      if (scopes.contains('boiler_equipment_unit') ||
+          scopes.contains('equipment_component') ||
+          scopes.contains('equipment_document'))
+        OfflineCollections.boilerEquipment,
+      if (scopes.contains('boiler_telemetry_alert')) OfflineCollections.telemetryEvent,
+      if (scopes.contains('whatsapp_dialog')) ...[
+        OfflineCollections.whatsappConversation,
+        OfflineCollections.whatsappMessage,
+      ],
+      if (scopes.contains('whatsapp_campaign')) ...[
+        OfflineCollections.whatsappDelivery,
+        OfflineCollections.whatsappEvent,
+      ],
+      if (scopes.any(const {
+        'account', 'account_phone', 'saved_location', 'resident', 'resident_profile',
+        'payment_document', 'cashier_operation', 'whatsapp_dialog', 'whatsapp_campaign',
+      }.contains)) OfflineCollections.whatsappDirectory,
+    };
+    final sections = candidates.map((name) => OfflineCollections.sectionNames[name]!).toSet();
+    if (sections.isEmpty) return {};
+    final installed = await (_db.select(
+      _db.cachedRecords,
+    )..where((t) => t.collection.equals(_revisions) & t.recordId.isIn(sections))).get();
+    return {for (final r in installed) OfflineCollections.bootstrap[r.recordId]!.$1};
+  }
+
+  Future<bool> matchesRevision(String section, Map info) async {
+    if (info['count'] is! int || (info['watermark'] ?? '').toString().isEmpty) return false;
+    final saved = await getRecord(_revisions, section);
+    if (saved == null || saved['count'] != info['count'] || saved['watermark'] != info['watermark']) {
+      return false;
+    }
+    return await countServerRecords(OfflineCollections.bootstrap[section]!.$1) == info['count'];
+  }
+
+  Future<void> saveRevision(String section, Map info) async {
+    await putRecords(_revisions, [
+      OfflineRecord(section, {'watermark': info['watermark'], 'count': info['count']}),
+    ]);
   }
 
   /// Правка записи без сети: поля из [changes] поверх сохранённого JSON.
@@ -194,26 +666,29 @@ class OfflineCacheStore {
     String id,
     Map<String, dynamic> changes,
   ) async {
-    final row = await (_db.select(_db.cachedRecords)
-          ..where((t) => t.collection.equals(collection) & t.recordId.equals(id)))
-        .getSingleOrNull();
-    if (row == null) return null;
-    final json = _decode(row.body) ?? <String, dynamic>{};
-    json.addAll(changes);
-    await putRecords(collection, [OfflineRecord(id, json, parentId: row.parentId)]);
-    return json;
+    return _db.transaction(() async {
+      final row = await (_db.select(
+        _db.cachedRecords,
+      )..where((t) => t.collection.equals(collection) & t.recordId.equals(id))).getSingleOrNull();
+      if (row == null) return null;
+      final json = _decode(row.body) ?? <String, dynamic>{};
+      json.addAll(changes);
+      final parent = parentFor(collection, json, fallback: row.parentId);
+      await putRecords(collection, [OfflineRecord(id, json, parentId: parent)]);
+      return json;
+    });
   }
 
   Future<void> deleteRecord(String collection, String id) async {
-    await (_db.delete(_db.cachedRecords)
-          ..where((t) => t.collection.equals(collection) & t.recordId.equals(id)))
-        .go();
+    await (_db.delete(
+      _db.cachedRecords,
+    )..where((t) => t.collection.equals(collection) & t.recordId.equals(id))).go();
   }
 
   Future<Map<String, dynamic>?> getRecord(String collection, String id) async {
-    final row = await (_db.select(_db.cachedRecords)
-          ..where((t) => t.collection.equals(collection) & t.recordId.equals(id)))
-        .getSingleOrNull();
+    final row = await (_db.select(
+      _db.cachedRecords,
+    )..where((t) => t.collection.equals(collection) & t.recordId.equals(id))).getSingleOrNull();
     return row == null ? null : _decode(row.body);
   }
 
@@ -222,40 +697,141 @@ class OfflineCacheStore {
     int? parentId,
     Iterable<int>? parentIds,
   }) async {
-    final q = _db.select(_db.cachedRecords)
-      ..where((t) => t.collection.equals(collection));
+    final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (parentId != null) q.where((t) => t.parentId.equals(parentId));
     if (parentIds != null) q.where((t) => t.parentId.isIn(parentIds));
     final rows = await q.get();
-    return [
-      for (final r in rows) ?_decode(r.body),
-    ];
+    return [for (final r in rows) ?_decode(r.body)];
+  }
+
+  /// Месяц доставки в часовом поясе рассылки уже вычислен сервером.
+  /// Не переносим в память всю историю сообщений для отчёта за месяц.
+  Future<List<Map<String, dynamic>>> whatsappDeliveriesForMonth(String month) async {
+    final rows = await _db.customSelect(
+      r"SELECT body FROM cached_records WHERE collection = ? AND json_extract(body, '$.month') = ?",
+      variables: [Variable.withString(OfflineCollections.whatsappDelivery), Variable.withString(month)],
+      readsFrom: {_db.cachedRecords},
+    ).get();
+    return [for (final r in rows) ?_decode(r.read<String>('body'))];
   }
 
   /// Число записей с сервера (без созданных без сети) — для сверки с
   /// /sync/status.
   Future<int> countServerRecords(String collection) async {
+    final equipmentTable = switch (collection) {
+      OfflineCollections.boilerEquipment => _db.boilerEquipmentUnitsLocal.actualTableName,
+      OfflineCollections.equipmentComponent => _db.equipmentComponentsLocal.actualTableName,
+      OfflineCollections.equipmentDocument => _db.equipmentDocumentsLocal.actualTableName,
+      OfflineCollections.equipmentChangeLog => _db.equipmentChangeLogsLocal.actualTableName,
+      _ => null,
+    };
+    if (equipmentTable != null) {
+      final count = await _db.customSelect('SELECT count(*) AS n FROM $equipmentTable WHERE backend_id > 0').getSingle();
+      return count.read<int>('n');
+    }
+    if (collection == OfflineCollections.incidentComment) {
+      final comments = _db.incidentComments;
+      final n = comments.backendId.count();
+      return (await (_db.selectOnly(comments)
+            ..addColumns([n])
+            ..where(comments.backendId.isBiggerThanValue(0)))
+          .getSingle()).read(n) ?? 0;
+    }
     final count = _db.cachedRecords.recordId.count();
-    final row = await (_db.selectOnly(_db.cachedRecords)
-          ..addColumns([count])
-          ..where(_db.cachedRecords.collection.equals(collection) &
-              _db.cachedRecords.recordId.like('-%').not()))
-        .getSingle();
+    final row =
+        await (_db.selectOnly(_db.cachedRecords)
+              ..addColumns([count])
+              ..where(
+                _db.cachedRecords.collection.equals(collection) & _db.cachedRecords.recordId.like('-%').not(),
+              ))
+            .getSingle();
     return row.read(count) ?? 0;
   }
 
+  /// Empty warmed collections also need to receive subsequent creates.
+  Future<Set<String>> knownCollections(Set<String> candidates) async {
+    if (candidates.isEmpty) return {};
+    // Index seeks instead of a DISTINCT scan over large billing archives.
+    final queries = [
+      for (final _ in candidates)
+        'SELECT ? AS name WHERE EXISTS (SELECT 1 FROM cached_records WHERE collection = ?) '
+            'OR EXISTS (SELECT 1 FROM sync_metadata WHERE sync_key = ? AND last_queried_at IS NOT NULL)',
+    ];
+    final result = await _db
+        .customSelect(
+          queries.join(' UNION ALL '),
+          variables: [
+            for (final name in candidates) ...[
+              Variable.withString(name),
+              Variable.withString(name),
+              Variable.withString('offline:${warmSection(name) ?? ''}'),
+            ],
+          ],
+        )
+        .get();
+    return {for (final row in result) row.read<String>('name')};
+  }
+
+  /// Replace only authoritative keys. A missing key is a tombstone, while a
+  /// queued local delete must not be resurrected by a delayed GET.
+  Future<void> replaceKeys(
+    String collection,
+    Set<String> keys,
+    List<OfflineRecord> records, {
+    required Set<int> preserve,
+  }) async {
+    await _db.transaction(() async {
+      final dirty = {...preserve, ...await pendingMutationIds(collection)};
+      final writable = keys.where((k) => !dirty.contains(int.tryParse(k))).toSet();
+      if (writable.isEmpty) return;
+      await (_db.delete(
+        _db.cachedRecords,
+      )..where((r) => r.collection.equals(collection) & r.recordId.isIn(writable))).go();
+      await putRecords(collection, records.where((r) => writable.contains(r.id)).toList());
+      if (collection == OfflineCollections.actionLog) {
+        // Numeric ordering matters when the sequence crosses a power of ten.
+        await _db.customUpdate(
+          'DELETE FROM cached_records WHERE collection = ? AND record_id IN '
+          '(SELECT record_id FROM cached_records WHERE collection = ? AND CAST(record_id AS INTEGER) > 0 '
+          'ORDER BY CAST(record_id AS INTEGER) DESC LIMIT -1 OFFSET 5000)',
+          variables: [Variable.withString(collection), Variable.withString(collection)],
+          updates: {_db.cachedRecords},
+        );
+      }
+    });
+  }
+
+  /// The FK itself changes via saved_location. A company rename changes only
+  /// the denormalized label and must not overwrite other pending house edits.
+  Future<void> updateCompanyLabels(Map<String, String?> names) async {
+    await _db.batch((batch) {
+      for (final entry in names.entries) {
+        batch.update(
+          _db.savedLocations,
+          SavedLocationsCompanion(
+            managementCompanyName: Value(entry.value),
+            managementCompany: entry.value == null ? const Value(null) : const Value.absent(),
+          ),
+          where: (t) => t.managementCompany.lower().equals(entry.key.toLowerCase()),
+        );
+      }
+    });
+  }
+
   Future<bool> hasCollection(String collection) async {
-    final row = await (_db.select(_db.cachedRecords)
-          ..where((t) => t.collection.equals(collection))
-          ..limit(1))
-        .getSingleOrNull();
-    return row != null;
+    final row =
+        await (_db.select(_db.cachedRecords)
+              ..where((t) => t.collection.equals(collection))
+              ..limit(1))
+            .getSingleOrNull();
+    if (row != null) return true;
+    final section = warmSection(collection);
+    return section != null && await warmedAt(section) != null;
   }
 
   /// Возвращает время сохранения записи в коллекции (для бейджа актуальности).
   Future<DateTime?> collectionSavedAt(String collection, {String? recordId}) async {
-    final q = _db.select(_db.cachedRecords)
-      ..where((t) => t.collection.equals(collection));
+    final q = _db.select(_db.cachedRecords)..where((t) => t.collection.equals(collection));
     if (recordId != null) {
       q.where((t) => t.recordId.equals(recordId));
     }
@@ -293,8 +869,11 @@ class OfflineCacheStore {
     for (final loc in rows) {
       final id = loc.backendId;
       if (id == null || id == 0 || loc.isStub) continue;
-      if (assignedOnly && loc.boilerHouseId == null) continue;
-      if (unassignedOnly && loc.boilerHouseId != null) continue;
+      final assigned = (loc.boilerHouseId ?? 0) != 0;
+      if (assignedOnly && !assigned) continue;
+      if (unassignedOnly && assigned) continue;
+      final autoOff = !loc.isOffBalance &&
+          requiresBoilerAssignment(loc.boilerHouseId, hasRso: hasRso);
       final name = loc.name ?? '';
       if (q.isNotEmpty && !name.toLowerCase().contains(q)) continue;
       final fallbackTs = (loc.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
@@ -306,6 +885,12 @@ class OfflineCacheStore {
         'latitude': loc.latitude ?? 0.0,
         'longitude': loc.longitude ?? 0.0,
         'floors': loc.floors,
+        'entrances_count': loc.entrancesCount,
+        'cadastral_number': loc.cadastralNumber,
+        'is_off_balance': loc.isOffBalance || autoOff,
+        'off_balance_since': loc.offBalanceSince,
+        'off_balance_reason': autoOff ? noBoilerBalanceReason : loc.offBalanceReason,
+        'off_balance_manual': !autoOff && loc.offBalanceManual,
         'rooms': loc.rooms,
         'total_area': loc.totalArea,
         'residents_count': loc.residentsCount,
@@ -321,11 +906,10 @@ class OfflineCacheStore {
         'fias_a_o_guid': loc.fiasAOGuid,
         'fias_ao_guid': loc.fiasAOGuid,
         'created_at': fallbackTs,
-        'updated_at': loc.updatedAt?.toIso8601String(),
+        'updated_at': loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       });
     }
-    result.sort((a, b) =>
-        '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
+    result.sort((a, b) => '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
     return result;
   }
 
@@ -348,11 +932,12 @@ class OfflineCacheStore {
         'site_manager_id': bh.siteManagerId,
         'total_boilers_count': bh.totalBoilersCount,
         'created_at': fallbackTs,
-        'updated_at': bh.updatedAt?.toIso8601String(),
+        'updated_at': bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       });
     }
-    result.sort((a, b) =>
-        '${a['address'] ?? ''}'.toLowerCase().compareTo('${b['address'] ?? ''}'.toLowerCase()));
+    result.sort(
+      (a, b) => '${a['address'] ?? ''}'.toLowerCase().compareTo('${b['address'] ?? ''}'.toLowerCase()),
+    );
     return result;
   }
 
@@ -361,26 +946,24 @@ class OfflineCacheStore {
   // ---------------------------------------------------------------------
 
   Future<void> markWarmed(String name) async {
-    await _db.into(_db.syncMetadata).insertOnConflictUpdate(
-          SyncMetadataCompanion.insert(
-            syncKey: 'offline:$name',
-            lastQueriedAt: Value(DateTime.now()),
-          ),
+    await _db
+        .into(_db.syncMetadata)
+        .insertOnConflictUpdate(
+          SyncMetadataCompanion.insert(syncKey: 'offline:$name', lastQueriedAt: Value(DateTime.now())),
         );
   }
 
   Future<DateTime?> warmedAt(String name) async {
-    final row = await (_db.select(_db.syncMetadata)
-          ..where((t) => t.syncKey.equals('offline:$name')))
-        .getSingleOrNull();
+    final row = await (_db.select(
+      _db.syncMetadata,
+    )..where((t) => t.syncKey.equals('offline:$name'))).getSingleOrNull();
     return row?.lastQueriedAt;
   }
 
   Stream<DateTime?> watchWarmedAt(String name) {
-    return (_db.select(_db.syncMetadata)
-          ..where((t) => t.syncKey.equals('offline:$name')))
-        .watchSingleOrNull()
-        .map((row) => row?.lastQueriedAt);
+    return (_db.select(
+      _db.syncMetadata,
+    )..where((t) => t.syncKey.equals('offline:$name'))).watchSingleOrNull().map((row) => row?.lastQueriedAt);
   }
 
   /// Кэш собран с правами конкретного пользователя. Если на устройстве
@@ -388,15 +971,17 @@ class OfflineCacheStore {
   /// удаляются до того, как он сможет увидеть их без сети.
   Future<void> ensureOwner(int userId) async {
     try {
-      final row = await (_db.select(_db.syncMetadata)
-            ..where((t) => t.syncKey.equals(_ownerKey)))
-          .getSingleOrNull();
+      final row = await (_db.select(
+        _db.syncMetadata,
+      )..where((t) => t.syncKey.equals(_ownerKey))).getSingleOrNull();
       if (row?.lastActionId == userId) return;
       if (row != null) {
         logDebug('🔐 [OfflineCache] Owner changed ${row.lastActionId} → $userId, clearing');
         await clearAll();
       }
-      await _db.into(_db.syncMetadata).insertOnConflictUpdate(
+      await _db
+          .into(_db.syncMetadata)
+          .insertOnConflictUpdate(
             SyncMetadataCompanion.insert(
               syncKey: _ownerKey,
               lastActionId: Value(userId),
@@ -413,13 +998,12 @@ class OfflineCacheStore {
   /// Удаляет всё офлайн-содержимое — при выходе и перед входом другого
   /// пользователя: кэш собран с ЕГО правами, следующему он не положен.
   Future<void> clearAll() async {
-    try {
-      await _db.delete(_db.httpCacheEntries).go();
+    await _db.transaction(() async {
+      await invalidateAllHttp();
+      await OfflineBlobStore(_db).clearCache();
       await _db.delete(_db.cachedRecords).go();
       await (_db.delete(_db.syncMetadata)..where((t) => t.syncKey.like('offline:%'))).go();
-    } catch (e) {
-      logDebug('⚠️ [OfflineCache] clear failed: $e');
-    }
+    });
   }
 
   static Map<String, dynamic>? _decode(String body) {

@@ -2,51 +2,71 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../models/activity_models.dart';
 import '../services/activity_service.dart';
 import '../services/realtime_service.dart';
+import '../services/realtime_event_bus.dart';
 import 'dart:developer' as dev;
 
 part 'activity_providers.g.dart';
 
 @riverpod
 class IncidentActivityFeed extends _$IncidentActivityFeed {
+  int _generation = 0;
+  int _request = 0;
+  final _inFlight = <int, IncidentActivity>{};
+
   @override
   Future<List<IncidentActivity>> build(int incidentId) async {
-    final activityService = ref.watch(activityServiceProvider);
-    final initialActivities = await activityService.getActivities(incidentId);
-
-    final realtimeService = ref.watch(realtimeServiceProvider);
-    
-    // Auto-connect when this provider is active
-    realtimeService.connect();
-
-    final subscription = realtimeService.messages.listen((message) {
-      _handleRealtimeMessage(message);
+    final generation = ++_generation;
+    final service = ref.watch(activityServiceProvider);
+    final realtime = ref.watch(realtimeServiceProvider);
+    final subscription = realtime.messages.listen(_handleRealtimeMessage);
+    final reconnectSub = realtime.onReconnect.listen((_) => _refresh());
+    final restored = ref.watch(realtimeEventBusProvider).onEntitiesCoalesced(
+      const {'incident', 'incident_photo', 'incident_comment', 'comment', 'incident_attachment'},
+      readsFromServer: true,
+      where: (event) {
+        if (event.isBulkReload) return true;
+        if (event.entityType == 'incident') return event.affectsId(incidentId);
+        final owner = event.entityData?['incident_id'] ?? event.changes?['incident_id'] ??
+            (event.parentType == 'incident' || event.parentType == null ? event.parentId : null);
+        return owner.toString() == incidentId.toString();
+      },
+    ).listen((events) {
+      final ids = state.value?.map((item) => item.id).toSet() ?? const <int>{};
+      if (events.any((e) => e.isBulkReload || !ids.contains(e.actionLogId))) _refresh();
     });
-    final reconnectSub = realtimeService.onReconnect.listen((_) async {
-      try {
-        final fresh = await activityService.getActivities(incidentId);
-        if (!ref.mounted) return;
-        fresh.sort((a, b) {
-          final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
-          final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
-          return bDate.compareTo(aDate);
-        });
-        state = AsyncData(fresh);
-      } catch (_) {}
-    });
-
     ref.onDispose(() {
+      ++_generation;
       subscription.cancel();
       reconnectSub.cancel();
+      restored.cancel();
     });
+    _inFlight.clear();
+    final request = ++_request;
+    final fetched = await service.getActivities(incidentId);
+    if (!ref.mounted || generation != _generation) return const [];
+    if (request != _request && state.value != null) return state.value!;
+    return _merge(fetched);
+  }
 
-    // Sort by timestamp descending (newest first)
-    initialActivities.sort((a, b) {
-      final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
-      final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
-      return bDate.compareTo(aDate);
+  List<IncidentActivity> _merge(List<IncidentActivity> fetched) {
+    final result = <int, IncidentActivity>{..._inFlight, for (final item in fetched) item.id: item};
+    final rows = result.values.toList()..sort((a, b) {
+      final left = DateTime.tryParse(a.timestamp);
+      final right = DateTime.tryParse(b.timestamp);
+      if (left == null || right == null || left == right) return b.id.compareTo(a.id);
+      return right.compareTo(left);
     });
+    return rows.take(100).toList();
+  }
 
-    return initialActivities;
+  Future<void> _refresh() async {
+    if (!ref.mounted) return;
+    final generation = _generation;
+    final request = ++_request;
+    _inFlight.clear();
+    final latest = await ref.read(activityServiceProvider).getActivities(incidentId);
+    if (!ref.mounted || generation != _generation || request != _request) return;
+    state = AsyncData(_merge(latest));
   }
 
   void _handleRealtimeMessage(Map<String, dynamic> message) {
@@ -68,18 +88,7 @@ class IncidentActivityFeed extends _$IncidentActivityFeed {
 
     final actionType = (data['action_type'] as String? ?? '').toLowerCase();
     if (entityType == 'system' && actionType == 'reload') {
-      Future.microtask(() async {
-        try {
-          final fresh = await ref.read(activityServiceProvider).getActivities(incidentId);
-          if (!ref.mounted) return;
-          fresh.sort((a, b) {
-            final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
-            final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
-            return bDate.compareTo(aDate);
-          });
-          state = AsyncData(fresh);
-        } catch (_) {}
-      });
+      _refresh();
       return;
     }
 
@@ -102,17 +111,10 @@ class IncidentActivityFeed extends _$IncidentActivityFeed {
   }
 
   void _addActivity(IncidentActivity activity) {
-    state.whenData((activities) {
-      // Deduplicate
-      if (activities.any((a) => a.id == activity.id)) return;
-      
-      final updatedList = [activity, ...activities];
-      updatedList.sort((a, b) {
-        final aDate = DateTime.tryParse(a.timestamp) ?? DateTime.now();
-        final bDate = DateTime.tryParse(b.timestamp) ?? DateTime.now();
-        return bDate.compareTo(aDate);
-      });
-      state = AsyncData(updatedList);
-    });
+    _inFlight[activity.id] = activity;
+    if (_inFlight.length > 100) _inFlight.remove(_inFlight.keys.first);
+    final activities = state.value;
+    if (activities == null || activities.any((a) => a.id == activity.id)) return;
+    state = AsyncData(_merge(activities));
   }
 }

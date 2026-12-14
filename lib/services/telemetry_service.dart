@@ -13,6 +13,8 @@ import '../database/database.dart';
 import '../models/telemetry_models.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'offline_cache_store.dart';
 
 final telemetryServiceProvider = Provider<TelemetryService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -38,6 +40,8 @@ class TelemetryService {
     BoilerTelemetryLatestModel latest, {
     int activeAlertsCount = 0,
   }) async {
+    // Учебный кадр не должен вытеснять реальный замер при офлайн-старте.
+    if (latest.source == 'simulator') return;
     await _db.into(_db.boilerTelemetryLatestLocal).insertOnConflictUpdate(
           BoilerTelemetryLatestLocalCompanion.insert(
             boilerHouseId: Value(latest.boilerHouseId),
@@ -63,49 +67,74 @@ class TelemetryService {
         .go();
   }
 
-  /// Читает последний локальный снимок котельной из Drift (для мгновенного офлайн-старта).
-  Future<BoilerTelemetryLatestModel?> getCachedLatest(int boilerHouseId) async {
-    final row = await (_db.select(_db.boilerTelemetryLatestLocal)
-          ..where((t) => t.boilerHouseId.equals(boilerHouseId)))
-        .getSingleOrNull();
-    if (row == null) return null;
-    try {
-      final decoded = jsonDecode(row.payloadJson);
-      if (decoded is Map<String, dynamic>) {
-        return BoilerTelemetryLatestModel.fromJson(decoded);
-      }
-    } catch (_) {}
-    return null;
+  // Снимки bootstrap доступны ещё до первого открытия котельной. Уже после
+  // прогрева мог прийти более свежий кадр WebSocket, хранящийся отдельно.
+  static Map<String, dynamic> _asSnapshot(Map<String, dynamic> item) {
+    final measured = DateTime.tryParse(item['measured_at']?.toString() ?? '');
+    return {
+      ...item,
+      'is_online': false,
+      if (measured != null)
+        'age_seconds': DateTime.now().difference(measured).inSeconds.clamp(0, 0x7fffffff),
+    };
   }
 
-  Future<List<TelemetryOverviewModel>> getCachedOverview() async {
-    final rows = await _db.select(_db.boilerTelemetryLatestLocal).get();
-    return rows
-        .map(
-          (r) => TelemetryOverviewModel(
-            boilerHouseId: r.boilerHouseId,
-            isOnline: false,
-            source: r.source,
-            overallStatus: r.overallStatus,
-            statusHeadline: r.statusHeadline,
-            thermalPowerGcalH: r.thermalPowerGcalH,
-            efficiencyPct: r.efficiencyPct,
-            supplyTempC: r.supplyTempC,
-            returnTempC: r.returnTempC,
-            activeAlertsCount: r.activeAlertsCount,
-            measuredAt: DateTime.tryParse(r.measuredAt ?? '') ?? r.cachedAt,
-          ),
-        )
-        .toList();
+  Future<Map<int, Map<String, dynamic>>> _cachedReadings([int? id]) async {
+    final result = <int, Map<String, dynamic>>{};
+    void merge(Map<String, dynamic> row) {
+      final boiler = row['boiler_house_id'];
+      final measured = DateTime.tryParse(row['measured_at']?.toString() ?? '');
+      if (boiler is! int || row['source'] == 'simulator' || measured == null) return;
+      final previous = DateTime.tryParse(result[boiler]?['measured_at']?.toString() ?? '');
+      if (previous == null || !measured.isBefore(previous)) result[boiler] = _asSnapshot(row);
+    }
+
+    for (final row in await OfflineCacheStore(_db).getRecords(OfflineCollections.telemetryLatest, parentId: id)) {
+      merge(row);
+    }
+    final query = _db.select(_db.boilerTelemetryLatestLocal);
+    if (id != null) query.where((t) => t.boilerHouseId.equals(id));
+    for (final row in await query.get()) {
+      if (row.source == 'simulator') continue;
+      try {
+        final payload = jsonDecode(row.payloadJson);
+        if (payload is Map<String, dynamic>) {
+          merge({...payload, 'active_alerts_count': row.activeAlertsCount});
+        }
+      } on FormatException {
+        // Сохраняем исправный снимок bootstrap при повреждении локального кадра.
+      }
+    }
+    return result;
   }
+
+  Future<BoilerTelemetryLatestModel?> getCachedLatest(int boilerHouseId) async {
+    final row = (await _cachedReadings(boilerHouseId))[boilerHouseId];
+    return row == null ? null : BoilerTelemetryLatestModel.fromJson(row);
+  }
+
+  Future<List<TelemetryOverviewModel>> getCachedOverview() async => [
+    for (final row in (await _cachedReadings()).values) TelemetryOverviewModel.fromJson(row),
+  ];
 
   Future<List<TelemetryOverviewModel>> fetchOverview() async {
     final resp = await _dio.get<dynamic>('/telemetry/overview');
     final list = resp.data as List<dynamic>? ?? const [];
-    return list
-        .whereType<Map<String, dynamic>>()
-        .map(TelemetryOverviewModel.fromJson)
-        .toList();
+    final cached = resp.extra[offlineCacheExtraKey] == true;
+    final overview = <int, TelemetryOverviewModel>{};
+    for (final row in list.whereType<Map<String, dynamic>>()) {
+      final reading = TelemetryOverviewModel.fromJson(cached ? _asSnapshot(row) : row);
+      overview[reading.boilerHouseId] = reading;
+    }
+    if (cached) {
+      for (final reading in await getCachedOverview()) {
+        final previous = overview[reading.boilerHouseId];
+        if (previous == null || reading.measuredAt.isAfter(previous.measuredAt)) {
+          overview[reading.boilerHouseId] = reading;
+        }
+      }
+    }
+    return overview.values.toList();
   }
 
   Future<List<BoilerHouseComparisonItemModel>> fetchComparison() async {
@@ -113,7 +142,9 @@ class TelemetryService {
     final list = resp.data as List<dynamic>? ?? const [];
     return list
         .whereType<Map<String, dynamic>>()
-        .map(BoilerHouseComparisonItemModel.fromJson)
+        .map((row) => BoilerHouseComparisonItemModel.fromJson(
+              resp.extra[offlineCacheExtraKey] == true ? _asSnapshot(row) : row,
+            ))
         .toList();
   }
 
@@ -133,9 +164,19 @@ class TelemetryService {
 
   Future<BoilerDigitalTwinModel> fetchDigitalTwin(int boilerHouseId) async {
     final resp = await _dio.get<dynamic>('/boiler-houses/$boilerHouseId/digital-twin');
-    final model = BoilerDigitalTwinModel.fromJson(
-      Map<String, dynamic>.from(resp.data as Map),
-    );
+    final data = Map<String, dynamic>.from(resp.data as Map);
+    if (resp.extra[offlineCacheExtraKey] == true) {
+      final latest = data['latest'];
+      if (latest is Map<String, dynamic>) data['latest'] = _asSnapshot(latest);
+      final twin = BoilerDigitalTwinModel.fromJson(data);
+      final local = await getCachedLatest(boilerHouseId);
+      if (local != null && twin.config.activeScenarioCode == null &&
+          (twin.latest == null || local.measuredAt.isAfter(twin.latest!.measuredAt))) {
+        return twin.copyWith(latest: local);
+      }
+      return twin;
+    }
+    final model = BoilerDigitalTwinModel.fromJson(data);
     if (model.latest != null) {
       await cacheLatestLocally(
         model.latest!,
@@ -173,6 +214,7 @@ class TelemetryService {
       data: {
         'scenario_code': scenarioCode,
         'tick_index': tickIndex,
+        if (tickIndex > 0) 'advance_only': true,
         'seed_history': seedHistory,
         'seed_days': seedDays,
         'outdoor_temp_c': outdoorTempC,

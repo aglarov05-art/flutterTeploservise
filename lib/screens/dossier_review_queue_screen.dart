@@ -32,6 +32,7 @@ class _DossierReviewQueueScreenState
     _load();
     subscribeRealtime(
       {'resident_profile', 'resident_document', 'resident', 'account'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
@@ -42,7 +43,10 @@ class _DossierReviewQueueScreenState
     super.dispose();
   }
 
+  int _liveRequest = 0;
+
   Future<void> _load({bool silent = false}) async {
+    final load = ++_liveRequest;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -54,14 +58,14 @@ class _DossierReviewQueueScreenState
             status: _status,
             search: _searchCtrl.text,
           );
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       setState(() {
         _page = page;
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (!silent || _page == null) {
         setState(() {
           _error = '$e';

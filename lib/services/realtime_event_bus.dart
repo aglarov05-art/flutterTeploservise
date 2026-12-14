@@ -139,7 +139,17 @@ class RealtimeDomainEvent {
 
   /// Затрагивает ли событие запись с данным [id].
   bool affectsId(Object id) {
-    if (isBulkReload) return true;
+    // Legacy reloads may include an incomplete list. Only a committed
+    // notification with explicitly complete keys may narrow a reload.
+    if (isBulkReload) {
+      if (isSystemReload ||
+          changes?['point_reload'] != true ||
+          affectedIds == null ||
+          affectedIds!.isEmpty) {
+        return true;
+      }
+      return affectedIds!.any((value) => value.toString() == id.toString());
+    }
     final idStr = id.toString();
     if (entityId != null && entityId == idStr) return true;
     if (id is int && entityIdInt != null && entityIdInt == id) return true;
@@ -217,7 +227,7 @@ class RealtimeDomainEvent {
       actorName: raw['actor_name']?.toString(),
       updatedAt: updatedAt,
       deviceId: raw['device_id']?.toString(),
-      actionLogId: _toInt(raw['id']) ?? _toInt(raw['action_log_id']),
+      actionLogId: _toInt(raw['action_log_id']) ?? _toInt(raw['id']),
       receivedAt: DateTime.now(),
     );
   }
@@ -234,10 +244,17 @@ class RealtimeDomainEvent {
 /// Типизированная шина доменных WebSocket-событий и системных событий приложения.
 class RealtimeEventBus {
   final _controller = StreamController<RealtimeDomainEvent>.broadcast();
+  // Collect a committed burst synchronously. Subscribers to the coalesced
+  // stream still run asynchronously, before the next timer or raster frame.
+  final _remoteReaders = StreamController<RealtimeDomainEvent>.broadcast(sync: true);
+  final _remoteEvents = StreamController<RealtimeDomainEvent>.broadcast();
   final _appEventController = StreamController<AppEvent>.broadcast();
   bool _disposed = false;
 
   Stream<RealtimeDomainEvent> get all => _controller.stream;
+
+  /// Все события для журнала, который читает данные напрямую с сервера.
+  Stream<RealtimeDomainEvent> get remoteEvents => _remoteEvents.stream;
 
   /// Поток системных событий (`AppEvent.logout`, `AppEvent.permissionsStale`).
   Stream<AppEvent> get appEvents => _appEventController.stream;
@@ -247,9 +264,18 @@ class RealtimeEventBus {
     _appEventController.add(event);
   }
 
-  void publish(RealtimeDomainEvent event) {
+  /// A server-only view can start its GET once stale HTTP responses have
+  /// been invalidated. Drift readers still wait for the local transaction.
+  void publishForRemoteReaders(RealtimeDomainEvent event) {
+    if (_disposed) return;
+    _remoteEvents.add(event);
+    _remoteReaders.add(event);
+  }
+
+  void publish(RealtimeDomainEvent event, {bool includeRemoteReaders = true}) {
     if (_disposed || _controller.isClosed) return;
     _controller.add(event);
+    if (includeRemoteReaders) publishForRemoteReaders(event);
   }
 
   /// Подписка на события конкретной сущности с опциональными фильтрами.
@@ -281,14 +307,16 @@ class RealtimeEventBus {
   }
 
   /// Подписка на несколько типов сущностей со схлопыванием пачки событий
-  /// в одно срабатывание за окно [window] (по умолчанию 60 мс).
+  /// в одно срабатывание за [window]. При Duration.zero объединяем
+  /// все сообщения текущего такта, не откладывая серию до затишья.
   ///
   /// Защищает UI от каскада лишних HTTP-перезапросов при массовых операциях
   /// (например, кассовая операция эмитит одновременно `payment_document` и
   /// `cashier_operation`).
   Stream<List<RealtimeDomainEvent>> onEntitiesCoalesced(
     Set<String> entityTypes, {
-    Duration window = const Duration(milliseconds: 60),
+    bool readsFromServer = false,
+    Duration window = Duration.zero,
     bool Function(RealtimeDomainEvent event)? where,
   }) {
     final normalized = entityTypes.map((e) => e.toLowerCase()).toSet();
@@ -300,7 +328,7 @@ class RealtimeEventBus {
     void flush() {
       timer?.cancel();
       timer = null;
-      if (buffer.isEmpty || out.isClosed) return;
+      if (_disposed || buffer.isEmpty || out.isClosed) return;
       final batch = List<RealtimeDomainEvent>.from(buffer);
       buffer.clear();
       out.add(batch);
@@ -308,13 +336,18 @@ class RealtimeEventBus {
 
     out = StreamController<List<RealtimeDomainEvent>>.broadcast(
       onListen: () {
-        sub ??= _controller.stream.listen((event) {
+        final events = readsFromServer ? _remoteReaders.stream : _controller.stream;
+        sub ??= events.listen((event) {
           final matched = event.isSystemReload ||
               normalized.any((t) => event.matchesEntity(t));
           if (!matched) return;
           if (where != null && !event.isSystemReload && !where(event)) return;
           buffer.add(event);
-          timer ??= Timer(window, flush);
+          if (readsFromServer && window == Duration.zero) {
+            if (buffer.length == 1) scheduleMicrotask(flush);
+          } else {
+            timer ??= Timer(window, flush);
+          }
         });
       },
       onCancel: () {
@@ -334,6 +367,8 @@ class RealtimeEventBus {
   void dispose() {
     _disposed = true;
     _controller.close();
+    _remoteReaders.close();
+    _remoteEvents.close();
     _appEventController.close();
   }
 }

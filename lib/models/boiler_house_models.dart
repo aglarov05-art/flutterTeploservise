@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import '../utils/api_json.dart';
 import 'incident_models.dart';
 
 part 'boiler_house_models.g.dart';
@@ -18,6 +19,7 @@ class BoilerHouseResponse {
   final String? siteNumber;
   final String? siteManager;
   final int? siteManagerId;
+  @JsonKey(name: 'boiler_house_uuid', readValue: readApiIdentifier)
   final String? boilerHouseUUID;
   final int? incidentCount;
   final List<PhotoInfo>? photos;
@@ -43,7 +45,10 @@ class BoilerHouseResponse {
     this.totalBoilersCount,
   });
 
-  factory BoilerHouseResponse.fromJson(Map<String, dynamic> json) => _$BoilerHouseResponseFromJson(json);
+  factory BoilerHouseResponse.fromJson(Map<String, dynamic> json) =>
+      _$BoilerHouseResponseFromJson(json['management_company_id'] is num
+          ? {...json, 'management_company_id': json['management_company_id'].toString()}
+          : json);
   Map<String, dynamic> toJson() => _$BoilerHouseResponseToJson(this);
 }
 
@@ -57,6 +62,7 @@ class BoilerHouseCreate {
   final String? siteNumber;
   final String? siteManager;
   final int? siteManagerId;
+  @JsonKey(name: 'boiler_house_uuid', readValue: readApiIdentifier)
   final String? boilerHouseUUID;
   final int? totalBoilersCount;
 
@@ -102,5 +108,14 @@ class BoilerHouseUpdate {
   });
 
   factory BoilerHouseUpdate.fromJson(Map<String, dynamic> json) => _$BoilerHouseUpdateFromJson(json);
-  Map<String, dynamic> toJson() => _$BoilerHouseUpdateToJson(this);
+  Map<String, dynamic> toJson() {
+    final data = _$BoilerHouseUpdateToJson(this);
+    // Drift не хранит идентификатор УК у котельной. Не отвязываем УК при
+    // сохранении её контура и не обнуляем число котлов из старого кэша.
+    if (additionalData?['building_polygon'] != null) {
+      if (managementCompanyId == null) data.remove('management_company_id');
+      if (totalBoilersCount == null) data.remove('total_boilers_count');
+    }
+    return data;
+  }
 }

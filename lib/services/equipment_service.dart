@@ -15,6 +15,7 @@ import '../repositories/sync_repository.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'offline_cache_interceptor.dart';
 import 'realtime_event_bus.dart';
 import 'tenant_service.dart';
 
@@ -25,6 +26,34 @@ final equipmentServiceProvider = Provider<EquipmentService>((ref) {
   return EquipmentService(dio, syncRepo, deviceIdService);
 });
 
+/// Перенос агрегата затрагивает обе котельные. Для старого события без
+/// владельца перечитываются только открытые карточки.
+bool affectsBoilerHouse(RealtimeDomainEvent event, int boilerHouseId) {
+  if (event.isSystemReload) return true;
+  final ids = event.changes?['affected_boiler_house_ids'];
+  if (ids is List && ids.isNotEmpty) {
+    return ids.any((id) => '$id' == '$boilerHouseId');
+  }
+  if (event.entityType == 'boiler_house') return event.affectsId(boilerHouseId);
+  final owner = event.entityData?['boiler_house_id'] ?? event.changes?['boiler_house_id'] ??
+      (event.parentType == 'boiler_house' ? event.parentId : null);
+  return owner == null || owner.toString() == '$boilerHouseId';
+}
+
+const equipmentEvents = {
+  'boiler_equipment_unit', 'equipment_component', 'equipment_document',
+  'equipment_change_log', 'incident_equipment_defect', 'maintenance_task',
+};
+
+bool affectsEquipmentUnit(RealtimeDomainEvent event, int unitId, int boilerHouseId) {
+  if (event.entityType == 'boiler_equipment_unit') return event.affectsId(unitId);
+  final owner = event.entityData?['equipment_unit_id'] ?? event.changes?['equipment_unit_id'] ??
+      event.entityData?['unit_id'] ?? event.changes?['unit_id'] ??
+      (event.parentType == 'boiler_equipment_unit' ? event.parentId : null);
+  if (owner != null) return owner.toString() == '$unitId';
+  return affectsBoilerHouse(event, boilerHouseId);
+}
+
 /// Реактивная сводка оборудования котельной (онлайн с авто-кэшем в Drift,
 /// офлайн-фолбэком и авто-инвалидацией по WebSocket / смене организации).
 final boilerHouseEquipmentSummaryProvider = FutureProvider.autoDispose
@@ -34,17 +63,14 @@ final boilerHouseEquipmentSummaryProvider = FutureProvider.autoDispose
   final sub = bus
       .onEntitiesCoalesced(
         const {
-          'boiler_equipment_unit',
-          'equipment_component',
-          'equipment_document',
-          'equipment_change_log',
+          ...equipmentEvents,
           'incident',
           'saved_location',
           'boiler_house',
         },
-        window: const Duration(milliseconds: 250),
+        where: (e) => affectsBoilerHouse(e, boilerHouseId),
       )
-      .listen((_) => ref.invalidateSelf());
+      .listen((_) { if (ref.mounted) ref.invalidateSelf(); });
   ref.onDispose(sub.cancel);
   final service = ref.watch(equipmentServiceProvider);
   return service.getBoilerHouseSummary(boilerHouseId);
@@ -129,15 +155,23 @@ class EquipmentService {
     int boilerHouseId, {
     bool allowOfflineFallback = true,
   }) async {
+    final version = _syncRepository.snapshotVersion('equipment');
     try {
       final resp = await _dio.get('/equipment/boiler-houses/$boilerHouseId/summary');
       final model = BoilerHouseEquipmentSummaryModel.fromJson(
         Map<String, dynamic>.from(resp.data as Map),
       );
-      await _syncRepository.upsertBoilerHouseEquipmentSummary(model);
+      if (resp.extra[offlineCacheExtraKey] == true || model.boilerHouseId != boilerHouseId) {
+        throw StateError('Authoritative boiler summary required');
+      }
+      await _syncRepository.applySnapshotIfCurrent('equipment', version,
+          () => _syncRepository.upsertBoilerHouseEquipmentSummary(model));
       return model;
     } catch (e) {
-      if (!allowOfflineFallback) rethrow;
+      if (!allowOfflineFallback ||
+          (e is DioException && const [403, 404, 410].contains(e.response?.statusCode))) {
+        rethrow;
+      }
       return _syncRepository.computeOfflineBoilerHouseSummary(boilerHouseId);
     }
   }
@@ -160,6 +194,7 @@ class EquipmentService {
     bool allowOfflineFallback = true,
   }) async {
     try {
+      final version = _syncRepository.snapshotVersion('equipment');
       final resp = await _dio.get(
         '/equipment/units/$unitId',
         queryParameters: {'include_archived': includeArchived},
@@ -173,10 +208,17 @@ class EquipmentService {
         documents: raw.documents.map(_normalizeDoc).toList(),
         changeLogs: raw.changeLogs,
       );
-      await _syncRepository.upsertUnitDetail(normalized);
+      if (resp.extra[offlineCacheExtraKey] == true || normalized.unit.id != unitId) {
+        throw StateError('Authoritative equipment detail required');
+      }
+      await _syncRepository.applySnapshotIfCurrent('equipment', version,
+          () => _syncRepository.upsertUnitDetail(normalized, includeArchived: includeArchived));
       return normalized;
     } catch (e) {
-      if (!allowOfflineFallback) rethrow;
+      if (!allowOfflineFallback ||
+          (e is DioException && const [403, 404, 410].contains(e.response?.statusCode))) {
+        rethrow;
+      }
       final offline = await _syncRepository.getOfflineUnitDetail(
         unitId,
         includeArchived: includeArchived,

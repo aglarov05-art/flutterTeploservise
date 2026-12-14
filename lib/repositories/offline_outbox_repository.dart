@@ -1,11 +1,17 @@
 import 'dart:convert';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
+import 'building_photo_projection.dart';
+import '../services/offline_blob_store.dart';
+import '../services/offline_cache_store.dart';
+import '../services/offline_file_staging_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
+
+part 'outbox_projection.dart';
 
 /// Статусы записи в транзакционной офлайн-очереди кассы (`offline_outbox`).
 class OutboxStatus {
@@ -31,6 +37,9 @@ class OutboxOperationType {
   static const cashierCreateDocument = 'cashier_create_document';
   static const incidentChatMessage = 'incident_chat_message';
 
+  static const fileImport = 'file_import';
+  static const templateUpload = 'template_upload';
+  static bool isMutation(String type) => type.startsWith('mutation:');
   static bool isCashierOperation(String type) => type.startsWith('cashier_');
   static bool isChatOperation(String type) => type == incidentChatMessage;
 }
@@ -130,6 +139,10 @@ class OfflineOutboxRepository {
 
   OfflineOutboxRepository(this._db);
 
+  OfflineBlobStore get blobs => OfflineBlobStore(_db);
+  OfflineFileStagingService get staging => OfflineFileStagingService(blobs);
+  Future<T> transaction<T>(Future<T> Function() body) => _db.transaction(body);
+
   /// Атомарно добавляет операцию в `offline_outbox` со статусом `pending`.
   Future<OfflineOutboxDb> enqueue({
     required int organizationId,
@@ -151,12 +164,13 @@ class OfflineOutboxRepository {
     final createdUtc = (clientCreatedAt ?? DateTime.now()).toUtc();
     final nowUtc = DateTime.now().toUtc();
 
-    // Гарантируем, что client_tx_id и client_created_at лежат в теле запроса.
-    final normalizedPayload = Map<String, dynamic>.from(payload)
-      ..putIfAbsent('client_tx_id', () => key)
-      ..putIfAbsent('client_created_at', () => createdUtc.toIso8601String());
+    final normalizedPayload = Map<String, dynamic>.from(payload);
+    if (OutboxOperationType.isCashierOperation(operationType)) {
+      normalizedPayload.putIfAbsent('client_tx_id', () => key);
+      normalizedPayload.putIfAbsent('client_created_at', () => createdUtc.toIso8601String());
+    }
 
-    final id = await _db.into(_db.offlineOutbox).insert(
+    await _db.into(_db.offlineOutbox).insert(
           OfflineOutboxCompanion.insert(
             organizationId: Value(organizationId),
             userId: Value(userId),
@@ -179,10 +193,19 @@ class OfflineOutboxRepository {
 
     final row = await (_db.select(_db.offlineOutbox)
           ..where((t) =>
-              id > 0 ? t.id.equals(id) : t.idempotencyKey.equals(key)))
+              t.idempotencyKey.equals(key) &
+              t.organizationId.equals(organizationId) & t.userId.equals(userId)))
         .getSingle();
     return row;
   }
+
+  Stream<List<OfflineOutboxDb>> watchImportChecks(OutboxActorScope scope) =>
+      (_db.select(_db.offlineOutbox)
+          ..where((t) => t.organizationId.equals(scope.organizationId) &
+              t.userId.equals(scope.userId) &
+              t.operationType.equals(OutboxOperationType.fileImport) &
+              t.status.equals(OutboxStatus.synced))
+          ..orderBy([(t) => OrderingTerm.desc(t.id)])).watch();
 
   /// Активные (ещё не синхронизированные) записи кассира строго FIFO.
   Stream<List<OfflineOutboxDb>> watchActiveItems({
@@ -192,7 +215,7 @@ class OfflineOutboxRepository {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
-          (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
+          t.userId.equals(userId) &
           t.status.isNotValue(OutboxStatus.synced))
       ..orderBy([(t) => OrderingTerm.asc(t.clientCreatedAt)]);
     return q.watch();
@@ -207,7 +230,7 @@ class OfflineOutboxRepository {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
-          (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
+          t.userId.equals(userId) &
           t.docId.equals(docId) &
           t.operationType.like('cashier_%') &
           t.status.isNotValue(OutboxStatus.synced))
@@ -224,7 +247,7 @@ class OfflineOutboxRepository {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
-          (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
+          t.userId.equals(userId) &
           t.docId.equals(incidentId) &
           t.operationType.equals(OutboxOperationType.incidentChatMessage) &
           t.status.isNotValue(OutboxStatus.synced))
@@ -281,18 +304,33 @@ class OfflineOutboxRepository {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
-          (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
+          t.userId.equals(userId) &
           t.status.equals(OutboxStatus.pending))
       ..orderBy([
         (t) => OrderingTerm.asc(t.clientCreatedAt),
         (t) => OrderingTerm.asc(t.id),
       ]);
     final rows = await q.get();
+    rows.sort((a, b) {
+      final byRank = dependencyRank(a).compareTo(dependencyRank(b));
+      if (byRank != 0) return byRank;
+      final byTime = a.clientCreatedAt.compareTo(b.clientCreatedAt);
+      return byTime != 0 ? byTime : a.id.compareTo(b.id);
+    });
     if (ignoreSchedule) return rows;
     return rows
         .where((r) => r.nextRetryAt == null || !current.isBefore(r.nextRetryAt!.toUtc()))
         .toList();
   }
+
+  // Keep existing cashier/chat FIFO. Temporary parents and their updates
+  // precede child operations, even when a clock jumps between writes.
+  static int dependencyRank(OfflineOutboxDb row) => switch (row.operationType) {
+    'mutation:account' => 0,
+    'mutation:meter' || 'mutation:gis_entrance' || 'mutation:extra_service' => 1,
+    'mutation:meter_value' => 2,
+    _ => 3,
+  };
 
   /// Все несинхронизированные записи организации (для финансового предохранителя
   /// закрытия смены/периода и проверки при выходе/смене организации).
@@ -304,7 +342,7 @@ class OfflineOutboxRepository {
     final q = _db.select(_db.offlineOutbox)
       ..where((t) =>
           t.organizationId.equals(organizationId) &
-          (userId != null && userId > 0
+          (userId != null
               ? t.userId.equals(userId)
               : const Constant(true)) &
           (cashierOnly
@@ -341,6 +379,15 @@ class OfflineOutboxRepository {
       status: const Value(OutboxStatus.pending),
       updatedAt: Value(DateTime.now().toUtc()),
     ));
+  }
+
+  /// Atomic claim prevents a stale list read from undoing a cancellation.
+  Future<bool> claim(int id) async {
+    final changed = await (_db.update(_db.offlineOutbox)
+          ..where((t) => t.id.equals(id) & t.status.equals(OutboxStatus.pending)))
+        .write(OfflineOutboxCompanion(status: const Value(OutboxStatus.syncing),
+          updatedAt: Value(DateTime.now().toUtc())));
+    return changed == 1;
   }
 
   Future<void> markSyncing(int id) {
@@ -397,15 +444,31 @@ class OfflineOutboxRepository {
   }
 
   /// Возвращает ошибочную запись обратно в `pending` для ручного повтора.
-  Future<void> retryItem(int id) {
-    return (_db.update(_db.offlineOutbox)..where((t) => t.id.equals(id))).write(
-      OfflineOutboxCompanion(
-        status: const Value(OutboxStatus.pending),
-        nextRetryAt: const Value(null),
-        updatedAt: Value(DateTime.now().toUtc()),
-      ),
-    );
-  }
+  Future<bool> retryItem(int id, {String? reviewedVersion}) => transaction(() async {
+    final row = await getById(id);
+    if (row == null || row.status != OutboxStatus.failedNeedsReview) return false;
+    final payload = decodePayload(row);
+    final conflict = payload['_server_conflict'];
+    if (conflict != null) {
+      if (conflict is! Map || conflict['current_entity'] is! Map ||
+          !OutboxOperationType.isMutation(row.operationType) ||
+          payload['create'] == true || payload['delete'] == true ||
+          reviewedVersion == null || DateTime.tryParse(reviewedVersion) == null ||
+          conflict['updated_at'] != reviewedVersion) {
+        return false;
+      }
+      payload..remove('_server_conflict')..['version'] = reviewedVersion;
+    }
+    final changed = await (_db.update(_db.offlineOutbox)
+          ..where((t) => t.id.equals(id) & t.status.equals(OutboxStatus.failedNeedsReview)))
+        .write(OfflineOutboxCompanion(
+          status: const Value(OutboxStatus.pending),
+          nextRetryAt: const Value(null),
+          payloadJson: Value(jsonEncode(payload)),
+          updatedAt: Value(DateTime.now().toUtc()),
+        ));
+    return changed == 1;
+  });
 
   Future<void> retryAllFailed({
     required int organizationId,
@@ -414,8 +477,9 @@ class OfflineOutboxRepository {
     return (_db.update(_db.offlineOutbox)
           ..where((t) =>
               t.organizationId.equals(organizationId) &
-              (userId > 0 ? t.userId.equals(userId) : const Constant(true)) &
-              t.status.equals(OutboxStatus.failedNeedsReview)))
+              t.userId.equals(userId) &
+              t.status.equals(OutboxStatus.failedNeedsReview) &
+              t.payloadJson.like('%"_server_conflict":%').not()))
         .write(
       OfflineOutboxCompanion(
         status: const Value(OutboxStatus.pending),
@@ -428,18 +492,32 @@ class OfflineOutboxRepository {
   /// Явное удаление записи (для кассы — только после двойного подтверждения;
   /// для сообщений чата также удаляет локальную постоянную копию вложения).
   Future<int> deleteItem(int id) async {
-    final existing = await getById(id);
-    if (existing != null &&
-        existing.operationType == OutboxOperationType.incidentChatMessage) {
-      final path = decodePayload(existing)['local_file_path'] as String?;
-      if (path != null && path.isNotEmpty) {
-        try {
-          final file = File(path);
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
+    String? localFile;
+    final removed = await transaction(() async {
+      final current = await getById(id);
+      if (current == null ||
+          current.status == OutboxStatus.syncing ||
+          current.status == OutboxStatus.synced &&
+              current.operationType != OutboxOperationType.fileImport) {
+        return 0;
       }
+      if (OutboxOperationType.isMutation(current.operationType)) {
+        await undoProjection(current);
+      }
+      final payload = decodePayload(current);
+      if (current.operationType == OutboxOperationType.incidentChatMessage) {
+        localFile = payload['local_file_path'] as String?;
+      }
+      await staging.discard(payload);
+      return (_db.delete(_db.offlineOutbox)..where((t) => t.id.equals(id))).go();
+    });
+    if (removed > 0 && localFile?.isNotEmpty == true) {
+      try {
+        final file = File(localFile!);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
     }
-    return (_db.delete(_db.offlineOutbox)..where((t) => t.id.equals(id))).go();
+    return removed;
   }
 
   /// Пути локальных вложений чата, которые всё ещё ждут отправки (для уборки осиротевших).

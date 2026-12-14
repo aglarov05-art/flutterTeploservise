@@ -15,7 +15,9 @@ import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/global_snack.dart';
 import '../utils/heating_network_geometry.dart';
-import '../utils/offline_files.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
+import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import 'incident_form_state.dart';
 import '../utils/app_logger.dart';
@@ -1034,9 +1036,11 @@ class IncidentFormController extends _$IncidentFormController {
           contour: effectiveContour,
         );
         final locById = {for (final l in localLocations) l.id: l};
-        // Исключаем дома вне баланса (isOffBalance == true), как и на сервере
-        final activeIds =
-            localRes.houseIds.where((id) => locById[id]?.isOffBalance != true).toList();
+        // Вводы остаются в графе даже после снятия дома с баланса. В форму
+        // инцидента на теплосети включаем только активные дома из списка карты.
+        final activeIds = localRes.houseIds
+            .where((id) => locById[id]?.isOffBalanceFor(hasRso: true) == false)
+            .toList();
         int residents = 0;
         for (final id in activeIds) {
           residents += locById[id]?.residentsCount ?? 0;
@@ -1321,7 +1325,7 @@ class IncidentFormController extends _$IncidentFormController {
     try {
       final service = ref.read(incidentServiceProvider);
       final syncRepo = ref.read(syncRepositoryProvider);
-      final WriteOutcome outcome;
+      WriteOutcome outcome;
       final hasBoilerHouse = state.boilerHouseId != null;
       if (state.id != null) {
         final orig = initialIncident;
@@ -1478,28 +1482,42 @@ class IncidentFormController extends _$IncidentFormController {
           for (final photoPath in state.pendingPhotoPaths) {
             try {
               final webPhoto = _webPendingPhotos[photoPath];
+              final parent = createdIncident?.id ?? offlineId!;
+              final key = _uuid.v4();
               if (createdIncident != null) {
-                if (webPhoto != null) {
-                  await service.uploadIncidentPhotoBytes(
-                    createdIncident!.id,
-                    webPhoto.bytes,
-                    filename: webPhoto.name,
-                  );
-                } else {
-                  await service.uploadIncidentPhoto(createdIncident!.id, photoPath);
+                try {
+                  if (webPhoto != null) {
+                    await service.uploadIncidentPhotoBytes(
+                      parent, webPhoto.bytes, filename: webPhoto.name, idempotencyKey: key,
+                    );
+                  } else {
+                    await service.uploadIncidentPhoto(parent, photoPath, idempotencyKey: key);
+                  }
+                  continue;
+                } catch (error) {
+                  if (!isNetworkError(error) || !ref.read(canEditOfflineProvider)) rethrow;
                 }
-                debugPrint('📸 [IncidentFormController] Uploaded photo: $photoPath for incident ${createdIncident!.id}');
-              } else if (offlineId != null && webPhoto == null) {
-                // Инцидент создан без сети — фото ждут вместе с ним.
+              }
+              if (!ref.read(canEditOfflineProvider) ||
+                  !ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate)) {
+                throw const OfflineWriteNotPermitted();
+              }
+              if (webPhoto != null) {
+                await syncRepo.savePhotoBytesOffline(
+                  incidentId: parent, bytes: webPhoto.bytes, name: webPhoto.name,
+                  idempotencyKey: key,
+                );
+              } else {
                 await syncRepo.savePhotoOffline(
-                  incidentId: offlineId!,
-                  sourcePath: photoPath,
-                  pendingDir: await pendingPhotosDirectory(),
+                  incidentId: parent, sourcePath: photoPath,
+                  idempotencyKey: key,
                 );
               }
+              outcome = WriteOutcome.queued;
             } catch (e) {
               debugPrint('⚠️ [IncidentFormController] Failed to upload photo $photoPath: $e');
-              // Не прерываем — продолжаем загрузку остальных
+              showGlobalSnack('Инцидент сохранён. Одно из фото не удалось добавить.',
+                  color: Colors.red);
             }
           }
         }

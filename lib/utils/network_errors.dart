@@ -2,6 +2,12 @@ import 'dart:async';
 import 'package:dio/dio.dart';
 import 'io_error_checks.dart';
 
+const wsCommandSentKey = 'ws_command_sent';
+
+const missingOfflineDataMessage =
+    'Эти данные ещё не загружены на устройство. После подключения откройте '
+    '«Синхронизация и сеть» и нажмите «Обновить сейчас» в очереди синхронизации.';
+
 /// Классификация ошибок для offline-режима.
 ///
 /// Главное различие: «сервер не ответил» против «сервер ответил отказом».
@@ -49,6 +55,11 @@ bool isNetworkError(Object error) {
 /// offline-очереди дал бы дубль. Используется, чтобы решить, можно ли
 /// после неудачной попытки онлайн молча сохранить действие в очередь.
 bool wasNotDelivered(Object error) {
+  // A sent command may have committed even if its result never reached us.
+  // Creating another offline command with a fresh key could duplicate a payment.
+  if (error is DioException && error.requestOptions.extra[wsCommandSentKey] == true) {
+    return false;
+  }
   if (isSocketException(error)) return true;
   if (error is DioException) {
     switch (error.type) {
@@ -87,6 +98,9 @@ bool isPermanentError(Object error) {
 
 /// Человекочитаемое описание ошибки сервера (поле `detail` FastAPI).
 String humanizeError(Object error) {
+  if (error is DioException && error.message == missingOfflineDataMessage) {
+    return missingOfflineDataMessage;
+  }
   if (error is DioException) {
     final data = error.response?.data;
     if (data is Map && data['detail'] != null) {

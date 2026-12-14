@@ -1,3 +1,5 @@
+import 'dart:ui' show SemanticsAction;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
@@ -66,6 +68,35 @@ void main() {
       ),
     ];
   }
+
+  testWidgets('У доступной кнопки меню одно действие, которое открывает и закрывает панель', (tester) async {
+    bool open = false;
+    int toggles = 0;
+    await tester.pumpWidget(wrapApp(
+      StatefulBuilder(builder: (context, setState) => Align(
+        alignment: Alignment.topRight,
+        child: MapFloatingMenu(
+          isOpen: open,
+          onToggle: () => setState(() {
+            toggles++;
+            open = !open;
+          }),
+          onClose: () => setState(() => open = false),
+          entries: sampleEntries(),
+        ),
+      )),
+    ));
+    for (final label in ['Открыть меню', 'Закрыть меню']) {
+      final finder = find.bySemanticsLabel(label);
+      expect(finder, findsOneWidget);
+      final node = tester.getSemantics(finder);
+      expect(node.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
+      node.owner!.performAction(node.id, SemanticsAction.tap);
+      await tester.pumpAndSettle();
+      expect(find.text('Настройки'), label == 'Открыть меню' ? findsOneWidget : findsNothing);
+    }
+    expect(toggles, 2);
+  });
 
   testWidgets('компактная кнопка 40x40 и закрытое меню не занимает место', (tester) async {
     bool isOpen = false;

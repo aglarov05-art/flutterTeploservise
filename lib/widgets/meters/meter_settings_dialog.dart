@@ -9,6 +9,8 @@ import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import '../../utils/realtime_screen_mixin.dart';
+import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
 
 Future<MeterSettingsModel?> showMeterSettingsDialog(BuildContext context) {
@@ -26,7 +28,11 @@ class _MeterSettingsDialog extends ConsumerStatefulWidget {
       _MeterSettingsDialogState();
 }
 
-class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
+class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
+    with RealtimeScreenMixin<_MeterSettingsDialog> {
+  int _request = 0;
+  bool _refreshing = false;
+  late final LiveConflictController _conflict;
   final _warnDaysCtrl = TextEditingController(text: '60');
   final _spikeMultCtrl = TextEditingController(text: '3');
   final _historyMonthsCtrl = TextEditingController(text: '6');
@@ -50,11 +56,44 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
   @override
   void initState() {
     super.initState();
+    _conflict = LiveConflictController(
+      entityType: 'meter_settings',
+      entityId: 0,
+      detectChanges: true,
+      readCurrentValues: () => {
+        for (final entry in _editors.entries) entry.key: entry.value.text.trim(),
+        'resident_submission_enabled': _residentEnabled,
+        'block_resident_on_expired_verification': _blockExpired,
+      },
+      onCleanPatch: (patch) {
+        for (final entry in _editors.entries) {
+          if (patch.containsKey(entry.key)) entry.value.text = patch[entry.key].toString();
+        }
+        _residentEnabled = patch['resident_submission_enabled'] ?? _residentEnabled;
+        _blockExpired = patch['block_resident_on_expired_verification'] ?? _blockExpired;
+      },
+    )..addListener(() { if (mounted) setState(() {}); });
+    _conflict.resetDirty();
+    subscribeRealtime(
+      const {'meter_settings'},
+      readsFromServer: true,
+      onEvents: (_) => _load(),
+    );
     _load();
   }
 
+  Map<String, TextEditingController> get _editors => {
+    'verification_warn_days': _warnDaysCtrl,
+    'spike_multiplier': _spikeMultCtrl,
+    'spike_history_months': _historyMonthsCtrl,
+    'resident_window_start_day': _winStartCtrl,
+    'resident_window_end_day': _winEndCtrl,
+    ..._absLimitCtrls,
+  };
+
   @override
   void dispose() {
+    _conflict.dispose();
     _warnDaysCtrl.dispose();
     _spikeMultCtrl.dispose();
     _historyMonthsCtrl.dispose();
@@ -67,36 +106,36 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
   }
 
   Future<void> _load() async {
+    final request = ++_request;
+    setState(() => _refreshing = true);
     try {
-      final s = await ref.read(meterServiceProvider).getSettings();
-      if (!mounted) return;
-      _warnDaysCtrl.text = s.verificationWarnDays.toString();
-      _spikeMultCtrl.text = s.spikeMultiplier;
-      _historyMonthsCtrl.text = s.spikeHistoryMonths.toString();
-      _winStartCtrl.text = s.residentWindowStartDay.toString();
-      _winEndCtrl.text = s.residentWindowEndDay.toString();
-      for (final entry in _absLimitCtrls.entries) {
-        final raw = s.absLimits[entry.key];
-        if (raw != null && raw.trim().isNotEmpty) {
-          entry.value.text = raw;
-        }
-      }
-      setState(() {
-        _residentEnabled = s.residentSubmissionEnabled;
-        _blockExpired = s.blockResidentOnExpiredVerification;
-        _loading = false;
-      });
+      final settings = await ref.read(meterServiceProvider).getSettings();
+      if (!mounted || request != _request) return;
+      _conflict.applySnapshot({
+        'verification_warn_days': settings.verificationWarnDays.toString(),
+        'spike_multiplier': settings.spikeMultiplier,
+        'spike_history_months': settings.spikeHistoryMonths.toString(),
+        'resident_window_start_day': settings.residentWindowStartDay.toString(),
+        'resident_window_end_day': settings.residentWindowEndDay.toString(),
+        'resident_submission_enabled': settings.residentSubmissionEnabled,
+        'block_resident_on_expired_verification': settings.blockResidentOnExpiredVerification,
+        ...settings.absLimits,
+      }, version: settings.updatedAt);
+      _error = null;
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) _error = extractMeterError(e).message;
+    } finally {
+      if (mounted && request == _request) {
         setState(() {
+          _refreshing = false;
           _loading = false;
-          _error = extractMeterError(e).message;
         });
       }
     }
   }
 
   Future<void> _save() async {
+    if (_refreshing || _conflict.hasWarning) return;
     final warnDays = int.tryParse(_warnDaysCtrl.text.trim());
     final spike = MeterNumber.tryParse(_spikeMultCtrl.text, maxFrac: 2);
     final hist = int.tryParse(_historyMonthsCtrl.text.trim());
@@ -190,6 +229,7 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    LiveConflictBanner(controller: _conflict, entityLabel: 'Настройки ПУ'),
                     TextField(
                       controller: _warnDaysCtrl,
                       keyboardType: TextInputType.number,
@@ -346,7 +386,7 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog> {
           child: const Text('Отмена'),
         ),
         FilledButton(
-          onPressed: (_loading || _saving) ? null : _save,
+          onPressed: (_loading || _saving || _refreshing || _conflict.hasWarning) ? null : _save,
           child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
         ),
       ],

@@ -7,8 +7,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/whatsapp_drafts.dart';
+import 'whatsapp_draft_editor.dart';
 import '../models/whatsapp_broadcast_models.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_transport.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
@@ -185,21 +189,35 @@ class _WhatsappBroadcastScreenState
 
     _loadInitialData();
     subscribeRealtime(
-      const {'whatsapp_campaign', 'account'},
+      const {
+        'whatsapp_campaign', 'whatsapp_dialog', 'whatsapp_group',
+        'whatsapp_settings', 'whatsapp_proxy', 'account', 'payment_document',
+        'saved_location', 'management_company', 'boiler_house',
+      },
+      readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.entityType == 'whatsapp_campaign')) {
+        bool changed(String kind) => events.any((e) => e.matchesEntity(kind));
+        final campaign = changed('whatsapp_campaign');
+        final settings = changed('whatsapp_settings') || changed('whatsapp_proxy');
+        if (settings) _loadSessionStatus(silent: true);
+        if (changed('saved_location') || changed('management_company') ||
+            changed('boiler_house')) {
+          _loadScopeDictionaries();
+        }
+        if (campaign) {
           _loadCampaigns(silent: true);
+          if (_activeTab == 'monthly') _loadMonthlyReport(silent: true);
+        }
+        if (campaign || changed('account') || changed('payment_document')) {
           _loadRecipients(silent: true);
-          if (_activeTab == 'monthly') {
-            _loadMonthlyReport(silent: true);
-          } else if (_activeTab == 'dialogs') {
+        }
+        if (campaign || settings || changed('whatsapp_dialog') ||
+            changed('whatsapp_group') || changed('account')) {
+          if (_activeTab == 'dialogs') {
             _loadDialogs(silent: true);
           } else {
             _loadBotSummarySilent();
           }
-        }
-        if (events.any((e) => e.entityType == 'account')) {
-          _loadRecipients(silent: true);
         }
       },
     );
@@ -235,19 +253,23 @@ class _WhatsappBroadcastScreenState
     ]);
   }
 
+  int _versionBotSummarySilent = 0;
   Future<void> _loadBotSummarySilent() async {
+    final version = ++_versionBotSummarySilent;
     try {
       final sum = await ref
           .read(whatsappBroadcastServiceProvider)
           .getBotSettings(residentsOnly: _onlyResidents);
-      if (!mounted) return;
+      if (!mounted || version != _versionBotSummarySilent) return;
       setState(() => _botSummary = sum);
     } catch (_) {
       // Не блокируем основной экран при отсутствии данных бота
     }
   }
 
+  int _versionDialogs = 0;
   Future<void> _loadDialogs({bool silent = false}) async {
+    final version = ++_versionDialogs;
     if (!silent) {
       setState(() {
         _dialogsLoading = true;
@@ -262,14 +284,14 @@ class _WhatsappBroadcastScreenState
                 residentsOnly: _onlyResidents,
                 search: _dialogsSearchCtrl.text,
               );
-      if (!mounted) return;
+      if (!mounted || version != _versionDialogs) return;
       setState(() {
         _dialogsPage = page;
         _botSummary = page.summary;
         _dialogsLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _versionDialogs) return;
       setState(() {
         _dialogsLoading = false;
         if (!silent) {
@@ -294,7 +316,9 @@ class _WhatsappBroadcastScreenState
           _dialogsPollTimer = null;
           return;
         }
-        _loadDialogs(silent: true);
+        if (!ref.read(realtimeTransportProvider).replayActive) {
+          _loadDialogs(silent: true);
+        }
       },
     );
   }
@@ -403,23 +427,27 @@ class _WhatsappBroadcastScreenState
     }
   }
 
+  int _versionSessionStatus = 0;
   Future<void> _loadSessionStatus({bool silent = false}) async {
+    final version = ++_versionSessionStatus;
     if (!silent) setState(() => _sessionLoading = true);
     try {
       final st =
           await ref.read(whatsappBroadcastServiceProvider).getSessionStatus();
-      if (!mounted) return;
+      if (!mounted || version != _versionSessionStatus) return;
       setState(() {
         _session = st;
         _sessionLoading = false;
       });
       _syncSessionPolling(st);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _versionSessionStatus) return;
       final offline = WhatsappSessionStatus(
         orgId: '',
         status: 'gateway_offline',
-        lastError: 'Не удалось получить статус WhatsApp: $e',
+        lastError: isNetworkError(e)
+            ? 'Статус WhatsApp обновится при подключении. Для отправки нужна сеть.'
+            : _formatWaNetworkError(e, prefix: 'Не удалось получить статус WhatsApp'),
       );
       setState(() {
         _sessionLoading = false;
@@ -441,7 +469,41 @@ class _WhatsappBroadcastScreenState
     }
   }
 
-  Future<void> _loadRecipients({bool silent = false}) async {
+  Future<void> _openDraft() async {
+    final owner = ref.read(whatsappDraftsProvider);
+    if (owner == null) return;
+    try {
+      final saved = await owner.read();
+      if (!mounted || ref.read(whatsappDraftsProvider) != owner) return;
+      final draft = await showDialog<WhatsappDraft>(
+        context: context,
+        builder: (_) => WhatsappDraftEditor(
+          owner: owner,
+          initial: saved ?? (title: _draftTitle ?? '', message: _draftMessage ?? ''),
+        ),
+      );
+      if (!mounted || draft == null || ref.read(whatsappDraftsProvider) != owner) return;
+      if (ref.read(isOfflineProvider)) {
+        _toast('Черновик сохранён. Проверка получателей требует связи.', AppTheme.orange(context));
+        return;
+      }
+      _searchDebounce?.cancel();
+      setState(() {
+        _activeTab = 'recipients';
+        _recipientsPage = null;
+        _selectedAccountIds.clear();
+        _selectAllFiltered = false;
+      });
+      _syncDialogsPolling(false);
+      await _loadRecipients(review: draft);
+    } catch (_) {
+      if (mounted) _toast('Не удалось открыть локальный черновик', AppTheme.red(context));
+    }
+  }
+
+  int _versionRecipients = 0;
+  Future<void> _loadRecipients({bool silent = false, WhatsappDraft? review}) async {
+    final version = ++_versionRecipients;
     if (_hasInvalidDebtRange) {
       setState(() {
         _recipientsLoading = false;
@@ -458,6 +520,7 @@ class _WhatsappBroadcastScreenState
     try {
       final page =
           await ref.read(whatsappBroadcastServiceProvider).fetchRecipients(
+                requireFresh: review != null,
                 onlyWithPhone: _onlyWithPhone,
                 onlyDebtors: _onlyDebtors,
                 onlyNotSentThisMonth: _onlyNotSentThisMonth,
@@ -470,23 +533,34 @@ class _WhatsappBroadcastScreenState
                 sortBy: _sortBy,
                 limit: 250,
               );
-      if (!mounted) return;
+      if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsPage = page;
         _recipientsLoading = false;
         _recipientsError = null;
+        if (review != null) {
+          _draftTitle = review.title;
+          _draftMessage = review.message;
+          _selectAllFiltered = false;
+          _selectedAccountIds.clear();
+        }
       });
+      if (review != null) {
+        _toast('Данные обновлены. Выберите получателей и проверьте текст перед отправкой.', _kWaDarkGreen);
+      }
     } on DioException catch (e) {
       final detail = e.response?.data is Map
           ? (e.response!.data as Map)['detail']?.toString()
           : null;
-      if (!mounted) return;
+      if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsLoading = false;
-        _recipientsError = detail ?? 'Ошибка загрузки абонентов: ${e.message}';
+        _recipientsError = isNetworkError(e)
+            ? 'Список по этим фильтрам ещё не сохранён. Обновите его при подключении.'
+            : detail ?? humanizeError(e);
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsLoading = false;
         _recipientsError = 'Ошибка загрузки: $e';
@@ -494,7 +568,9 @@ class _WhatsappBroadcastScreenState
     }
   }
 
+  int _versionCampaigns = 0;
   Future<void> _loadCampaigns({bool silent = false}) async {
+    final version = ++_versionCampaigns;
     if (!silent) {
       setState(() {
         _campaignsLoading = true;
@@ -504,7 +580,7 @@ class _WhatsappBroadcastScreenState
     try {
       final list =
           await ref.read(whatsappBroadcastServiceProvider).listCampaigns();
-      if (!mounted) return;
+      if (!mounted || version != _versionCampaigns) return;
       setState(() {
         _campaigns = list;
         _campaignsLoading = false;
@@ -512,7 +588,7 @@ class _WhatsappBroadcastScreenState
       });
       _syncCampaignPolling();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _versionCampaigns) return;
       if (!silent || _campaigns.isEmpty) {
         setState(() {
           _campaignsLoading = false;
@@ -527,7 +603,11 @@ class _WhatsappBroadcastScreenState
     if (hasRunning && _campaignsPollTimer == null) {
       _campaignsPollTimer = Timer.periodic(
         const Duration(seconds: 3),
-        (_) => _loadCampaigns(silent: true),
+        (_) {
+          if (mounted && !ref.read(realtimeTransportProvider).replayActive) {
+            _loadCampaigns(silent: true);
+          }
+        },
       );
     } else if (!hasRunning && _campaignsPollTimer != null) {
       _campaignsPollTimer?.cancel();
@@ -743,7 +823,9 @@ class _WhatsappBroadcastScreenState
     });
   }
 
+  int _versionMonthlyReport = 0;
   Future<void> _loadMonthlyReport({bool silent = false}) async {
+    final version = ++_versionMonthlyReport;
     if (!silent) {
       setState(() {
         _monthlyLoading = true;
@@ -762,7 +844,7 @@ class _WhatsappBroadcastScreenState
             includeDryRun: _monthlyIncludeDryRun,
             limit: 300,
           );
-      if (!mounted) return;
+      if (!mounted || version != _versionMonthlyReport) return;
       setState(() {
         _monthlyReport = rep;
         _selectedMonth = rep.month.isNotEmpty ? rep.month : _selectedMonth;
@@ -770,7 +852,7 @@ class _WhatsappBroadcastScreenState
         _monthlyError = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _versionMonthlyReport) return;
       if (!silent || _monthlyReport == null) {
         setState(() {
           _monthlyLoading = false;
@@ -1079,6 +1161,13 @@ class _WhatsappBroadcastScreenState
         title: const Text('WhatsApp-рассылка'),
         actions: [
           if (canCreate) ...[
+            if (ref.watch(whatsappDraftsProvider) != null)
+              IosCircleIconButton(
+                key: const Key('wa_draft_btn'),
+                icon: Icons.drafts_outlined,
+                tooltip: 'Черновик рассылки',
+                onPressed: _openDraft,
+              ),
             IosCircleIconButton(
               key: const Key('wa_proxy_settings_btn'),
               icon: Icons.vpn_lock_rounded,
@@ -2600,6 +2689,19 @@ class _WhatsappBroadcastScreenState
   }
 
   Widget _buildBottomActionBar() {
+    if (ref.watch(whatsappDraftsProvider) != null && ref.watch(isOfflineProvider)) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          child: FilledButton.icon(
+            key: const Key('wa_draft_offline'),
+            onPressed: _openDraft,
+            icon: const Icon(Icons.edit_note_rounded),
+            label: const Text('Черновик рассылки'),
+          ),
+        ),
+      );
+    }
     final cs = Theme.of(context).colorScheme;
     final selectedCount = _selectedAccountIds.length;
     final totalWithPhone = _recipientsPage?.withPhoneCount ?? 0;
@@ -3322,20 +3424,22 @@ class _WhatsappBroadcastScreenState
       ),
     );
   }
+  int _versionGroupsSilent = 0;
   Future<void> _loadGroupsSilent({bool showSpinner = false}) async {
+    final version = ++_versionGroupsSilent;
     if (showSpinner && mounted) {
       setState(() => _groupsLoading = true);
     }
     try {
       final page =
           await ref.read(whatsappBroadcastServiceProvider).listGroups();
-      if (!mounted) return;
+      if (!mounted || version != _versionGroupsSilent) return;
       setState(() {
         _groupsPage = page;
         _groupsLoading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || version != _versionGroupsSilent) return;
       setState(() => _groupsLoading = false);
     }
   }
@@ -6178,7 +6282,26 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     }
   }
 
+  Future<void> _saveDraft() async {
+    final owner = widget.ref.read(whatsappDraftsProvider);
+    if (owner == null || _sending) return;
+    try {
+      await owner.save(_msgCtrl.text, title: _titleCtrl.text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Текст сохранён. Перед отправкой заново выберите получателей.')),
+      );
+      Navigator.pop(context);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Не удалось сохранить текст сообщения.');
+    }
+  }
+
   Future<void> _launch() async {
+    if (widget.ref.read(isOfflineProvider)) {
+      setState(() => _error = 'Нет сети. Сохраните текст как черновик и проверьте получателей после подключения.');
+      return;
+    }
     final title = _titleCtrl.text.trim();
     final msg = _msgCtrl.text.trim();
     if (title.isEmpty || msg.isEmpty) {
@@ -6236,6 +6359,10 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 startImmediately: true,
               );
       if (!mounted) return;
+      final owner = widget.ref.read(whatsappDraftsProvider);
+      if (owner != null && !_dryRun) {
+        unawaited(owner.removeSent(msg).catchError((Object _) {}));
+      }
       Navigator.pop(context, created);
     } on DioException catch (e) {
       if (e.response?.statusCode == 409) {
@@ -6331,6 +6458,12 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                         ],
                       ),
                     ),
+                    if (widget.ref.read(whatsappDraftsProvider) != null)
+                      IconButton(
+                        tooltip: 'Сохранить текст как черновик',
+                        onPressed: _sending ? null : _saveDraft,
+                        icon: const Icon(Icons.save_outlined),
+                      ),
                     IconButton(
                       onPressed: () => Navigator.pop(context),
                       icon: const Icon(Icons.close_rounded),
@@ -7266,7 +7399,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
 //  Лист детального журнала доставок кампании
 // ============================================================================
 
-class _WhatsappCampaignDetailSheet extends StatefulWidget {
+class _WhatsappCampaignDetailSheet extends ConsumerStatefulWidget {
   final WidgetRef ref;
   final int campaignId;
   final String initialTitle;
@@ -7278,12 +7411,14 @@ class _WhatsappCampaignDetailSheet extends StatefulWidget {
   });
 
   @override
-  State<_WhatsappCampaignDetailSheet> createState() =>
+  ConsumerState<_WhatsappCampaignDetailSheet> createState() =>
       _WhatsappCampaignDetailSheetState();
 }
 
 class _WhatsappCampaignDetailSheetState
-    extends State<_WhatsappCampaignDetailSheet> {
+    extends ConsumerState<_WhatsappCampaignDetailSheet>
+    with RealtimeScreenMixin<_WhatsappCampaignDetailSheet> {
+  int _version = 0;
   WhatsappCampaignDetail? _detail;
   bool _loading = true;
   bool _acting = false;
@@ -7293,11 +7428,13 @@ class _WhatsappCampaignDetailSheetState
   @override
   void initState() {
     super.initState();
+    subscribeRealtime(const {'whatsapp_campaign'}, readsFromServer: true, onEvents: (_) => _load());
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
+    final version = ++_version;
+    if (_detail == null) setState(() => _loading = true);
     try {
       final d = await widget.ref
           .read(whatsappBroadcastServiceProvider)
@@ -7306,13 +7443,13 @@ class _WhatsappCampaignDetailSheetState
             statusFilter: _statusFilter,
             limit: 300,
           );
-      if (!mounted) return;
+      if (!mounted || version != _version) return;
       setState(() {
         _detail = d;
         _loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && version == _version) setState(() => _loading = false);
     }
   }
 

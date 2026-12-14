@@ -57,6 +57,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   List<Map<String, dynamic>> _accounts = [];
   List<Map<String, dynamic>> _filteredAccounts = [];
   bool _isLoading = true;
+  int _accountsRequest = 0;
+  int _entrancesRequest = 0;
+  bool _refreshing = false;
   String? _error;
   bool _servedFromCache = false;
   DateTime? _cachedAt;
@@ -120,14 +123,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         'resident_profile',
         'legal_case',
       },
-      window: const Duration(milliseconds: 120),
+      readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.entityType == 'gis_entrance')) {
+        if (events.any((e) => e.matchesEntity('gis_entrance'))) {
           _loadEntrances();
         }
         // Патчим ВСЕ коалесированные account и legal_case события in-place
         // через RealtimeListPatcher без сброса скролла, поиска и чекбоксов (_selected).
-        final allPatchable = events.isNotEmpty &&
+        final allPatchable = !_refreshing && events.isNotEmpty &&
             events.every(
               (e) =>
                   (e.entityType == 'account' || e.entityType == 'legal_case') &&
@@ -200,6 +203,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 _accounts,
                 (a) => a['id'] as int?,
               );
+              if (_selected.isEmpty) _selectMode = false;
             });
             _filterAccounts();
             return;
@@ -221,13 +225,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   /// Подъезды дома. Ошибку глушим: без списка поле массовой правки
   /// остаётся обычным вводом.
   Future<void> _loadEntrances() async {
+    final request = ++_entrancesRequest;
     final locId = widget.locationId;
     if (locId == null) return;
     try {
       final items = await ref
           .read(gisDetailsServiceProvider)
           .getEntrances(locId);
-      if (!mounted) return;
+      if (!mounted || request != _entrancesRequest) return;
       setState(() => _houseEntrances = items
           .map((Entrance e) => e.number.trim())
           .where((n) => n.isNotEmpty)
@@ -238,6 +243,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   }
 
   Future<void> _loadAccounts({bool silent = false}) async {
+    final request = ++_accountsRequest;
+    _refreshing = true;
     if (!silent) {
       setState(() { _isLoading = true; _error = null; });
     }
@@ -248,6 +255,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         if (widget.locationId != null) 'location_id': widget.locationId,
       };
       final response = await dio.get('/accounts/', queryParameters: queryParams);
+      if (!mounted || request != _accountsRequest) return;
 
       if (response.statusCode == 200) {
         final rawList = response.data is List ? response.data as List : const [];
@@ -266,6 +274,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         if (!mounted) return;
         setState(() {
           _accounts = data;
+          _error = null;
+          RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+            _selected, data, (a) => (a['id'] as num?)?.toInt(),
+          );
+          if (_selected.isEmpty) _selectMode = false;
           _filteredAccounts = data;
           _servedFromCache = fromCache;
           _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
@@ -276,11 +289,13 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         }
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _accountsRequest) return;
       setState(() {
-        _error = ErrorMessageMapper.map(e);
+        if (!silent || _accounts.isEmpty) _error = ErrorMessageMapper.map(e);
         _isLoading = false;
       });
+    } finally {
+      if (request == _accountsRequest) _refreshing = false;
     }
   }
 
@@ -511,12 +526,18 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           number: true),
     ];
 
+    final selectedIds = _selected.toSet();
     final applied = await showBulkFieldsSheet(
       context: context,
       title: 'Заполнить поля у счетов',
-      count: _selected.length,
+      count: selectedIds.length,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
+        if (!mounted ||
+            _selected.length != selectedIds.length ||
+            !_selected.containsAll(selectedIds)) {
+          throw StateError('Список выбранных счетов изменился. Проверьте выбор.');
+        }
         Future<Map<String, dynamic>> runOffline() async {
           if (!ref.read(canEditOfflineProvider)) {
             throw const OfflineWriteNotPermitted();
@@ -528,7 +549,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             for (final a in _accounts)
               if (a['id'] is int) a['id'] as int: a,
           };
-          for (final id in _selected) {
+          for (final id in selectedIds) {
             final existing = byId[id];
             if (existing == null) continue;
             final delta = <String, dynamic>{};
@@ -549,7 +570,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           return <String, dynamic>{
             'updated': updatedCount,
             'skipped': skippedCount,
-            'total': _selected.length,
+            'total': selectedIds.length,
           };
         }
 
@@ -560,7 +581,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           final response = await ref.read(dioProvider).post(
                 '/accounts/bulk-update',
                 data: {
-                  'account_ids': _selected.toList(),
+                  'account_ids': selectedIds.toList(),
                   'fields': payload,
                   'overwrite': overwrite,
                   'dry_run': dryRun,
@@ -1242,18 +1263,20 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                     : AppTheme.accent(context),
                               ),
                               const SizedBox(width: 4),
-                              Text(
-                                accountPhone.isNotEmpty
-                                    ? '${formatRuPhoneDisplay(accountPhone)}${extraPhonesCount > 0 ? ' +$extraPhonesCount' : ''}'
-                                    : (extraPhonesCount > 0
-                                        ? 'Доп. ном.: $extraPhonesCount'
-                                        : '+ Телефон'),
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: accountPhone.isNotEmpty
-                                      ? const Color(0xFF25D366)
-                                      : AppTheme.accent(context),
+                              Flexible(
+                                child: Text(
+                                  accountPhone.isNotEmpty
+                                      ? '${formatRuPhoneDisplay(accountPhone)}${extraPhonesCount > 0 ? ' +$extraPhonesCount' : ''}'
+                                      : (extraPhonesCount > 0
+                                          ? 'Доп. ном.: $extraPhonesCount'
+                                          : '+ Телефон'),
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: accountPhone.isNotEmpty
+                                        ? const Color(0xFF25D366)
+                                        : AppTheme.accent(context),
+                                  ),
                                 ),
                               ),
                             ],
@@ -1315,62 +1338,70 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               ],
             ),
           ),
-          // Полное 360° досье по Л/С (жалобы, оплаты, действия)
-          if (accountId != null)
-            IconButton(
-              key: Key('account_dossier_360_$accountId'),
-              icon: Icon(
-                Icons.person_search_rounded,
-                size: 20,
-                color: appealsCount > 0
-                    ? AppTheme.orange(context)
-                    : AppTheme.accent(context),
-              ),
-              tooltip: 'Досье 360° (жалобы ГИС, оплаты, действия)',
-              onPressed: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => AccountDossier360Screen(
-                      accountId: accountId,
-                      accountTitle: 'Л/С $accountNumber · $fio',
+          SizedBox(
+            width: MediaQuery.sizeOf(context).width < 540 ? 96 : null,
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              children: [
+                // Полное 360° досье по Л/С (жалобы, оплаты, действия)
+                if (accountId != null)
+                  IconButton(
+                    key: Key('account_dossier_360_$accountId'),
+                    icon: Icon(
+                      Icons.person_search_rounded,
+                      size: 20,
+                      color: appealsCount > 0
+                          ? AppTheme.orange(context)
+                          : AppTheme.accent(context),
                     ),
+                    tooltip: 'Досье 360° (жалобы ГИС, оплаты, действия)',
+                    onPressed: () async {
+                      await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => AccountDossier360Screen(
+                            accountId: accountId,
+                            accountTitle: 'Л/С $accountNumber · $fio',
+                          ),
+                        ),
+                      );
+                      if (mounted) _loadAccounts();
+                    },
                   ),
-                );
-                if (mounted) _loadAccounts();
-              },
+                // Судебно-претензионная работа по ЛС
+                if (canReadLegal && accountId != null)
+                  IconButton(
+                    key: Key('legal_case_account_$accountId'),
+                    icon: Icon(
+                      Icons.gavel_rounded,
+                      size: 19,
+                      color: isActiveDecision
+                          ? AppTheme.red(context)
+                          : (legalCase?.isInWork ?? false)
+                              ? AppTheme.systemPurple
+                              : cs.onSurface.withAlpha(140),
+                    ),
+                    tooltip: 'Судебное дело',
+                    onPressed: () => _openLegalCase(account),
+                  ),
+                // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
+                if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
+                  IconButton(
+                    key: accountId != null ? Key('edit_account_$accountId') : null,
+                    icon: Icon(Icons.edit_outlined, size: 19, color: AppTheme.accent(context)),
+                    tooltip: 'Редактировать лицевой счёт',
+                    onPressed: () => _editAccount(account),
+                  ),
+                // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
+                // площади и прочее из шаблона импорта ЛС.
+                IconButton(
+                  icon: const Icon(Icons.account_balance_outlined,
+                      size: 19, color: Colors.teal),
+                  tooltip: 'Данные ГИС ЖКХ',
+                  onPressed: () => _openGis(account),
+                ),
+              ],
             ),
-          // Судебно-претензионная работа по ЛС
-          if (canReadLegal && accountId != null)
-            IconButton(
-              key: Key('legal_case_account_$accountId'),
-              icon: Icon(
-                Icons.gavel_rounded,
-                size: 19,
-                color: isActiveDecision
-                    ? AppTheme.red(context)
-                    : (legalCase?.isInWork ?? false)
-                        ? AppTheme.systemPurple
-                        : cs.onSurface.withAlpha(140),
-              ),
-              tooltip: 'Судебное дело',
-              onPressed: () => _openLegalCase(account),
-            ),
-          // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
-          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
-            IconButton(
-              key: accountId != null ? Key('edit_account_$accountId') : null,
-              icon: Icon(Icons.edit_outlined, size: 19, color: AppTheme.accent(context)),
-              tooltip: 'Редактировать лицевой счёт',
-              onPressed: () => _editAccount(account),
-            ),
-          // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
-          // площади и прочее из шаблона импорта ЛС.
-          IconButton(
-            icon: const Icon(Icons.account_balance_outlined,
-                size: 19, color: Colors.teal),
-            tooltip: 'Данные ГИС ЖКХ',
-            onPressed: () => _openGis(account),
           ),
           Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90), size: 20),
         ],
@@ -1430,7 +1461,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   Future<void> _bulkCreate() async {
     final locId = widget.locationId;
     if (locId == null) return;
-    final changed = await Navigator.push<bool>(
+    await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => OfflineGuard(
@@ -1445,7 +1476,6 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     // Экран генерации не возвращает true, но счета могли появиться —
     // перечитываем список всегда.
     if (mounted) await _loadAccounts();
-    if (changed == true && mounted) await _loadAccounts();
   }
 
   Future<void> _createAccount() async {

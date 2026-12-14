@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
@@ -7,8 +9,14 @@ import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
 import 'background_process_gate.dart';
 import 'base_api_service.dart';
+import 'offline_billing.dart';
 import 'boiler_house_service.dart';
 import 'incident_service.dart';
+import 'equipment_service.dart';
+import 'heating_network_service.dart';
+import 'retry_interceptor.dart';
+import 'realtime_scopes.dart';
+import 'tenant_service.dart';
 import 'location_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
@@ -35,8 +43,7 @@ class OfflineWarmProgress {
     this.lastError,
   });
 
-  double? get fraction =>
-      totalSections > 0 ? (doneSections / totalSections).clamp(0.0, 1.0) : null;
+  double? get fraction => totalSections > 0 ? (doneSections / totalSections).clamp(0.0, 1.0) : null;
 }
 
 final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
@@ -57,6 +64,12 @@ final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
     },
     warmLocations: () async {
       await ref.read(locationServiceProvider).getAllSavedLocations();
+    },
+    warmNetwork: () async {
+      await ref.read(heatingNetworkServiceProvider).fetchFullNetwork();
+    },
+    warmEquipment: (id) async {
+      await ref.read(equipmentServiceProvider).getBoilerHouseSummary(id, allowOfflineFallback: false);
     },
     warmIncidents: () async {
       await ref.read(incidentServiceProvider).getAllIncidents();
@@ -79,7 +92,7 @@ final offlineCacheFreshnessProvider = StreamProvider<DateTime?>((ref) {
 /// Предзагрузка данных для работы без сети.
 ///
 /// Порционно (с паузами между страницами, не нагружая UI и сервер) скачивает
-/// на устройство котельные, дома, инциденты, лицевые счета, последние платёжные
+/// на устройство котельные, дома, инциденты, лицевые счета, все платёжные
 /// документы, справочники кассы, УК и сотрудников.
 /// Каждый раздел независим: отказ одного (нет права, ошибка сервера) не
 /// мешает остальным.
@@ -94,9 +107,10 @@ class OfflineCacheService {
   final Future<void> Function()? _warmBoilerHousesFn;
   final Future<void> Function()? _warmLocationsFn;
   final Future<void> Function()? _warmIncidentsFn;
+  final Future<void> Function()? warmNetwork;
+  final Future<void> Function(int)? warmEquipment;
 
-  final ValueNotifier<OfflineWarmProgress> progress =
-      ValueNotifier(const OfflineWarmProgress());
+  final ValueNotifier<OfflineWarmProgress> progress = ValueNotifier(const OfflineWarmProgress());
 
   OfflineCacheService({
     required Dio dio,
@@ -109,16 +123,18 @@ class OfflineCacheService {
     Future<void> Function()? warmBoilerHouses,
     Future<void> Function()? warmLocations,
     Future<void> Function()? warmIncidents,
-  })  : _dio = dio,
-        _store = store,
-        _repository = repository,
-        _hasPermission = hasPermission,
-        _permissionsLoaded = permissionsLoaded ?? (() => true),
-        _isBackgroundAllowed = isBackgroundAllowed ?? (() => true),
-        _refreshProfile = refreshProfile,
-        _warmBoilerHousesFn = warmBoilerHouses,
-        _warmLocationsFn = warmLocations,
-        _warmIncidentsFn = warmIncidents;
+    this.warmNetwork,
+    this.warmEquipment,
+  }) : _dio = dio,
+       _store = store,
+       _repository = repository,
+       _hasPermission = hasPermission,
+       _permissionsLoaded = permissionsLoaded ?? (() => true),
+       _isBackgroundAllowed = isBackgroundAllowed ?? (() => true),
+       _refreshProfile = refreshProfile,
+       _warmBoilerHousesFn = warmBoilerHouses,
+       _warmLocationsFn = warmLocations,
+       _warmIncidentsFn = warmIncidents;
 
   static const allKey = 'all';
 
@@ -135,6 +151,7 @@ class OfflineCacheService {
 
   Future<void>? _running;
   bool _cancelled = false;
+  CancelToken? _token;
   bool _disposed = false;
   int _downloadedAccounts = 0;
   int _downloadedDocs = 0;
@@ -145,14 +162,38 @@ class OfflineCacheService {
   /// Немедленно прерывает текущий прогрев (при обрыве сети или logout).
   void cancel() {
     _cancelled = true;
+    _token?.cancel('Остановлена предзагрузка');
   }
+
+  bool get _hasReportAccess =>
+      _hasPermission(PermissionKey.reportRead) ||
+      _hasPermission(PermissionKey.accountRead) ||
+      _hasPermission(PermissionKey.analyticsRead);
 
   bool get _isAborted => _disposed || _cancelled || !_isBackgroundAllowed();
 
   /// [force] — не смотреть на [minInterval] (кнопка «Обновить сейчас»,
   /// восстановление сети или включение офлайн-права).
   Future<void> warmCache({bool force = false}) {
-    return _running ??= _warm(force).whenComplete(() => _running = null);
+    if (_disposed) return Future.value();
+    final active = _running;
+    if (active != null) {
+      // При быстром переподключении предыдущая загрузка ещё завершает
+      // очистку временных страниц, но уже не может продолжиться.
+      if (_cancelled && force) return active.then((_) => warmCache(force: true));
+      return active;
+    }
+    return _running = _warm(force).catchError((Object error, StackTrace trace) {
+      _lastError = 'Загрузка прервана. Проверьте соединение и свободное место.';
+      logDebug('⚠️ [OfflineCache] Не удалось завершить обновление: $error\n$trace');
+    }).whenComplete(() {
+      if (!_disposed && progress.value.running) {
+        _lastError ??= 'Загрузка прервана';
+        _emitProgress('', running: false);
+      }
+      _token = null;
+      _running = null;
+    });
   }
 
   bool get isRunning => _running != null;
@@ -160,7 +201,7 @@ class OfflineCacheService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    _cancelled = true;
+    cancel();
     progress.dispose();
   }
 
@@ -192,37 +233,110 @@ class OfflineCacheService {
     }
 
     _cancelled = false;
-    if (!force) {
-      final last = await _store.warmedAt(allKey);
-      if (last != null &&
-          DateTime.now().difference(last) < minInterval &&
-          !await _serverDiffers()) {
-        logDebug('📦 [OfflineCache] Warm skipped — fresh (${last.toLocal()})');
-        return;
-      }
-    }
-
+    _token = CancelToken();
     final stopwatch = Stopwatch()..start();
     _downloadedAccounts = 0;
     _downloadedDocs = 0;
     _doneSections = 0;
+    _totalSections = 0;
     _lastError = null;
+    _emitProgress('Проверка изменений');
+    Map? status;
+    try {
+      final response = await _dio.get('/sync/status', options: _noStore, cancelToken: _token);
+      if (response.data is! Map || response.extra[offlineCacheExtraKey] == true) {
+        throw const FormatException('Некорректный ответ /sync/status');
+      }
+      status = response.data as Map;
+    } catch (e) {
+      // Старые серверы не поддерживают /sync/status — используем обычные GET.
+      if (e is! DioException || e.response?.statusCode != 404) {
+        _lastError = 'Не удалось проверить изменения на сервере';
+        logDebug('⚠️ [OfflineCache] /sync/status failed: $e');
+      }
+    }
+    if (_isAborted || status == null && _lastError != null) {
+      _emitProgress('', running: false);
+      return;
+    }
+    final sections = status?['sections'] is Map ? status!['sections'] as Map : null;
+    final changes = <String>{};
+    if (sections != null) {
+      // Разрешённые разделы определяет сервер по правам в текущей организации.
+      await _store.checkAccess({
+        for (final entry in OfflineCollections.bootstrap.entries) entry.value.$1: sections[entry.key] is Map,
+        OfflineCollections.tariff: sections['tariffs'] is Map,
+        OfflineCollections.extraService: sections['extra_services'] is Map,
+        OfflineCollections.orgRequisites: sections['org_requisites'] is Map,
+        OfflineCollections.user: _hasPermission(PermissionKey.userRead),
+        OfflineCollections.managementCompany: _hasPermission(PermissionKey.managementCompanyRead),
+        OfflineCollections.cashierShift: _hasReportAccess,
+        'custom_report_preset': _hasReportAccess,
+      });
+      for (final name in OfflineCollections.bootstrap.keys) {
+        if (_isAborted) break;
+        final info = sections[name];
+        // force обходит таймер. Неизменные годы ПД при переподключении
+        // повторно передавать не нужно.
+        if (info is Map && !await _store.matchesRevision(name, info)) changes.add(name);
+      }
+    }
+    if (!force && changes.isEmpty && _lastError == null) {
+      final last = await _store.warmedAt(allKey);
+      if (last != null &&
+          DateTime.now().difference(last) < minInterval &&
+          (sections != null || !await _legacyDiffers(status))) {
+        _emitProgress('', running: false);
+        return;
+      }
+    }
 
-    final steps = <(String key, String label, Future<void> Function() body)>[
+    final steps = <(String, String, Future<void> Function())>[
       ('profile', 'Профиль', _refreshProfile),
-      if (_warmBoilerHousesFn != null)
+      if (_warmBoilerHousesFn != null && _hasPermission(PermissionKey.boilerHouseRead))
         ('boiler_houses', 'Котельные', _warmBoilerHousesFn),
-      if (_warmLocationsFn != null)
+      if (_warmLocationsFn != null && _hasPermission(PermissionKey.savedLocationRead))
         ('locations', 'Дома', _warmLocationsFn),
-      if (_warmIncidentsFn != null)
+      if (_warmIncidentsFn != null && _hasPermission(PermissionKey.incidentRead))
         ('incidents', 'Инциденты', _warmIncidentsFn),
-      ('org_requisites', 'Реквизиты', _warmOrgRequisites),
-      ('tariffs', 'Тарифы и услуги', _warmTariffs),
-      ('cashier_shift', 'Кассовая смена', _warmCashierShift),
-      ('accounts', 'Лицевые счета', _warmAccounts),
-      ('payment_documents', 'Платёжные документы', _warmPaymentDocs),
-      ('management_companies', 'Управляющие компании', _warmManagementCompanies),
-      ('users', 'Сотрудники', _warmUsers),
+      if (_hasPermission(PermissionKey.accountRead)) ...[
+        ('org_requisites', 'Реквизиты', _warmOrgRequisites),
+        ('tariffs', 'Тарифы и услуги', _warmTariffs),
+      ],
+      if (_hasReportAccess) ('cashier_shift', 'Кассовая смена', _warmCashierShift),
+      if (_hasReportAccess) ...[('billing_periods', 'Расчётные периоды', _warmPeriods)],
+      if (sections == null && _hasPermission(PermissionKey.accountRead)) ...[
+        ('accounts', 'Лицевые счета', _warmAccounts),
+        ('payment_documents', 'Платёжные документы', _warmPaymentDocs),
+      ],
+      for (final name in changes)
+        (name, OfflineCollections.bootstrap[name]!.$3, () => _bootstrap(name, sections![name] as Map)),
+      if (_hasPermission(PermissionKey.managementCompanyRead))
+        ('management_companies', 'Управляющие компании', _warmManagementCompanies),
+      if (_hasPermission(PermissionKey.userRead)) ('users', 'Сотрудники', _warmUsers),
+      ('catalogs', 'Справочники и настройки разделов', _warmCatalogs),
+      if (sections?['incident_comments'] != null && _hasPermission(PermissionKey.incidentCommentRead))
+        ('unread', 'Непрочитанные сообщения', () => _warmExact('/chat/unread-counts')),
+      // Клиент карты читает граф и оборудование из своих таблиц Drift.
+      if (warmNetwork != null &&
+          _hasPermission(PermissionKey.heatingNetworkRead) &&
+          (sections == null ||
+              changes.contains('network_nodes') ||
+              changes.contains('pipe_segments') ||
+              await _store.warmedAt('heating_network') == null))
+        ('heating_network', 'Карта теплосетей', warmNetwork!),
+      if (_hasPermission(PermissionKey.heatingNetworkRead) || _hasPermission(PermissionKey.incidentRead))
+        ('network_reports', 'Дежурства и аварийность', _warmNetworkReports),
+      // Старые серверы не отдают паспорта постранично.
+      if (warmEquipment != null &&
+          sections?['equipment_components'] == null &&
+          _hasPermission(PermissionKey.equipmentRead) &&
+          (sections == null ||
+              changes.contains('boiler_equipment') ||
+              await _store.warmedAt('equipment') == null))
+        ('equipment', 'Паспорта оборудования', () => _eachBoiler(warmEquipment!)),
+      if (_hasPermission(PermissionKey.boilerHouseRead) || _hasPermission(PermissionKey.equipmentRead))
+        ('digital_twin', 'Цифровые двойники', () => _warmTwins(changes, force: force)),
     ];
 
     _totalSections = steps.length;
@@ -248,57 +362,343 @@ class OfflineCacheService {
 
     // «Обновлено» ставится, только если всё, что положено пользователю,
     // загрузилось без прерывания: иначе баннер обещал бы актуальность, которой нет.
-    if (!_isAborted && results.length == steps.length && results.every((ok) => ok)) {
+    if (!_isAborted && _lastError == null && results.length == steps.length && results.every((ok) => ok)) {
+      final revision = status?['billing_revision'];
+      if (revision is String && revision.isNotEmpty) {
+        await _store.putRecords(OfflineBilling.revisionKey, [
+          OfflineRecord('complete', {'revision': revision}),
+        ]);
+      } else {
+        await _store.deleteRecord(OfflineBilling.revisionKey, 'complete');
+      }
       await _store.markWarmed(allKey);
     }
 
+    if (_isAborted) _lastError ??= 'Загрузка прервана';
     _emitProgress('', running: false);
-    logDebug('📦 [OfflineCache] Warm finished in ${stopwatch.elapsedMilliseconds} ms '
-        '(${results.where((ok) => ok).length}/${results.length} sections, '
-        'accounts=$_downloadedAccounts, docs=$_downloadedDocs)');
+    logDebug(
+      '📦 [OfflineCache] Warm finished in ${stopwatch.elapsedMilliseconds} ms '
+      '(${results.where((ok) => ok).length}/${results.length} sections, '
+      'accounts=$_downloadedAccounts, docs=$_downloadedDocs)',
+    );
   }
 
   /// Лёгкий прогрев справочников кассы (реквизиты организации для чеков/QR,
   /// тарифы, допуслуги и текущая смена) — выполняется для ВСЕХ авторизованных
   /// пользователей (Resilient Online-First), независимо от `canEditOffline`.
   Future<void> warmResilientEssentials() async {
-    if (!_permissionsLoaded()) return;
+    if (!_permissionsLoaded() || _disposed || !_isBackgroundAllowed()) return;
+    if (_cancelled && _running != null) return;
+    if (_cancelled) {
+      _token = CancelToken();
+      _cancelled = false;
+    }
     try {
       await Future.wait([
-        _section('org_requisites', _warmOrgRequisites),
-        _section('tariffs', _warmTariffs),
-        _section('cashier_shift', _warmCashierShift),
+        if (_hasPermission(PermissionKey.accountRead)) ...[
+          _section('org_requisites', _warmOrgRequisites),
+          _section('tariffs', _warmTariffs),
+        ],
+        if (_hasReportAccess) _section('cashier_shift', _warmCashierShift),
       ]);
     } catch (e) {
       logDebug('⚠️ [OfflineCache] Essentials warm failed: $e');
     }
   }
 
-  /// Сверка с /sync/status (фаза 8): число счетов на сервере не совпадает
-  /// с предзагруженным — кто-то добавил или удалил счета, ждать
-  /// [minInterval] не стоит.
-  Future<bool> _serverDiffers() async {
+  Future<bool> _legacyDiffers(Map? status) async {
     if (!_hasPermission(PermissionKey.accountRead)) return false;
+    final counts = status?['entity_counts'];
+    if (counts is! Map) return false;
+    return (counts['accounts'] is int &&
+            counts['accounts'] != await _store.countServerRecords(OfflineCollections.account)) ||
+        (counts['payment_documents_total'] is int &&
+            counts['payment_documents_total'] !=
+                await _store.countServerRecords(OfflineCollections.paymentDocument));
+  }
+
+  /// Читаем строго по возрастающему ключу. До последней страницы старое
+  /// состояние полностью доступно, в том числе во время перезапуска без сети.
+  Future<void> _bootstrap(String section, Map info) async {
+    final (collection, path, label) = OfflineCollections.bootstrap[section]!;
+    final typedScope = collection == OfflineCollections.incidentComment
+        ? 'incident_comment'
+        : OfflineCollections.equipmentTables.contains(collection) ? 'equipment' : null;
+    final version = typedScope == null ? 0 : _repository.snapshotVersion(typedScope);
+    final token = _store.version(path);
+    final stage = 'stage:${const Uuid().v4()}';
+    var cursor = 0;
+    var count = 0;
     try {
-      final response = await _dio.get('/sync/status', options: _noStore);
-      final counts = (response.data as Map)['entity_counts'] as Map?;
-      if (counts == null) return false;
-      final serverAccounts = counts['accounts'];
-      final localAccounts = await _store.countServerRecords(OfflineCollections.account);
-      if (serverAccounts is int && serverAccounts != localAccounts) {
-        logDebug('📦 [OfflineCache] Accounts changed on server: $serverAccounts vs $localAccounts');
-        return true;
+      do {
+        if (_isAborted) return;
+        final response = await _dio.get(
+          '/sync/bootstrap',
+          queryParameters: {'section': section, 'cursor': cursor, 'limit': 1000},
+          options: _noStore,
+          cancelToken: _token,
+        );
+        if (_isAborted) return;
+        if (response.extra[offlineCacheExtraKey] == true || token != _store.version(path)) {
+          throw StateError('Снимок $section устарел');
+        }
+        final page = response.data;
+        if (page is! Map ||
+            page['section'] != section ||
+            page['items'] is! List ||
+            page['has_more'] is! bool) {
+          throw FormatException('Недопустимый ответ для $section');
+        }
+        final records = <OfflineRecord>[];
+        for (final item in page['items'] as List) {
+          if (item is! Map || item['id'] is! int || (item['id'] as int) <= cursor) {
+            throw FormatException('Нарушена последовательность $section');
+          }
+          cursor = item['id'] as int;
+          final row = Map<String, dynamic>.from(item);
+          final parent = OfflineCacheStore.parentFor(collection, row);
+          final id =
+              (collection == OfflineCollections.legalCase || collection == OfflineCollections.residentProfile)
+              ? parent ?? cursor
+              : cursor;
+          records.add(OfflineRecord('$id', row, parentId: parent));
+        }
+        await _store.putRecords(stage, records);
+        count += records.length;
+        if (collection == OfflineCollections.account) _downloadedAccounts = count;
+        if (collection == OfflineCollections.paymentDocument) _downloadedDocs = count;
+        _emitProgress('$label ($count)');
+        if (page['has_more'] == false) break;
+        if (records.isEmpty || page['next_cursor'] != cursor) {
+          throw FormatException('Некорректный курсор $section');
+        }
+        await Future<void>.delayed(_pageYield);
+      } while (!_isAborted);
+      if (_isAborted) return;
+      if (info['count'] != count || await _store.countServerRecords(stage) != count) {
+        throw StateError('Неполный снимок $section ($count из ${info['count']})');
       }
-      final localDocs = await _store.countServerRecords(OfflineCollections.paymentDocument);
-      final serverDocs = counts['payment_document_accounts'];
-      if (serverDocs is int && serverDocs != localDocs && (localDocs > 0 || serverDocs > 0)) {
-        logDebug('📦 [OfflineCache] Payment documents changed: $serverDocs vs $localDocs');
-        return true;
+      final saved = await _store.saveIfCurrent(path, token, () async {
+        if (_isAborted) return;
+        if (typedScope != null) {
+          if (typedScope == 'equipment') {
+            await _repository.installEquipmentSnapshot(stage, section, version);
+          } else {
+            await _repository.installChatSnapshot(stage, version);
+          }
+          await _store.markWarmed(section);
+        } else {
+          final dirty = await _repository.pendingIds(collection);
+          await _store.publishStaged(stage, collection, dirty);
+        }
+        await _store.saveRevision(section, info);
+        if (collection == OfflineCollections.paymentDocument) {
+          await _store.markWarmed('payment_documents_full');
+        }
+      });
+      if (!saved) throw StateError('Снимок $section устарел');
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 403 && !_isAborted) {
+        await _store.purgeRevoked({collection});
       }
-    } catch (e) {
-      logDebug('⚠️ [OfflineCache] /sync/status check failed: $e');
+      rethrow;
+    } finally {
+      await _store.discardStaged(stage);
     }
-    return false;
+  }
+
+  Future<void> _eachBoiler(Future<void> Function(int) load) async {
+    final boilers = await _store.getBoilerHousesAsApiJson();
+    for (final row in boilers) {
+      if (_isAborted) return;
+      final id = row['id'];
+      if (id is int && id > 0) await load(id);
+    }
+  }
+
+  Future<void> _warmNetworkReports() => _warmBatch([
+    for (final years in const [3, 1, 5])
+      ('/heating-network/analytics/emergency-segments', {'years': years, 'limit': 100}),
+    ('/heating-network/temporary-repairs', {'active_only': true}),
+    ('/heating-network/analytics/summary-1tep', null),
+    ('/heating-network/analytics/loads', {'only_bottlenecks': false}),
+  ]);
+
+  /// Тяжёлые отчёты и вкладки не запрашиваем на каждый новый замер.
+  /// Очередь общая для всей организации, одновременно не более трёх GET.
+  Future<void> _warmTwins(Set<String> changes, {required bool force}) async {
+    final boilers = await _store.getBoilerHousesAsApiJson();
+    final ids = <int>{
+      ...boilers.map((b) => b['id']).whereType<int>().where((id) => id > 0),
+      // Механику могут разрешить equipment.read без списка boiler_house.read.
+      if (!_hasPermission(PermissionKey.boilerHouseRead)) ...[
+        ...await _repository.cachedEquipmentBoilers(),
+        for (final row in await _store.getRecords(OfflineCollections.telemetryLatest))
+          if (row['boiler_house_id'] is int) row['boiler_house_id'] as int,
+      ],
+    }.toList()..sort();
+    final coverage = 'twin_tabs:${ids.join(",")}';
+    final last = await _store.warmedAt(coverage);
+    final full = force || last == null || DateTime.now().difference(last) >= minInterval;
+    final maintenance = changes.contains('maintenance_tasks') || changes.contains('boiler_equipment') ||
+        changes.contains('equipment_components') || changes.contains('equipment_change_logs');
+    final events = changes.contains('telemetry_events');
+    final tasks = <(String, Map<String, dynamic>?)>[
+      if (full) ...[
+        ('/telemetry/efficiency/summary', {'period': '7d'}),
+        ('/telemetry/pilot-kpi', {'period': '30d'}),
+      ],
+      if ((full || events) && _hasPermission(PermissionKey.incidentRead))
+        ('/incidents/telemetry-verifications/summary', {'limit': 500}),
+      if (full || maintenance || events || changes.contains('telemetry_latest'))
+        for (final id in ids) ('/boiler-houses/$id/digital-twin', null),
+      for (final id in ids) ...[
+        if (full || maintenance) ('/boiler-houses/$id/maintenance/overview', null),
+        if (full || events) ('/boiler-houses/$id/appeals', null),
+        if (full) ...[
+          ('/boiler-houses/$id/telemetry/efficiency', {'period': '7d'}),
+          ('/boiler-houses/$id/telemetry/trends', {'range': '1h'}),
+          ('/boiler-houses/$id/telemetry/commissioning', null),
+          ('/boiler-houses/$id/telemetry/data-quality', null),
+        ],
+      ],
+    ];
+    await _warmBatch(tasks);
+    if (full && !_isAborted) await _store.markWarmed(coverage);
+  }
+
+  Future<void> _warmBatch(List<(String, Map<String, dynamic>?)> tasks) async {
+    var cursor = 0;
+    Object? error;
+    Future<void> worker() async {
+      while (!_isAborted && cursor < tasks.length) {
+        final (path, query) = tasks[cursor++];
+        try {
+          await _warmExact(path, query);
+        } on DioException catch (e) {
+          error = e;
+          if (e.response == null) return;
+        } catch (e) {
+          error = e;
+        }
+      }
+    }
+
+    await Future.wait(List.generate(3, (_) => worker()));
+    if (error != null) throw error!;
+  }
+
+  /// Точные ответы справочников, для которых нет таблицы bootstrap.
+  /// Пишем синхронно с прогрессом: при сообщении «обновлено» данные уже на диске.
+  Future<void> _warmExact(String path, [Map<String, dynamic>? query]) async {
+    if (_isAborted) return;
+    final token = _store.version(path);
+    try {
+      final response = await _dio.get(path, queryParameters: query, options: _noStore, cancelToken: _token);
+      if (_isAborted || response.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Не получен свежий ответ $path');
+      }
+      final request = response.requestOptions;
+      final key = OfflineCacheInterceptor.cacheKey(request);
+      final body = jsonEncode(response.data);
+      final saved = await _store.saveIfCurrent(path, token, () async {
+        await _store.putHttp(
+          key,
+          OfflineCacheInterceptor.normalizePath(request),
+          body,
+          response.statusCode ?? 200,
+        );
+        if (path == '/payment-documents/reports/presets') {
+          await OfflineResolver.absorb(_store, path, const {}, response.data);
+        }
+      });
+      if (!saved) throw StateError('Справочник изменился во время загрузки $path');
+    } on DioException catch (e) {
+      // Часть модулей отсутствует на старых серверах или закрыта по роли.
+      if (e.response?.statusCode == 403 && !_isAborted) await _store.invalidateHttpByPathPrefix(path);
+      if (!const {403, 404}.contains(e.response?.statusCode)) rethrow;
+    }
+  }
+
+  Future<void> _warmPeriods() async {
+    for (final (limit, include) in const [(240, false), (24, false), (200, true)]) {
+      await _warmExact('/tariffs/billing-periods', {'limit': limit, 'include_backfill': include});
+    }
+  }
+
+  Future<void> _warmCatalogs() async {
+    final paths = [
+      '/organizations/current',
+      if (_hasReportAccess) '/payment-documents/reports/presets',
+      if (_hasPermission(PermissionKey.accountRead)) ...[
+        '/benefits/categories',
+        '/subsidies/sources',
+        '/subsidies/statuses',
+        '/extra-services/portal-catalog',
+        '/receipts/templates',
+        '/activity-monitor/',
+      ],
+      if (_hasPermission(PermissionKey.meterRead)) ...[
+        '/meters/catalog',
+        '/meters/settings',
+        '/meters/gis/templates',
+      ],
+      if (_hasPermission(PermissionKey.savedLocationRead)) ...[
+        '/house-documents/types',
+        '/house-works/catalog',
+        '/gis/details/catalog',
+        '/house-works/templates-status',
+        '/work-plans/templates-status',
+        '/work-reports/templates-status',
+        '/house-works/summary',
+      ],
+      if (_hasPermission(PermissionKey.dataExport)) '/gis/templates',
+      if (_hasPermission(PermissionKey.receiptReconcileRead)) '/receipt-reconcile/diagnostics',
+      if (_hasPermission(PermissionKey.dataImport)) ...[
+        '/import/policy-schema',
+        '/import/status-overview',
+        '/import/history',
+      ],
+      if (_hasPermission(PermissionKey.actionLogRead)) '/action-logs/users',
+      if (_hasPermission(PermissionKey.boilerHouseRead) || _hasPermission(PermissionKey.equipmentRead)) ...[
+        '/telemetry/overview',
+        '/telemetry/comparison',
+        '/telemetry/scenarios',
+      ],
+      if (_hasPermission(PermissionKey.announcementRead)) '/whatsapp/groups',
+    ];
+    Object? error;
+    Future<void> warmOne(String path, [Map<String, dynamic>? query]) async {
+      if (_isAborted) return;
+      try {
+        await _warmExact(path, query);
+      } catch (e) {
+        error = e;
+        logDebug('⚠️ [OfflineCache] $path failed: $e');
+      }
+    }
+
+    for (final path in paths) {
+      await warmOne(path);
+    }
+    if (_hasPermission(PermissionKey.announcementRead)) {
+      await warmOne('/whatsapp/bot/settings', {'residents_only': true});
+      // Начальный фильтр экрана рассылок. История и диалоги идут через bootstrap.
+      await warmOne('/whatsapp/recipients', {
+        'only_with_phone': true,
+        'only_debtors': false,
+        'only_not_sent_this_month': false,
+        'sort_by': 'debt_desc',
+        'skip': 0,
+        'limit': 250,
+      });
+    }
+    if (TenantService.isSuperadmin) {
+      await warmOne('/organizations/', {'include_inactive': true});
+      final orgId = _store.organizationId;
+      if (orgId != null) await warmOne('/backups/$orgId');
+    }
+    if (error != null) throw error!;
   }
 
   Future<bool> _section(String name, Future<void> Function() body) async {
@@ -315,102 +715,348 @@ class OfflineCacheService {
   }
 
   Options get _noStore => Options(
-        receiveTimeout: const Duration(seconds: 60),
-        extra: const {offlineNoStoreExtraKey: true},
-      );
+    receiveTimeout: const Duration(seconds: 60),
+    extra: const {offlineNoStoreExtraKey: true, retrySkipExtraKey: true},
+  );
 
-  Future<void> _warmAccounts() async {
-    if (!_hasPermission(PermissionKey.accountRead)) return;
-    final startedAt = DateTime.now();
-    // Счета с неотправленной правкой не перезаписываем: на экране должна
-    // оставаться правка, пока она не ушла на сервер.
-    final dirty = await _pendingIds('account');
-    var skip = 0;
-    while (true) {
-      if (_isAborted) return;
-      final response = await _dio.get(
-        '/accounts/',
-        queryParameters: {'skip': skip, 'limit': _accountsPage},
-        options: _noStore,
-      );
-      if (_isAborted) return;
-      if (response.extra[offlineCacheExtraKey] == true) {
-        throw StateError('Offline cache response during accounts warm');
-      }
-      if (response.data is! List) {
-        throw const FormatException('Invalid accounts warm payload');
-      }
-      final page = response.data as List;
-      final records = OfflineResolver.accountRecords(page)
-          .where((r) => !dirty.contains(int.tryParse(r.id)))
-          .toList();
-      await _store.putRecords(OfflineCollections.account, records);
-      _downloadedAccounts += page.length;
-      _emitProgress('Лицевые счета ($_downloadedAccounts)');
-      if (page.length < _accountsPage) break;
-      skip += _accountsPage;
-      await Future<void>.delayed(_pageYield);
-    }
-    if (_isAborted) return;
-    // Пропущенные «грязные» счета освежаем отметкой времени, чтобы очистка
-    // ниже их не тронула.
-    for (final id in dirty) {
-      await _store.mergeRecord(OfflineCollections.account, '$id', const {});
-    }
-    // Всё, что не обновилось в этом проходе, на сервере удалено.
-    // Запас 2 сек защищает от округления DateTime до секунд в SQLite/Drift.
-    await _store.replaceRecords(
-      OfflineCollections.account,
-      const [],
-      olderThan: startedAt.subtract(const Duration(seconds: 2)),
-    );
+  void _requireLive() {
+    if (_isAborted || !_permissionsLoaded()) throw StateError('Interrupted realtime refresh');
   }
 
-  /// Только последний период каждого счёта: это и есть текущий долг,
-  /// а вся история по всем счетам — сотни тысяч строк.
+  Future<bool> _patchBootstrap(String section, Set<int> ids) async {
+    final (collection, path, _) = OfflineCollections.bootstrap[section]!;
+    final token = _store.version(path);
+    final Response response;
+    try {
+      response = await _dio.get(
+        '/sync/bootstrap',
+        queryParameters: {'section': section, 'ids': ids.join(','), 'cursor': 0, 'limit': 1000},
+        options: _noStore,
+        cancelToken: _token,
+      );
+    } on DioException catch (e) {
+      if (e.response?.statusCode != 403) rethrow;
+      _requireLive();
+      await _store.purgeRevoked({collection});
+      return true;
+    }
+    _requireLive();
+    final page = response.data;
+    if (response.extra[offlineCacheExtraKey] == true ||
+        page is! Map ||
+        page['section'] != section ||
+        page['items'] is! List ||
+        page['has_more'] != false ||
+        page['ids'] is! List) {
+      throw FormatException('Invalid point snapshot for $section');
+    }
+    final echo = page['ids'] as List;
+    if (echo.length != ids.length || !echo.toSet().containsAll(ids)) {
+      throw FormatException('Unconfirmed keys for $section');
+    }
+    final records = <OfflineRecord>[];
+    final missing = {...ids};
+    for (final item in page['items'] as List) {
+      if (item is! Map || item['id'] is! int || !missing.remove(item['id'])) {
+        throw FormatException('Invalid or repeated $section id');
+      }
+      final row = Map<String, dynamic>.from(item);
+      records.add(
+        OfflineRecord('${item['id']}', row, parentId: OfflineCacheStore.parentFor(collection, row)),
+      );
+    }
+    // Removing a recent action from a full sliding window reveals its
+    // previous neighbour. In this exceptional case rebuild the window.
+    if (collection == OfflineCollections.actionLog &&
+        missing.isNotEmpty &&
+        await _store.countServerRecords(collection) >= 5000) {
+      return false;
+    }
+    final saved = await _store.saveIfCurrent(path, token, () async {
+      _requireLive();
+      await _store.replaceKeys(
+        collection,
+        ids.map((id) => '$id').toSet(),
+        records,
+        preserve: await _repository.pendingIds(collection),
+      );
+      _requireLive();
+    });
+    if (!saved) throw StateError('Stale point snapshot for $section');
+    return true;
+  }
+
+  /// PostgreSQL serializes UUIDs with hyphens, SQLite triggers see 32 hex digits.
+  String? _companyId(String raw) {
+    final value = raw.replaceAll('-', '').toLowerCase();
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(value)) return null;
+    return '${value.substring(0, 8)}-${value.substring(8, 12)}-${value.substring(12, 16)}-'
+        '${value.substring(16, 20)}-${value.substring(20)}';
+  }
+
+  Future<Set<String>?> _patchDirectory(String name, Set<String>? rawIds, bool updateLabels) async {
+    if (rawIds == null || rawIds.isEmpty || rawIds.length > 12) return null;
+    final company = name == OfflineCollections.managementCompany;
+    final path = company ? '/management-companies' : '/users';
+    final ids = company
+        ? rawIds.map(_companyId).whereType<String>().toSet()
+        : realtimePointIds(rawIds)?.map((i) => '$i').toSet();
+    if (ids == null || ids.length != rawIds.length) return null;
+    final token = _store.version(path);
+    final records = <OfflineRecord>[];
+    final labels = <String, String?>{};
+    for (final id in ids) {
+      _requireLive();
+      try {
+        final response = await _dio.get('$path/$id', options: _noStore, cancelToken: _token);
+        final data = response.data;
+        if (response.extra[offlineCacheExtraKey] == true ||
+            data is! Map ||
+            (company ? _companyId('${data['id']}') : '${data['id']}') != id) {
+          throw FormatException('Invalid $name record');
+        }
+        if (company) labels[id] = data['name'] as String;
+        records.add(OfflineRecord(id, Map<String, dynamic>.from(data)));
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 403) {
+          _requireLive();
+          await _store.purgeRevoked({name});
+          return ids;
+        }
+        if (!const {404, 410}.contains(e.response?.statusCode)) rethrow;
+        if (company) labels[id] = null;
+      }
+    }
+    final saved = await _store.saveIfCurrent(path, token, () async {
+      _requireLive();
+      // A house can reference a company without the full directory having
+      // been opened. A single label lookup must not create a partial list.
+      if (!company || await _store.hasCollection(name)) {
+        await _store.replaceKeys(name, ids, records, preserve: await _repository.pendingIds(name));
+      }
+      if (company && updateLabels) await _store.updateCompanyLabels(labels);
+      _requireLive();
+    });
+    if (!saved) throw StateError('Stale directory: $name');
+    return ids;
+  }
+
+  /// Only refresh projections that are already stored on this device.
+  /// Network failures propagate to the committed-changes reader for retry.
+  Future<Set<String>> refreshKnownCollections(
+    Set<String> collections, {
+    RealtimeRefreshPool? pool,
+    Set<String>? installed,
+    Map? manifest,
+    bool bootstrapIds = false,
+    Map<String, Set<String>> entityIds = const {},
+    Set<String>? rowMarkers,
+    bool updateCompanyLabels = false,
+  }) async {
+    final refreshed = <String>{};
+    if (_disposed || !_isBackgroundAllowed()) throw StateError('Warm paused');
+    if (_cancelled && _running != null) throw StateError('Warm paused');
+    if (_cancelled) _token = CancelToken();
+    _cancelled = false;
+    final done = <String>{};
+    final active = installed ?? await _store.installedProjections(collections, full: false);
+    Future<Map> loadManifest() async {
+      final status = await _dio.get('/sync/status', options: _noStore);
+      _requireLive();
+      final sections = (status.data as Map)['sections'];
+      if (sections is! Map || status.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Server bootstrap manifest unavailable');
+      }
+      return sections;
+    }
+
+    Future<Map>? pendingManifest;
+    final readers = pool ?? RealtimeRefreshPool(_requireLive);
+
+    // A revoked section invalidates all HTTP generations. Purge it before
+    // starting parallel snapshots, not halfway through an unrelated read.
+    final revoked = <String>{};
+    for (final name in collections) {
+      final section = OfflineCacheStore.warmSection(name);
+      if (section == null) continue;
+      if (OfflineCollections.bootstrap.containsKey(section) &&
+          (active.contains(name) || !const {'accounts', 'payment_documents'}.contains(section))) {
+        if (manifest != null && manifest[section] is! Map) revoked.add(name);
+      } else {
+        final allowed = switch (name) {
+          OfflineCollections.managementCompany => _hasPermission(PermissionKey.managementCompanyRead),
+          OfflineCollections.user => _hasPermission(PermissionKey.userRead),
+          OfflineCollections.cashierShift => _hasReportAccess,
+          _ => _hasPermission(PermissionKey.accountRead),
+        };
+        if (!allowed) revoked.add(name);
+      }
+    }
+    if (revoked.isNotEmpty) {
+      await _store.purgeRevoked(revoked);
+      refreshed.addAll(revoked);
+    }
+
+    await readers.each(collections.difference(revoked), (name) async {
+      _requireLive();
+      final section = OfflineCacheStore.warmSection(name);
+      if (section == null) return;
+      if (OfflineCollections.bootstrap.containsKey(section) &&
+          (active.contains(name) || !const {'accounts', 'payment_documents'}.contains(section))) {
+        final scope = realtimePointScope(name);
+        final ids = bootstrapIds && scope != null ? realtimePointIds(entityIds[scope]) : null;
+        if (ids != null && await _patchBootstrap(section, ids)) {
+          for (final id in ids) {
+            rowMarkers?.add('realtime:row:$scope:$id');
+          }
+          return;
+        }
+        final sections = manifest ?? await (pendingManifest ??= loadManifest());
+        final info = sections[section];
+        if (info is Map) {
+          if (!name.startsWith('whatsapp_') || !await _store.matchesRevision(section, info)) {
+            await _bootstrap(section, info);
+          }
+          _requireLive();
+        } else {
+          await _store.purgeRevoked({name});
+        }
+        refreshed.add(name);
+        return;
+      }
+      final (permission, reload) = switch (name) {
+        OfflineCollections.account => (PermissionKey.accountRead, _warmAccounts),
+        OfflineCollections.paymentDocument => (PermissionKey.accountRead, () => _warmPaged(name)),
+        OfflineCollections.managementCompany => (
+          PermissionKey.managementCompanyRead,
+          _warmManagementCompanies,
+        ),
+        OfflineCollections.user => (PermissionKey.userRead, _warmUsers),
+        OfflineCollections.orgRequisites => (PermissionKey.accountRead, _warmOrgRequisites),
+        OfflineCollections.cashierShift => (PermissionKey.reportRead, _warmCashierShift),
+        _ => (PermissionKey.accountRead, _warmTariffs),
+      };
+      if (name == OfflineCollections.cashierShift ? !_hasReportAccess : !_hasPermission(permission)) {
+        await _store.purgeRevoked({name});
+        refreshed.add(name);
+        return;
+      }
+      if (name == OfflineCollections.managementCompany || name == OfflineCollections.user) {
+        final ids = await _patchDirectory(name, entityIds[name], updateCompanyLabels);
+        if (ids != null) {
+          for (final id in ids) {
+            rowMarkers?.add('realtime:row:$name:$id');
+          }
+          return;
+        }
+      }
+      if (done.add(section)) {
+        try {
+          await reload();
+          if (name == OfflineCollections.managementCompany && updateCompanyLabels) {
+            await _store.updateCompanyLabels({
+              for (final item in await _store.getRecords(name)) '${item['id']}': item['name'] as String,
+            });
+          }
+          if (_isAborted) throw StateError('Interrupted realtime refresh');
+          await _store.markWarmed(section);
+        } on DioException catch (e) {
+          if (!const {403, 404}.contains(e.response?.statusCode)) rethrow;
+          if (e.response?.statusCode == 403) {
+            await _store.purgeRevoked({name});
+          } else {
+            await _store.invalidateRecords(name, preserve: await _repository.pendingIds(name));
+          }
+          done.remove(section);
+        }
+      }
+      refreshed.add(name);
+    });
+    _requireLive();
+    return refreshed;
+  }
+
+  Future<void> _warmAccounts() => _warmPaged(OfflineCollections.account);
+
+  Future<void> _warmPaged(String collection) async {
+    final (path, permission, limit) = switch (collection) {
+      OfflineCollections.account => ('/accounts/', PermissionKey.accountRead, _accountsPage),
+      OfflineCollections.paymentDocument => ('/payment-documents/', PermissionKey.accountRead, _docsPage),
+      OfflineCollections.managementCompany => (
+        '/management-companies/',
+        PermissionKey.managementCompanyRead,
+        1000,
+      ),
+      OfflineCollections.user => ('/users/', PermissionKey.userRead, 1000),
+      _ => throw ArgumentError.value(collection),
+    };
+    if (!_hasPermission(permission)) return;
+    final accounts = collection == OfflineCollections.account;
+    final docs = collection == OfflineCollections.paymentDocument;
+    final token = _store.version(path);
+    final stage = 'stage:${const Uuid().v4()}';
+    final seen = <String>{};
+    try {
+      for (var skip = 0; ; skip += limit) {
+        if (_isAborted) return;
+        final response = await _dio.get(
+          path,
+          queryParameters: {
+            if (accounts || docs) 'off_balance': 'all',
+            if (docs) ...{
+              'latest_only': false,
+              'include_backfill': true,
+              'sort_by': 'account_number',
+              'sort_order': 'asc',
+            },
+            'skip': skip,
+            'limit': limit,
+          },
+          options: _noStore,
+          cancelToken: _token,
+        );
+        if (_isAborted) return;
+        if (response.extra[offlineCacheExtraKey] == true || _store.version(path) != token) {
+          throw StateError('Stale snapshot: $collection');
+        }
+        final data = response.data;
+        final items = docs && data is Map ? data['items'] : data;
+        if (items is! List) throw FormatException('Invalid $collection page');
+        final records = switch (collection) {
+          OfflineCollections.account => OfflineResolver.accountRecords(items),
+          OfflineCollections.paymentDocument => OfflineResolver.paymentDocRecords(items),
+          _ => OfflineResolver.idRecords(items),
+        };
+        if (records.length != items.length || records.any((row) => !seen.add(row.id))) {
+          throw FormatException('Invalid or repeated $collection id');
+        }
+        await _store.putRecords(stage, records);
+        if (accounts) {
+          _downloadedAccounts += items.length;
+          _emitProgress('Лицевые счета ($_downloadedAccounts)');
+        } else if (docs) {
+          _downloadedDocs += items.length;
+          _emitProgress('Платёжные документы ($_downloadedDocs)');
+        }
+        if (items.length < limit) break;
+        await Future<void>.delayed(_pageYield);
+      }
+      if (_isAborted) return;
+      final saved = await _store.saveIfCurrent(path, token, () async {
+        final dirty = await _repository.pendingIds(collection);
+        await _store.publishStaged(stage, collection, dirty);
+        if (docs) await _store.markWarmed('payment_documents_full');
+      });
+      if (!saved) throw StateError('Stale snapshot: $collection');
+    } finally {
+      await _store.discardStaged(stage);
+    }
+  }
+
   Future<void> _warmPaymentDocs() async {
     if (!_hasPermission(PermissionKey.accountRead)) return;
-    final startedAt = DateTime.now();
-    var skip = 0;
-    while (true) {
-      if (_isAborted) return;
-      final response = await _dio.get(
-        '/payment-documents/',
-        queryParameters: {
-          'latest_only': true,
-          'sort_by': 'account_number',
-          'sort_order': 'asc',
-          'skip': skip,
-          'limit': _docsPage,
-        },
-        options: _noStore,
-      );
-      if (_isAborted) return;
-      if (response.extra[offlineCacheExtraKey] == true) {
-        throw StateError('Offline cache response during payment_documents warm');
-      }
-      final data = response.data;
-      if (data is! Map || data['items'] is! List) {
-        throw const FormatException('Invalid payment_documents warm payload');
-      }
-      final items = data['items'] as List;
-      await _store.putRecords(
-        OfflineCollections.paymentDocument,
-        OfflineResolver.paymentDocRecords(items),
-      );
-      _downloadedDocs += items.length;
-      _emitProgress('Платёжные документы ($_downloadedDocs)');
-      if (items.length < _docsPage) break;
-      skip += _docsPage;
-      await Future<void>.delayed(_pageYield);
-    }
+    await _warmPaged(OfflineCollections.paymentDocument);
     if (_isAborted) return;
-    await _store.replaceRecords(
-      OfflineCollections.paymentDocument,
-      const [],
-      olderThan: startedAt.subtract(const Duration(seconds: 2)),
-    );
-
     // Заодно прогреваем справочники фильтров экрана «Платёжные документы» в HTTP-кэш.
     try {
       await _dio.get('/payment-documents/periods');
@@ -420,100 +1066,86 @@ class OfflineCacheService {
     } catch (_) {}
   }
 
+  Future<void> _reloadCollection(
+    String path,
+    String collection, {
+    String? fixedId,
+    bool replace = true,
+  }) async {
+    final token = _store.version(path);
+    final response = await _dio.get(
+      path,
+      options: _noStore,
+      cancelToken: _token,
+      queryParameters: collection == OfflineCollections.tariff ? {'active_only': false} : null,
+    );
+    if (_isAborted || response.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Offline or cancelled: $path');
+    }
+    final raw = response.data;
+    final items = raw is Map ? raw['items'] : raw;
+    final records = fixedId != null
+        ? [OfflineRecord(fixedId, Map<String, dynamic>.from(raw as Map))]
+        : OfflineResolver.idRecords(items as List);
+    final saved = await _store.saveIfCurrent(path, token, () async {
+      if (replace) {
+        await _store.replaceRecords(collection, records);
+      } else {
+        await _store.putRecords(collection, records);
+      }
+    });
+    if (!saved) throw StateError('Stale response: $path');
+  }
+
   Future<void> _warmManagementCompanies() async {
     if (!_hasPermission(PermissionKey.managementCompanyRead)) return;
-    final response = await _dio.get('/management-companies/', options: _noStore);
-    await _store.replaceRecords(
-      OfflineCollections.managementCompany,
-      OfflineResolver.idRecords(response.data as List),
-    );
+    await _warmPaged(OfflineCollections.managementCompany);
   }
 
   Future<void> _warmUsers() async {
     if (!_hasPermission(PermissionKey.userRead)) return;
-    final response = await _dio.get('/users/', options: _noStore);
-    await _store.replaceRecords(
-      OfflineCollections.user,
-      OfflineResolver.idRecords(response.data as List),
-    );
+    await _warmPaged(OfflineCollections.user);
   }
 
   Future<void> _warmOrgRequisites() async {
     if (!_hasPermission(PermissionKey.accountRead)) return;
-    final defResp = await _dio.get('/org-requisites/default', options: _noStore);
-    if (defResp.data is Map<String, dynamic>) {
-      await _store.putRecords(
-        OfflineCollections.orgRequisites,
-        [OfflineRecord('default', defResp.data as Map<String, dynamic>)],
-      );
+    const path = '/org-requisites/';
+    final token = _store.version(path);
+    final list = await _dio.get(path, options: _noStore);
+    final primary = await _dio.get('${path}default', options: _noStore);
+    if (_isAborted ||
+        list.extra[offlineCacheExtraKey] == true ||
+        primary.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Offline or cancelled: $path');
     }
-    try {
-      final listResp = await _dio.get('/org-requisites/', options: _noStore);
-      if (listResp.data is List) {
-        await _store.putRecords(
-          OfflineCollections.orgRequisites,
-          OfflineResolver.idRecords(listResp.data as List),
-        );
-      }
-    } catch (_) {
-      // /org-requisites/default уже сохранён
-    }
+    final records = [
+      ...OfflineResolver.idRecords(list.data as List),
+      OfflineRecord('default', Map<String, dynamic>.from(primary.data as Map)),
+    ];
+    final saved = await _store.saveIfCurrent(
+      path,
+      token,
+      () => _store.replaceRecords(OfflineCollections.orgRequisites, records),
+    );
+    if (!saved) throw StateError('Stale response: $path');
   }
 
   Future<void> _warmTariffs() async {
     if (!_hasPermission(PermissionKey.accountRead)) return;
-    try {
-      final resp = await _dio.get('/tariffs/', options: _noStore);
-      if (resp.data is List) {
-        await _store.replaceRecords(
-          OfflineCollections.tariff,
-          OfflineResolver.idRecords(resp.data as List),
-        );
-      }
-    } catch (_) {}
-    try {
-      final resp = await _dio.get('/extra-services/', options: _noStore);
-      final raw = resp.data;
-      final List<dynamic>? items = raw is List
-          ? raw
-          : (raw is Map && raw['items'] is List ? raw['items'] as List : null);
-      if (items != null) {
-        await _store.replaceRecords(
-          OfflineCollections.extraService,
-          OfflineResolver.idRecords(items),
-        );
-      }
-    } catch (_) {}
+    await _reloadCollection('/tariffs/', OfflineCollections.tariff);
+    await _reloadCollection('/extra-services/', OfflineCollections.extraService);
   }
 
   Future<void> _warmCashierShift() async {
-    if (!_hasPermission(PermissionKey.reportRead)) return;
+    if (!_hasReportAccess) return;
+    await _reloadCollection(
+      '/payment-documents/reports/cashier-shift',
+      OfflineCollections.cashierShift,
+      fixedId: 'today',
+      replace: false,
+    );
     try {
-      final resp = await _dio.get(
-        '/payment-documents/reports/cashier-shift',
-        options: _noStore,
-      );
-      if (resp.data is Map<String, dynamic>) {
-        await _store.putRecords(
-          OfflineCollections.cashierShift,
-          [OfflineRecord('today', resp.data as Map<String, dynamic>)],
-        );
-      }
+      await _dio.get('/payment-documents/reports/payments-register', queryParameters: {'limit': 100});
     } catch (_) {}
-    try {
-      // Последние платежи тоже лягут в HTTP-кэш для офлайн-просмотра.
-      await _dio.get(
-        '/payment-documents/reports/payments-register',
-        queryParameters: {'limit': 100},
-      );
-    } catch (_) {}
-  }
-
-  Future<Set<int>> _pendingIds(String entityType) async {
-    final changes = await _repository.getPendingChanges();
-    return {
-      for (final c in changes)
-        if (c.entityType == entityType && c.entityId != null) c.entityId!,
-    };
   }
 }

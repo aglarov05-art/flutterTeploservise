@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/gis_executor_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../widgets/ios_ui.dart';
 
 /// Справочник исполнителей ГИС ЖКХ.
@@ -28,7 +29,7 @@ class GisExecutorsScreen extends ConsumerWidget {
               icon: Icons.error_outline_rounded,
               iconColor: AppTheme.red(context),
               title: 'Не удалось загрузить',
-              subtitle: '$e',
+              subtitle: ErrorMessageMapper.map(e),
               action: FilledButton.icon(
                 onPressed: () => ref.invalidate(gisExecutorsProvider),
                 icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -153,14 +154,16 @@ class GisExecutorsScreen extends ConsumerWidget {
                       ref,
                       () => ref
                           .read(gisExecutorServiceProvider)
-                          .update(ex.id, {'is_default': true}));
+                          .update(ex.id, {'is_default': true},
+                              ifUnmodifiedSince: ex.version));
                 } else if (action == 'toggle') {
                   await _apply(
                       context,
                       ref,
                       () => ref
                           .read(gisExecutorServiceProvider)
-                          .update(ex.id, {'is_active': !ex.isActive}));
+                          .update(ex.id, {'is_active': !ex.isActive},
+                              ifUnmodifiedSince: ex.version));
                 } else if (action == 'delete') {
                   final ok = await showDialog<bool>(
                     context: context,
@@ -223,12 +226,10 @@ class GisExecutorsScreen extends ConsumerWidget {
       await action();
       ref.invalidate(gisExecutorsProvider);
     } on DioException catch (e) {
-      final detail = e.response?.data;
       if (context.mounted) {
+        if (e.response?.statusCode == 409) ref.invalidate(gisExecutorsProvider);
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(detail is Map && detail['detail'] != null
-              ? detail['detail'].toString()
-              : 'Не удалось сохранить'),
+          content: Text(ErrorMessageMapper.map(e)),
           backgroundColor: AppTheme.red(context),
         ));
       }
@@ -370,7 +371,8 @@ class GisExecutorsScreen extends ConsumerWidget {
           isDefault: isDefault,
         ));
       } else {
-        await service.update(existing.id, payload);
+        await service.update(existing.id, payload,
+            ifUnmodifiedSince: existing.version);
       }
     });
   }

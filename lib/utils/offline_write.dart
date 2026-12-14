@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'network_errors.dart';
 
@@ -39,6 +40,8 @@ const offlineLostMessage =
 Future<WriteOutcome> offlineAwareWrite({
   required bool isOffline,
   required bool canEditOffline,
+  // Supply only when online and queued delivery share a key and request body.
+  String? idempotencyKey,
   required Future<void> Function() online,
   required Future<void> Function() offline,
 }) async {
@@ -51,13 +54,30 @@ Future<WriteOutcome> offlineAwareWrite({
     await online();
     return WriteOutcome.sent;
   } catch (e) {
-    if (canEditOffline && wasNotDelivered(e)) {
+    if (canEditOffline && (wasNotDelivered(e) ||
+        idempotencyKey?.isNotEmpty == true && isNetworkError(e))) {
       await offline();
       return WriteOutcome.queued;
     }
     rethrow;
   }
 }
+
+/// До первой правки updated_at бывает null. Сохраняем исходную точность
+/// и часовой пояс серверного времени для If-Unmodified-Since.
+String? serverVersionOf(Map<String, dynamic> row) {
+  for (final key in const ['updated_at', 'created_at']) {
+    final value = row[key];
+    if (value is String && value.trim().isNotEmpty) return value.trim();
+  }
+  return null;
+}
+
+// The legacy worker calls the same typed service methods as online forms.
+// Scope the replay flag to its async call chain, including nested uploads.
+final _offlineReplayZone = Object();
+Future<T> asOfflineReplay<T>(Future<T> Function() action) =>
+    runZoned(action, zoneValues: {_offlineReplayZone: true});
 
 /// Заголовки отложенной записи (фаза 8, бэкенд):
 /// - `Idempotency-Key` — повтор создания не создаёт дубль;
@@ -67,6 +87,7 @@ Options? offlineWriteOptions({String? idempotencyKey, String? ifUnmodifiedSince}
   if (idempotencyKey == null && ifUnmodifiedSince == null) return null;
   return Options(headers: {
     'Idempotency-Key': ?idempotencyKey,
+    if (Zone.current[_offlineReplayZone] == true) 'X-Offline-Write': '1',
     'If-Unmodified-Since': ?ifUnmodifiedSince,
   });
 }

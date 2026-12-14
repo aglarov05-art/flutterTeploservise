@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../repositories/sync_repository.dart';
@@ -11,6 +11,13 @@ import '../models/equipment_models.dart';
 import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import 'avatar_cache_service.dart';
+import 'base_api_service.dart';
+import 'comment_service.dart';
+import 'equipment_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'offline_cache_service.dart';
+import 'realtime_scopes.dart';
+import 'telemetry_service.dart';
 import 'boiler_house_service.dart';
 import 'heating_network_service.dart';
 import 'incident_service.dart';
@@ -26,7 +33,6 @@ import 'user_cache_service.dart';
 import '../services/user_service.dart';
 import 'chat_read_service.dart';
 import 'location_service.dart';
-import '../utils/app_logger.dart';
 import '../utils/constants.dart';
 import 'offline_cache_store.dart';
 
@@ -52,12 +58,6 @@ final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
   return service;
 });
 
-class _EntityCacheEntry {
-  final String dataHash;
-  final DateTime timestamp;
-  _EntityCacheEntry(this.dataHash, this.timestamp);
-}
-
 /// Processes incoming WebSocket `action_sync` messages and applies them to the
 /// local Drift database, OfflineCacheStore, and typed [RealtimeEventBus].
 class DataSyncService {
@@ -68,22 +68,32 @@ class DataSyncService {
 
   StreamSubscription? _messageSubscription;
   StreamSubscription? _permissionSubscription;
+  Future<void>? _starting;
+  int _generation = 0;
   String? _myDeviceId;
 
-  /// Tracks the highest action_log ID received via WebSocket.
-  /// Unified with [SyncService.cursorKey] (`global_sync_cursor`).
-  final Set<String> _processedActionHashes = {};
+  // This is a diagnostic high-water mark, never proof of a complete replay.
   int _lastWSActionLogId = 0;
   int get lastWSActionLogId => _lastWSActionLogId;
-
-  /// Tracks recently processed msg_id to prevent redelivery storms
-  final Set<String> _processedMsgIds = {};
-
-  // Deduplication cache for identical updates
-  final Map<String, _EntityCacheEntry> _recentUpdatesData = {};
-
-  // SERIAL QUEUE for processing incoming events strictly in order
+  final _recovery = StreamController<void>.broadcast();
+  Stream<void> get recoveryRequests => _recovery.stream;
+  final _processedMsgIds = <String>{};
+  final _knownProjections = <String>{};
+  String? _appliedAccess;
+  Future<void> _deliveryQueue = Future.value();
   Future<void> _processingQueue = Future.value();
+
+  Future<T> _serialize<T>(Future<T> Function() body) {
+    final generation = _generation;
+    final result = _processingQueue.then((_) {
+      if (generation != _generation || _batchAppliedController.isClosed) {
+        throw StateError('Realtime session changed');
+      }
+      return body();
+    });
+    _processingQueue = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
 
   // BATCH MODE: suppress per-action batch completion notifications during bulk sync
   bool _batchMode = false;
@@ -109,7 +119,7 @@ class DataSyncService {
     _batchMode = false;
     _batchAppliedCount = 0;
     _batchPendingCurrentUserRefresh = false;
-    if (refreshCurrentUser) {
+    if (refreshCurrentUser && !_batchAppliedController.isClosed) {
       _ref.invalidate(currentUserProvider);
     }
     if (applied > 0 && !_batchAppliedController.isClosed) {
@@ -117,12 +127,7 @@ class DataSyncService {
     }
   }
 
-  DataSyncService(
-    this._ref,
-    this._syncRepo,
-    this._realtimeService,
-    this._deviceService,
-  );
+  DataSyncService(this._ref, this._syncRepo, this._realtimeService, this._deviceService);
 
   /// Синхронизирует локальный монотонный курсор после HTTP `/sync/incremental`.
   void syncCursorFromHttp(int cursor) {
@@ -131,12 +136,24 @@ class DataSyncService {
     }
   }
 
-  Future<void> start() async {
-    if (_messageSubscription != null) return; // Already started
+  Future<void> start() {
+    if (_batchAppliedController.isClosed) return Future.value();
+    final generation = _generation;
+    return _starting ??= _listen(generation).catchError((Object error, StackTrace stack) {
+      if (_generation != generation) return;
+      stop();
+      Error.throwWithStackTrace(error, stack);
+    });
+  }
 
-    _myDeviceId = await _deviceService.getDeviceId();
+  Future<void> _listen(int generation) async {
+    final deviceId = await _deviceService.getDeviceId();
+    if (_generation != generation) return;
+    final cursor = await _syncRepo.getSyncCursor(SyncService.cursorKey);
+    if (_generation != generation) return;
 
-    _lastWSActionLogId = await _syncRepo.getSyncCursor(SyncService.cursorKey) ?? 0;
+    _myDeviceId = deviceId;
+    syncCursorFromHttp(cursor ?? 0);
     dev.log(
       '[DataSync] Starting listener, deviceId=$_myDeviceId, lastCursor=$_lastWSActionLogId',
       name: 'SYNC',
@@ -149,506 +166,453 @@ class DataSyncService {
     );
 
     _permissionSubscription = _realtimeService.onPermissionUpdate.listen((payload) {
-      _publishBusEvent(RealtimeDomainEvent(
-        entityType: 'user_permission',
-        action: RealtimeAction.update,
-        rawAction: 'update',
-        entityId: payload['user_id']?.toString(),
-        entityIdInt: _parseInt(payload['user_id']),
-        entityData: payload,
-        receivedAt: DateTime.now(),
-      ));
+      _publishBusEvent(
+        RealtimeDomainEvent(
+          entityType: 'user_permission',
+          action: RealtimeAction.update,
+          rawAction: 'update',
+          entityId: payload['user_id']?.toString(),
+          entityIdInt: _parseInt(payload['user_id']),
+          entityData: payload,
+          receivedAt: DateTime.now(),
+        ),
+      );
     });
   }
 
   void stop() {
+    _generation++;
+    _starting = null;
+    _appliedAccess = null;
+    _knownProjections.clear();
+    _processedMsgIds.clear();
     _messageSubscription?.cancel();
     _messageSubscription = null;
     _permissionSubscription?.cancel();
     _permissionSubscription = null;
   }
 
-  /// Process a single action (from WS or from incremental sync).
-  /// Returns true if the action was applied successfully.
+  /// Live traffic and replay share a writer. An action marker and its Drift
+  /// projection commit together. A deleted entity retains its marker so that
+  /// an older HTTP page cannot resurrect the row after an app restart.
   Future<bool> processAction(Map<String, dynamic> actionData) async {
-    final hashStr = actionData.toString();
-    if (_processedActionHashes.contains(hashStr)) {
-      final actionId = actionData['id'];
-      dev.log(
-        '📥 [DataSync] IGNORING DUPLICATE ACTION (already processed): id=$actionId, type=${actionData['entity_type']}',
-        name: 'SYNC',
-      );
-      return true;
-    }
-
-    if (_processedActionHashes.length >= 1000) {
-      _processedActionHashes.remove(_processedActionHashes.first);
-    }
-    _processedActionHashes.add(hashStr);
-
-    final actionType = (actionData['action_type'] as String?)?.toLowerCase();
-    final entityType = (actionData['entity_type'] as String?)?.toLowerCase();
-    final entityIdRaw = actionData['entity_id'];
-    final actionId = actionData['id'];
-    final deviceId = actionData['device_id'] as String?;
-    final entityData = actionData['entity_data'] is Map
-        ? Map<String, dynamic>.from(actionData['entity_data'] as Map)
-        : null;
-
-    if (actionType == null || entityType == null) {
-      dev.log('[DataSync] Skipping malformed action: missing type fields', name: 'SYNC');
-      return false;
-    }
-
-    final domainEvent = RealtimeDomainEvent.fromActionMap(actionData);
-
-    // Echo suppression: skip DB write for own device without payload,
-    // EXCEPT delete/reload events and always publish to EventBus so sibling screens update.
-    if (deviceId != null &&
-        deviceId == _myDeviceId &&
-        entityData == null &&
-        actionType != 'delete' &&
-        actionType != 'reload') {
-      dev.log('[DataSync] Echo suppressed (no data): $entityType.$actionType', name: 'SYNC');
-      _publishBusEvent(domainEvent);
-      await _trackActionId(actionId);
-      return true;
-    }
-
-    // Hard deduplication for identical updates within 5s (excluding photos, cashier, legal cases & reconcile)
-    const nonDedupEntities = {
-      'incident_photo',
-      'saved_location_photo',
-      'boiler_house_photo',
-      'cashier_operation',
-      'payment_document',
-      'address_matcher_session',
-      'legal_case',
-      'receipt_reconcile',
-    };
-    if (actionType == 'update' &&
-        entityData != null &&
-        !nonDedupEntities.contains(entityType)) {
-      final cacheKey = '${entityType}_$entityIdRaw';
-      final dataHash = jsonEncode(entityData);
-      final now = DateTime.now();
-
-      final existing = _recentUpdatesData[cacheKey];
-      if (existing != null &&
-          existing.dataHash == dataHash &&
-          now.difference(existing.timestamp).inSeconds < 5) {
-        dev.log(
-          '📥 [DataSync] HARD DEDUPLICATION: Identical update for $cacheKey within 5s, skipping DB write.',
-          name: 'SYNC',
-        );
-        await _trackActionId(actionId);
-        return true;
-      }
-
-      _recentUpdatesData[cacheKey] = _EntityCacheEntry(dataHash, now);
-
-      if (_recentUpdatesData.length > 100) {
-        _recentUpdatesData.removeWhere(
-          (key, value) => now.difference(value.timestamp).inSeconds > 60,
-        );
-      }
-    }
-
-    // System full reload (backup restore, admin clear-data, full dump import)
-    if (entityType == 'system' && actionType == 'reload') {
-      await _handleSystemReload(domainEvent);
-      await _trackActionId(actionId);
-      return true;
-    }
-
-    // Mass reload for any entity type (GIS imports, bulk operations, period close, etc.)
-    if (actionType == 'reload' ||
-        actionType == 'delete_all' ||
-        actionType == 'clear_data' ||
-        actionType == 'close_period' ||
-        actionType == 'period_close' ||
-        actionType == 'undo_close_period' ||
-        actionType == 'period_close_undo' ||
-        actionType == 'delete_selected_periods' ||
-        actionType == 'period_delete' ||
-        actionType == 'debt_backfill' ||
-        actionType == 'debt_backfill_undo' ||
-        actionType == 'fix_declared_periods') {
-      await _handleBulkReload(entityType, domainEvent);
-      await _trackActionId(actionId);
-      return true;
-    }
-
     try {
-      logDebug('💾 [DataSyncService] Обработка: $actionType $entityType (id: $entityIdRaw)');
-      switch (entityType) {
-        case 'incident':
-          await _handleIncident(actionType, entityIdRaw, entityData);
-          break;
-        case 'boiler_house':
-          await _handleBoilerHouse(actionType, entityIdRaw, entityData);
-          break;
-        case 'saved_location':
-          await _handleSavedLocation(actionType, entityIdRaw, entityData);
-          break;
-        case 'network_node':
-          await _handleNetworkNode(actionType, entityIdRaw, entityData);
-          break;
-        case 'pipe_segment':
-          await _handlePipeSegment(actionType, entityIdRaw, entityData);
-          break;
-        case 'pipe_inspection':
-          await _handlePipeInspection(actionType, entityIdRaw, entityData);
-          break;
-        case 'heating_network_photo':
-          await _invalidateHttp('/heating-network');
-          break;
-        case 'boiler_equipment_unit':
-          await _handleEquipmentUnit(actionType, entityIdRaw, entityData);
-          break;
-        case 'equipment_component':
-          await _handleEquipmentComponent(actionType, entityIdRaw, entityData);
-          break;
-        case 'equipment_document':
-          await _handleEquipmentDocument(actionType, entityIdRaw, entityData);
-          break;
-        case 'equipment_change_log':
-          await _handleEquipmentChangeLog(actionType, entityIdRaw, entityData);
-          break;
-        case 'incident_photo':
-        case 'saved_location_photo':
-        case 'boiler_house_photo':
-          await _handlePhoto(actionType, entityType, entityIdRaw, entityData);
-          break;
-        case 'incident_comment':
-        case 'comment':
-          await _handleComment(actionType, entityIdRaw, entityData);
-          break;
-        case 'incident_attachment':
-          await _invalidateHttp('/incidents');
-          break;
-        case 'management_company':
-          await _applyToOfflineRecords(
-            OfflineCollections.managementCompany,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/management-companies');
-          break;
-        case 'account':
-          await _applyToOfflineRecords(
-            OfflineCollections.account,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/accounts');
-          await _invalidateHttp('/action-logs');
-          _notifyReload('account', entityIdRaw);
-          break;
-        case 'payment_document':
-          await _applyToOfflineRecords(
-            OfflineCollections.paymentDocument,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/payment-documents');
-          await _invalidateHttp('/billing');
-          await _invalidateHttp('/reports');
-          await _invalidateHttp('/action-logs');
-          await _invalidateHttp('/archives');
-          await _invalidateHttp('/receipts');
-          break;
-        case 'cashier_operation':
-          await _invalidateHttp('/payment-documents');
-          await _invalidateHttp('/billing');
-          await _invalidateHttp('/reports');
-          await _invalidateHttp('/action-logs');
-          await _invalidateHttp('/receipts');
-          break;
-        case 'cashier_shift':
-          await _applyToOfflineRecords(
-            OfflineCollections.cashierShift,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/payment-documents/reports/cashier-shift');
-          await _invalidateHttp('/reports');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'tariff':
-          await _applyToOfflineRecords(
-            OfflineCollections.tariff,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/tariffs');
-          await _invalidateHttp('/action-logs');
-          await _invalidateHttp('/archives');
-          await _invalidateHttp('/receipts');
-          break;
-        case 'extra_service':
-        case 'account_extra_service':
-        case 'extra_service_subscriber':
-          if (entityType == 'extra_service') {
-            await _applyToOfflineRecords(
-              OfflineCollections.extraService,
-              actionType,
-              entityIdRaw,
-              entityData,
-            );
-          }
-          await _invalidateHttp('/extra-services');
-          await _invalidateHttp('/payment-documents');
-          await _invalidateHttp('/action-logs');
-          await _invalidateHttp('/receipts');
-          break;
-        case 'benefit':
-          await _applyToOfflineRecords(
-            OfflineCollections.benefit,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/benefits');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'subsidy':
-          await _applyToOfflineRecords(
-            OfflineCollections.subsidy,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/subsidies');
-          await _invalidateHttp('/action-logs');
-          await _invalidateHttp('/receipts');
-          break;
-        case 'debt_notice':
-          await _applyToOfflineRecords(
-            OfflineCollections.debtNotice,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/debt-notices');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'payment_promise':
-          await _applyToOfflineRecords(
-            OfflineCollections.paymentPromise,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/activity-monitor');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'legal_case':
-          await _handleLegalCase(actionType, entityIdRaw, entityData, domainEvent);
-          break;
-        case 'receipt_reconcile':
-          await _handleReceiptReconcile(actionType, entityIdRaw, entityData, domainEvent);
-          break;
-        case 'meter_reading':
-          await _applyToOfflineRecords(
-            OfflineCollections.meterReading,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/meter-readings');
-          await _invalidateHttp('/meters');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'meter':
-          await _applyToOfflineRecords(
-            OfflineCollections.meter,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/meters');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'meter_value':
-          await _applyToOfflineRecords(
-            OfflineCollections.meterValue,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/meters');
-          await _invalidateHttp('/meter-readings');
-          await _invalidateHttp('/action-logs');
-          break;
-        case 'house_document':
-          await _applyToOfflineRecords(
-            OfflineCollections.houseDocument,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/house-documents');
-          break;
-        case 'gis_entrance':
-        case 'gis_lift':
-        case 'gis_room':
-        case 'gis_account_basis':
-        case 'gis_pd_penalty':
-        case 'gis_pd_service_status':
-        case 'gis_pd_payment_notice':
-        case 'gis_pd_debt':
-        case 'gis_pd_energy':
-        case 'gis_pd_requisite':
-        case 'gis_parameter':
-          await _invalidateHttp('/gis-details');
-          await _invalidateHttp('/gis');
-          await _invalidateHttp('/action-logs');
-          if (entityType.startsWith('gis_pd_')) {
-            await _invalidateHttp('/payment-documents');
-          }
-          break;
-        case 'gis_executor':
-          await _applyToOfflineRecords(
-            OfflineCollections.gisExecutor,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/gis/executors');
-          break;
-        case 'house_work':
-          await _invalidateHttp('/house-works');
-          break;
-        case 'work_plan':
-          await _invalidateHttp('/work-plans');
-          break;
-        case 'work_report':
-          await _invalidateHttp('/work-reports');
-          break;
-        case 'resident':
-          await _applyToOfflineRecords(
-            OfflineCollections.resident,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/residents');
-          _notifyReload('resident', entityIdRaw);
-          break;
-        case 'resident_profile':
-        case 'resident_document':
-          await _invalidateHttp('/resident-dossiers');
-          break;
-        case 'resident_announcement':
-          await _applyToOfflineRecords(
-            OfflineCollections.residentAnnouncement,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/announcements');
-          break;
-        case 'org_requisites':
-          await _applyToOfflineRecords(
-            OfflineCollections.orgRequisites,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/org-requisites');
-          break;
-        case 'organization':
-          await _invalidateHttp('/organizations');
-          break;
-        case 'backup':
-          await _invalidateHttp('/backups');
-          break;
-        case 'session_event':
-          await _invalidateHttp('/users');
-          await _invalidateHttp('/activity-monitor');
-          break;
-        case 'user_location':
-          await _invalidateHttp('/users');
-          break;
-        case 'user':
-          // Аудит-события login/logout не меняют поля профиля (роль, права, аватар,
-          // can_edit_offline). При пакетном `/sync/incremental` их могут быть сотни:
-          // инвалидация `currentUserProvider` на каждое вызывала шторм из 100+
-          // запросов `GET /users/me` и параллельных перезаписей `OfflineAuthVault`.
-          final isSessionAuditOnly =
-              actionType == 'login' || actionType == 'logout';
-          if (isSessionAuditOnly) {
-            break;
-          }
-          final myId = _ref.read(currentUserIdProvider);
-          final targetUserId = _parseInt(entityIdRaw);
-          final avatarUrl = entityData?['avatar_url'] as String?;
-          if (avatarUrl != null && avatarUrl.isNotEmpty) {
-            _ref.read(avatarCacheServiceProvider).invalidateAvatar(avatarUrl).ignore();
-          }
-          if (myId != null && targetUserId == myId) {
-            if (entityData != null) {
-              try {
-                final prevCached = await UserCacheService.getCachedUser();
-                final updatedMe = APIUserResponse.fromJson(entityData);
-                if (prevCached?.avatarUrl != null &&
-                    prevCached!.avatarUrl!.isNotEmpty &&
-                    prevCached.avatarUrl != updatedMe.avatarUrl) {
-                  _ref
-                      .read(avatarCacheServiceProvider)
-                      .invalidateAvatar(prevCached.avatarUrl!)
-                      .ignore();
-                }
-                await UserCacheService.saveUser(updatedMe);
-                await _ref.read(offlineAuthVaultProvider).updateUserProfile(
-                      serverBaseUrl: AppConstants.baseUrl,
-                      user: updatedMe,
-                    );
-              } catch (e) {
-                dev.log('⚠️ [DataSync] Failed to update UserCacheService for current user: $e', name: 'SYNC');
-              }
-            }
-            if (_batchMode) {
-              _batchPendingCurrentUserRefresh = true;
-            } else {
-              _ref.invalidate(currentUserProvider);
-            }
-          }
-          await _applyToOfflineRecords(
-            OfflineCollections.user,
-            actionType,
-            entityIdRaw,
-            entityData,
-          );
-          await _invalidateHttp('/users');
-          _notifyReload('user', entityIdRaw);
-          break;
-        case 'user_permission':
-          await _invalidateHttp('/permissions');
-          break;
-        case 'address_matcher_session':
-        case 'address_matcher_rule':
-          // Доставляется напрямую через RealtimeEventBus
-          break;
-        default:
-          dev.log('[DataSync] Forwarding unhandled entity type to bus: $entityType', name: 'SYNC');
-      }
-
-      if (_batchMode) _batchAppliedCount++;
-      final eventToPublish = _enrichPublishedEvent(entityType, entityIdRaw, entityData, domainEvent);
-      _publishBusEvent(eventToPublish);
-      await _trackActionId(actionId);
-      dev.log('✅ [DataSync] Processed $actionType $entityType id=$entityIdRaw', name: 'SYNC');
-      return true;
-    } catch (e) {
-      dev.log('❌ [DataSync] Failed to process $actionType $entityType: $e', name: 'SYNC');
+      final generation = _syncRepo.replayGeneration;
+      return await _serialize(() async {
+        if (generation != _syncRepo.replayGeneration) {
+          _recovery.add(null);
+          return false;
+        }
+        return _applyAction(actionData);
+      });
+    } catch (error, stack) {
+      dev.log('Realtime apply failed', error: error, stackTrace: stack, name: 'SYNC');
       return false;
+    }
+  }
+
+  Future<bool> _applyAction(Map<String, dynamic> actionData) async {
+    final event = RealtimeDomainEvent.fromActionMap(actionData);
+    final entityType = event.entityType;
+    final actionType = event.rawAction;
+    if (entityType.isEmpty || actionType.isEmpty) return false;
+    final actionId = event.actionLogId;
+    final entityIdRaw = actionData['entity_id'];
+    final entityData = event.entityData;
+    final id = event.entityId ?? entityData?['id']?.toString();
+    final durable = actionId != null && actionId > 0;
+    final generation = _generation;
+    final scope = entityType == 'comment' ? 'incident_comment' : entityType;
+    final rowKey = !event.isBulkReload && id != null && id.isNotEmpty && id != '0'
+        ? 'realtime:row:$scope:$id'
+        : null;
+    final recentKey = 'realtime:action:$actionId';
+
+    if (durable && (await _syncRepo.getSyncCursor('realtime:reset') ?? 0) >= actionId) {
+      return true;
+    }
+    if (durable && event.isBulkReload && await _syncRepo.getSyncCursor(recentKey) != null) {
+      return true;
+    }
+    // A reload can require network I/O. Never hold SQLite while awaiting it.
+    if (event.isBulkReload) {
+      final scopes = {...event.affectedScopes, if (!event.isSystemReload) entityType};
+      await _refreshScopes(scopes, recovery: true, entityIds: const {});
+    }
+
+    final changed = await _syncRepo.transaction(() async {
+      if (generation != _generation) throw StateError('Stale session');
+      if (durable) {
+        final last = rowKey == null
+            ? await _syncRepo.getSyncCursor(recentKey)
+            : await _syncRepo.getSyncCursor(rowKey);
+        if ((last ?? 0) >= actionId) return false;
+        if (scope.endsWith('_photo')) {
+          final base = scope.substring(0, scope.length - '_photo'.length);
+          final parent =
+              event.parentId ??
+              _parseInt(entityData?['entity_id']) ??
+              _parseInt(entityData?['incident_id']) ??
+              _parseInt(entityData?['boiler_house_id']) ??
+              _parseInt(entityData?['location_id']);
+          if (parent != null &&
+              (await _syncRepo.getSyncCursor('realtime:photos:$base:$parent') ?? 0) >= actionId) {
+            return false;
+          }
+        }
+        if (scope == 'incident_comment') {
+          final parent = event.parentId ?? _parseInt(entityData?['incident_id']);
+          if (parent != null && (await _syncRepo.getSyncCursor('realtime:chat:$parent') ?? 0) >= actionId) {
+            return false;
+          }
+        }
+        final snapshot = await _syncRepo.getSyncCursor('realtime:scope:$scope');
+        if (!event.isBulkReload && snapshot != null && snapshot >= actionId) {
+          return false;
+        }
+      }
+      if (!event.isBulkReload) {
+        _syncRepo.invalidateSnapshot(scope);
+        if (scope.endsWith('_photo')) {
+          _syncRepo.invalidateSnapshot(scope.substring(0, scope.length - '_photo'.length));
+        }
+        if (scope == 'incident_comment') _syncRepo.invalidateSnapshot('incident');
+        if (scope == 'incident' && actionType == 'delete') {
+          _syncRepo.invalidateSnapshot('incident_comment');
+        }
+        if (equipmentScopes.contains(scope)) _syncRepo.invalidateSnapshot('equipment');
+        if (networkScopes.contains(scope)) {
+          _syncRepo.invalidateSnapshot('heating_network');
+          _ref.read(heatingNetworkServiceProvider).invalidateCache();
+        }
+        final paths = <String>{};
+        _pendingHttpPaths = paths;
+        try {
+          await _applyEntity(entityType, actionType, entityIdRaw, entityData, event);
+          await _ref.read(offlineCacheStoreProvider).invalidateHttpPrefixes(paths);
+        } finally {
+          _pendingHttpPaths = null;
+        }
+      }
+      if (generation != _generation) throw StateError('Stale session');
+      if (durable) {
+        // Preserve the pre-live cursor until replay has actually scanned it.
+        if (await _syncRepo.getSyncCursor(SyncService.replayKey) == null) {
+          await _syncRepo.updateSyncCursor(
+            SyncService.replayKey,
+            await _syncRepo.getSyncCursor(SyncService.cursorKey) ?? 0,
+          );
+        }
+        await _syncRepo.updateSyncCursor(rowKey ?? recentKey, actionId);
+        await _syncRepo.updateSyncCursor(SyncService.cursorKey, actionId);
+      }
+      return true;
+    });
+    if (generation != _generation) return false;
+    if (durable) syncCursorFromHttp(actionId);
+    if (changed) {
+      if (_batchMode) _batchAppliedCount++;
+      _publishBusEvent(_enrichPublishedEvent(entityType, entityIdRaw, entityData, event));
+    }
+    return true;
+  }
+
+  Future<void> _applyEntity(
+    String entityType,
+    String actionType,
+    dynamic entityIdRaw,
+    Map<String, dynamic>? entityData,
+    RealtimeDomainEvent domainEvent,
+  ) async {
+    switch (entityType) {
+      case 'incident':
+        await _handleIncident(actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/incidents');
+        break;
+      case 'boiler_house':
+        await _handleBoilerHouse(actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/boiler-houses');
+        break;
+      case 'saved_location':
+        await _handleSavedLocation(actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/locations');
+        break;
+      case 'network_node':
+        await _handleNetworkNode(actionType, entityIdRaw, entityData);
+        break;
+      case 'pipe_segment':
+        await _handlePipeSegment(actionType, entityIdRaw, entityData);
+        break;
+      case 'pipe_inspection':
+        await _handlePipeInspection(actionType, entityIdRaw, entityData);
+        break;
+      case 'heating_network_photo':
+        await _invalidateHttp('/heating-network');
+        break;
+      case 'boiler_equipment_unit':
+        await _handleEquipmentUnit(actionType, entityIdRaw, entityData);
+        break;
+      case 'equipment_component':
+        await _handleEquipmentComponent(actionType, entityIdRaw, entityData);
+        break;
+      case 'equipment_document':
+        await _handleEquipmentDocument(actionType, entityIdRaw, entityData);
+        break;
+      case 'equipment_change_log':
+        await _handleEquipmentChangeLog(actionType, entityIdRaw, entityData);
+        break;
+      case 'incident_equipment_defect':
+        await _invalidateHttp('/equipment');
+        await _invalidateHttp('/incidents');
+        break;
+      case 'incident_photo':
+      case 'saved_location_photo':
+      case 'boiler_house_photo':
+        await _handlePhoto(actionType, entityType, entityIdRaw, entityData);
+        for (final prefix in realtimeHttpPrefixes(entityType)) {
+          await _invalidateHttp(prefix);
+        }
+        break;
+      case 'incident_comment':
+      case 'comment':
+        await _handleComment(actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/incidents');
+        break;
+      case 'incident_attachment':
+        await _invalidateHttp('/incidents');
+        break;
+      case 'management_company':
+        await _applyToOfflineRecords(
+          OfflineCollections.managementCompany,
+          actionType,
+          entityIdRaw,
+          entityData,
+        );
+        await _invalidateHttp('/management-companies');
+        break;
+      case 'account':
+        await _applyToOfflineRecords(OfflineCollections.account, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/accounts');
+        await _invalidateHttp('/action-logs');
+        _notifyReload('account', entityIdRaw);
+        break;
+      case 'payment_document':
+        await _applyToOfflineRecords(OfflineCollections.paymentDocument, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/payment-documents');
+        await _invalidateHttp('/billing');
+        await _invalidateHttp('/reports');
+        await _invalidateHttp('/action-logs');
+        await _invalidateHttp('/archives');
+        await _invalidateHttp('/receipts');
+        break;
+      case 'cashier_operation':
+        await _invalidateHttp('/payment-documents');
+        await _invalidateHttp('/billing');
+        await _invalidateHttp('/reports');
+        await _invalidateHttp('/action-logs');
+        await _invalidateHttp('/receipts');
+        break;
+      case 'cashier_shift':
+        await _applyToOfflineRecords(OfflineCollections.cashierShift, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/payment-documents/reports/cashier-shift');
+        await _invalidateHttp('/reports');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'tariff':
+        await _applyToOfflineRecords(OfflineCollections.tariff, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/tariffs');
+        await _invalidateHttp('/action-logs');
+        await _invalidateHttp('/archives');
+        await _invalidateHttp('/receipts');
+        break;
+      case 'extra_service':
+      case 'account_extra_service':
+      case 'extra_service_subscriber':
+        if (entityType == 'extra_service') {
+          await _applyToOfflineRecords(OfflineCollections.extraService, actionType, entityIdRaw, entityData);
+        }
+        await _invalidateHttp('/extra-services');
+        await _invalidateHttp('/payment-documents');
+        await _invalidateHttp('/action-logs');
+        await _invalidateHttp('/receipts');
+        break;
+      case 'benefit':
+        await _applyToOfflineRecords(OfflineCollections.benefit, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/benefits');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'subsidy':
+        await _applyToOfflineRecords(OfflineCollections.subsidy, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/subsidies');
+        await _invalidateHttp('/action-logs');
+        await _invalidateHttp('/receipts');
+        break;
+      case 'debt_notice':
+        await _applyToOfflineRecords(OfflineCollections.debtNotice, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/debt-notices');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'payment_promise':
+        await _applyToOfflineRecords(OfflineCollections.paymentPromise, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/activity-monitor');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'legal_case':
+        await _handleLegalCase(actionType, entityIdRaw, entityData, domainEvent);
+        break;
+      case 'receipt_reconcile':
+        await _handleReceiptReconcile(actionType, entityIdRaw, entityData, domainEvent);
+        break;
+      case 'meter_reading':
+        await _applyToOfflineRecords(OfflineCollections.meterReading, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/meter-readings');
+        await _invalidateHttp('/meters');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'meter':
+        await _applyToOfflineRecords(OfflineCollections.meter, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/meters');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'meter_value':
+        await _applyToOfflineRecords(OfflineCollections.meterValue, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/meters');
+        await _invalidateHttp('/meter-readings');
+        await _invalidateHttp('/action-logs');
+        break;
+      case 'house_document':
+        await _applyToOfflineRecords(OfflineCollections.houseDocument, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/house-documents');
+        break;
+      case 'gis_entrance':
+      case 'gis_lift':
+      case 'gis_room':
+      case 'gis_account_basis':
+      case 'gis_pd_penalty':
+      case 'gis_pd_service_status':
+      case 'gis_pd_payment_notice':
+      case 'gis_pd_debt':
+      case 'gis_pd_energy':
+      case 'gis_pd_requisite':
+      case 'gis_parameter':
+        await _invalidateHttp('/gis-details');
+        await _invalidateHttp('/gis');
+        await _invalidateHttp('/action-logs');
+        if (entityType.startsWith('gis_pd_')) {
+          await _invalidateHttp('/payment-documents');
+        }
+        break;
+      case 'gis_executor':
+        await _applyToOfflineRecords(OfflineCollections.gisExecutor, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/gis/executors');
+        break;
+      case 'house_work':
+        await _invalidateHttp('/house-works');
+        break;
+      case 'work_plan':
+        await _invalidateHttp('/work-plans');
+        break;
+      case 'work_report':
+        await _invalidateHttp('/work-reports');
+        break;
+      case 'resident':
+        await _applyToOfflineRecords(OfflineCollections.resident, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/residents');
+        _notifyReload('resident', entityIdRaw);
+        break;
+      case 'resident_profile':
+      case 'resident_document':
+        await _invalidateHttp('/resident-dossiers');
+        break;
+      case 'resident_announcement':
+        await _applyToOfflineRecords(
+          OfflineCollections.residentAnnouncement,
+          actionType,
+          entityIdRaw,
+          entityData,
+        );
+        await _invalidateHttp('/announcements');
+        break;
+      case 'org_requisites':
+        await _applyToOfflineRecords(OfflineCollections.orgRequisites, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/org-requisites');
+        break;
+      case 'organization':
+        await _invalidateHttp('/organizations');
+        break;
+      case 'whatsapp_campaign':
+        await _invalidateHttp('/whatsapp/campaigns');
+        await _invalidateHttp('/whatsapp/recipients');
+        await _invalidateHttp('/whatsapp/monthly-report');
+        break;
+      case 'whatsapp_proxy':
+        await _invalidateHttp('/whatsapp/proxy');
+        await _invalidateHttp('/whatsapp/session');
+        break;
+      case 'backup':
+        await _invalidateHttp('/backups');
+        break;
+      case 'session_event':
+        await _invalidateHttp('/users');
+        await _invalidateHttp('/activity-monitor');
+        break;
+      case 'user_location':
+        await _invalidateHttp('/users');
+        break;
+      case 'user':
+        // Аудит-события login/logout не меняют поля профиля (роль, права, аватар,
+        // can_edit_offline). При пакетном `/sync/incremental` их могут быть сотни:
+        // инвалидация `currentUserProvider` на каждое вызывала шторм из 100+
+        // запросов `GET /users/me` и параллельных перезаписей `OfflineAuthVault`.
+        final isSessionAuditOnly = actionType == 'login' || actionType == 'logout';
+        if (isSessionAuditOnly) {
+          break;
+        }
+        final myId = _ref.read(currentUserIdProvider);
+        final targetUserId = _parseInt(entityIdRaw);
+        final avatarUrl = entityData?['avatar_url'] as String?;
+        if (avatarUrl != null && avatarUrl.isNotEmpty) {
+          _ref.read(avatarCacheServiceProvider).invalidateAvatar(avatarUrl).ignore();
+        }
+        if (myId != null && targetUserId == myId) {
+          if (entityData != null) {
+            try {
+              final prevCached = await UserCacheService.getCachedUser();
+              final updatedMe = APIUserResponse.fromJson(entityData);
+              if (prevCached?.avatarUrl != null &&
+                  prevCached!.avatarUrl!.isNotEmpty &&
+                  prevCached.avatarUrl != updatedMe.avatarUrl) {
+                _ref.read(avatarCacheServiceProvider).invalidateAvatar(prevCached.avatarUrl!).ignore();
+              }
+              await UserCacheService.saveUser(updatedMe);
+              await _ref
+                  .read(offlineAuthVaultProvider)
+                  .updateUserProfile(serverBaseUrl: AppConstants.baseUrl, user: updatedMe);
+            } catch (e) {
+              dev.log('⚠️ [DataSync] Failed to update UserCacheService for current user: $e', name: 'SYNC');
+            }
+          }
+          if (_batchMode) {
+            _batchPendingCurrentUserRefresh = true;
+          } else {
+            _ref.invalidate(currentUserProvider);
+          }
+        }
+        await _applyToOfflineRecords(OfflineCollections.user, actionType, entityIdRaw, entityData);
+        await _invalidateHttp('/users');
+        _notifyReload('user', entityIdRaw);
+        break;
+      case 'user_permission':
+        await _invalidateHttp('/permissions');
+        break;
+      case 'address_matcher_session':
+      case 'address_matcher_rule':
+        // Доставляется напрямую через RealtimeEventBus
+        break;
+      default:
+        for (final path in realtimeHttpPrefixes(entityType)) {
+          await _invalidateHttp(path);
+        }
     }
   }
 
@@ -660,10 +624,15 @@ class DataSyncService {
     }
   }
 
+  // _applyAction runs on the serialized writer, inside the projection transaction.
+  Set<String>? _pendingHttpPaths;
   Future<void> _invalidateHttp(String pathPrefix) async {
-    try {
-      await _ref.read(offlineCacheStoreProvider).invalidateHttpByPathPrefix(pathPrefix);
-    } catch (_) {}
+    final pending = _pendingHttpPaths;
+    if (pending != null) {
+      pending.add(pathPrefix);
+      return;
+    }
+    await _ref.read(offlineCacheStoreProvider).invalidateHttpByPathPrefix(pathPrefix);
   }
 
   /// OFFLINE: событие сервера → запись офлайн-кэша (если коллекция
@@ -679,6 +648,10 @@ class DataSyncService {
     if (idStr.isEmpty || idStr == '0') return;
     try {
       final store = _ref.read(offlineCacheStoreProvider);
+      if (collection == OfflineCollections.account &&
+          (await _syncRepo.pendingIds('account')).contains(_parseInt(idStr))) {
+        return;
+      }
       if (actionType == 'delete') {
         await store.deleteRecord(collection, idStr);
         return;
@@ -689,39 +662,15 @@ class DataSyncService {
       if (merged == null &&
           (actionType == 'create' || actionType == 'update') &&
           await store.hasCollection(collection)) {
-        final parentId = _resolveOfflineParentId(collection, changes);
+        final parentId = OfflineCacheStore.parentFor(collection, changes);
         await store.putRecords(collection, [
-          OfflineRecord(
-            idStr,
-            {...changes, 'id': _parseInt(idStr) ?? idStr},
-            parentId: parentId,
-          ),
+          OfflineRecord(idStr, {...changes, 'id': _parseInt(idStr) ?? idStr}, parentId: parentId),
         ]);
       }
     } catch (e) {
       dev.log('⚠️ [DataSync] offline record update failed: $e', name: 'SYNC');
+      rethrow;
     }
-  }
-
-  int? _resolveOfflineParentId(String collection, Map<String, dynamic> data) {
-    if (collection == OfflineCollections.account ||
-        collection == OfflineCollections.houseDocument ||
-        collection == OfflineCollections.meter) {
-      return _parseInt(data['location_id']);
-    }
-    if (collection == OfflineCollections.meterValue) {
-      return _parseInt(data['meter_id']);
-    }
-    if (collection == OfflineCollections.paymentDocument ||
-        collection == OfflineCollections.benefit ||
-        collection == OfflineCollections.subsidy ||
-        collection == OfflineCollections.debtNotice ||
-        collection == OfflineCollections.paymentPromise ||
-        collection == OfflineCollections.meterReading ||
-        collection == OfflineCollections.legalCase) {
-      return _parseInt(data['account_id']);
-    }
-    return null;
   }
 
   static bool _isActiveCourtDecisionMap(Map<String, dynamic> data) {
@@ -754,20 +703,17 @@ class DataSyncService {
     Map<String, dynamic>? entityData,
     RealtimeDomainEvent domainEvent,
   ) async {
-    final accountId = _parseInt(entityData?['account_id']) ??
-        domainEvent.parentId ??
-        _parseInt(entityIdRaw);
+    final accountId = _parseInt(entityData?['account_id']) ?? domainEvent.parentId ?? _parseInt(entityIdRaw);
 
     try {
       final store = _ref.read(offlineCacheStoreProvider);
       if (actionType == 'delete') {
         if (accountId != null && accountId > 0) {
           await store.deleteRecord(OfflineCollections.legalCase, accountId.toString());
-          await store.mergeRecord(
-            OfflineCollections.account,
-            accountId.toString(),
-            {'legal_case': null, 'has_court_decision': false},
-          );
+          await store.mergeRecord(OfflineCollections.account, accountId.toString(), {
+            'legal_case': null,
+            'has_court_decision': false,
+          });
         }
       } else if (entityData != null && accountId != null && accountId > 0) {
         final summaryJson = Map<String, dynamic>.from(entityData);
@@ -776,23 +722,16 @@ class DataSyncService {
         summaryJson['is_active_court_decision'] = isActive;
 
         await store.putRecords(OfflineCollections.legalCase, [
-          OfflineRecord(
-            accountId.toString(),
-            summaryJson,
-            parentId: accountId,
-          ),
+          OfflineRecord(accountId.toString(), summaryJson, parentId: accountId),
         ]);
-        await store.mergeRecord(
-          OfflineCollections.account,
-          accountId.toString(),
-          {
-            'legal_case': summaryJson,
-            'has_court_decision': isActive,
-          },
-        );
+        await store.mergeRecord(OfflineCollections.account, accountId.toString(), {
+          'legal_case': summaryJson,
+          'has_court_decision': isActive,
+        });
       }
     } catch (e) {
       dev.log('⚠️ [DataSync] legal_case cache update failed: $e', name: 'SYNC');
+      rethrow;
     }
 
     await _invalidateLegalCaseHttpCaches();
@@ -825,25 +764,19 @@ class DataSyncService {
       final store = _ref.read(offlineCacheStoreProvider);
       if (actionType == 'delete') {
         if (itemId != null && itemId > 0) {
-          await store.deleteRecord(
-            OfflineCollections.receiptReconcile,
-            itemId.toString(),
-          );
+          await store.deleteRecord(OfflineCollections.receiptReconcile, itemId.toString());
         }
       } else if (entityData != null && itemId != null && itemId > 0) {
         final itemJson = Map<String, dynamic>.from(entityData);
         itemJson['id'] ??= itemId;
         if (accountId != null) itemJson['account_id'] ??= accountId;
         await store.putRecords(OfflineCollections.receiptReconcile, [
-          OfflineRecord(
-            itemId.toString(),
-            itemJson,
-            parentId: accountId,
-          ),
+          OfflineRecord(itemId.toString(), itemJson, parentId: accountId),
         ]);
       }
     } catch (e) {
       dev.log('⚠️ [DataSync] receipt_reconcile cache update failed: $e', name: 'SYNC');
+      rethrow;
     }
 
     await _invalidateReceiptReconcileHttpCaches();
@@ -859,7 +792,8 @@ class DataSyncService {
     if (entityType != 'legal_case' && entityType != 'receipt_reconcile') {
       return base;
     }
-    final accountId = base.parentId ??
+    final accountId =
+        base.parentId ??
         _parseInt(entityData?['account_id']) ??
         (entityType == 'legal_case' ? _parseInt(entityIdRaw) : null);
     if (accountId == null || (base.parentId == accountId && base.parentType == 'account')) {
@@ -893,278 +827,696 @@ class DataSyncService {
   // ---------------------------------------------------------------------------
 
   void _handleMessage(Map<String, dynamic> message) {
-    final msgId = message['msg_id'] as String?;
-
-    // HARD DROP BEFORE QUEUEING (but still ACK so server stops redelivery)
-    if (msgId != null && msgId.isNotEmpty) {
-      if (_processedMsgIds.contains(msgId)) {
-        dev.log('📥 [DataSync] HARD DROP: Duplicate or redelivery msg_id=$msgId', name: 'SYNC');
-        _realtimeService.ackMessage(msgId);
-        return;
-      }
-      if (_processedMsgIds.length >= 500) {
-        _processedMsgIds.remove(_processedMsgIds.first);
-      }
-      _processedMsgIds.add(msgId);
-    }
-
-    _processingQueue = _processingQueue.then((_) async {
+    final generation = _generation;
+    final msgId = message['msg_id']?.toString();
+    _deliveryQueue = _deliveryQueue.then((_) async {
+      if (generation != _generation) return;
       try {
+        if (msgId != null && _processedMsgIds.contains(msgId)) {
+          _realtimeService.ackMessage(msgId);
+          return;
+        }
         final type = message['type'];
-        final timestamp = DateTime.now().toIso8601String();
-
-        if (type == 'action_sync') {
-          final actionData = message['data'] as Map<String, dynamic>?;
-          if (actionData != null) {
-            final actionId = actionData['id'];
-            dev.log('📥 [DataSync] QUEUED PROCESSING: Action $actionId ($timestamp)', name: 'SYNC');
-            await processAction(actionData);
-          } else {
-            dev.log('[DataSync] action_sync message has no valid data field', name: 'SYNC');
+        final raw = type == 'action_sync' ? message['data'] : message;
+        if (type == 'action_sync' || message.containsKey('action_type')) {
+          if (raw is! Map || !await processAction(Map<String, dynamic>.from(raw))) {
+            if (generation == _generation) _recovery.add(null);
+            return;
           }
-        } else if (message.containsKey('action_type')) {
-          dev.log('📥 [DataSync] QUEUED PROCESSING: Direct Action ($timestamp)', name: 'SYNC');
-          await processAction(message);
         } else if (type == 'user_location') {
           final locData = message['data'] as Map<String, dynamic>? ?? message;
-          _publishBusEvent(RealtimeDomainEvent(
-            entityType: 'user_location',
-            action: RealtimeAction.update,
-            rawAction: 'update',
-            entityId: locData['user_id']?.toString(),
-            entityIdInt: _parseInt(locData['user_id']),
-            entityData: locData,
-            receivedAt: DateTime.now(),
-          ));
-        } else if (type == 'ping' ||
-            type == 'pong' ||
-            type == 'connection_established' ||
-            type == 'presence' ||
-            type == 'presence_snapshot' ||
-            type == 'force_logout' ||
-            type == 'organization_switched') {
-          // Handled by RealtimeService / UserPresenceProvider
-        } else {
-          dev.log('[DataSync] Unhandled WS message type: $type', name: 'SYNC');
+          _publishBusEvent(
+            RealtimeDomainEvent(
+              entityType: 'user_location',
+              action: RealtimeAction.update,
+              rawAction: 'update',
+              entityId: locData['user_id']?.toString(),
+              entityIdInt: _parseInt(locData['user_id']),
+              entityData: locData,
+              receivedAt: DateTime.now(),
+            ),
+          );
         }
+        if (generation != _generation || msgId == null || msgId.isEmpty) return;
+        if (_processedMsgIds.length >= 1000) _processedMsgIds.remove(_processedMsgIds.first);
+        _processedMsgIds.add(msgId);
+        _realtimeService.ackMessage(msgId);
       } catch (e, stack) {
-        dev.log(
-          '❌ [DataSync] Error in serial queue processing: $e',
-          name: 'SYNC',
-          error: e,
-          stackTrace: stack,
-        );
+        dev.log('Realtime delivery failed', error: e, stackTrace: stack, name: 'SYNC');
+        if (generation == _generation) _recovery.add(null);
       }
     });
-
-    // Подтверждаем доставку строго ПОСЛЕ постановки сообщения в _processingQueue
-    // (батч-ACK 100 мс в RealtimeService).
-    if (msgId != null && msgId.isNotEmpty) {
-      _realtimeService.ackMessage(msgId);
-    }
   }
 
-  // ---------------------------------------------------------------------------
-  // Entity handlers
-  // ---------------------------------------------------------------------------
+  /// Committed notifications share the same serial writer as replay. The
+  /// caller advances the server sequence only after this future succeeds.
+  Future<void> applyCommittedScopes(
+    Set<String> scopes, {
+    required bool recovery,
+    Map<String, Set<String>> entityIds = const {},
+    int? actionHead,
+  }) {
+    if (scopes.isEmpty) return Future.value();
+    return _serialize(() async {
+      final generation = _generation;
+      final selected = scopes.map((s) => s.toLowerCase()).toSet();
+      final reset = selected.contains('system') || selected.contains('all');
+      String? access;
+      if (reset || selected.contains('user_permission')) {
+        await _ref.read(permissionStateProvider.notifier).ensureLoaded();
+        if (generation != _generation) throw StateError('Session changed during recovery');
+        final grants = _ref.read(permissionStateProvider);
+        if (!grants.isLoaded) throw StateError('Missing permissions');
+        final keys = grants.permissions.keys.where(grants.hasPermission).toList()..sort();
+        access = keys.join('|');
+      }
+      final permissionsChanged = !reset && access != null && access != _appliedAccess;
+      final notifications = reset ? const {'system'} : {...selected, if (permissionsChanged) 'system'};
+      final eventIds = reset || permissionsChanged ? const <String, Set<String>>{} : entityIds;
+      final events = [for (final scope in notifications) _committedEvent(scope, eventIds)];
+      final bus = _ref.read(realtimeEventBusProvider);
+      // Never read ahead while permissions or the local epoch are changing.
+      final readAhead = !recovery && !reset && access == null;
+      await _refreshScopes(
+        permissionsChanged ? {'system'} : selected,
+        recovery: recovery,
+        entityIds: entityIds,
+        resetReplay: reset,
+        actionHead: actionHead,
+        onInvalidated: readAhead ? () => events.forEach(bus.publishForRemoteReaders) : null,
+      );
+      if (generation != _generation) throw StateError('Session changed during recovery');
+      if (access != null) _appliedAccess = access;
+      for (final event in events) {
+        bus.publish(event, includeRemoteReaders: !readAhead);
+      }
+    });
+  }
 
-  /// Полная или скоупированная очистка локального Drift + OfflineCacheStore
-  /// и перезагрузка актуального состояния с сервера.
-  ///
-  /// Используется при `system.reload` из WebSocket И вызывается напрямую после
-  /// локальных операций (`BackupsScreen._restore`, `SettingsScreen._confirmDeleteAllDocs`,
-  /// `ImportCenterScreen._run`), гарантируя сохранение `pending_changes` и `offline_outbox`.
+  RealtimeDomainEvent _committedEvent(String scope, Map<String, Set<String>> entityIds) {
+    final raw = entityIds[scope];
+    final ids = scope == 'management_company' && raw != null && raw.isNotEmpty && raw.length <= 100
+        ? List<Object>.unmodifiable(raw)
+        : realtimePointIds(raw)?.toList(growable: false);
+    final primary = ids?.length == 1 ? ids!.single.toString() : '0';
+    final meterIds = scope == 'meter_value' ? realtimePointIds(entityIds['meter']) : null;
+    final boilers = equipmentScopes.contains(scope) && scope != 'incident_equipment_defect'
+        ? realtimePointIds(entityIds['equipment_boiler'])
+        : null;
+    final units = boilers == null ? null : realtimePointIds(entityIds['boiler_equipment_unit']);
+    final changes = <String, dynamic>{
+      if (ids != null) 'point_reload': true,
+      if (meterIds != null) 'affected_meter_ids': meterIds.toList(growable: false),
+      if (boilers != null) 'affected_boiler_house_ids': boilers.toList(growable: false),
+      if (units != null) 'affected_unit_ids': units.toList(growable: false),
+    };
+    return RealtimeDomainEvent(
+      entityType: scope,
+      action: RealtimeAction.reload,
+      rawAction: 'reload',
+      entityId: primary,
+      entityIdInt: int.tryParse(primary),
+      affectedIds: ids,
+      changes: changes.isEmpty ? null : changes,
+      affectedScopes: [scope == 'system' ? 'all' : scope],
+      receivedAt: DateTime.now(),
+    );
+  }
+
   Future<void> performSystemReload({
     List<String> scopes = const [],
     int? organizationId,
     bool publishEvent = true,
-  }) async {
-    final normalized = scopes.map((s) => s.toLowerCase()).toSet();
-    final isFull = normalized.isEmpty || normalized.contains('all');
-    dev.log(
-      '🔄 [DataSync] performSystemReload (scopes=${isFull ? 'ALL' : normalized.join(',')})',
-      name: 'SYNC',
-    );
-
-    try {
-      await _syncRepo.clearAllDomainCacheTables(scopes: scopes);
-      final cacheStore = _ref.read(offlineCacheStoreProvider);
-      if (isFull) {
-        await cacheStore.clearAll();
-      } else {
-        if (normalized.contains('payment_document') ||
-            normalized.contains('cashier_operation')) {
-          await cacheStore.replaceRecords(OfflineCollections.paymentDocument, const []);
-          await cacheStore.replaceRecords(OfflineCollections.cashierShift, const []);
-          await cacheStore.invalidateHttpByPathPrefix('/payment-documents');
-          await cacheStore.invalidateHttpByPathPrefix('/billing');
-          await cacheStore.invalidateHttpByPathPrefix('/reports');
-          await cacheStore.invalidateHttpByPathPrefix('/activity-monitor');
-        }
-        if (normalized.contains('account')) {
-          await cacheStore.replaceRecords(OfflineCollections.account, const []);
-          await cacheStore.invalidateHttpByPathPrefix('/accounts');
-        }
-        if (normalized.contains('tariff')) {
-          await cacheStore.replaceRecords(OfflineCollections.tariff, const []);
-          await cacheStore.invalidateHttpByPathPrefix('/tariffs');
-        }
-        if (normalized.contains('saved_location')) {
-          await cacheStore.invalidateHttpByPathPrefix('/locations');
-        }
-        if (normalized.contains('boiler_house')) {
-          await cacheStore.invalidateHttpByPathPrefix('/boiler-houses');
-        }
-        if (normalized.contains('incident')) {
-          await cacheStore.invalidateHttpByPathPrefix('/incidents');
-        }
-        if (normalized.contains('legal_case')) {
-          await cacheStore.replaceRecords(OfflineCollections.legalCase, const []);
-          await _invalidateLegalCaseHttpCaches();
-        }
-        if (normalized.contains('receipt_reconcile')) {
-          await cacheStore.replaceRecords(OfflineCollections.receiptReconcile, const []);
-          await _invalidateReceiptReconcileHttpCaches();
-        }
-      }
-
-      if (isFull || normalized.contains('boiler_house')) {
-        try {
-          await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
-        } catch (e) {
-          dev.log('⚠️ [DataSync] Reload boiler houses failed: $e', name: 'SYNC');
-        }
-      }
-      if (isFull || normalized.contains('saved_location')) {
-        try {
-          await _ref.read(locationServiceProvider).getAllSavedLocations(forceRefresh: true);
-        } catch (e) {
-          dev.log('⚠️ [DataSync] Reload saved locations failed: $e', name: 'SYNC');
-        }
-      }
-      if (isFull || normalized.contains('incident')) {
-        try {
-          await _ref.read(incidentServiceProvider).getAllIncidents();
-        } catch (e) {
-          dev.log('⚠️ [DataSync] Reload incidents failed: $e', name: 'SYNC');
-        }
-      }
-      if (isFull ||
-          normalized.contains('heating_network') ||
-          normalized.contains('pipe_segment') ||
-          normalized.contains('network_node')) {
-        try {
-          final perms = _ref.read(permissionStateProvider);
-          if (!perms.isLoaded || perms.hasPermission(PermissionKey.heatingNetworkRead)) {
-            await _ref.read(heatingNetworkServiceProvider).fetchFullNetwork();
-          }
-        } catch (e) {
-          dev.log('⚠️ [DataSync] Reload heating network failed: $e', name: 'SYNC');
-        }
-      }
-    } catch (e) {
-      dev.log('⚠️ [DataSync] performSystemReload partial error: $e', name: 'SYNC');
-    }
-
+  }) => _serialize(() async {
+    await _refreshScopes(scopes.toSet(), recovery: true, entityIds: const {});
     if (publishEvent) {
-      _publishBusEvent(RealtimeDomainEvent(
-        entityType: 'system',
-        action: RealtimeAction.reload,
-        rawAction: 'reload',
-        affectedScopes: scopes,
-        organizationId: organizationId,
-        receivedAt: DateTime.now(),
-      ));
+      _publishBusEvent(
+        RealtimeDomainEvent(
+          entityType: 'system',
+          action: RealtimeAction.reload,
+          rawAction: 'reload',
+          affectedScopes: scopes,
+          organizationId: organizationId,
+          receivedAt: DateTime.now(),
+        ),
+      );
     }
-    if (_batchMode) {
-      _batchAppliedCount++;
+  });
+
+  Future<void> _refreshScopes(
+    Set<String> scopes, {
+    required bool recovery,
+    required Map<String, Set<String>> entityIds,
+    bool resetReplay = false,
+    int? actionHead,
+    void Function()? onInvalidated,
+  }) async {
+    final generation = _generation;
+    void ensureActive() {
+      if (generation != _generation || _batchAppliedController.isClosed) {
+        throw StateError('Stale recovery');
+      }
+    }
+
+    final full = scopes.isEmpty || scopes.contains('all') || scopes.contains('system');
+    final store = _ref.read(offlineCacheStoreProvider);
+    if (full) {
+      await store.invalidateAllHttp();
     } else {
-      _fireRefreshIfNotBatch();
+      await store.invalidateHttpPrefixes(scopes.expand(realtimeHttpPrefixes));
     }
-  }
+    ensureActive();
+    onInvalidated?.call();
+    final installed = await store.installedProjections(scopes, full: full);
+    // These partial collections are reconstructed from GET results on demand.
+    // A missed deletion cannot be repaired by the full-list warmer.
+    const partial = {
+      'benefit',
+      'subsidy',
+      'debt_notice',
+      'payment_promise',
+      'meter_reading',
+      'meter',
+      'meter_value',
+      'resident',
+      'resident_announcement',
+      'gis_executor',
+      'house_document',
+      'legal_case',
+      'receipt_reconcile',
+    };
+    const mapScopes = {
+      'boiler_house': PermissionKey.boilerHouseRead,
+      'saved_location': PermissionKey.savedLocationRead,
+      'incident': PermissionKey.incidentRead,
+    };
+    const warmable = {
+      'account',
+      'payment_document',
+      'cashier_shift',
+      'user',
+      'org_requisites',
+      'management_company',
+      'tariff',
+      'extra_service',
+    };
+    final requested = {
+      if (full) ...warmable,
+      ...scopes.where(warmable.contains),
+      if (scopes.contains('cashier_operation')) ...{'cashier_shift', 'payment_document'},
+      if (scopes.contains('legal_case')) 'account',
+      if (scopes.contains('receipt_reconcile') || scopes.contains('account')) 'payment_document',
+    };
+    final known = <String>{...installed, if (full) ..._knownProjections};
+    final partialCandidates = {
+      for (final type in partial)
+        if (!installed.contains(type) && (full || scopes.contains(type))) type,
+    };
+    final present = await store.knownCollections({...requested.difference(known), ...partialCandidates});
+    for (final type in present.intersection(partialCandidates)) {
+      await store.invalidateRecords(type, preserve: await _syncRepo.pendingIds(type));
+    }
+    known.addAll(requested.intersection(present));
+    _knownProjections.addAll(known);
+    final companyUpdate = !full && scopes.contains('management_company');
+    if (companyUpdate) {
+      _syncRepo.invalidateSnapshot('saved_location');
+      known.add(OfflineCollections.managementCompany);
+    }
+    final chat = full || scopes.any(const {'comment', 'incident_comment', 'incident_attachment'}.contains);
+    final network = full || scopes.any(networkScopes.contains);
+    final equipment = full || scopes.any(equipmentScopes.contains);
+    final telemetry = full || scopes.any(telemetryScopes.contains);
+    final map = mapScopes.keys
+        .where((scope) => full || scopes.contains(scope) || scopes.contains('${scope}_photo'))
+        .toSet();
+    ensureActive();
+    if (known.isEmpty && !chat && !network && !equipment && !telemetry && map.isEmpty) return;
 
-  Future<void> _handleSystemReload(RealtimeDomainEvent event) async {
-    await performSystemReload(
-      scopes: event.affectedScopes,
-      organizationId: event.organizationId,
-      publishEvent: false,
-    );
-    _publishBusEvent(event);
-  }
-
-  /// Перечитать раздел после массовой операции на сервере.
-  Future<void> _handleBulkReload(String entityType, RealtimeDomainEvent event) async {
-    dev.log('[DataSync] Массовое обновление «$entityType» — перечитываю', name: 'SYNC');
-    try {
-      final scopes = <String>{entityType, ...event.affectedScopes};
-      if (scopes.contains('saved_location')) {
-        await _ref
-            .read(locationServiceProvider)
-            .getAllSavedLocations(forceRefresh: true);
+    await _ref.read(permissionStateProvider.notifier).ensureLoaded();
+    ensureActive();
+    final permissions = _ref.read(permissionStateProvider);
+    if (!permissions.isLoaded) throw StateError('Permissions unavailable during recovery');
+    // Snapshot watermark and action ids share the v2 namespace. Never compare
+    // a v3 sequence to an ActionLog id.
+    var watermark = actionHead ?? _lastWSActionLogId;
+    var hasServerCursor = actionHead != null;
+    var bootstrapIds = actionHead != null;
+    Map? manifest;
+    // A broad bootstrap requires the manifest anyway. Read its watermark
+    // in the same roundtrip instead of asking for cursor_only first.
+    final needManifest = installed.any((name) {
+      if (full) return true;
+      final scope = realtimePointScope(name);
+      if (scope == null) return true;
+      return scopes.contains(scope) && realtimePointIds(entityIds[scope]) == null;
+    });
+    if (needManifest || (actionHead == null &&
+        (recovery || full || map.isNotEmpty || known.isNotEmpty || network || equipment || chat))) {
+      try {
+        final status = await _ref
+            .read(dioProvider)
+            .get(
+              '/sync/status',
+              queryParameters: {if (!needManifest) 'cursor_only': true, 'capabilities': true},
+              options: Options(extra: const {offlineBypassExtraKey: true}),
+            );
+        final data = status.data as Map;
+        bootstrapIds = data['bootstrap_ids'] == true;
+        if (data['sections'] is Map) manifest = data['sections'] as Map;
+        hasServerCursor = data.containsKey('last_action_id');
+        if (hasServerCursor) watermark = _parseInt(data['last_action_id']) ?? 0;
+      } on DioException catch (e) {
+        if (!_unavailable(e)) rethrow;
       }
-      if (scopes.contains('boiler_house')) {
-        await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
-      }
-      if (scopes.contains('incident')) {
-        await _ref.read(incidentServiceProvider).getAllIncidents();
-      }
-      if (scopes.contains('payment_document') ||
-          scopes.contains('cashier_operation')) {
-        if (event.rawAction == 'delete_all') {
-          await _syncRepo.clearAllDomainCacheTables(
-            scopes: const ['payment_document', 'cashier_operation'],
-          );
-          await _ref
-              .read(offlineCacheStoreProvider)
-              .replaceRecords(OfflineCollections.paymentDocument, const []);
-          await _ref
-              .read(offlineCacheStoreProvider)
-              .replaceRecords(OfflineCollections.cashierShift, const []);
+    }
+    ensureActive();
+    final rebuilt = <String>{};
+    final rows = <String>{};
+    final pool = RealtimeRefreshPool(ensureActive);
+    Future<void> refreshMapAndChats() async {
+      // Parent deletions can cascade. Preserve the dependency order across
+      // map types and hydrate chat history only after applying incident rows.
+      for (final type in map) {
+        _syncRepo.invalidateSnapshot(type);
+        if (!permissions.hasPermission(mapScopes[type]!)) {
+          await _dropMapScope(type);
+          rebuilt.add(type);
+          continue;
         }
-        await _invalidateHttp('/payment-documents');
-        await _invalidateHttp('/billing');
-        await _invalidateHttp('/reports');
-        await _invalidateHttp('/activity-monitor');
+        final ids = full ? null : realtimePointIds(entityIds[type], limit: 12);
+        if (ids != null) {
+          await pool.each(ids, (id) async {
+            await _refreshMapRow(type, id);
+            rows.add('realtime:row:$type:$id');
+            rows.add('realtime:photos:$type:$id');
+          });
+        } else {
+          await pool.run(() async {
+            try {
+              switch (type) {
+                case 'boiler_house':
+                  await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses(forceRefresh: true);
+                case 'saved_location':
+                  await _ref.read(locationServiceProvider).getAllSavedLocations(forceRefresh: true);
+                case 'incident':
+                  await _ref.read(incidentServiceProvider).getAllIncidents();
+              }
+            } on DioException catch (e) {
+              if (!_unavailable(e)) rethrow;
+              await _dropMapScope(type);
+            }
+            rebuilt.add(type);
+            rebuilt.add('${type}_photo');
+          });
+        }
       }
-      if (scopes.contains('account')) {
-        await _invalidateHttp('/accounts');
+      ensureActive();
+      if (chat) {
+        _syncRepo.invalidateSnapshot('incident_comment');
+        final target = full ? null : entityIds['incident'];
+        final parents = target == null || target.isEmpty
+            ? await _syncRepo.cachedChats()
+            : target.map(int.tryParse).whereType<int>().where((id) => id > 0).toSet();
+        await pool.each(parents, (id) async {
+          var unavailable =
+              !permissions.hasPermission(PermissionKey.incidentCommentRead) ||
+              !permissions.hasPermission(PermissionKey.incidentRead);
+          var comments = const <IncidentComment>[];
+          if (!unavailable) {
+            try {
+              comments = await _ref.read(commentServiceProvider).getComments(id);
+            } on DioException catch (e) {
+              if (!_unavailable(e)) rethrow;
+              unavailable = true;
+            }
+          }
+          ensureActive();
+          await _syncRepo.replaceChatHistory(id, comments, unavailable: unavailable);
+          rows.add('realtime:chat:$id');
+        });
       }
-      if (scopes.contains('tariff')) {
-        await _invalidateHttp('/tariffs');
-      }
-      if (scopes.contains('subsidy')) {
-        await _invalidateHttp('/subsidies');
-      }
-      if (scopes.contains('debt_notice')) {
-        await _invalidateHttp('/debt-notices');
-      }
-      if (scopes.contains('resident_announcement')) {
-        await _invalidateHttp('/announcements');
-      }
-      if (scopes.contains('legal_case')) {
-        await _invalidateLegalCaseHttpCaches();
-      }
-      if (scopes.contains('receipt_reconcile')) {
-        await _invalidateReceiptReconcileHttpCaches();
-      }
-    } catch (e) {
-      dev.log('[DataSync] Не удалось перечитать $entityType: $e', name: 'SYNC');
     }
-    if (_batchMode) _batchAppliedCount++;
-    _publishBusEvent(event);
-    _notifyReload(entityType, 0);
-    _fireRefreshIfNotBatch();
+
+    Future<void> refreshNetwork() async {
+      _syncRepo.invalidateSnapshot('heating_network');
+      final service = _ref.read(heatingNetworkServiceProvider);
+      service.invalidateCache();
+      var clear = !permissions.hasPermission(PermissionKey.heatingNetworkRead);
+      if (!clear) {
+        try {
+          await pool.run(() async {
+            await service.fetchFullNetwork(forceRefresh: true);
+          });
+        } on DioException catch (e) {
+          if (!_unavailable(e)) rethrow;
+          clear = true;
+        }
+      }
+      if (clear) {
+        await _syncRepo.upsertServerNetworkGraph(const [], const [], reconcileMissing: true);
+      }
+      if (clear || full || scopes.contains('pipe_inspection') || scopes.contains('pipe_segment')) {
+        final entries = (await _syncRepo.cachedInspectionSegments()).entries;
+        final ids = clear || full || scopes.contains('pipe_inspection')
+            ? null
+            : realtimePointIds(entityIds['pipe_segment']);
+        await pool.each(entries.where((entry) => ids == null || ids.contains(entry.key)), (entry) async {
+          var remove = clear;
+          if (!remove) {
+            try {
+              await service.listSegmentInspections(entry.key, segmentLocalUuid: entry.value);
+            } on DioException catch (e) {
+              if (!_unavailable(e)) rethrow;
+              remove = true;
+            }
+          }
+          if (remove) await _syncRepo.upsertServerPipeInspections(entry.key, const []);
+        });
+      }
+      rebuilt.addAll(const {'network_node', 'pipe_segment'});
+    }
+
+    Future<void> refreshEquipment() async {
+      _syncRepo.invalidateSnapshot('equipment');
+      final service = _ref.read(equipmentServiceProvider);
+      final allowed = permissions.hasPermission(PermissionKey.equipmentRead);
+      // Only detailed triggers guarantee both ends of moves. Old servers,
+      // wide reloads and defects without their equipment parent stay broad.
+      final targeted =
+          allowed &&
+          !full &&
+          scopes.contains('equipment_boiler') &&
+          !scopes.contains('incident_equipment_defect');
+      final boilers = targeted ? realtimePointIds(entityIds['equipment_boiler']) : null;
+      final units = boilers == null ? null : realtimePointIds(entityIds['boiler_equipment_unit']);
+      final detailIds = await _syncRepo.cachedEquipmentDetails();
+      final summaries = boilers ?? await _syncRepo.cachedEquipmentBoilers();
+      await pool.each(summaries, (id) async {
+        if (!allowed) {
+          await _syncRepo.removeCachedEquipment(id);
+          return;
+        }
+        try {
+          await service.getBoilerHouseSummary(id, allowOfflineFallback: false);
+        } on DioException catch (e) {
+          if (!_unavailable(e)) rethrow;
+          await _syncRepo.removeCachedEquipment(id);
+        }
+      });
+      // Summaries can remove children of moved units. Apply details only
+      // after all source and destination summaries have committed.
+      await pool.each(units == null ? detailIds : detailIds.intersection(units), (id) async {
+        if (!allowed) {
+          await _syncRepo.deleteEquipmentUnitByBackendId(id);
+          return;
+        }
+        try {
+          await service.getUnitDetail(id, includeArchived: true, allowOfflineFallback: false);
+        } on DioException catch (e) {
+          if (!_unavailable(e)) rethrow;
+          await _syncRepo.deleteEquipmentUnitByBackendId(id);
+        }
+      });
+      if (boilers == null) {
+        rebuilt.addAll(equipmentScopes);
+      } else {
+        for (final scope in scopes.where(equipmentScopes.contains)) {
+          for (final id in realtimePointIds(entityIds[scope]) ?? const <int>{}) {
+            rows.add('realtime:row:$scope:$id');
+          }
+        }
+      }
+    }
+
+    Future<void> refreshTelemetry() async {
+      final service = _ref.read(telemetryServiceProvider);
+      await pool.each(await service.getCachedOverview(), (row) async {
+        if (!permissions.hasPermission(PermissionKey.boilerHouseRead)) {
+          await service.clearCachedLatest(row.boilerHouseId);
+          return;
+        }
+        try {
+          final twin = await service.fetchDigitalTwin(row.boilerHouseId);
+          if (twin.latest == null) await service.clearCachedLatest(row.boilerHouseId);
+        } on DioException catch (e) {
+          if (!_unavailable(e)) rethrow;
+          await service.clearCachedLatest(row.boilerHouseId);
+        }
+      });
+    }
+
+    Future<void> refreshCaches() async {
+      if (!full && bootstrapIds) {
+        // New servers emit these child changes explicitly. A parent edit by
+        // itself does not require copying every phone or XLS payment again.
+        for (final child in const {'account_phone', 'xls_payment_detail', 'receipt_reconcile_batch'}) {
+          if (!scopes.contains(child)) known.remove(child);
+        }
+      }
+      if (!full && permissions.hasPermission(PermissionKey.accountRead)) {
+        // A complete archive can replace a document by id. A latest-only
+        // legacy cache still needs the previous period when the last row goes.
+        final directDocument =
+            bootstrapIds &&
+            installed.contains('payment_document') &&
+            realtimePointIds(entityIds['payment_document']) != null &&
+            !scopes.any(const {'receipt_reconcile', 'account', 'legal_case'}.contains);
+        if (directDocument) known.remove('payment_document');
+        await pool.run(() => _refreshFinancialRows(store, scopes, entityIds, known, rows, ensureActive));
+        if (directDocument) known.add('payment_document');
+      }
+      if (known.isNotEmpty) {
+        ensureActive();
+        rebuilt.addAll(
+          await _ref
+              .read(offlineCacheServiceProvider)
+              .refreshKnownCollections(
+                known,
+                pool: pool,
+                installed: installed,
+                manifest: manifest,
+                bootstrapIds: bootstrapIds,
+                entityIds: full ? const {} : entityIds,
+                rowMarkers: rows,
+                updateCompanyLabels:
+                    companyUpdate && permissions.hasPermission(PermissionKey.savedLocationRead),
+              ),
+        );
+      }
+    }
+
+    await Future.wait([
+      refreshMapAndChats(),
+      if (network) refreshNetwork(),
+      if (equipment) refreshEquipment(),
+      if (telemetry) refreshTelemetry(),
+      if (known.isNotEmpty) refreshCaches(),
+    ]);
+    ensureActive();
+    await _syncRepo.transaction(() async {
+      if (resetReplay && hasServerCursor) {
+        await _syncRepo.resetReplay(watermark, SyncService.cursorKey, SyncService.replayKey);
+      }
+      for (final key in {...rows, for (final type in rebuilt) 'realtime:scope:$type'}) {
+        if (watermark > 0) await _syncRepo.updateSyncCursor(key, watermark);
+      }
+      ensureActive();
+    });
+    if (resetReplay && hasServerCursor) {
+      _lastWSActionLogId = watermark;
+      _processedMsgIds.clear();
+    }
+  }
+
+  static bool _unavailable(DioException error) => const {403, 404, 410}.contains(error.response?.statusCode);
+
+  Future<void> _dropMapScope(String type) async {
+    switch (type) {
+      case 'incident':
+        await _syncRepo.reconcileIncidents(const []);
+      case 'saved_location':
+        await _syncRepo.reconcileSavedLocations(const []);
+      case 'boiler_house':
+        await _syncRepo.reconcileBoilerHouses(const [], cascade: false);
+    }
+  }
+
+  Future<void> _refreshMapRow(String type, int id) async {
+    try {
+      switch (type) {
+        case 'incident':
+          await _ref.read(incidentServiceProvider).getIncident(id, requireServer: true);
+        case 'saved_location':
+          await _ref.read(locationServiceProvider).getSavedLocation(id, requireServer: true);
+        case 'boiler_house':
+          await _ref.read(boilerHouseServiceProvider).getBoilerHouse(id, requireServer: true);
+      }
+    } on DioException catch (e) {
+      if (!_unavailable(e)) rethrow;
+      if ((await _syncRepo.pendingIds(type)).contains(id)) return;
+      if (type == 'saved_location') await _syncRepo.deleteSavedLocation(id);
+      if (type == 'incident') await _syncRepo.deleteIncident(id);
+      if (type == 'boiler_house') {
+        if (e.response?.statusCode == 403) {
+          await _syncRepo.deleteBoilerHouse(id);
+        } else {
+          await _syncRepo.deleteBoilerHouseCascade(id);
+        }
+      }
+    }
+  }
+
+  /// An operation id belongs to the cash journal. It must never be used as
+  /// the id of a payment document. Resolve the latest period per account,
+  /// including the previous period when a newer document disappeared.
+  Future<void> _refreshFinancialRows(
+    OfflineCacheStore store,
+    Set<String> scopes,
+    Map<String, Set<String>> entityIds,
+    Set<String> known,
+    Set<String> rows,
+    void Function() ensureActive,
+  ) async {
+    const account = OfflineCollections.account;
+    const document = OfflineCollections.paymentDocument;
+    if (!known.contains(account) && !known.contains(document)) return;
+    Set<int>? target(String scope) {
+      final ids = entityIds[scope];
+      if (ids == null || ids.isEmpty || ids.length > 12) return null;
+      final result = ids.map(int.tryParse).whereType<int>().where((id) => id > 0).toSet();
+      return result.length == ids.length ? result : null;
+    }
+
+    final accounts = target(account);
+    final docs = target(document);
+    final dio = _ref.read(dioProvider);
+    Future<dynamic> fetch(String path, {Map<String, dynamic>? query}) async {
+      ensureActive();
+      try {
+        final response = await dio.get(
+          path,
+          queryParameters: query,
+          options: Options(extra: const {offlineNoStoreExtraKey: true, offlineBypassExtraKey: true}),
+        );
+        ensureActive();
+        if (response.extra[offlineCacheExtraKey] == true || response.data == null) {
+          throw StateError('Server response required for $path');
+        }
+        return response.data;
+      } on DioException catch (e) {
+        if (!_unavailable(e)) rethrow;
+        ensureActive();
+        return null;
+      }
+    }
+
+    if (known.contains(account) && accounts != null && !scopes.contains('legal_case')) {
+      for (final id in accounts) {
+        final data = await fetch('/accounts/$id');
+        if (data != null && (data is! Map || _parseInt(data['id']) != id)) {
+          throw const FormatException('Invalid account id');
+        }
+        await _syncRepo.transaction(() async {
+          await store.replaceKeys(
+            account,
+            {'$id'},
+            data == null ? const [] : OfflineResolver.accountRecords([data]),
+            preserve: await _syncRepo.pendingIds(account),
+          );
+        });
+        rows.add('realtime:row:$account:$id');
+      }
+      known.remove(account);
+    }
+    if (!known.contains(document) ||
+        scopes.contains('receipt_reconcile') ||
+        (scopes.contains(account) && accounts == null) ||
+        ((scopes.contains(document) || scopes.contains('cashier_operation')) && docs == null)) {
+      return;
+    }
+    final parents = <int>{...?accounts};
+    for (final id in docs ?? const <int>{}) {
+      final old = await store.getRecord(document, '$id');
+      final previousParent = _parseInt(old?['account_id']);
+      if (previousParent != null) parents.add(previousParent);
+      final data = await fetch('/payment-documents/$id');
+      if (data != null) {
+        if (data is! Map || _parseInt(data['id']) != id || _parseInt(data['account_id']) == null) {
+          throw const FormatException('Invalid payment document');
+        }
+        parents.add(_parseInt(data['account_id'])!);
+      } else if (previousParent == null) {
+        // A legacy delete may already have removed the cached parent id.
+        return;
+      }
+      rows.add('realtime:row:$document:$id');
+    }
+    if (parents.isEmpty) return;
+    final history = await store.warmedAt('payment_documents_full') != null;
+    for (final id in parents) {
+      // Старые клиенты сохраняли только последний период. Если уже получен
+      // полный архив, обновление одного ЛС не должно стирать прошлые месяцы.
+      final records = <OfflineRecord>[];
+      final seen = <String>{};
+      const limit = 100;
+      int? expected;
+      do {
+        final result = await fetch(
+          '/payment-documents/',
+          query: {
+            'account_id': id,
+            'latest_only': !history,
+            if (history) ...{
+              'include_backfill': true,
+              'off_balance': 'all',
+              'sort_by': 'period',
+              'sort_order': 'asc',
+              'limit': limit,
+              'skip': records.length,
+            },
+          },
+        );
+        final items = result == null ? const [] : (result as Map)['items'] as List;
+        final page = OfflineResolver.paymentDocRecords(items);
+        if (page.length != items.length || page.any((r) => r.parentId != id || !seen.add(r.id))) {
+          throw const FormatException('Invalid payment document account or repeated page');
+        }
+        records.addAll(page);
+        if (!history) break;
+        final total = result == null ? 0 : _parseInt(result['total']);
+        expected ??= total;
+        if (total != expected || (total != null && records.length > total)) {
+          throw StateError('Payment history changed during refresh');
+        }
+        if (expected == null ? page.length < limit : records.length == expected) break;
+        if (page.isEmpty) throw StateError('Incomplete payment history');
+      } while (true);
+      ensureActive();
+      await _syncRepo.transaction(() async {
+        if (!history && await store.warmedAt('payment_documents_full') != null) {
+          throw StateError('Full payment history loaded during refresh');
+        }
+        ensureActive();
+        await store.replaceRecords(
+          document,
+          records,
+          parentId: id,
+          preserve: await _syncRepo.pendingIds(document),
+        );
+      });
+      for (final record in records) {
+        rows.add('realtime:row:$document:${record.id}');
+      }
+    }
+    known.remove(document);
   }
 
   void _notifyReload(String entityType, dynamic entityId) {
     dev.log('[DataSync] $entityType изменился (id=$entityId)', name: 'SYNC');
   }
 
-  Future<void> _handleIncident(
-    String actionType,
-    dynamic entityId,
-    Map<String, dynamic>? entityData,
-  ) async {
+  Future<void> _handleIncident(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId);
       if (id != null) {
@@ -1187,6 +1539,7 @@ class DataSyncService {
         _fireRefreshIfNotBatch();
       } catch (e) {
         dev.log('[DataSync] Failed to parse incident entity_data: $e', name: 'SYNC');
+        rethrow;
       }
     }
   }
@@ -1214,6 +1567,7 @@ class DataSyncService {
         dev.log('✅ [DataSync] Upserted boiler_house id=${bh.id}', name: 'SYNC');
       } catch (e, stack) {
         dev.log('[DataSync] Failed to parse boiler_house entity_data: $e\n$stack', name: 'SYNC');
+        rethrow;
       }
     }
   }
@@ -1241,15 +1595,12 @@ class DataSyncService {
         dev.log('✅ [DataSync] Upserted saved_location id=${loc.id}', name: 'SYNC');
       } catch (e, stack) {
         dev.log('[DataSync] Failed to parse saved_location entity_data: $e\n$stack', name: 'SYNC');
+        rethrow;
       }
     }
   }
 
-  Future<void> _handleComment(
-    String actionType,
-    dynamic entityId,
-    Map<String, dynamic>? entityData,
-  ) async {
+  Future<void> _handleComment(String actionType, dynamic entityId, Map<String, dynamic>? entityData) async {
     if (actionType == 'delete') {
       final id = _parseInt(entityId) ?? _parseInt(entityData?['id']);
       if (id != null && id > 0) {
@@ -1272,16 +1623,14 @@ class DataSyncService {
         if (actionType == 'create' && !comment.isSystemMessage) {
           final myId = _ref.read(currentUserIdProvider);
           final isFromResident = comment.residentId != null;
-          final isFromOtherStaff =
-              comment.userId != null && (myId == null || comment.userId != myId);
+          final isFromOtherStaff = comment.userId != null && (myId == null || comment.userId != myId);
           if (isFromResident || isFromOtherStaff) {
-            _ref
-                .read(unreadCountsProvider.notifier)
-                .handleIncomingComment(comment.incidentId);
+            _ref.read(unreadCountsProvider.notifier).handleIncomingComment(comment.incidentId);
           }
         }
       } catch (e) {
         dev.log('[DataSync] Failed to parse comment entity_data: $e', name: 'SYNC');
+        rethrow;
       }
     }
   }
@@ -1315,7 +1664,8 @@ class DataSyncService {
     } else if (entityData != null) {
       try {
         final photoId = _parseInt(entityData['id']) ?? _parseInt(entityId) ?? 0;
-        final parentId = _parseInt(entityData['entity_id']) ??
+        final parentId =
+            _parseInt(entityData['entity_id']) ??
             _parseInt(entityData['location_id']) ??
             _parseInt(entityData['boiler_house_id']) ??
             _parseInt(entityData['incident_id']) ??
@@ -1325,12 +1675,7 @@ class DataSyncService {
         final createdAt = entityData['created_at'] as String?;
         if (parentId <= 0) return;
 
-        final photo = PhotoInfo(
-          id: photoId,
-          url: url,
-          thumbnailUrl: thumbnailUrl,
-          createdAt: createdAt,
-        );
+        final photo = PhotoInfo(id: photoId, url: url, thumbnailUrl: thumbnailUrl, createdAt: createdAt);
 
         if (entityType == 'incident_photo') {
           await _syncRepo.upsertIncidentPhotos(parentId, [photo]);
@@ -1342,6 +1687,7 @@ class DataSyncService {
         }
       } catch (e) {
         dev.log('[DataSync] Failed to upsert photo: $e', name: 'SYNC');
+        rethrow;
       }
     }
   }
@@ -1365,6 +1711,7 @@ class DataSyncService {
         await _syncRepo.upsertSingleServerNetworkNode(node);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert network_node: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/heating-network');
@@ -1389,6 +1736,7 @@ class DataSyncService {
         await _syncRepo.upsertSingleServerPipeSegment(seg);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert pipe_segment: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/heating-network');
@@ -1408,12 +1756,11 @@ class DataSyncService {
       return;
     }
     if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
-      try {
-        final insp = PipeInspectionModel.fromJson(entityData);
-        await _syncRepo.upsertSinglePipeInspection(insp);
-      } catch (e) {
-        dev.log('[DataSync] Failed to upsert pipe_inspection: $e', name: 'SYNC');
-      }
+      final insp = PipeInspectionModel.fromJson(
+        entityData,
+        pipeSegmentLocalUuid: entityData['pipe_segment_local_uuid']?.toString() ?? '',
+      );
+      await _syncRepo.upsertSinglePipeInspection(insp);
     }
     await _invalidateHttp('/heating-network');
   }
@@ -1432,13 +1779,13 @@ class DataSyncService {
       _notifyReload('boiler_equipment_unit', entityIdRaw);
       return;
     }
-    if (entityData != null &&
-        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
       try {
         final unit = BoilerEquipmentUnitModel.fromJson(entityData);
         await _syncRepo.upsertSingleEquipmentUnit(unit);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert boiler_equipment_unit: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/equipment');
@@ -1459,13 +1806,13 @@ class DataSyncService {
       _notifyReload('equipment_component', entityIdRaw);
       return;
     }
-    if (entityData != null &&
-        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
       try {
         final comp = EquipmentComponentModel.fromJson(entityData);
         await _syncRepo.upsertSingleEquipmentComponent(comp);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert equipment_component: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/equipment');
@@ -1486,13 +1833,13 @@ class DataSyncService {
       _notifyReload('equipment_document', entityIdRaw);
       return;
     }
-    if (entityData != null &&
-        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
       try {
         final doc = EquipmentDocumentModel.fromJson(entityData);
         await _syncRepo.upsertSingleEquipmentDocument(doc);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert equipment_document: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/equipment');
@@ -1504,13 +1851,13 @@ class DataSyncService {
     dynamic entityIdRaw,
     Map<String, dynamic>? entityData,
   ) async {
-    if (entityData != null &&
-        (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
+    if (entityData != null && (entityData['local_uuid'] ?? '').toString().isNotEmpty) {
       try {
         final log = EquipmentChangeLogModel.fromJson(entityData);
         await _syncRepo.upsertSingleEquipmentChangeLog(log);
       } catch (e) {
         dev.log('[DataSync] Failed to upsert equipment_change_log: $e', name: 'SYNC');
+        rethrow;
       }
     }
     await _invalidateHttp('/equipment');
@@ -1525,14 +1872,6 @@ class DataSyncService {
     // UI обновляется реактивно через Drift-потоки и RealtimeEventBus.
   }
 
-  Future<void> _trackActionId(dynamic actionId) async {
-    final id = _parseInt(actionId);
-    if (id != null && id > _lastWSActionLogId) {
-      _lastWSActionLogId = id;
-      await _syncRepo.updateSyncCursor(SyncService.cursorKey, id);
-    }
-  }
-
   int? _parseInt(dynamic value) {
     if (value is int) return value;
     if (value is String) return int.tryParse(value);
@@ -1541,24 +1880,13 @@ class DataSyncService {
 
   Map<String, dynamic> _normalizeEntityKeys(Map<String, dynamic> data) {
     final result = Map<String, dynamic>.from(data);
-
-    const keyMap = {
-      'boiler_house_uuid': 'boiler_house_u_u_i_d',
-      'location_uuid': 'location_u_u_i_d',
-      'fias_ao_guid': 'fias_a_o_guid',
-    };
-    for (final entry in keyMap.entries) {
-      if (result.containsKey(entry.key) && !result.containsKey(entry.value)) {
-        result[entry.value] = result.remove(entry.key);
-      }
-    }
-
     result['created_at'] ??= DateTime.now().toIso8601String();
     return result;
   }
 
   void dispose() {
     stop();
+    _recovery.close();
     if (!_batchAppliedController.isClosed) {
       _batchAppliedController.close();
     }

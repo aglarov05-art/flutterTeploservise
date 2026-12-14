@@ -11,12 +11,16 @@
 /// 100% Web-совместим, 0 `dart:io`.
 library;
 
+import '../../../utils/error_message_mapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../models/telemetry_models.dart';
+import '../../../providers/boiler_digital_twin_provider.dart';
+import '../../../services/equipment_service.dart';
 import '../../../services/telemetry_service.dart';
+import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
 
@@ -38,17 +42,46 @@ class TwinMaintenanceTab extends ConsumerStatefulWidget {
   ConsumerState<TwinMaintenanceTab> createState() => _TwinMaintenanceTabState();
 }
 
-class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
+class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab>
+    with RealtimeScreenMixin<TwinMaintenanceTab> {
   BoilerHouseMaintenanceOverviewModel? _overview;
   bool _loading = false;
   String? _error;
-  String _taskFilter = 'open'; // open | overdue | completed | all
+  String _taskFilter = 'open';
+  int _loadGeneration = 0;
+
+  static String _verificationStatus(VerificationDueModel item) {
+    if (item.isOverdue) return 'overdue';
+    return item.daysLeft < 14 ? 'due_soon' : 'scheduled';
+  }
+
+  Map<String, String> get _filterLabels => {
+    'open': 'Актуальные',
+    'overdue': 'Просроч.',
+    if (_taskFilter == 'due_soon') 'due_soon': 'Ближайшие',
+    if (_taskFilter == 'scheduled') 'scheduled': 'В графике',
+    'completed': 'Выполн.',
+    'all': 'Все',
+  };
+
+  bool _matchesFilter(String status) {
+    if (_taskFilter == 'all') return true;
+    if (_taskFilter == 'open') return status != 'completed';
+    return _taskFilter == status;
+  }
+
   final Set<int> _busyTaskIds = <int>{};
 
   @override
   void initState() {
     super.initState();
     _overview = widget.initialOverview;
+    subscribeRealtime(
+      twinEvents,
+      where: (e) => affectsBoilerHouse(e, widget.boilerHouseId),
+      readsFromServer: true,
+      onEvents: (_) => _load(silent: true),
+    );
     if (widget.initialOverview == null) {
       Future.microtask(_load);
     }
@@ -57,33 +90,37 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
   @override
   void didUpdateWidget(covariant TwinMaintenanceTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialOverview != null && widget.initialOverview != oldWidget.initialOverview) {
+    if (widget.initialOverview != oldWidget.initialOverview || widget.boilerHouseId != oldWidget.boilerHouseId) {
+      _loadGeneration++;
       _overview = widget.initialOverview;
-    } else if (widget.boilerHouseId != oldWidget.boilerHouseId && widget.initialOverview == null) {
-      _load();
+      _error = null;
+      _loading = false;
+      if (widget.boilerHouseId != oldWidget.boilerHouseId) _taskFilter = 'open';
+      if (widget.initialOverview == null) _load();
     }
   }
 
-  Future<void> _load() async {
-    if (widget.initialOverview != null) return;
+  Future<void> _load({bool silent = false}) async {
+    if (!mounted || widget.initialOverview != null) return;
+    final generation = ++_loadGeneration;
     setState(() {
-      _loading = true;
+      _loading = !silent || _overview == null;
       _error = null;
     });
     try {
       final ov = await ref
           .read(telemetryServiceProvider)
           .fetchMaintenanceOverview(widget.boilerHouseId);
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _overview = ov;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
-          _error = e.toString();
+          if (!silent || _overview == null) _error = ErrorMessageMapper.map(e);
           _loading = false;
         });
       }
@@ -96,7 +133,7 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
       context: context,
       builder: (_) => _CompleteMaintenanceDialog(task: task),
     );
-    if (res == null || !mounted) return;
+    if (res == null || !mounted || widget.boilerHouseId != task.boilerHouseId) return;
 
     setState(() => _busyTaskIds.add(task.id));
     try {
@@ -136,18 +173,21 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
     String? initialTitle,
     int? initialIntervalDays,
   }) async {
+    final units = ov.unitProgress.where((unit) => unit.status != 'decommissioned').toList();
     final res = await showDialog<_CreateTaskResult>(
       context: context,
       builder: (_) => _CreateMaintenanceTaskDialog(
-        units: ov.unitProgress,
+        units: units,
         initialTaskType: initialTaskType,
-        initialUnitId: initialUnitId ?? (ov.unitProgress.isNotEmpty ? ov.unitProgress.first.unitId : null),
+        initialUnitId: initialComponentId != null
+            ? initialUnitId
+            : initialUnitId ?? (units.isNotEmpty ? units.first.unitId : null),
         initialComponentId: initialComponentId,
         initialTitle: initialTitle,
         initialIntervalDays: initialIntervalDays,
       ),
     );
-    if (res == null || !mounted) return;
+    if (res == null || !mounted || widget.boilerHouseId != ov.boilerHouseId) return;
 
     try {
       await ref.read(telemetryServiceProvider).createMaintenanceTask(
@@ -190,6 +230,17 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
     final red = AppTheme.red(context);
     final accent = AppTheme.accent(context);
     final ov = _overview;
+    final planned = <int, MaintenanceTaskModel>{
+      for (final task in ov?.tasks ?? const <MaintenanceTaskModel>[])
+        if (task.taskType == 'verification' && task.status != 'completed' && task.componentId != null)
+          task.componentId!: task,
+    };
+    final instruments = ov?.verificationsDue ?? const <VerificationDueModel>[];
+    final visibleInstruments = instruments.where((v) => _matchesFilter(_verificationStatus(v))).toList();
+    // Один и тот же прибор может иметь срок в паспорте и задачу в графике.
+    int unplanned(String status) => instruments.where((v) =>
+        !planned.containsKey(v.componentId) && _verificationStatus(v) == status).length;
+    final overdueVerifications = planned.values.where((t) => t.status == 'overdue').length;
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -298,8 +349,8 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                       icon: Icons.warning_amber_rounded,
                       title: 'Просрочено',
                       subtitle:
-                          'ТО: ${ov.overdueCount} · Поверки: ${ov.verificationsOverdueCount}',
-                      count: ov.overdueCount + ov.verificationsOverdueCount,
+                          'ТО: ${ov.overdueCount - overdueVerifications} · Поверки: ${overdueVerifications + unplanned('overdue')}',
+                      count: ov.overdueCount + unplanned('overdue'),
                       color: red,
                       onTap: () {
                         HapticFeedback.selectionClick();
@@ -310,12 +361,12 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                       key: const ValueKey('maint_cnt_due_soon'),
                       icon: Icons.schedule_rounded,
                       title: 'Ближайшие',
-                      subtitle: 'До 14 дн или < 150 ч',
-                      count: ov.dueSoonCount + ov.verificationsDue30dCount,
+                      subtitle: 'Меньше 14 дней или 150 ч',
+                      count: ov.dueSoonCount + unplanned('due_soon'),
                       color: orange,
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        setState(() => _taskFilter = 'open');
+                        setState(() => _taskFilter = 'due_soon');
                       },
                     ),
                     _MaintCounterCard(
@@ -323,11 +374,11 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                       icon: Icons.verified_rounded,
                       title: 'В графике',
                       subtitle: 'Выполнено всего: ${ov.completedCount}',
-                      count: ov.scheduledCount,
+                      count: ov.scheduledCount + unplanned('scheduled'),
                       color: green,
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        setState(() => _taskFilter = 'all');
+                        setState(() => _taskFilter = 'scheduled');
                       },
                     ),
                   ];
@@ -425,12 +476,7 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                       ),
                       const SizedBox(height: 10),
                       IosSegmentedControl<String>(
-                        segments: const {
-                          'open': 'Актуальные',
-                          'overdue': 'Просроч.',
-                          'completed': 'Выполн.',
-                          'all': 'Все',
-                        },
+                        segments: _filterLabels,
                         selected: _taskFilter,
                         onChanged: (code) {
                           HapticFeedback.selectionClick();
@@ -458,12 +504,7 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                           SizedBox(
                             width: 340,
                             child: IosSegmentedControl<String>(
-                              segments: const {
-                                'open': 'Актуальные',
-                                'overdue': 'Просроч.',
-                                'completed': 'Выполн.',
-                                'all': 'Все',
-                              },
+                              segments: _filterLabels,
                               selected: _taskFilter,
                               onChanged: (code) {
                                 HapticFeedback.selectionClick();
@@ -476,12 +517,7 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                     const SizedBox(height: 12),
                     Builder(
                       builder: (ctx) {
-                        final shown = ov.tasks.where((t) {
-                          if (_taskFilter == 'open') return t.status != 'completed';
-                          if (_taskFilter == 'overdue') return t.status == 'overdue';
-                          if (_taskFilter == 'completed') return t.status == 'completed';
-                          return true;
-                        }).toList();
+                        final shown = ov.tasks.where((t) => _matchesFilter(t.status)).toList();
                         if (shown.isEmpty) {
                           return IosEmptyState(
                             icon: Icons.task_alt_rounded,
@@ -518,7 +554,7 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
               ),
 
               // Поверки КИПиА
-              if (ov.verificationsDue.isNotEmpty) ...[
+              if (visibleInstruments.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 IosGlassCard(
                   padding: const EdgeInsets.all(14),
@@ -542,17 +578,18 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                             ),
                           ),
                           IosStatusPill(
-                            label: '${ov.verificationsDue.length}',
+                            label: '${visibleInstruments.length}',
                             color: ov.verificationsOverdueCount > 0 ? red : orange,
                           ),
                         ],
                       ),
                       const SizedBox(height: 10),
-                      for (int i = 0; i < ov.verificationsDue.length; i++) ...[
+                      for (int i = 0; i < visibleInstruments.length; i++) ...[
                         if (i > 0) Divider(height: 14, color: onSurface.withValues(alpha: 0.08)),
                         _VerificationRow(
-                          item: ov.verificationsDue[i],
-                          canWrite: widget.canWrite && widget.initialOverview == null,
+                          item: visibleInstruments[i],
+                          canWrite: widget.canWrite && widget.initialOverview == null &&
+                              !planned.containsKey(visibleInstruments[i].componentId),
                           red: red,
                           orange: orange,
                           green: green,
@@ -561,9 +598,9 @@ class _TwinMaintenanceTabState extends ConsumerState<TwinMaintenanceTab> {
                           onScheduleVerification: () => _openCreateTaskDialog(
                             ov,
                             initialTaskType: 'verification',
-                            initialUnitId: ov.verificationsDue[i].equipmentUnitId,
-                            initialComponentId: ov.verificationsDue[i].componentId,
-                            initialTitle: 'Поверка: ${ov.verificationsDue[i].slotName}',
+                            initialUnitId: visibleInstruments[i].equipmentUnitId,
+                            initialComponentId: visibleInstruments[i].componentId,
+                            initialTitle: 'Поверка: ${visibleInstruments[i].slotName}',
                             initialIntervalDays: 365,
                           ),
                         ),
@@ -691,9 +728,9 @@ class _CompleteMaintenanceDialogState extends State<_CompleteMaintenanceDialog> 
   @override
   void initState() {
     super.initState();
-    _hoursCtrl = TextEditingController(
-      text: widget.task.currentOperatingHours?.toString() ?? '',
-    );
+    // Текущее показание служит подсказкой. Изменение отправляем только
+    // при явном вводе, чтобы фоновая телеметрия не потеряла наработку.
+    _hoursCtrl = TextEditingController();
   }
 
   @override
@@ -758,7 +795,8 @@ class _CompleteMaintenanceDialogState extends State<_CompleteMaintenanceDialog> 
                       controller: _hoursCtrl,
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
-                        labelText: 'Фактическая наработка (моточасы)',
+                        labelText: 'Уточнить наработку (необязательно)',
+                        hintText: task.currentOperatingHours?.toString(),
                         suffixText: 'ч',
                         isDense: true,
                         filled: true,
@@ -917,12 +955,16 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
     }
     final ih = int.tryParse(_hoursCtrl.text.trim());
     final idays = int.tryParse(_daysCtrl.text.trim());
-    if (_taskType == 'to_hours' && (ih == null || ih <= 0)) {
-      setState(() => _validationError = 'Укажите положительный интервал наработки в моточасах');
+    if (_taskType == 'to_hours' && _selectedUnitId == null) {
+      setState(() => _validationError = 'Для учёта моточасов выберите агрегат');
       return;
     }
-    if (_taskType != 'to_hours' && (idays == null || idays <= 0)) {
-      setState(() => _validationError = 'Укажите положительную периодичность в днях');
+    if (_taskType == 'to_hours' && (ih == null || ih <= 0 || ih > 100000)) {
+      setState(() => _validationError = 'Укажите интервал от 1 до 100 000 моточасов');
+      return;
+    }
+    if (_taskType != 'to_hours' && (idays == null || idays <= 0 || idays > 3650)) {
+      setState(() => _validationError = 'Укажите периодичность от 1 до 3650 дней');
       return;
     }
     final notes = _notesCtrl.text.trim();
@@ -1011,33 +1053,35 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                       ),
                     ),
                   ],
-                  const IosSectionHeader(
-                    'Тип регламента',
-                    padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
-                  ),
-                  IosSegmentedControl<String>(
-                    segments: const {
-                      'to_hours': 'Моточасы',
-                      'to_calendar': 'Календарь',
-                      'verification': 'Поверка',
-                      'seasonal_prep': 'К сезону',
-                    },
-                    selected: _taskType,
-                    onChanged: (v) {
-                      HapticFeedback.selectionClick();
-                      setState(() {
-                        _taskType = v;
-                        _validationError = null;
-                        if (v == 'verification' && _daysCtrl.text.isEmpty) {
-                          _daysCtrl.text = '365';
-                        } else if (v != 'to_hours' && _daysCtrl.text.isEmpty) {
-                          _daysCtrl.text = '180';
-                        } else if (v == 'to_hours' && _hoursCtrl.text.isEmpty) {
-                          _hoursCtrl.text = '2000';
-                        }
-                      });
-                    },
-                  ),
+                  if (widget.initialComponentId == null) ...[
+                    const IosSectionHeader(
+                      'Тип регламента',
+                      padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                    ),
+                    IosSegmentedControl<String>(
+                      segments: const {
+                        'to_hours': 'Моточасы',
+                        'to_calendar': 'Календарь',
+                        'verification': 'Поверка',
+                        'seasonal_prep': 'К сезону',
+                      },
+                      selected: _taskType,
+                      onChanged: (v) {
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _taskType = v;
+                          _validationError = null;
+                          if (v == 'verification' && _daysCtrl.text.isEmpty) {
+                            _daysCtrl.text = '365';
+                          } else if (v != 'to_hours' && _daysCtrl.text.isEmpty) {
+                            _daysCtrl.text = '180';
+                          } else if (v == 'to_hours' && _hoursCtrl.text.isEmpty) {
+                            _hoursCtrl.text = '2000';
+                          }
+                        });
+                      },
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: _titleCtrl,
@@ -1046,13 +1090,15 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                     },
                     decoration: _inputDec(context, 'Название работы (например, ТО-1 котла)'),
                   ),
-                  if (widget.units.isNotEmpty) ...[
+                  if (widget.units.isNotEmpty && widget.initialComponentId == null) ...[
                     const SizedBox(height: 10),
                     DropdownButtonFormField<int?>(
                       initialValue: _selectedUnitId,
+                      isExpanded: true,
                       decoration: _inputDec(context, 'Агрегат'),
                       items: [
-                        const DropdownMenuItem<int?>(value: null, child: Text('Вся котельная')),
+                        if (_taskType != 'to_hours')
+                          const DropdownMenuItem<int?>(value: null, child: Text('Вся котельная')),
                         for (final u in widget.units)
                           DropdownMenuItem<int?>(
                             value: u.unitId,
@@ -1203,7 +1249,7 @@ class _UnitRuntimeBarRow extends StatelessWidget {
     final remLabel = progress.hoursRemaining == null
         ? 'Наработка: ${TelemetryFormat.hoursRu(progress.operatingHours)}'
         : (progress.hoursRemaining! <= 0
-            ? 'Просрочено на ${progress.hoursRemaining!.abs()} ч'
+            ? (progress.hoursRemaining == 0 ? 'Достигнут срок ТО' : 'Просрочено на ${progress.hoursRemaining!.abs()} ч')
             : 'До ТО: ${progress.hoursRemaining} ч');
     final subLine = [
       'Наработка: ${TelemetryFormat.hoursRu(progress.operatingHours)}',
@@ -1434,9 +1480,9 @@ class _VerificationRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final col = item.isOverdue ? red : (item.daysLeft <= 30 ? orange : green);
+    final col = item.isOverdue ? red : (item.daysLeft < 14 ? orange : green);
     final label = item.isOverdue
-        ? 'Просрочено ${item.daysLeft.abs()} дн.'
+        ? 'Срок истёк ${formatDate(item.nextVerificationAt)}'
         : 'Через ${item.daysLeft} дн. (${formatDate(item.nextVerificationAt)})';
 
     return Wrap(
@@ -1489,7 +1535,7 @@ class _VerificationRow extends StatelessWidget {
                   foregroundColor: accent,
                 ),
                 icon: const Icon(Icons.event_available_rounded, size: 15),
-                label: const Text('Поверить', style: TextStyle(fontSize: 12)),
+                label: const Text('Запланировать', style: TextStyle(fontSize: 12)),
               ),
           ],
         ),

@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,12 +13,14 @@ import '../models/permission_key.dart';
 import '../providers/auth_providers.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
+import '../widgets/user_profile_sheet.dart' show watchUserRemoval;
 import '../providers/theme_provider.dart';
 import '../providers/map_tile_provider.dart';
 import '../services/auth_service.dart';
 import '../services/boiler_house_service.dart';
-import '../services/location_service.dart';
-import '../services/incident_service.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import '../services/offline_cache_service.dart';
 import '../services/organization_service.dart';
 import '../services/user_service.dart';
 import '../services/avatar_cache_service.dart';
@@ -28,7 +30,6 @@ import '../services/tenant_service.dart';
 import '../services/full_dump_service.dart';
 import '../services/data_sync_service.dart';
 import '../services/print_service.dart';
-import '../repositories/sync_repository.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../utils/media_permission_helper.dart';
@@ -669,60 +670,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
   }
 
   Future<void> _handleFullSync(BuildContext hostContext) async {
-    showDialog(
-      context: hostContext,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Theme.of(ctx).colorScheme.surface,
-        content: Row(
-          children: [
-            CircularProgressIndicator(color: AppTheme.accent(ctx)),
-            const SizedBox(width: 24),
-            Expanded(
-              child: Text(
-                'Загрузка данных с сервера...',
-                style: TextStyle(color: Theme.of(ctx).colorScheme.onSurface),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    try {
-      final syncRepo = ref.read(syncRepositoryProvider);
-      final bhService = ref.read(boilerHouseServiceProvider);
-      final locService = ref.read(locationServiceProvider);
-      final incService = ref.read(incidentServiceProvider);
-
-      final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
-      await syncRepo.clearAllCachedData();
-      await Future.wait([
-        if (hasRso) bhService.getAllBoilerHouses(),
-        locService.getAllSavedLocations(),
-        incService.getAllIncidents(),
-      ]);
-
-      if (hostContext.mounted) {
-        Navigator.pop(hostContext);
-        ScaffoldMessenger.of(hostContext).showSnackBar(
-          SnackBar(
-            content: const Text('✅ Все данные загружены с сервера'),
-            backgroundColor: AppTheme.green(hostContext),
-          ),
-        );
-      }
-    } catch (e) {
-      if (hostContext.mounted) {
-        Navigator.pop(hostContext);
-        ScaffoldMessenger.of(hostContext).showSnackBar(
-          SnackBar(
-            content: Text('❌ Ошибка: $e'),
-            backgroundColor: AppTheme.red(hostContext),
-          ),
-        );
-      }
-    }
+    // Старая копия и локальные правки нужны и при обрыве во время загрузки.
+    // Экран очереди показывает прогресс того же процесса, что и автообновление.
+    _pushScreen(hostContext, const SyncQueueScreen());
+    if (ref.read(isOfflineProvider) || !ref.read(canReadOfflineProvider)) return;
+    await ref.read(offlineCacheServiceProvider).warmCache(force: true);
   }
 
   Future<void> _handleFullServerDump(BuildContext hostContext) async {
@@ -1049,11 +1001,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               SettingsEntry(
                 id: 'off_balance',
                 title: 'Снятые с баланса',
-                subtitle: 'Отдельный список снятых домов, их лицевых счетов и старых долгов',
+                subtitle: hasRso
+                    ? 'Дома без котельной и другие снятые дома, их лицевые счета и долги'
+                    : 'Отдельный список снятых домов, их лицевых счетов и старых долгов',
                 icon: Icons.domain_disabled_rounded,
                 iconColor: Colors.blueGrey,
-                keywords: const [
+                keywords: [
                   'снятые с баланса', 'снят с баланса', 'снесен', 'снесенные', 'выбывшие', 'архив домов', 'долги',
+                  if (hasRso) ...['без котельной', 'назначить котельную', 'без привязки'],
                 ],
                 onTap: () => _pushScreen(
                   hostContext,
@@ -1171,7 +1126,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
           if (canAccountRead || canAccountCreate)
             SettingsSubgroup(
               title: 'Лицевые счета',
-              footer: 'Просмотр и редактирование ЛС работают и без интернета; массовое создание — онлайн.',
+              footer: 'Счета и изменения без сети сохраняются на этом устройстве до синхронизации.',
               entries: [
                 if (canAccountRead)
                   SettingsEntry(
@@ -1281,235 +1236,236 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
         ],
       ),
 
-      SettingsCategory(
-        id: 'analytics',
-        title: 'Отчёты и аналитика',
-        shortSummary: 'Ведомости, реестры, конструктор отчётов',
-        introDescription:
-            'Готовые финансовые реестры, старение долгов, честная собираемость '
-            'и гибкий конструктор отчётов с экспортом в PDF и CSV.',
-        icon: Icons.assessment_rounded,
-        color: const Color(0xFF0A84FF),
-        secondaryColor: const Color(0xFF0055CC),
-        groupIndex: 0,
-        subgroups: [
-          SettingsSubgroup(
-            title: 'Финансовые отчёты',
-            footer: 'Доступен экспорт готовых отчётов в PDF, Excel и CSV.',
-            entries: [
-              SettingsEntry(
-                id: 'reports',
-                title: 'Реестры и отчёты',
-                subtitle: 'Оборотные ведомости, старение долгов, списки неплательщиков',
-                icon: Icons.assessment_outlined,
-                iconColor: Colors.blueGrey,
-                keywords: const [
-                  'отчеты', 'реестры', 'оборотная ведомость', 'собираемость', 'динамика', 'долги', 'pdf', 'excel',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
-                ),
-              ),
-              SettingsEntry(
-                id: 'custom_reports',
-                title: 'Конструктор отчётов',
-                subtitle: 'Соберите нужные блоки аналитики, графики и сводки',
-                icon: Icons.auto_graph_rounded,
-                iconColor: Colors.deepPurple,
-                keywords: const [
-                  'конструктор', 'аналитика', 'сводка', 'графики', 'касса', 'парето', 'csv',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Конструктор отчётов',
-                    child: CustomReportScreen(),
+      if (perms.hasReportAccess)
+        SettingsCategory(
+          id: 'analytics',
+          title: 'Отчёты и аналитика',
+          shortSummary: 'Ведомости, реестры, конструктор отчётов',
+          introDescription:
+              'Готовые финансовые реестры, старение долгов, честная собираемость '
+              'и гибкий конструктор отчётов с экспортом в PDF и CSV.',
+          icon: Icons.assessment_rounded,
+          color: const Color(0xFF0A84FF),
+          secondaryColor: const Color(0xFF0055CC),
+          groupIndex: 0,
+          subgroups: [
+            SettingsSubgroup(
+              title: 'Финансовые отчёты',
+              footer: 'Доступен экспорт готовых отчётов в PDF, Excel и CSV.',
+              entries: [
+                SettingsEntry(
+                  id: 'reports',
+                  title: 'Реестры и отчёты',
+                  subtitle: 'Оборотные ведомости, старение долгов, списки неплательщиков',
+                  icon: Icons.assessment_outlined,
+                  iconColor: Colors.blueGrey,
+                  keywords: const [
+                    'отчеты', 'реестры', 'оборотная ведомость', 'собираемость', 'динамика', 'долги', 'pdf', 'excel',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_turnover',
-                title: 'Оборотная ведомость',
-                subtitle: 'Сальдо, начисления, перерасчёты, оплаты и сверка по активным услугам',
-                icon: Icons.table_chart_outlined,
-                iconColor: AppTheme.accent(hostContext),
-                searchOnly: true,
-                keywords: const [
-                  'оборотная ведомость', 'оборотка', 'ведомость', 'сальдо', 'начисления', 'перерасчеты', 'сверка', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'turnover'),
+                SettingsEntry(
+                  id: 'custom_reports',
+                  title: 'Конструктор отчётов',
+                  subtitle: 'Соберите нужные блоки аналитики, графики и сводки',
+                  icon: Icons.auto_graph_rounded,
+                  iconColor: Colors.deepPurple,
+                  keywords: const [
+                    'конструктор', 'аналитика', 'сводка', 'графики', 'касса', 'парето', 'csv',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Конструктор отчётов',
+                      child: CustomReportScreen(),
+                    ),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_debtors',
-                title: 'Список неплательщиков',
-                subtitle: 'Давность неоплаты, суд. приказ, риск СИД >36 мес., хроники и Парето',
-                icon: Icons.warning_amber_rounded,
-                iconColor: AppTheme.red(hostContext),
-                searchOnly: true,
-                keywords: const [
-                  'список неплательщиков', 'неплательщики', 'должники', 'долги', 'просрочка', 'давность неоплаты',
-                  'судебный приказ', 'сид', 'хроники', 'парето', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'debtors'),
+                SettingsEntry(
+                  id: 'report_turnover',
+                  title: 'Оборотная ведомость',
+                  subtitle: 'Сальдо, начисления, перерасчёты, оплаты и сверка по активным услугам',
+                  icon: Icons.table_chart_outlined,
+                  iconColor: AppTheme.accent(hostContext),
+                  searchOnly: true,
+                  keywords: const [
+                    'оборотная ведомость', 'оборотка', 'ведомость', 'сальдо', 'начисления', 'перерасчеты', 'сверка', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'turnover'),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SettingsSubgroup(
-            title: 'Аналитика',
-            entries: [
-              SettingsEntry(
-                id: 'report_house_summary',
-                title: 'Сводка по домам',
-                subtitle: 'Текущая собираемость, охват плательщиков и хроники по домам',
-                icon: Icons.home_work,
-                iconColor: AppTheme.orange(hostContext),
-                searchOnly: true,
-                keywords: const [
-                  'сводка по домам', 'дома', 'собираемость', 'охват плательщиков', 'хроники', 'аналитика', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'house_summary'),
+                SettingsEntry(
+                  id: 'report_debtors',
+                  title: 'Список неплательщиков',
+                  subtitle: 'Давность неоплаты, суд. приказ, риск СИД >36 мес., хроники и Парето',
+                  icon: Icons.warning_amber_rounded,
+                  iconColor: AppTheme.red(hostContext),
+                  searchOnly: true,
+                  keywords: const [
+                    'список неплательщиков', 'неплательщики', 'должники', 'долги', 'просрочка', 'давность неоплаты',
+                    'судебный приказ', 'сид', 'хроники', 'парето', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'debtors'),
+                    ),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_monthly',
-                title: 'Помесячная динамика',
-                subtitle: 'Честная собираемость, охват ЛС, структура оплат и движение долга',
-                icon: Icons.show_chart,
-                iconColor: Colors.cyan,
-                searchOnly: true,
-                keywords: const [
-                  'помесячная динамика', 'динамика', 'по месяцам', 'собираемость', 'охват лс',
-                  'структура оплат', 'движение долга', 'аналитика', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'monthly'),
+              ],
+            ),
+            SettingsSubgroup(
+              title: 'Аналитика',
+              entries: [
+                SettingsEntry(
+                  id: 'report_house_summary',
+                  title: 'Сводка по домам',
+                  subtitle: 'Текущая собираемость, охват плательщиков и хроники по домам',
+                  icon: Icons.home_work,
+                  iconColor: AppTheme.orange(hostContext),
+                  searchOnly: true,
+                  keywords: const [
+                    'сводка по домам', 'дома', 'собираемость', 'охват плательщиков', 'хроники', 'аналитика', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'house_summary'),
+                    ),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_debt_aging',
-                title: 'Старение долгов и дисциплина',
-                subtitle: 'Сроки неоплаты (1–2, 3–5, 6–11, 12+ мес., никогда), сегменты и Парето',
-                icon: Icons.hourglass_bottom,
-                iconColor: Colors.brown,
-                searchOnly: true,
-                keywords: const [
-                  'старение долгов', 'дисциплина', 'сроки неоплаты', 'сегменты', 'парето', 'долги', 'просрочка', 'аналитика', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'debt_aging'),
+                SettingsEntry(
+                  id: 'report_monthly',
+                  title: 'Помесячная динамика',
+                  subtitle: 'Честная собираемость, охват ЛС, структура оплат и движение долга',
+                  icon: Icons.show_chart,
+                  iconColor: Colors.cyan,
+                  searchOnly: true,
+                  keywords: const [
+                    'помесячная динамика', 'динамика', 'по месяцам', 'собираемость', 'охват лс',
+                    'структура оплат', 'движение долга', 'аналитика', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'monthly'),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SettingsSubgroup(
-            title: 'Реестры',
-            entries: [
-              SettingsEntry(
-                id: 'report_payments_register',
-                title: 'Реестр оплат',
-                subtitle: hasRso
-                    ? 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом'
-                    : 'Кто оплатил, когда и за какой период · месяц / период · все дома или дом',
-                icon: Icons.payments_rounded,
-                iconColor: AppTheme.green(hostContext),
-                searchOnly: true,
-                keywords: const [
-                  'реестр оплат', 'оплаты', 'платежи', 'кто оплатил', 'касса', 'банк', 'котельная', 'реестры', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Реестр оплат',
-                    child: PaymentsRegisterScreen(),
+                SettingsEntry(
+                  id: 'report_debt_aging',
+                  title: 'Старение долгов и дисциплина',
+                  subtitle: 'Сроки неоплаты (1–2, 3–5, 6–11, 12+ мес., никогда), сегменты и Парето',
+                  icon: Icons.hourglass_bottom,
+                  iconColor: Colors.brown,
+                  searchOnly: true,
+                  keywords: const [
+                    'старение долгов', 'дисциплина', 'сроки неоплаты', 'сегменты', 'парето', 'долги', 'просрочка', 'аналитика', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'debt_aging'),
+                    ),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_receipts',
-                title: 'Реестр квитанций',
-                subtitle: 'Полный список документов с поиском и итоговой строкой',
-                icon: Icons.receipt_long,
-                iconColor: Colors.deepPurple,
-                searchOnly: true,
-                keywords: const [
-                  'реестр квитанций', 'квитанции', 'документы', 'платежные документы', 'реестры', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'receipts'),
+              ],
+            ),
+            SettingsSubgroup(
+              title: 'Реестры',
+              entries: [
+                SettingsEntry(
+                  id: 'report_payments_register',
+                  title: 'Реестр оплат',
+                  subtitle: hasRso
+                      ? 'Кто оплатил, когда и за какой период · месяц / период · все дома, котельная или дом'
+                      : 'Кто оплатил, когда и за какой период · месяц / период · все дома или дом',
+                  icon: Icons.payments_rounded,
+                  iconColor: AppTheme.green(hostContext),
+                  searchOnly: true,
+                  keywords: const [
+                    'реестр оплат', 'оплаты', 'платежи', 'кто оплатил', 'касса', 'банк', 'котельная', 'реестры', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Реестр оплат',
+                      child: PaymentsRegisterScreen(),
+                    ),
                   ),
                 ),
-              ),
-              SettingsEntry(
-                id: 'report_benefit_stats',
-                title: 'Статистика льгот',
-                subtitle: 'Количество льготников и суммы скидок по категориям',
-                icon: Icons.card_giftcard,
-                iconColor: AppTheme.systemPurple,
-                searchOnly: true,
-                keywords: const [
-                  'статистика льгот', 'льготы', 'льготники', 'скидки', 'категории', 'реестры', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Отчёты',
-                    child: ReportsScreen(initialReportType: 'benefit_stats'),
+                SettingsEntry(
+                  id: 'report_receipts',
+                  title: 'Реестр квитанций',
+                  subtitle: 'Полный список документов с поиском и итоговой строкой',
+                  icon: Icons.receipt_long,
+                  iconColor: Colors.deepPurple,
+                  searchOnly: true,
+                  keywords: const [
+                    'реестр квитанций', 'квитанции', 'документы', 'платежные документы', 'реестры', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'receipts'),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          SettingsSubgroup(
-            title: 'Экспорт',
-            entries: [
-              SettingsEntry(
-                id: 'report_export_xlsx',
-                title: 'Экспорт в Excel',
-                subtitle: 'Выгрузка всех документов за период в XLSX-файл',
-                icon: Icons.table_chart,
-                iconColor: AppTheme.green(hostContext),
-                searchOnly: true,
-                keywords: const [
-                  'экспорт в excel', 'экспорт', 'excel', 'эксель', 'xlsx', 'выгрузка', 'таблица', 'отчет',
-                ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
+                SettingsEntry(
+                  id: 'report_benefit_stats',
+                  title: 'Статистика льгот',
+                  subtitle: 'Количество льготников и суммы скидок по категориям',
+                  icon: Icons.card_giftcard,
+                  iconColor: AppTheme.systemPurple,
+                  searchOnly: true,
+                  keywords: const [
+                    'статистика льгот', 'льготы', 'льготники', 'скидки', 'категории', 'реестры', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(
+                      feature: 'Отчёты',
+                      child: ReportsScreen(initialReportType: 'benefit_stats'),
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-        ],
-      ),
+              ],
+            ),
+            SettingsSubgroup(
+              title: 'Экспорт',
+              entries: [
+                SettingsEntry(
+                  id: 'report_export_xlsx',
+                  title: 'Экспорт в Excel',
+                  subtitle: 'Выгрузка всех документов за период в XLSX-файл',
+                  icon: Icons.table_chart,
+                  iconColor: AppTheme.green(hostContext),
+                  searchOnly: true,
+                  keywords: const [
+                    'экспорт в excel', 'экспорт', 'excel', 'эксель', 'xlsx', 'выгрузка', 'таблица', 'отчет',
+                  ],
+                  onTap: () => _pushScreen(
+                    hostContext,
+                    const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
 
       // ── Группа 1: Обмен данными, люди и справочники ────────────────────
       if (canDataExport || canDataImport || canAccountImport || canAccountCreate)
@@ -1737,7 +1693,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                       id: 'address_book',
                       title: 'База адресов',
                       subtitle: hasRso
-                          ? 'Дома без привязки к котельной'
+                          ? 'Дома на балансе с назначенной котельной'
                           : 'Все дома и адреса',
                       icon: Icons.home_work_outlined,
                       iconColor: Colors.cyan,
@@ -1936,7 +1892,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
               SettingsEntry(
                 id: 'full_sync',
                 title: 'Загрузить все данные с сервера',
-                subtitle: 'Очистить локальный кэш и скачать свежие данные',
+                subtitle: 'Обновить доступные разделы и посмотреть ход загрузки',
                 icon: Icons.cloud_download_outlined,
                 iconColor: AppTheme.orange(hostContext),
                 showChevron: false,
@@ -3665,6 +3621,7 @@ class UserProfileScreen extends ConsumerWidget {
     // Подписываемся на presence — UI перестраивается при смене онлайн/оффлайн
     // и после редактирования профиля.
     final usersState = ref.watch(usersWithPresenceProvider);
+    watchUserRemoval(context, ref, user.id);
     final currentUser =
         usersState.users.where((u) => u.id == user.id).firstOrNull ?? user;
     final isOnline = usersState.isUserOnline(currentUser.id);
@@ -3902,7 +3859,7 @@ class UserProfileScreen extends ConsumerWidget {
                       _buildRowDivider(context),
                       _buildDataRow(
                         context,
-                        'Offline-доступ',
+                        'Редактирование без сети',
                         currentUser.canEditOffline ? 'Включён' : 'Отключён',
                         valueColor: currentUser.canEditOffline ? AppTheme.green(context) : AppTheme.red(context),
                       ),
@@ -4112,7 +4069,7 @@ class UserProfileScreen extends ConsumerWidget {
       'email': 'Email',
       'notes': 'Заметки',
       'is_active': 'Активен',
-      'can_edit_offline': 'Офлайн-доступ',
+      'can_edit_offline': 'Редактирование без сети',
       'password': 'Пароль',
       'organization_id': 'Организация',
       'avatar': 'Аватар',
@@ -4295,7 +4252,9 @@ class UserProfileScreen extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       child: Row(
         children: [
-          Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15)),
+          Flexible(
+            child: Text(label, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 15)),
+          ),
           const SizedBox(width: 16),
           Expanded(
             child: Text(

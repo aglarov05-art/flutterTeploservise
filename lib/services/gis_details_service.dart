@@ -12,6 +12,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
+import 'retry_interceptor.dart' show offlineSkipFallbackExtraKey;
 
 final gisDetailsServiceProvider = Provider<GisDetailsService>((ref) {
   return GisDetailsService(ref.watch(dioProvider));
@@ -196,6 +198,37 @@ class GisDetailsService {
   Future<void> deleteBasis(int id) => _dio.delete('/gis/details/bases/$id');
 
   // ─────────── дополнительные листы платёжного документа ───────────
+
+  Future<Map<String, dynamic>> getPdDocument(int id) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/payment-documents/$id',
+      options: Options(extra: const {offlineNoStoreExtraKey: true}),
+    );
+    return response.data!;
+  }
+
+  Future<Map<String, dynamic>> saveRecalcReason(
+    int id,
+    String reason, {
+    required String version,
+  }) async {
+    if (version.trim().isEmpty) throw StateError('Обновите документ');
+    final value = reason.trim();
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/payment-documents/$id',
+      data: {'gis_recalc_reason': value.isEmpty ? null : value},
+      options: Options(
+        headers: {'If-Unmodified-Since': version},
+        extra: const {offlineSkipFallbackExtraKey: true},
+      ),
+    );
+    final saved = response.data;
+    if (saved == null || !saved.containsKey('gis_recalc_reason') ||
+        (saved['gis_recalc_reason'] ?? '') != value) {
+      throw StateError('Сервер не подтвердил сохранение основания');
+    }
+    return saved;
+  }
 
   Future<List<PdExtraRow>> getPdRows(String kind, int documentId) async {
     final response = await _dio.get('/gis/details/pd/$kind',

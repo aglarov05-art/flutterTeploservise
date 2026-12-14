@@ -187,14 +187,16 @@ List<Map<String, dynamic>> aggregateTurnoverDocsRange(List<Map<String, dynamic>>
     }
 
     // Агрегируем extra_charges, если они присутствуют на документах
-    final extraByName = <String, Map<String, dynamic>>{};
+    final extraByCode = <String, Map<String, dynamic>>{};
     for (final d in accDocs) {
       final list = (d['extra_charges'] as List?)?.whereType<Map>() ?? const [];
       for (final ec in list) {
         final name = ec['name']?.toString() ?? ec['service_name']?.toString() ?? 'Доп. услуга';
-        final entry = extraByName.putIfAbsent(name, () => {
+        final code = ec['code']?.toString();
+        final entry = extraByCode.putIfAbsent(code == null || code.isEmpty ? name : code, () => {
+          'code': ?code,
           'name': name,
-          'debt_start': (ec['debt_start'] as num?)?.toDouble() ?? 0.0,
+          'debt_start': 0.0,
           'charged': 0.0,
           'recalc': 0.0,
           'paid': 0.0,
@@ -203,12 +205,18 @@ List<Map<String, dynamic>> aggregateTurnoverDocsRange(List<Map<String, dynamic>>
         entry['charged'] = (entry['charged'] as double) + ((ec['charged'] as num?)?.toDouble() ?? 0.0);
         entry['recalc'] = (entry['recalc'] as double) + ((ec['recalc'] as num?)?.toDouble() ?? 0.0);
         entry['paid'] = (entry['paid'] as double) + ((ec['paid'] as num?)?.toDouble() ?? 0.0);
-        entry['debt_end'] = (ec['debt_end'] as num?)?.toDouble() ?? 0.0;
+        if (identical(d, first)) {
+          entry['debt_start'] = (entry['debt_start'] as double) + ((ec['debt_start'] as num?)?.toDouble() ?? 0.0);
+        }
+        if (identical(d, last)) {
+          entry['debt_end'] = (entry['debt_end'] as double) + ((ec['debt_end'] as num?)?.toDouble() ?? 0.0);
+        }
       }
     }
-    if (extraByName.isNotEmpty) {
-      agg['extra_charges'] = extraByName.values.map((e) => {
+    if (extraByCode.isNotEmpty) {
+      agg['extra_charges'] = extraByCode.values.map((e) => {
         'name': e['name'],
+        'code': ?e['code'],
         'debt_start': _round2(e['debt_start'] as double),
         'charged': _round2(e['charged'] as double),
         'recalc': _round2(e['recalc'] as double),
@@ -259,4 +267,200 @@ List<T> filterItems<T>(List<T> items, String searchQuery, String Function(T) get
     final acc = (getAccountNumber?.call(item) ?? '').toLowerCase();
     return fio.contains(q) || loc.contains(q) || addr.contains(q) || acc.contains(q);
   }).toList();
+}
+
+Map<String, String> reportPaymentDates(
+  String? from,
+  String? to, {
+  required bool byPaymentDate,
+}) {
+  if (!byPaymentDate) {
+    return {'period_from': ?from, 'period_to': ?to};
+  }
+  final end = DateTime.tryParse(to ?? '');
+  return {
+    'date_from': ?from,
+    if (end != null)
+      'date_to': DateTime.utc(end.year, end.month + 1, 0).toIso8601String().substring(0, 10),
+  };
+}
+
+String paymentPeriodLabel(Map row) {
+  final label = row['period_label']?.toString().trim();
+  if (label != null && label.isNotEmpty) return label;
+  final from = row['period_from']?.toString() ?? '';
+  final to = row['period_to']?.toString() ?? '';
+  return [if (from.isNotEmpty) from, if (to.isNotEmpty && to != from) to].join(' — ');
+}
+
+List<Map<String, dynamic>> filterReportRows(List items, String query) => filterItems(
+    items.cast<Map<String, dynamic>>(), query.trim(),
+    (row) => row['fio']?.toString() ?? '',
+    getLocationName: (row) => (row['location_name'] ?? row['name'])?.toString() ?? '',
+    getAddress: (row) => row['address']?.toString() ?? '',
+    getAccountNumber: (row) => row['account_number']?.toString() ?? '',
+  );
+
+/// И экран, и экспорт применяют одну и ту же выборку. Общие итоговые
+/// показатели из исходного отчёта не относятся к найденным жильцам.
+Map<String, dynamic> filterReportResults(Map<String, dynamic> result, String query) {
+  if (query.trim().isEmpty) return result;
+  final filtered = <String, dynamic>{};
+  for (final entry in result.entries) {
+    if (const {'top_debtors', 'best_payers', 'last_payments', 'overpayments', 'top_houses', 'location_comparison'}.contains(entry.key)) {
+      final rows = filterReportRows(entry.value as List, query);
+      if (rows.isNotEmpty) filtered[entry.key] = rows;
+    } else if (entry.key == 'payments_register') {
+      final register = entry.value as Map;
+      final rows = filterReportRows(register['rows'] as List? ?? [], query);
+      if (rows.isNotEmpty) {
+        filtered[entry.key] = summarizePayments(rows, source: register['source']?.toString());
+      }
+    }
+  }
+  return filtered;
+}
+
+int amountCents(Map row) => (((row['amount'] as num?) ?? 0) * 100).round();
+
+Map<String, dynamic> summarizePayments(List<Map<String, dynamic>> rows, {String? source}) {
+  final cents = <String, int>{};
+  final counts = <String, int>{};
+  for (final row in rows) {
+    final channel = row['channel'] == 'xls_registry' ? 'xls_registry' : 'cashier';
+    cents[channel] = (cents[channel] ?? 0) + amountCents(row);
+    counts[channel] = (counts[channel] ?? 0) + 1;
+  }
+  return {
+    'rows': rows,
+    'source': source ?? 'all',
+    'total': cents.values.fold<int>(0, (a, b) => a + b) / 100,
+    'count': rows.length,
+    'by_channel': {
+      for (final ch in cents.keys)
+        ch: {'amount': cents[ch]! / 100, 'count': counts[ch]},
+    },
+  };
+}
+
+/// Файлы сохраняют период и объект даже при пересылке между устройствами.
+String analyticFileName({
+  required String extension,
+  required String? from,
+  required String? to,
+  int? locationId,
+  int? boilerHouseId,
+  bool filtered = false,
+}) {
+  String month(String? iso) {
+    final date = DateTime.tryParse(iso ?? '');
+    return date == null ? 'all' : date.toIso8601String().substring(0, 7);
+  }
+  final scope = locationId == 0
+      ? 'unassigned'
+      : locationId != null
+          ? 'house_$locationId'
+          : boilerHouseId != null ? 'boiler_$boilerHouseId' : 'all_houses';
+  return 'analytic_report_${month(from)}_${month(to)}_$scope${filtered ? '_filtered' : ''}.$extension';
+}
+
+({double collection, double cashflow}) monthlyRates(Map row) {
+  final base = (row['collection_denominator'] ?? row['total_charged'] ?? 0) as num;
+  final paid = (row['total_paid'] ?? 0) as num;
+  final current = (row['paid_current'] as num?) ?? paid;
+  return (
+    collection: (row['collection_current'] as num?)?.toDouble() ??
+        (base > 0 ? (current / base * 100).clamp(0.0, 100.0) : 0.0),
+    cashflow: (row['cashflow_ratio'] as num?)?.toDouble() ??
+        (base > 0 ? paid / base * 100 : 0.0),
+  );
+}
+
+/// Сальдо интервала включает все ЛС, даже если они выбыли до последнего
+/// месяца. Общую собираемость считаем по суммам, без усреднения процентов.
+Map<String, dynamic>? monthlyIntervalTotals(List periods) {
+  if (periods.isEmpty) return null;
+  final totals = (periods.first as Map)['interval_totals'] as Map?;
+  if (totals == null ||
+      (totals['period_count'] != null && totals['period_count'] != periods.length)) {
+    return null;
+  }
+  final start = totals['total_debt_start'];
+  final end = totals['total_debt_end'];
+  final paid = totals['total_paid'];
+  if (start is! num || end is! num || paid is! num ||
+      totals['total_charged'] is! num || totals['total_recalc'] is! num ||
+      totals['balance_adjustment'] is! num) {
+    return null;
+  }
+
+  int sumCents(String key) => periods.cast<Map>().fold<int>(0, (sum, p) =>
+      sum + (((p[key] as num?) ?? 0) * 100).round());
+  final base = sumCents('collection_denominator');
+  final current = sumCents('paid_current');
+  return {
+    ...totals.cast<String, dynamic>(),
+    'debt_delta': ((end * 100).round() - (start * 100).round()) / 100,
+    'paid_current': current / 100,
+    'paid_old_debt': sumCents('paid_old_debt') / 100,
+    'paid_advance': sumCents('paid_advance') / 100,
+    if (periods.every((p) => p['collection_denominator'] is num && p['paid_current'] is num)) ...{
+      'collection_current': base > 0 ? current / base * 100 : 0.0,
+      'cashflow_ratio': base > 0 ? (paid * 100).round() / base * 100 : 0.0,
+    },
+  };
+}
+
+String monthlyIntervalLabel(Map totals) {
+  String amount(String key) => fmtRub((totals[key] as num).toDouble());
+  final rate = totals['collection_current'] as num?;
+  return 'Сальдо за период с ${amount('total_debt_start')} до ${amount('total_debt_end')}.'
+      '${rate == null ? '' : ' Текущая собираемость ${rate.toStringAsFixed(1)}%.'}';
+}
+
+String balanceCheckLabel(Map data) {
+  int? cents(dynamic value) => value is num ? (value * 100).round() : null;
+  final start = cents(data['debt_start'] ?? data['total_debt_start']);
+  final charged = cents(data['charged'] ?? data['total_charged']);
+  final paid = cents(data['paid'] ?? data['total_paid']);
+  final end = cents(data['interval_debt_end'] ?? data['debt_end'] ?? data['total_debt_end'] ?? data['total_debt']);
+  if (start == null || charged == null || paid == null || end == null) {
+    return 'Для сверки сальдо нужна общая сводка, детализация собираемости или помесячная динамика.';
+  }
+  final recalc = cents(data['recalc'] ?? data['total_recalc']) ?? 0;
+  final adjustment = cents(data['balance_adjustment']) ?? 0;
+  final difference = end - (start + charged + recalc - paid + adjustment);
+  if (difference != 0) return 'Расхождение сальдо составляет ${fmtRub(difference / 100)}.';
+  final adjusted = adjustment == 0 ? '' : ' с учётом корректировки ${fmtRub(adjustment / 100)}';
+  return 'Сальдо сходится до копейки$adjusted.';
+}
+
+List<String> reportHighlights(Map<String, dynamic> result) {
+  final overview = (result['summary'] ?? result['collection_summary']) as Map? ??
+      monthlyIntervalTotals(result['monthly_dynamics'] as List? ?? const []);
+  final aging = result['debt_aging'] as Map?;
+  final register = result['payments_register'] as Map?;
+  final shift = result['cashier_shift'] as Map?;
+  final court = (aging?['court_ready_count'] ?? overview?['court_ready_count']) as num?;
+  final archived = (overview?['archived_in_range_debt'] as num?)?.toDouble() ?? 0;
+  String money(dynamic value) => fmtRub((value as num).toDouble());
+  final charged = overview?['charged'] ?? overview?['total_charged'];
+  final paid = overview?['paid'] ?? overview?['total_paid'];
+  final gross = overview?['period_end_gross_debt'] ?? overview?['gross_debt'] ?? aging?['gross_debt'];
+  final lines = [
+    if (charged != null && paid != null)
+      'За период начислено ${money(charged)}, оплачено ${money(paid)}.',
+    if (gross != null) 'Валовой долг последнего месяца составляет ${money(gross)}.',
+    if (archived.abs() >= 0.005) 'Долг выбывших за период ЛС составляет ${money(archived)}.',
+    if (court != null && court > 0) 'Под критерии судебного приказа подпадает $court ЛС.',
+    if (register != null && register['total'] != null)
+      'В реестре ${register['count'] ?? (register['rows'] as List?)?.length ?? 0} платежей на ${money(register['total'])}.'
+    else if (shift != null && shift['total'] != null)
+      'Кассиры приняли ${money(shift['total'])} за период.',
+  ];
+  return [
+    ...lines,
+    if (lines.isEmpty) 'Разделов в отчёте — ${result.length}.',
+    balanceCheckLabel(overview ?? const {}),
+  ];
 }

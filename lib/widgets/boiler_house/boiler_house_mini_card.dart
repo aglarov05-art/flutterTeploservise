@@ -233,6 +233,7 @@ class BoilerHouseMiniCard extends StatelessWidget {
   final VoidCallback? onToggleFilterNetwork;
   final VoidCallback? onShowHouses;
   final VoidCallback? onOpenDigitalTwin;
+  final VoidCallback? onDraw3DBuilding;
 
   const BoilerHouseMiniCard({
     super.key,
@@ -246,6 +247,7 @@ class BoilerHouseMiniCard extends StatelessWidget {
     this.onToggleFilterNetwork,
     this.onShowHouses,
     this.onOpenDigitalTwin,
+    this.onDraw3DBuilding,
   });
 
   @override
@@ -348,6 +350,15 @@ class BoilerHouseMiniCard extends StatelessWidget {
                             ],
                           ),
                         ),
+                        if (onDraw3DBuilding != null)
+                          IconButton(
+                            key: const ValueKey('boiler_mini_card_edit_3d_btn'),
+                            tooltip: 'Изменить 3D-контур котельной',
+                            iconSize: 18,
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.view_in_ar_rounded),
+                            onPressed: onDraw3DBuilding,
+                          ),
                         if (onToggleFilterNetwork != null)
                           Tooltip(
                             message: isFilteredToThisBoiler
@@ -776,7 +787,7 @@ class _MiniTelemetryStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
-    final color = TelemetryFormat.statusColor(overview.overallStatus, brightness);
+    final color = TelemetryFormat.statusColor(overview.isLive ? overview.overallStatus : 'offline', brightness);
     final parts = <String>[
       if (overview.supplyTempC != null || overview.returnTempC != null)
         '${TelemetryFormat.numRu(overview.supplyTempC)}° / ${TelemetryFormat.numRu(overview.returnTempC)}°C',
@@ -805,8 +816,8 @@ class _MiniTelemetryStrip extends StatelessWidget {
           Expanded(
             child: Text(
               parts.isNotEmpty
-                  ? '${overview.isOnline ? 'LIVE' : 'Телеметрия'} · ${parts.join(' · ')}'
-                  : (overview.statusHeadline ?? 'Телеметрия активна'),
+                  ? '${overview.sourceLabel} · ${parts.join(' · ')}'
+                  : overview.sourceLabel,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(

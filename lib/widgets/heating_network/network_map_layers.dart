@@ -16,10 +16,44 @@ import '../../models/incident_models.dart';
 import '../../utils/heating_network_geometry.dart';
 import '../../utils/heating_network_styles.dart';
 
+/// Совмещает концы параллельных линий на повороте из двух участков.
+/// На тройниках оставляем независимые отводы под обозначением узла.
+Map<(String, bool), LatLng> _pipeJoints(
+    List<PipeSegmentModel> segments, Map<String, bool> flow, double zoom) {
+  final adjacent = <String, List<({bool entering, LatLng node, LatLng near})>>{};
+  for (final s in segments) {
+    final reversed = flow[s.localUuid];
+    if (reversed == null || s.pipeCount < 2 || s.coordinates.length < 2 || s.isDeleted) continue;
+    final points = s.coordinates;
+    (adjacent[s.startNodeLocalUuid] ??= []).add((
+      entering: reversed, node: points.first, near: points[1]));
+    (adjacent[s.endNodeLocalUuid] ??= []).add((
+      entering: !reversed, node: points.last, near: points[points.length - 2]));
+  }
+  final result = <(String, bool), LatLng>{};
+  for (final e in adjacent.entries) {
+    final list = e.value;
+    if (e.key.isEmpty || list.length != 2 || list.first.entering == list.last.entering) continue;
+    final incoming = list.first.entering ? list.first : list.last;
+    final outgoing = list.first.entering ? list.last : list.first;
+    final node = incoming.node;
+    if (haversineDistanceM(node, outgoing.node) > .5) continue;
+    final gap = supplyReturnOffsetMetersForZoom(zoom, latitudeDeg: node.latitude);
+    for (final supply in [true, false]) {
+      final points = offsetPolylineMeters([incoming.near, node, outgoing.near], supply ? gap : -gap);
+      if (points.length != 3) continue;
+      result[(e.key, supply)] = points[1];
+    }
+  }
+  return result;
+}
+
 /// Собирает полилинии теплосети (включая параллельную пару «Подача / Обратка»,
 /// подсветку сети при наведении на 3D-котельную и halo-свечение выделения/hover).
 List<Polyline> buildHeatingNetworkPolylines({
   required List<PipeSegmentModel> segments,
+  List<NetworkNodeModel> nodes = const [],
+  Map<String, bool>? flowDirections,
   required NetworkColorMode colorMode,
   required Brightness brightness,
   double currentZoom = 15.0,
@@ -35,6 +69,11 @@ List<Polyline> buildHeatingNetworkPolylines({
   final hasSelection = selectedSegmentLocalUuid != null;
   final hasHover = hoveredSegmentLocalUuid != null;
   final hasBoilerHover = hoveredBoilerHouseId != null;
+  final dual = colorMode == NetworkColorMode.supplyReturn;
+  final flow = flowDirections ?? (dual
+      ? segmentReversedByFlow(nodes: nodes, segments: segments) : const <String, bool>{});
+  final joints = _pipeJoints(segments, flow, currentZoom);
+  final channels = <Polyline>[];
   final normalPolylines = <Polyline>[];
   final boilerHoverHaloPolylines = <Polyline>[];
   final boilerHoverMainPolylines = <Polyline>[];
@@ -152,8 +191,26 @@ List<Polyline> buildHeatingNetworkPolylines({
           currentZoom,
           latitudeDeg: seg.coordinates.first.latitude,
         );
-        final supplyPts = offsetPolylineMeters(seg.coordinates, halfOffsetM);
-        final returnPts = offsetPolylineMeters(seg.coordinates, -halfOffsetM);
+        if (seg.layingMethod == LayingMethod.channel || seg.layingMethod == LayingMethod.tunnel) {
+          final gapPx = metersToScreenPixels(meters: halfOffsetM,
+              latitudeDeg: seg.coordinates.first.latitude, zoom: currentZoom);
+          channels.add(Polyline(
+            points: seg.coordinates,
+            color: HeatingNetworkPalette.channelBorder.withValues(alpha: .84 * effectiveOpacity),
+            strokeWidth: 2 * gapPx + dualWidth + 4,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ));
+        }
+        final signedOffset = flow[seg.localUuid] == true ? -halfOffsetM : halfOffsetM;
+        List<LatLng> shifted(bool supply) {
+          final pts = offsetPolylineMeters(seg.coordinates, supply ? signedOffset : -signedOffset);
+          pts.first = joints[(seg.startNodeLocalUuid, supply)] ?? pts.first;
+          pts.last = joints[(seg.endNodeLocalUuid, supply)] ?? pts.last;
+          return pts;
+        }
+        final supplyPts = shifted(true);
+        final returnPts = shifted(false);
         targetBucket.add(
           Polyline(
             points: returnPts,
@@ -246,6 +303,7 @@ List<Polyline> buildHeatingNetworkPolylines({
   }
 
   return [
+    ...channels,
     ...normalPolylines,
     ...boilerHoverHaloPolylines,
     ...boilerHoverMainPolylines,
@@ -626,6 +684,8 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
   final Set<String>? onlySegmentUuids;
   final NetworkColorMode colorMode;
   final double minZoom;
+  final Map<String, bool> flowDirections;
+  final bool Function(Rect)? coversLabel;
 
   const PipeSegmentLabelsLayer({
     super.key,
@@ -637,6 +697,8 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
     this.onlySegmentUuids,
     this.colorMode = NetworkColorMode.material,
     this.minZoom = 14.8,
+    this.flowDirections = const {},
+    this.coversLabel,
   });
 
   @override
@@ -662,6 +724,8 @@ class PipeSegmentLabelsLayer extends StatelessWidget {
           onlySegmentUuids: onlySegmentUuids,
           colorMode: colorMode,
           minZoom: minZoom,
+          flowDirections: flowDirections,
+          coversLabel: coversLabel,
           isDark: isDark,
         ),
         size: Size(camera.size.x, camera.size.y),
@@ -680,6 +744,8 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
   final Set<String>? onlySegmentUuids;
   final NetworkColorMode colorMode;
   final double minZoom;
+  final Map<String, bool> flowDirections;
+  final bool Function(Rect)? coversLabel;
   final bool isDark;
 
   _PipeSegmentLabelsPainter({
@@ -692,8 +758,41 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
     required this.onlySegmentUuids,
     required this.colorMode,
     required this.minZoom,
+    required this.flowDirections,
+    required this.coversLabel,
     required this.isDark,
   });
+
+  void _paintFlow(Canvas canvas, Rect viewport, Offset a, Offset b,
+      PipeSegmentModel segment, bool reverse) {
+    final delta = reverse ? a - b : b - a;
+    final length = delta.distance;
+    if (length < 52) return;
+    final along = delta / length;
+    final left = Offset(along.dy, -along.dx);
+    final lat = segment.coordinates.first.latitude;
+    final gap = segment.pipeCount < 2 ? 0.0 : metersToScreenPixels(
+      meters: supplyReturnOffsetMetersForZoom(camera.zoom, latitudeDeg: lat),
+      latitudeDeg: lat, zoom: camera.zoom);
+    final start = (reverse ? b : a) + left * gap;
+    final center = viewport.center - start;
+    final mid = center.dx * along.dx + center.dy * along.dy;
+    final radius = viewport.size.longestSide;
+    final step = length / math.max(1, (length / 112).round());
+    final first = math.max(0, ((mid - radius) / step).floor());
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (double d = (first + .5) * step; d < length && d < mid + radius; d += step) {
+      final p = start + along * d;
+      if (!viewport.contains(p)) continue;
+      final shape = Path()..addPolygon([p - along * 2 + left * 2.5, p + along * 2,
+        p - along * 2 - left * 2.5], false);
+      canvas.drawPath(shape, paint..color = const Color(0xAA732923)..strokeWidth = 2.8);
+      canvas.drawPath(shape, paint..color = const Color(0xEEFFFFFF)..strokeWidth = 1.4);
+    }
+  }
 
   String _composeLabelText(PipeSegmentModel seg, {required bool isFocused, required double bestLen}) {
     final base = seg.shortMapLabel;
@@ -757,6 +856,11 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
         final pb = camera.latLngToScreenPoint(seg.coordinates[i + 1]);
         final oa = Offset(pa.x, pa.y);
         final ob = Offset(pb.x, pb.y);
+        final direction = flowDirections[seg.localUuid];
+        if (colorMode == NetworkColorMode.supplyReturn && camera.zoom >= 17 &&
+            !seg.isDraft && direction != null) {
+          _paintFlow(canvas, viewport, oa, ob, seg, direction);
+        }
         final mid = Offset((oa.dx + ob.dx) / 2, (oa.dy + ob.dy) / 2);
         if (!viewport.contains(mid)) continue;
         final len = (ob - oa).distance;
@@ -789,23 +893,43 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
 
       final pillWidth = tp.width + 20.0;
       final pillHeight = tp.height + 5.0;
-      if (!isFocused && pillWidth + 6 > bestLen * 1.18) continue;
-
-      final mid = Offset((bestA.dx + bestB.dx) / 2, (bestA.dy + bestB.dy) / 2);
-      final collisionBox = Rect.fromCenter(
-        center: mid,
-        width: pillWidth + 8,
-        height: pillHeight + 14,
-      );
-      if (!isFocused && placedBoxes.any((b) => b.overlaps(collisionBox))) {
+      if (!isFocused && pillWidth + 6 > bestLen * 1.18) {
+        tp.dispose();
         continue;
       }
-      placedBoxes.add(collisionBox);
 
+      final mid = Offset((bestA.dx + bestB.dx) / 2, (bestA.dy + bestB.dy) / 2);
       double angle = math.atan2(bestB.dy - bestA.dy, bestB.dx - bestA.dx);
-      // Всегда держим текст читаемым слева направо
       if (angle > math.pi / 2) angle -= math.pi;
       if (angle < -math.pi / 2) angle += math.pi;
+
+      // Ищем целиком видимое место по обеим сторонам трубы. Учитываем
+      // поворот плашки и реальное смещение текста от оси участка.
+      final along = Offset(math.cos(angle), math.sin(angle));
+      final normal = Offset(-along.dy, along.dx);
+      final available = math.max(0.0, (bestLen - pillWidth) / 2 - 4);
+      final width = along.dx.abs() * pillWidth + along.dy.abs() * pillHeight;
+      final height = along.dy.abs() * pillWidth + along.dx.abs() * pillHeight;
+      final screen = Offset.zero & size;
+      Offset? center;
+      for (final delta in [0.0, if (available > 2) ...[available, -available]]) {
+        for (final side in const [-1.0, 1.0]) {
+          final point = mid + along * delta + normal * (side * (pillHeight / 2 + 6));
+          final box = Rect.fromCenter(center: point, width: width, height: height).inflate(2);
+          if (!screen.contains(box.topLeft) || !screen.contains(box.bottomRight) ||
+              placedBoxes.any(box.overlaps) || (coversLabel?.call(box) ?? false)) {
+            continue;
+          }
+          center = point;
+          placedBoxes.add(box);
+          break;
+        }
+        if (center != null) break;
+      }
+      if (center == null) {
+        tp.dispose();
+        continue;
+      }
 
       final borderPaint = Paint()
         ..color = isFocused
@@ -816,13 +940,12 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
       final dotPaint = Paint()..color = pipeColor;
 
       canvas.save();
-      canvas.translate(mid.dx, mid.dy);
+      canvas.translate(center.dx, center.dy);
       canvas.rotate(angle);
 
-      const yCenter = -12.0;
       final pillRect = RRect.fromRectAndRadius(
         Rect.fromCenter(
-          center: const Offset(0, yCenter),
+          center: Offset.zero,
           width: pillWidth,
           height: pillHeight,
         ),
@@ -831,17 +954,24 @@ class _PipeSegmentLabelsPainter extends CustomPainter {
       canvas.drawRRect(pillRect, bgPaint);
       canvas.drawRRect(pillRect, borderPaint);
       canvas.drawCircle(
-        Offset(-pillWidth / 2 + 7.5, yCenter),
+        Offset(-pillWidth / 2 + 7.5, 0),
         3.2,
         dotPaint,
       );
-      tp.paint(canvas, Offset(-pillWidth / 2 + 13.5, yCenter - tp.height / 2));
+      tp.paint(canvas, Offset(-pillWidth / 2 + 13.5, -tp.height / 2));
+      tp.dispose();
       canvas.restore();
     }
   }
 
   @override
-  bool shouldRepaint(covariant _PipeSegmentLabelsPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _PipeSegmentLabelsPainter old) =>
+      old.camera != camera || old.segments != segments || old.flowDirections != flowDirections ||
+      old.coversLabel != coversLabel ||
+      old.filterBoilerHouseId != filterBoilerHouseId || old.contourFilter != contourFilter ||
+      old.selectedSegmentLocalUuid != selectedSegmentLocalUuid ||
+      old.hoveredSegmentLocalUuid != hoveredSegmentLocalUuid || old.onlySegmentUuids != onlySegmentUuids ||
+      old.colorMode != colorMode || old.minZoom != minZoom || old.isDark != isDark;
 }
 
 /// Пульсирующий аварийный слой для сегментов с активным инцидентом (красный резерв).

@@ -132,6 +132,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
   late final LiveConflictController _conflictController;
   StreamSubscription<RealtimeDomainEvent>? _wsSub;
   bool _isHydrating = false;
+  int _detailRequest = 0;
 
   LegalCaseSummary get _summary =>
       _detail?.summary ??
@@ -158,6 +159,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
       _hydrateFormFromSummary(widget.initialSummary!);
     }
 
+    _conflictController.resetDirty();
     _attachRealtime();
     if (widget.initialDetail == null) {
       _loadDetail();
@@ -189,14 +191,12 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
       final evAccId = _extractEventAccountId(event);
       final matchesThis = event.isBulkReload ||
           evAccId == widget.accountId ||
-          event.entityIdInt == widget.accountId ||
-          (_detail?.id != null && event.entityIdInt == _detail!.id);
+          (evAccId == null && (event.entityIdInt == widget.accountId ||
+              (_detail?.id != null && event.entityIdInt == _detail!.id)));
       if (!matchesThis) return;
 
       if (event.isBulkReload || event.entityData == null) {
-        if (!_conflictController.isDirty) {
-          _loadDetail(silent: true);
-        }
+        _loadDetail(silent: true);
         return;
       }
 
@@ -227,7 +227,10 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
 
       _conflictController.handleRemoteEvent(normalized);
 
-      final incomingSummary = LegalCaseSummary.fromJson(event.entityData!);
+      final incomingSummary = LegalCaseSummary.fromJson({
+        ..._summary.toJson(),
+        ...event.entityData!,
+      });
       if (!_conflictController.hasConflict) {
         setState(() {
           if (_detail != null) {
@@ -240,13 +243,10 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
               address: widget.address,
             );
           }
-          _hydrateFormFromSummary(incomingSummary);
         });
-        // Фоново догружаем свежий таймлайн истории и актуальный долг (без сброса ввода)
-        if (!_conflictController.isDirty) {
-          _loadDetail(silent: true, skipFormHydrate: false);
-        }
       }
+      // История и долг меняются независимо от введённых сведений дела.
+      _loadDetail(silent: true);
     });
   }
 
@@ -410,7 +410,8 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     }
   }
 
-  Future<void> _loadDetail({bool silent = false, bool skipFormHydrate = false}) async {
+  Future<void> _loadDetail({bool silent = false}) async {
+    final request = ++_detailRequest;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -420,19 +421,20 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     try {
       final service = ref.read(legalCaseServiceProvider);
       final detail = await service.getAccountLegalCase(widget.accountId);
-      if (!mounted) return;
+      if (!mounted || request != _detailRequest) return;
       setState(() {
         _detail = detail;
         _loading = false;
         _error = null;
-        if (!skipFormHydrate && !_conflictController.isDirty) {
-          _hydrateFormFromSummary(detail.summary);
+        if (silent || _conflictController.isDirty) {
+          _conflictController.applySnapshot(detail.summary.toJson(), version: detail.updatedAt);
         } else {
-          _conflictController.setBaseVersion(detail.updatedAt);
+          _hydrateFormFromSummary(detail.summary);
+          _conflictController.resetDirty(newBaseVersion: detail.updatedAt);
         }
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _detailRequest) return;
       if (!silent || _detail == null) {
         setState(() {
           _error = _extractErrorMessage(e);
@@ -522,7 +524,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     Map<String, dynamic> payload, {
     required String successMessage,
   }) async {
-    if (_saving || !_conflictController.canSave) return;
+    if (_saving || _conflictController.hasWarning) return;
     setState(() => _saving = true);
     try {
       final service = ref.read(legalCaseServiceProvider);
@@ -537,6 +539,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
         _detail = updated;
         _hydrateFormFromSummary(updated.summary);
       });
+      ++_detailRequest;
       _conflictController.resetDirty(newBaseVersion: updated.updatedAt);
       _showToast(successMessage);
     } catch (e) {
@@ -685,6 +688,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
         _detail = updated;
         _hydrateFormFromSummary(updated.summary);
       });
+      ++_detailRequest;
       _conflictController.resetDirty(newBaseVersion: updated.updatedAt);
       _showToast('Начат новый цикл взыскания №${updated.cycleNumber}');
     } catch (e) {
@@ -748,6 +752,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
         _detail = updated;
         _hydrateFormFromSummary(updated.summary);
       });
+      ++_detailRequest;
       _conflictController.resetDirty(newBaseVersion: updated.updatedAt);
       _showToast('Файл «${picked.filename}» загружен');
     } catch (e) {
@@ -897,6 +902,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
         _detail = updated;
         _hydrateFormFromSummary(updated.summary);
       });
+      ++_detailRequest;
       _conflictController.resetDirty(newBaseVersion: updated.updatedAt);
       _showToast('Файл решения суда удалён');
     } catch (e) {

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:drift/drift.dart';
 import '../services/tenant_service.dart';
 import 'connection.dart';
+import 'offline_identity.dart';
 
 part 'database.g.dart';
 
@@ -950,7 +951,8 @@ class BoilerTelemetryLatestLocal extends Table {
   BoilerTelemetryLatestLocal,
 ])
 class AppDatabase extends _$AppDatabase {
-  AppDatabase() : super(_openConnection());
+  AppDatabase() : this.scoped(TenantService.currentOrganizationId, '_guest');
+  AppDatabase.scoped(int? org, String suffix) : super(openAppDatabaseConnection(org, suffix));
 
   /// Конструктор для тестов: позволяет подсунуть in-memory sqlite вместо файла
   /// в каталоге документов, который в тестовой среде недоступен.
@@ -1060,12 +1062,8 @@ class AppDatabase extends _$AppDatabase {
 }
 
 final databaseProvider = Provider<AppDatabase>((ref) {
-  // Пересоздаём БД при смене организации: иначе остался бы открытым файл
-  // прежнего тенанта, и данные нового пользователя писались бы в чужой кэш.
-  ref.watch(currentOrganizationProvider);
-  final db = AppDatabase();
+  final identity = ref.watch(offlineIdentityProvider);
+  final db = AppDatabase.scoped(identity.org, identity.suffix);
   ref.onDispose(() => db.close());
   return db;
 });
-
-QueryExecutor _openConnection() => openAppDatabaseConnection();

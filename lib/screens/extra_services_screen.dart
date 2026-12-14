@@ -2,9 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_billing_form.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Справочник дополнительных услуг организации: автостоянка,
 /// видеонаблюдение, интернет, консьерж.
@@ -35,6 +40,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     _load();
     subscribeRealtime(
       const {'extra_service', 'account_extra_service', 'extra_service_subscriber', 'tariff'},
+      readsFromServer: true,
       onEvents: (events) {
         final onlyExtra = events.isNotEmpty &&
             events.every((e) => e.entityType == 'extra_service' && !e.isBulkReload);
@@ -49,7 +55,8 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
             }
             current = patched;
           }
-          if (ok) {
+          if (ok && !_isLoading) {
+            ++_loadVersion;
             setState(() => _services = current);
             return;
           }
@@ -59,7 +66,10 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     );
   }
 
+  int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    final version = ++_loadVersion;
+    if (!mounted || version != _loadVersion) return;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -68,13 +78,18 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final results = await Future.wait([
-        dio.get('/extra-services/'),
-        dio.get('/extra-services/portal-catalog'),
-      ]);
-      if (!mounted) return;
-      final items = (results[0].data['items'] as List?) ?? [];
-      final catalog = (results[1].data['items'] as List?) ?? [];
+      final services = await dio.get('/extra-services/');
+      if (!mounted || version != _loadVersion) return;
+      final items = (services.data['items'] as List?) ?? [];
+      List catalog = _portalCatalog;
+      try {
+        final portal = await dio.get('/extra-services/portal-catalog');
+        catalog = (portal.data['items'] as List?) ?? [];
+      } catch (error) {
+        // Справочник портала нужен для выбора кода, просмотр услуг доступен отдельно.
+        if (!isNetworkError(error)) rethrow;
+      }
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _services = items.cast<Map<String, dynamic>>();
         _portalCatalog = catalog.cast<Map<String, dynamic>>();
@@ -82,10 +97,10 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (silent && _services.isNotEmpty) return;
       setState(() {
-        _error = '$e';
+        _error = ErrorMessageMapper.map(e);
         _isLoading = false;
       });
     }
@@ -97,12 +112,6 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
       content: Text(text),
       backgroundColor: error ? AppTheme.red(context) : AppTheme.green(context),
     ));
-  }
-
-  String _errorText(Object e) {
-    final text = '$e';
-    final match = RegExp(r'"(?:detail|message)":"([^"]+)"').firstMatch(text);
-    return match != null ? match.group(1)! : text;
   }
 
   @override
@@ -131,7 +140,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                   icon: Icons.error_outline_rounded,
                   iconColor: AppTheme.red(context),
                   title: 'Не удалось загрузить услуги',
-                  subtitle: _errorText(_error!),
+                  subtitle: _error!,
                   action: FilledButton.icon(
                     onPressed: _load,
                     icon: const Icon(Icons.refresh_rounded, size: 18),
@@ -308,11 +317,22 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     String? portalName = existing?['gis_service_name'];
     String unit = existing?['unit'] ?? 'fixed';
     bool isActive = existing?['is_active'] ?? true;
+    String? saveError;
 
     final saved = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
+      builder: (ctx) => LiveBillingForm(
+        entity: 'extra_service',
+        path: 'extra-services',
+        record: existing,
+        fields: {'name': nameCtrl, 'note': noteCtrl},
+        selection: () => {'gis_service_name': portalName, 'unit': unit, 'is_active': isActive},
+        applySelection: (values) {
+          if (values['gis_service_name'] != null) portalName = values['gis_service_name'];
+          if (values['unit'] != null) unit = values['unit'];
+          if (values['is_active'] != null) isActive = values['is_active'];
+        },
+        builder: (ctx, setDialogState, guard) => AlertDialog(
           title: Text(isNew ? 'Новая услуга' : 'Изменить услугу'),
           content: SizedBox(
             width: 460,
@@ -321,6 +341,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
                   TextField(
                     controller: nameCtrl,
                     decoration: const InputDecoration(
@@ -418,15 +439,18 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
             ),
           ),
           actions: [
+            if (saveError != null)
+              Text(saveError!, style: TextStyle(color: AppTheme.red(ctx))),
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Отмена'),
             ),
             FilledButton(
-              onPressed: () async {
+              onPressed: !guard.canSave || guard.hasConflict ? null : () async {
                 if (nameCtrl.text.trim().isEmpty || portalName == null) {
-                  _toast('Заполните название и наименование в ГИС ЖКХ',
-                      error: true);
+                  setDialogState(() {
+                    saveError = 'Заполните название и наименование в ГИС ЖКХ';
+                  });
                   return;
                 }
                 final kind = _portalCatalog.firstWhere(
@@ -452,11 +476,17 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                     await dio.put(
                       '/extra-services/${existing['id']}',
                       data: body,
+                      options: offlineWriteOptions(
+                        ifUnmodifiedSince: guard.baseVersion,
+                      ),
                     );
                   }
                   if (ctx.mounted) Navigator.pop(ctx, true);
                 } catch (e) {
-                  _toast(_errorText(e), error: true);
+                  if (ctx.mounted && guard.handleHttpConflict(e)) return;
+                  if (ctx.mounted) {
+                    setDialogState(() => saveError = ErrorMessageMapper.map(e));
+                  }
                 }
               },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
@@ -488,7 +518,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
       _toast('Услуга удалена');
       await _load();
     } catch (e) {
-      _toast(_errorText(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 
@@ -528,11 +558,13 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
     _load();
     subscribeRealtime(
       const {'extra_service', 'account_extra_service', 'tariff'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (!mounted) return;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -543,14 +575,16 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
       final resp = await ref
           .read(dioProvider)
           .get('/extra-services/${widget.service['id']}/subscribers');
+      if (!mounted) return;
       setState(() {
         _items = ((resp.data['items'] as List?) ?? [])
             .cast<Map<String, dynamic>>();
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _error = '$e';
+        _error = ErrorMessageMapper.map(e);
         _isLoading = false;
       });
     }
@@ -574,7 +608,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
       });
       houses = (resp.data as List).cast<Map<String, dynamic>>();
     } catch (e) {
-      _toast('Дома не загрузились: $e', error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
       return;
     }
     if (!mounted) return;
@@ -649,7 +683,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
           '${back > 0 ? ', возвращено: $back' : ''}');
       await _load();
     } catch (e) {
-      _toast('$e', error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 
@@ -707,7 +741,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
           : 'Счёту $number услуга уже подключена');
       await _load();
     } catch (e) {
-      _toast('$e', error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 
@@ -720,7 +754,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
       _toast('Отключено: ЛС ${item['account_number']}');
       await _load();
     } catch (e) {
-      _toast('$e', error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 

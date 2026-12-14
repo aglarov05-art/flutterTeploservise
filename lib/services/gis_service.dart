@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -12,6 +12,7 @@ import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
 
 final gisServiceProvider = Provider<GisService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -44,6 +45,52 @@ class GisTemplateInfo {
         version: json['version'] as String?,
         release: json['release'] as String?,
       );
+}
+
+/// Сводка проверки. Показатели по счетам могут пересекаться.
+class GisPreflight {
+  final bool valid;
+  final List<String> errors;
+  final List<String> warnings;
+  final ({int total, int missingFias, int missingOktmo}) houses;
+  final ({
+    int total,
+    int missingFias,
+    int missingPremise,
+    int missingJku,
+    int missingGisNumber,
+  }) accounts;
+  final ({
+    int total,
+    int ready,
+    int problems,
+    int withAdvance,
+    int withRecalculation,
+  }) documents;
+
+  GisPreflight.fromJson(Map<String, dynamic> json)
+      : valid = json['requisites']['valid'] as bool,
+        errors = List<String>.from(json['requisites']['errors'] as List),
+        warnings = List<String>.from(json['requisites']['warnings'] as List),
+        houses = (
+          total: json['houses']['total'] as int,
+          missingFias: json['houses']['missing_fias'] as int,
+          missingOktmo: json['houses']['missing_oktmo'] as int,
+        ),
+        accounts = (
+          total: json['accounts']['total'] as int,
+          missingFias: json['accounts']['missing_fias'] as int,
+          missingPremise: json['accounts']['missing_premise'] as int,
+          missingJku: json['accounts']['missing_jku'] as int,
+          missingGisNumber: json['accounts']['missing_gis_number'] as int,
+        ),
+        documents = (
+          total: json['documents']['total'] as int,
+          ready: json['documents']['ready'] as int,
+          problems: json['documents']['problems'] as int,
+          withAdvance: json['documents']['with_advance'] as int,
+          withRecalculation: json['documents']['with_recalculation'] as int,
+        );
 }
 
 /// Результат импорта заполненного шаблона.
@@ -132,7 +179,10 @@ class GisExportResult {
   int get warningsHidden =>
       warningsTotal > warnings.length ? warningsTotal - warnings.length : 0;
 
-  bool get hasStats => exported > 0 || skipped > 0 || notInWork > 0;
+  bool get hasStats => exported > 0 || hasIssues;
+  bool get hasIssues =>
+      skipped > 0 || notInWork > 0 || problems > 0 || warnings.isNotEmpty;
+  bool get isArchive => fileName.toLowerCase().endsWith('.zip');
 }
 
 class GisService {
@@ -147,7 +197,25 @@ class GisService {
         .toList();
   }
 
-  /// Скачивает .xlsx во временный файл и возвращает его.
+  Future<GisPreflight> preflight({
+    DateTime? period,
+    DateTime? periodFrom,
+    DateTime? periodTo,
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/gis/preflight',
+      queryParameters: _pdPeriod(period, periodFrom, periodTo),
+      cancelToken: cancelToken,
+      options: Options(
+        extra: const {offlineNoStoreExtraKey: true},
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return GisPreflight.fromJson(response.data!);
+  }
+
+  /// Скачивает .xlsx или архив томов .zip во временный файл.
   ///
   /// Файл приходит как байты: шаблон ГИС собран на сервере поверх
   /// оригинала, и его нельзя пересобирать на клиенте — портал
@@ -156,7 +224,13 @@ class GisService {
     final response = await _dio.get<List<int>>(
       path,
       queryParameters: query,
-      options: Options(responseType: ResponseType.bytes),
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(minutes: 3),
+        // Старый файл из кэша может содержать уже исправленные реквизиты
+        // или данные, удалённые из пустого шаблона на сервере.
+        extra: const {offlineNoStoreExtraKey: true},
+      ),
     );
     return _saveExport(response);
   }
@@ -189,9 +263,11 @@ class GisService {
   Future<GisExportResult> _saveExport(Response<List<int>> response) async {
     // Имя чистим всегда: оно приходит из заголовка сервера, а Windows
     // запрещает в пути \ / : * ? " < > |.
+    final mime = response.headers.value('content-type')?.split(';').first.trim();
+    final extension = mime == 'application/zip' ? 'zip' : 'xlsx';
     final name = safeFileName(
-      _fileNameFrom(response.headers) ?? 'ГИС ${fileTimeStamp()}.xlsx',
-      fallback: 'gis_${fileTimeStamp()}.xlsx',
+      _fileNameFrom(response.headers) ?? 'ГИС ${fileTimeStamp()}.$extension',
+      fallback: 'gis_${fileTimeStamp()}.$extension',
     );
     final bytes = Uint8List.fromList(response.data ?? const []);
     File? file;
@@ -261,6 +337,15 @@ class GisService {
   Future<GisExportResult> exportAccounts({List<int>? accountIds}) =>
       _download('/gis/export/accounts', query: _ids('account_ids', accountIds));
 
+  Map<String, String> _pdPeriod(DateTime? period, DateTime? from, DateTime? to) {
+    String month(DateTime date) => _date(DateTime(date.year, date.month));
+    if (period != null) return {'period': month(period)};
+    return {
+      if (from != null) 'period_from': month(from),
+      if (to != null) 'period_to': month(to),
+    };
+  }
+
   Future<GisExportResult> exportPaymentDocuments({
     DateTime? period,
     DateTime? periodFrom,
@@ -268,10 +353,7 @@ class GisService {
     List<int>? accountIds,
   }) =>
       _download('/gis/export/payment-documents', query: {
-        if (period != null) 'period': _date(period),
-        if (period == null && periodFrom != null)
-          'period_from': _date(periodFrom),
-        if (period == null && periodTo != null) 'period_to': _date(periodTo),
+        ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),
       });
 
@@ -284,10 +366,7 @@ class GisService {
     List<int>? accountIds,
   }) =>
       _download('/gis/export/payment-documents/problems', query: {
-        if (period != null) 'period': _date(period),
-        if (period == null && periodFrom != null)
-          'period_from': _date(periodFrom),
-        if (period == null && periodTo != null) 'period_to': _date(periodTo),
+        ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),
       });
 
@@ -333,11 +412,13 @@ class GisService {
     DateTime? from,
     DateTime? to,
     bool onlyUnsent = false,
+    bool markSent = true,
   }) =>
       _download('/gis/export/answers', query: {
         if (from != null) 'date_from': _date(from),
         if (to != null) 'date_to': _date(to),
         'only_unsent': onlyUnsent,
+        'mark_sent': markSent,
       });
 
   /// «Экспорт перечня работ» — PFRPERv2: файл на каждый дом, несколько

@@ -1,18 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
+import '../providers/user_presence_provider.dart';
 import '../services/avatar_cache_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'user_avatar_widget.dart';
 
-class UserProfileSheet extends StatelessWidget {
+class UserProfileSheet extends ConsumerWidget {
   final APIUserResponse user;
 
   const UserProfileSheet({super.key, required this.user});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final user = ref.watch(usersWithPresenceProvider.select(
+      (state) => state.users.where((profile) => profile.id == this.user.id).firstOrNull,
+    )) ?? this.user;
+    watchUserRemoval(context, ref, user.id);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final displayName = user.formattedDisplayName.split(' • ').first;
 
@@ -42,7 +48,7 @@ class UserProfileSheet extends StatelessWidget {
 
             // Avatar — tap to view fullscreen
             GestureDetector(
-              onTap: () => _showFullscreenAvatar(context),
+              onTap: () => _showFullscreenAvatar(context, user),
               child: Hero(
                 tag: 'profile_avatar_${user.id}',
                 child: UserAvatarWidget(
@@ -121,7 +127,7 @@ class UserProfileSheet extends StatelessWidget {
     );
   }
 
-  void _showFullscreenAvatar(BuildContext context) {
+  void _showFullscreenAvatar(BuildContext context, APIUserResponse user) {
     if (user.avatarUrl == null || user.avatarUrl!.isEmpty) return;
 
     final fullUrl = AvatarCacheService.buildAvatarUrl(user.avatarUrl!);
@@ -169,4 +175,21 @@ class UserProfileSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+
+/// Закрываем именно профиль и только при подтверждённом исчезновении
+/// известного пользователя. Ошибки связи и первичная загрузка сюда не входят.
+void watchUserRemoval(BuildContext context, WidgetRef ref, int userId) {
+  ref.listen(usersWithPresenceProvider, (previous, next) {
+    if (next.isLoading || next.error != null ||
+        previous?.users.any((u) => u.id == userId) != true ||
+        next.users.any((u) => u.id == userId)) {
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (route != null && route.isActive && !route.isFirst) {
+      Navigator.of(context).removeRoute(route);
+    }
+  });
 }

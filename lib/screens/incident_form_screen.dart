@@ -80,7 +80,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
         readCurrentValues: _readCurrentIncidentValues,
         onSilentPatchCleanField: _applySilentPatchField,
         onAcceptServerData: _applyFullServerIncident,
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     }
     // Тип, выбранный до открытия формы, вместе с его подсказками.
     //

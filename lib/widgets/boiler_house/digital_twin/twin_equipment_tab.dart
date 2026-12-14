@@ -63,6 +63,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
       case 'pump':
         return 'network_pump';
       case 'makeup_pump':
+      case 'water_treatment':
       case 'makeup':
         return 'makeup_pump';
       case 'gas_unit':
@@ -85,7 +86,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
     if (_statusFilter == 'alert' && resolvedSev == null && !u.isFault && !u.isWarning) {
       return false;
     }
-    if (_statusFilter == 'standby' && (u.isRunning || u.isFault)) return false;
+    if (_statusFilter == 'standby' && (u.state != 'standby' || resolvedSev != null)) return false;
 
     final q = _search.trim().toLowerCase();
     if (q.isNotEmpty) {
@@ -120,7 +121,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
         alertCnt++;
       } else if (u.isRunning) {
         runningCnt++;
-      } else {
+      } else if (u.state == 'standby') {
         standbyCnt++;
       }
     }

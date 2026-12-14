@@ -269,7 +269,7 @@ void main() {
       expect(ok.permissions?.hasPermission(PermissionKey.accountRead), isTrue);
     });
 
-    test('запрещает офлайн-вход, если canEditOffline == false или аккаунт заблокирован', () async {
+    test('разрешает автономное чтение без права записи, запрещает вход неактивным', () async {
       const serverUrl = 'https://standart.teploservis05.ru/api/v1';
       await vault.saveOnlineLogin(
         serverBaseUrl: serverUrl,
@@ -281,10 +281,19 @@ void main() {
         serverBaseUrl: serverUrl,
         user: _makeUser(username: 'user2', canEditOffline: false),
       );
-      final denied = await vault.verifyOfflineLogin(
+      final readOnly = await vault.verifyOfflineLogin(
         serverBaseUrl: serverUrl,
         username: 'user2',
         password: 'pwd',
+      );
+      expect(readOnly.status, OfflineLoginStatus.success);
+      expect(readOnly.user?.canEditOffline, isFalse);
+      await vault.updateUserProfile(
+        serverBaseUrl: serverUrl,
+        user: _makeUser(username: 'user2', isActive: false),
+      );
+      final denied = await vault.verifyOfflineLogin(
+        serverBaseUrl: serverUrl, username: 'user2', password: 'pwd',
       );
       expect(denied.status, OfflineLoginStatus.offlineNotPermitted);
 

@@ -12,6 +12,8 @@ import 'base_api_service.dart';
 import 'secure_storage_service.dart';
 import 'server_reachability_service.dart';
 import 'tenant_service.dart';
+import 'realtime_transport.dart';
+import 'package:uuid/uuid.dart';
 import 'device_id_service.dart';
 import 'dart:developer' as dev;
 import 'package:geolocator/geolocator.dart';
@@ -26,6 +28,7 @@ final realtimeServiceProvider = Provider<RealtimeService>((ref) {
   final service = RealtimeService(
     storage,
     deviceService,
+    transport: ref.watch(realtimeTransportProvider),
     refreshCoordinator: refreshCoordinator,
     isServerUnreachable: () =>
         ref.read(serverReachabilityProvider) == ServerReachability.unreachable,
@@ -56,7 +59,25 @@ class RealtimeService {
   WebSocketChannel? _channel;
   StreamSubscription? _subscription;
   
-  final _messageController = StreamController<Map<String, dynamic>>.broadcast();
+  final RealtimeTransport? transport;
+  final String _tab = const Uuid().v4().substring(0, 12);
+  final _early = <Map<String, dynamic>>[];
+  late final StreamController<Map<String, dynamic>> _messageController = StreamController<Map<String, dynamic>>.broadcast(
+    onListen: () {
+      for (final item in _early) {
+        _messageController.add(item);
+      }
+      _early.clear();
+    },
+  );
+
+  void _clearSession() {
+    transport?.detach();
+    _early.clear();
+    _pendingAckIds.clear();
+    _ackFlushTimer?.cancel();
+    _ackFlushTimer = null;
+  }
   Stream<Map<String, dynamic>> get messages => _messageController.stream;
 
   /// Stream that emits true on reconnect. DataSyncService/SyncService
@@ -113,6 +134,7 @@ class RealtimeService {
   bool get isConnected => _isConnected;
   
   bool _isConnecting = false;
+  int _connectionGeneration = 0;
   bool _hadSuccessfulConnection = false;
   int _retryCount = 0;
   Timer? _reconnectTimer;
@@ -140,6 +162,7 @@ class RealtimeService {
   RealtimeService(
     this._storage,
     this._deviceService, {
+    this.transport,
     TokenRefreshCoordinator? refreshCoordinator,
     bool Function()? isServerUnreachable,
     bool Function()? isBackgroundAllowed,
@@ -156,7 +179,9 @@ class RealtimeService {
   void pauseForGate(BackgroundProcessMode mode) {
     if (_disposed) return;
     dev.log('RealtimeService: ⏸️ Paused by BackgroundProcessGate ($mode)', name: 'WS');
-    _nudgePingCompleter?.complete(false);
+    if (_nudgePingCompleter?.isCompleted == false) {
+      _nudgePingCompleter!.complete(false);
+    }
     _nudgePingCompleter = null;
     disconnect();
   }
@@ -251,8 +276,11 @@ class RealtimeService {
   /// Called from app lifecycle handler on resume from background/sleep.
   /// Resets retry count to avoid exponential backoff after device sleep.
   Future<void> reconnectNow() async {
+    if (_disposed) return;
+    final generation = ++_connectionGeneration;
     dev.log('RealtimeService: 🔄 reconnectNow() — forcing immediate reconnect', name: 'WS');
     
+    _clearSession();
     // Clean disconnect (cancels timers, nulls out channel)
     _reconnectTimer?.cancel();
     _stableConnectionTimer?.cancel();
@@ -269,6 +297,7 @@ class RealtimeService {
 
     // Refresh token before reconnecting — after sleep, JWT is likely expired
     await _refreshTokenIfNeeded();
+    if (generation != _connectionGeneration) return;
 
     // Connect immediately
     await connect();
@@ -286,10 +315,10 @@ class RealtimeService {
   /// сети нет, сервер старой версии) — тогда [connect] падает обратно на
   /// `?token=`, который сервер всё ещё принимает. Без этого отката
   /// недоступность Redis means полная потеря realtime.
-  Future<String?> _fetchWsTicket() async {
+  Future<String?> _fetchWsTicket(int generation) async {
     try {
       final token = await _storage.getAccessToken();
-      if (token == null || token.isEmpty) return null;
+      if (generation != _connectionGeneration || token == null || token.isEmpty) return null;
 
       final dio = Dio(BaseOptions(
         baseUrl: AppConstants.baseUrl,
@@ -305,12 +334,13 @@ class RealtimeService {
           );
 
       var response = await post(token);
+      if (generation != _connectionGeneration) return null;
 
       if (response.statusCode == 401) {
         // Токен истёк — обновляем через единый координатор и пробуем ещё раз.
         await _refreshTokenIfNeeded(force: true, failedAccessToken: token);
         final fresh = await _storage.getAccessToken();
-        if (fresh == null || fresh.isEmpty) return null;
+        if (generation != _connectionGeneration || fresh == null || fresh.isEmpty) return null;
         response = await post(fresh);
       }
 
@@ -359,12 +389,15 @@ class RealtimeService {
       return;
     }
     if (_isConnecting || _channel != null) return;
+    final generation = ++_connectionGeneration;
     _isConnecting = true;
     _forceLoggedOut = false; // Reset flag on new connection attempt
 
     try {
       final token = await _storage.getAccessToken();
+      if (generation != _connectionGeneration) return;
       final deviceId = await _deviceService.getDeviceId();
+      if (generation != _connectionGeneration) return;
 
       dev.log('RealtimeService: Found token: ${token != null && token.isNotEmpty ? "YES (length: ${token.length})" : "NO"}', name: 'WS');
 
@@ -377,12 +410,20 @@ class RealtimeService {
       // SECURITY: предпочитаем одноразовый билет. JWT в query-строке остаётся
       // только как откат (Redis недоступен / сервер старой версии).
       // Перечитываем токен после _fetchWsTicket(), т.к. внутри него мог пройти refresh!
-      final ticket = await _fetchWsTicket();
-      final freshToken = (await _storage.getAccessToken()) ?? token;
+      final ticket = await _fetchWsTicket(generation);
+      if (generation != _connectionGeneration) return;
+      final freshToken = await _storage.getAccessToken();
+      if (generation != _connectionGeneration) return;
+      if (freshToken == null || freshToken.isEmpty) {
+        _isConnecting = false;
+        return;
+      }
       final credential = ticket != null
           ? 'ticket=${Uri.encodeQueryComponent(ticket)}'
           : 'token=${Uri.encodeQueryComponent(freshToken)}';
-      final String url = '${AppConstants.wsBaseUrl}/$deviceId?$credential';
+      final base = AppConstants.baseUrl;
+      final socketId = AppPlatform.isWeb ? '$deviceId-$_tab' : deviceId;
+      final String url = '${AppConstants.wsBaseUrl}/$socketId?$credential';
       dev.log(
         'RealtimeService: WS auth via ${ticket != null ? "one-time ticket" : "token fallback"}',
         name: 'WS',
@@ -409,22 +450,19 @@ class RealtimeService {
       // запускало догоняющую синхронизацию в пустоту. Ошибка рукопожатия
       // уходит в catch ниже → _handleDisconnect → backoff.
       await _channel!.ready;
-      if (_disposed) {
-        _channel?.sink.close();
-        _channel = null;
-        _isConnecting = false;
-        return;
-      }
+      if (generation != _connectionGeneration) return;
 
       _subscription = _channel?.stream.listen(
         (data) {
-          _handleMessage(data);
+          if (generation == _connectionGeneration) _handleMessage(data);
         },
         onError: (error) {
+          if (generation != _connectionGeneration) return;
           dev.log('RealtimeService: WebSocket error: $error', name: 'WS');
           _handleDisconnect();
         },
         onDone: () {
+          if (generation != _connectionGeneration) return;
           dev.log('RealtimeService: WebSocket closed', name: 'WS');
           _handleDisconnect();
         },
@@ -444,6 +482,8 @@ class RealtimeService {
       // MODIFIED: Do NOT reset _retryCount = 0 instantly.
       // Schedule a deferred reset after 5 seconds of stable connection.
       _isConnected = true;
+      final channel = _channel!;
+      transport?.open(base, (frame) => channel.sink.add(jsonEncode(frame)));
       _emitConnectionState(true);
 
       // КРИТИЧНО: Отправляем device info СРАЗУ при подключении.
@@ -469,6 +509,7 @@ class RealtimeService {
       // device info + GPS уже отправлены выше. Второй вызов здесь был
       // дублем: на каждое подключение уходило два pong и два запроса GPS.
     } catch (e) {
+      if (generation != _connectionGeneration) return;
       dev.log('RealtimeService: Failed to connect: $e', name: 'WS');
       _isConnecting = false;
       _handleDisconnect();
@@ -523,7 +564,11 @@ class RealtimeService {
       final decoded = jsonDecode(data as String);
       
       if (decoded is Map<String, dynamic>) {
-        logDebug('🚀 [WS] MESSAGE RECEIVED: $decoded');
+        if (transport?.handle(decoded) == true) return;
+        if (decoded['type'] == 'organization_switched') {
+          transport?.switchOrganization();
+          return;
+        }
 
         final msgType = decoded['type'];
         if (msgType != 'ping' && msgType != 'pong') {
@@ -636,11 +681,10 @@ class RealtimeService {
           }
         }
 
-        // Для сообщений с msg_id, передаваемых в DataSyncService, ACK отправляется
-        // из DataSyncService после постановки в serial queue (_processingQueue).
-        // Если подписчика ещё нет (например, ранние служебные фреймы), подтверждаем здесь.
-        if (!_messageController.hasListener) {
-          _enqueueAck(msgId);
+        // Durable events must reach DataSyncService before they can be acknowledged.
+        if (!_messageController.hasListener && msgId != null) {
+          if (_early.length < 256) _early.add(decoded);
+          return;
         }
         _emit(_messageController, decoded);
       }
@@ -651,6 +695,9 @@ class RealtimeService {
 
   void _handleDisconnect() {
     if (_disposed) return;
+    _connectionGeneration++;
+    _clearSession();
+    try { _channel?.sink.close(); } catch (_) {}
 
     // ADDED: Cancel the deferred backoff reset — connection failed before proving stability
     _stableConnectionTimer?.cancel();
@@ -689,7 +736,7 @@ class RealtimeService {
     // MODIFIED: Removed `if (_retryCount < 10)` — client now retries indefinitely.
     // MODIFIED: Max delay raised from 30s to 60s.
     // ADDED: Positive jitter (0.0–1.0s) to prevent synchronized thundering herds.
-    final int baseDelay = (1 << _retryCount).clamp(1, 60);
+    final int baseDelay = (1 << math.min(_retryCount, 6)).clamp(1, 60);
     final double jitter = math.Random().nextDouble(); // 0.0 to 1.0 seconds
     final delay = Duration(milliseconds: (baseDelay * 1000) + (jitter * 1000).toInt());
     
@@ -714,6 +761,9 @@ class RealtimeService {
   }
 
   void disconnect() {
+    _connectionGeneration++;
+    _clearSession();
+    _isConnecting = false;
     // ADDED: Cancel deferred backoff reset on explicit disconnect
     _stableConnectionTimer?.cancel();
     _stableConnectionTimer = null;

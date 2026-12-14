@@ -108,6 +108,39 @@ class MeterService {
 
   // ─────────────────────────── Реестр, касса, KPI, справочники ───────────────────────────
 
+  Future<List<Map<String, dynamic>>> listLocations() =>
+      _loadDirectory('/locations/');
+
+  Future<List<Map<String, dynamic>>> listLocationAccounts(int locationId) =>
+      _loadDirectory('/accounts/', locationId: locationId);
+
+  Future<List<Map<String, dynamic>>> _loadDirectory(
+    String path, {
+    int? locationId,
+  }) async {
+    const limit = 500;
+    final byId = <int, Map<String, dynamic>>{};
+    for (var skip = 0; ; skip += limit) {
+      final response = await _dio.get<dynamic>(
+        path,
+        queryParameters: {
+          'location_id': ?locationId,
+          'skip': skip,
+          'limit': limit,
+        },
+      );
+      final data = response.data;
+      final page = (data is Map ? data['items'] : data) as List;
+      final before = byId.length;
+      for (final row in page.whereType<Map>()) {
+        final id = (row['id'] as num?)?.toInt();
+        if (id != null) byId[id] = Map<String, dynamic>.from(row);
+      }
+      if (page.length < limit || byId.length == before) break;
+    }
+    return byId.values.toList();
+  }
+
   Future<MeterListPage> listMeters({
     int? locationId,
     int? accountId,
@@ -528,7 +561,7 @@ class MeterService {
   Future<MeterExportDownloadResult> exportGisInfo({
     List<int>? locationIds,
     List<int>? meterIds,
-    bool onlyValid = false,
+    bool onlyValid = true,
   }) {
     return _downloadExport(
       '/meters/gis/export/info',
@@ -604,9 +637,14 @@ class MeterService {
         receiveTimeout: const Duration(minutes: 3),
       ),
     );
-    final rawName =
-        parseContentDispositionFilename(resp.headers) ?? fallbackName;
-    final cleanName = safeFileName(rawName, fallback: fallbackName);
+    final fallback = resp.headers.value('content-type')?.split(';').first.trim() ==
+            'application/zip'
+        ? fallbackName.replaceFirst(RegExp(r'\.xlsx$'), '.zip')
+        : fallbackName;
+    final cleanName = safeFileName(
+      parseContentDispositionFilename(resp.headers),
+      fallback: fallback,
+    );
     final mimeType = resp.headers.value('content-type') ??
         (cleanName.toLowerCase().endsWith('.zip')
             ? 'application/zip'

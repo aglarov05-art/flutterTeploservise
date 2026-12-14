@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_billing_form.dart';
+import '../widgets/live_conflict_guard.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
 /// Экран управления субсидиями — аналог vvodapr / SUBSID.PRG из FoxPro.
@@ -48,6 +51,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     _load();
     subscribeRealtime(
       const {'subsidy', 'account'},
+      readsFromServer: true,
       onEvents: (events) {
         final onlySubsidies = events.isNotEmpty &&
             _searchQuery.isEmpty &&
@@ -69,7 +73,8 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
             }
             current = patched;
           }
-          if (ok) {
+          if (ok && !_isLoading) {
+            ++_loadVersion;
             setState(() => _items = current);
             _loadStatsOnly();
             return;
@@ -130,7 +135,9 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    final version = ++_loadVersion;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -146,7 +153,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       final resp = await dio.get('/subsidies/', queryParameters: params);
       final statsResp = await dio.get('/subsidies/stats');
 
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _items = List<Map<String, dynamic>>.from(resp.data['items']);
           _stats = Map<String, dynamic>.from(statsResp.data);
@@ -154,7 +161,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _error = '$e';
           _isLoading = false;
@@ -892,8 +899,16 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Container(
+      builder: (ctx) => LiveBillingForm(
+        entity: 'subsidy',
+        path: 'subsidies',
+        record: item,
+        fields: {'amount_total': amountCtrl, 'note': noteCtrl},
+        selection: () => {'status': status},
+        applySelection: (values) {
+          if (values['status'] != null) status = values['status'];
+        },
+        builder: (ctx, setSheetState, guard) => Container(
           height: MediaQuery.of(ctx).size.height * 0.65,
           decoration: BoxDecoration(
             color: Theme.of(ctx).scaffoldBackgroundColor,
@@ -950,6 +965,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                   children: [
+                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
                     IosGlassCard(
                       padding: const EdgeInsets.all(12),
                       child: Column(
@@ -993,10 +1009,11 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                     SizedBox(
                       height: 48,
                       child: FilledButton.icon(
-                        onPressed: () async {
+                        onPressed: !guard.canSave || guard.hasConflict ? null : () async {
                           try {
                             final dio = ref.read(dioProvider);
-                            await dio.put('/subsidies/${item['id']}', data: {
+                            await dio.put('/subsidies/${item['id']}',
+                              options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion), data: {
                               'amount_total':
                                   double.tryParse(amountCtrl.text) ?? 0,
                               'status': status,
@@ -1014,6 +1031,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                               ),
                             );
                           } catch (e) {
+                  if (ctx.mounted && guard.handleHttpConflict(e)) return;
                             if (!mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(

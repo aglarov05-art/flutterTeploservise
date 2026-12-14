@@ -70,6 +70,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   bool _loading = true;
   String? _error;
   bool _closedOnDelete = false;
+  int _request = 0;
+  bool _refreshing = false;
 
   bool get _isNonLiving => widget.premisesType == 'Нежилое помещение';
 
@@ -87,14 +89,15 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         'legal_case',
       },
       where: (e) {
-        if (e.isBulkReload) return true;
-        if (e.affectsId(widget.accountId) || e.parentId == widget.accountId) {
-          return true;
-        }
-        final accFromData = e.entityData?['account_id'];
-        return accFromData == widget.accountId ||
-            accFromData?.toString() == '${widget.accountId}';
+        if (e.isSystemReload) return true;
+        if (e.entityType == 'account') return e.affectsId(widget.accountId);
+        final owner = e.entityData?['account_id'] ?? e.changes?['account_id'] ??
+            (e.parentType == 'account' ? e.parentId : null);
+        if (owner != null) return owner.toString() == widget.accountId.toString();
+        if (e.entityType == 'legal_case') return e.affectsId(widget.accountId);
+        return e.parentId == null || e.parentId == widget.accountId;
       },
+      readsFromServer: true,
       onEvents: (events) {
         final deleted = events.any(
           (e) =>
@@ -106,20 +109,25 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
           if (_closedOnDelete || !mounted) return;
           _closedOnDelete = true;
           _toast('Лицевой счёт удалён на другом устройстве', error: true);
-          if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+          ++_request;
+          final route = ModalRoute.of(context);
+          if (route != null && route.isActive && !route.isFirst) {
+            Navigator.of(context).removeRoute(route);
+          }
           return;
         }
         final legalEvents = events
             .where((e) => e.entityType == 'legal_case' && e.entityData != null)
             .toList();
-        if (legalEvents.isNotEmpty) {
+        if (legalEvents.isNotEmpty && !_refreshing &&
+            ref.read(permissionStateProvider).hasPermission(PermissionKey.legalCaseRead)) {
           final nextSummary = LegalCaseSummary.fromJson(
             legalEvents.last.entityData!,
           );
           if (mounted) {
             setState(() => _legalCase = nextSummary);
           }
-          if (events.every((e) => e.entityType == 'legal_case' && !e.isBulkReload)) {
+          if (events.length == legalEvents.length && events.every((e) => !e.isBulkReload)) {
             return;
           }
         }
@@ -129,6 +137,9 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (_closedOnDelete) return;
+    final request = ++_request;
+    _refreshing = true;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -152,12 +163,16 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         service.getBases(widget.accountId),
         legalFuture,
       ]);
+      if (!mounted || request != _request) return;
+      _error = null;
       _rooms = results[0] as List<GisRoom>;
       _bases = results[1] as List<AccountBasis>;
       _legalCase = results[2] as LegalCaseSummary?;
     } catch (e) {
-      _error = _message(e);
+      if (!mounted || request != _request) return;
+      if (!silent || _loading) _error = _message(e);
     }
+    _refreshing = false;
     if (mounted) setState(() => _loading = false);
   }
 

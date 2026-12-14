@@ -52,6 +52,7 @@ class _FixedReachabilityNotifier extends ServerReachabilityNotifier {
 
 APIUserResponse _offlineUser() => APIUserResponse(
       id: 42,
+      organizationId: 5,
       username: 'operator_offline',
       email: 'op@test.ru',
       role: UserRole.dispatcher,
@@ -371,7 +372,7 @@ void main() {
               offlineCacheStoreProvider.overrideWithValue(store),
               offlineOutboxRepositoryProvider.overrideWithValue(outboxRepo),
               outboxActorScopeProvider.overrideWithValue(
-                const OutboxActorScope(organizationId: 0, userId: 42),
+                const OutboxActorScope(organizationId: 5, userId: 42),
               ),
               isOfflineProvider.overrideWithValue(true),
               canEditOfflineProvider.overrideWithValue(true),
@@ -414,11 +415,16 @@ void main() {
 
         // Операция попала в offline_outbox с userId = 42
         final queued = await tester.runAsync(
-          () => outboxRepo.getUnsyncedForOrganization(0, userId: 42),
+          () => outboxRepo.getUnsyncedForOrganization(5, userId: 42),
         );
         expect(queued!.length, 1);
         expect(queued.first.endpoint, '/payment-documents/501/pay-auto');
         expect(queued.first.amount, 500.0);
+        expect(queued.first.organizationId, 5);
+        final unscoped = await tester.runAsync(
+          () => outboxRepo.getUnsyncedForOrganization(0, userId: 42),
+        );
+        expect(unscoped, isEmpty);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(Duration.zero);

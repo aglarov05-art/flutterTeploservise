@@ -1,11 +1,12 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/announcement_models.dart';
 import '../services/announcement_service.dart';
+import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'whatsapp_broadcast_screen.dart';
@@ -93,6 +94,14 @@ class _AnnouncementEditorScreenState
       _forceFullscreen = e.forceFullscreen;
       _conflictCtrl = LiveConflictController(
         entityType: 'resident_announcement',
+        detectChanges: true,
+        reloadSnapshot: () async {
+          final result = await ref.read(dioProvider).get('/announcements',
+              queryParameters: const {'tab': 'all'});
+          final rows = (result.data as Map)['items'] as List;
+          final item = rows.whereType<Map>().where((r) => r['id'] == e.id).firstOrNull;
+          return item == null ? null : Map<String, dynamic>.from(item);
+        },
         entityId: e.id,
         initialVersion: e.updatedAt ?? e.createdAt.toUtc().toIso8601String(),
         readCurrentValues: () => {
@@ -100,6 +109,10 @@ class _AnnouncementEditorScreenState
           'body': _bodyCtrl.text.trim(),
           'priority': _priority,
           'target_type': _targetType,
+          'target_account_id': _selectedAccountId,
+          'target_location_ids': List<int>.of(_selectedLocationIds),
+          'starts_at': _startsAt.toUtc().toIso8601String(),
+          'expires_at': _expiresAt.toUtc().toIso8601String(),
           'show_on_every_launch': _showOnEveryLaunch,
           'force_fullscreen': _forceFullscreen,
         },
@@ -116,6 +129,37 @@ class _AnnouncementEditorScreenState
                 break;
               case 'priority':
                 if (val != null) setState(() => _priority = val.toString());
+                break;
+              case 'target_type':
+                if (val is String) setState(() => _targetType = val);
+                break;
+              case 'target_location_ids':
+                setState(() {
+                  _selectedLocationIds =
+                      (val as List? ?? const []).whereType<int>().toList();
+                  for (final id in _selectedLocationIds) {
+                    _locationNames.putIfAbsent(id, () => 'Дом #$id');
+                  }
+                });
+                break;
+              case 'target_account_id':
+                setState(() {
+                  _selectedAccountId = (val as num?)?.toInt();
+                  _selectedAccountLabel = val == null ? null : 'ЛС #$val';
+                });
+                break;
+              case 'starts_at':
+              case 'expires_at':
+                final date = DateTime.tryParse('$val')?.toLocal();
+                if (date == null) break;
+                setState(() {
+                  if (field == 'starts_at') {
+                    _startsAt = date;
+                  } else {
+                    _expiresAt = date;
+                  }
+                  _selectedPresetHours = null;
+                });
                 break;
               case 'show_on_every_launch':
                 if (val is bool) setState(() => _showOnEveryLaunch = val);
@@ -153,7 +197,7 @@ class _AnnouncementEditorScreenState
             _suppressDirty = false;
           }
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     } else {
       _targetType = widget.initialTargetType ?? 'all';
       if (widget.initialLocationId != null) {
@@ -185,15 +229,6 @@ class _AnnouncementEditorScreenState
     _titleCtrl.dispose();
     _bodyCtrl.dispose();
     super.dispose();
-  }
-
-  String _errMsg(Object e) {
-    if (e is DioException) {
-      final d = e.response?.data;
-      if (d is Map && d['detail'] != null) return '${d['detail']}';
-      return e.message ?? 'Ошибка сети';
-    }
-    return '$e';
   }
 
   void _applyPresetHours(int hours) {
@@ -324,7 +359,7 @@ class _AnnouncementEditorScreenState
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Не удалось загрузить список домов: ${_errMsg(e)}'),
+          content: Text('Не удалось загрузить список домов: ${ErrorMessageMapper.map(e)}'),
           backgroundColor: AppTheme.red(context),
         ));
       }
@@ -442,7 +477,7 @@ class _AnnouncementEditorScreenState
   }
 
   Future<void> _submit() async {
-    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
+    if (_conflictCtrl?.hasWarning ?? false) return;
     if (!(_formKey.currentState?.validate() ?? false)) return;
     if (_targetType == 'location' && _selectedLocationIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -502,12 +537,13 @@ class _AnnouncementEditorScreenState
       ));
       Navigator.pop(context, true);
     } catch (e) {
+      if (!mounted) return;
       if (_conflictCtrl?.handleHttpConflict(e) == true) {
         return;
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(_errMsg(e)),
+          content: Text(ErrorMessageMapper.map(e)),
           backgroundColor: AppTheme.red(context),
         ));
       }

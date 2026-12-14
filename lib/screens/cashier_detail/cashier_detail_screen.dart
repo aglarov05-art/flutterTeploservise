@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -6,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../database/database.dart';
 import '../../models/cashier_detail_models.dart';
-import '../../models/legal_case_models.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
@@ -14,7 +14,9 @@ import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/legal_case_service.dart';
+import '../../services/offline_cache_store.dart';
 import '../../services/outbox_sync_service.dart';
+import '../../services/receipt_pdf_generator.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/receipt_reconcile_service.dart';
@@ -72,7 +74,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   bool _isNetworkError = false;
   bool _servedFromCache = false;
   DateTime? _cachedAt;
-  bool _downloadingServerPdf = false;
+  bool _downloadingPdf = false;
   bool _deletingDocument = false;
   bool _deleteDialogOpen = false;
   bool _receiptDialogOpen = false;
@@ -92,6 +94,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   String? _remoteUpdateBanner;
   Timer? _remoteBannerTimer;
+  final _panelRevision = ValueNotifier<int>(0);
+  ModalRoute<void>? _paymentSheet;
+  int _detailsRequest = 0;
+  int _historyRequest = 0;
+  bool _needHistory = false;
+  bool _refreshRequired = false;
+  bool _refreshFailed = false;
   bool _deletedRemotely = false;
   bool _closedOnDelete = false;
 
@@ -101,6 +110,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       _deletedRemotely = true;
       _remoteUpdateBanner = 'Документ удалён на другом устройстве';
     });
+    ++_detailsRequest;
+    ++_historyRequest;
+    _panelRevision.value++;
     if (_closedOnDelete) return;
     _closedOnDelete = true;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -112,7 +124,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final nav = Navigator.of(context);
-      if (nav.canPop()) nav.pop();
+      final sheet = _paymentSheet;
+      if (sheet != null && sheet.isActive) nav.removeRoute(sheet);
+      final route = ModalRoute.of(context);
+      if (route != null && route.isActive && !route.isFirst) {
+        if (route.isCurrent) {
+          nav.pop();
+        } else {
+          nav.removeRoute(route);
+        }
+      }
     });
   }
 
@@ -136,6 +157,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       const {
         'payment_document',
         'cashier_operation',
+        'cashier_shift',
+        'billing_period',
+        'tariff',
+        'saved_location',
         'gis_pd_penalty',
         'gis_pd_debt',
         'gis_pd_energy',
@@ -148,26 +173,45 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         'account_extra_service',
         'extra_service_subscriber',
         'account',
+        'resident',
+        'resident_profile',
         'legal_case',
         'receipt_reconcile',
       },
-      window: const Duration(milliseconds: 120),
+      readsFromServer: true,
       where: (e) {
-        if (e.isBulkReload) return true;
-        if (e.affectsId(widget.docId) || e.parentId == widget.docId) return true;
-        final docIdFromData = e.entityData?['payment_document_id'] ?? e.entityData?['document_id'];
-        if (docIdFromData == widget.docId || docIdFromData?.toString() == '${widget.docId}') {
+        final doc = widget.docId;
+        final account = _details?.accountId;
+        if (e.isSystemReload) return true;
+        if (e.isBulkReload) {
+          return account == null || e.parentType != 'account' ||
+              e.parentId == null || e.parentId == account;
+        }
+        if (e.entityType == 'payment_document') return e.affectsId(doc);
+        if (e.entityType == 'account') return account == null || e.affectsId(account);
+        if (const {'extra_service', 'billing_period', 'tariff', 'cashier_shift'}
+            .contains(e.entityType)) {
           return true;
         }
-        final accId = _details?.accountId;
-        if (accId != null) {
-          if (e.affectsId(accId) || e.parentId == accId) return true;
-          final accFromData = e.entityData?['account_id'];
-          if (accFromData == accId || accFromData?.toString() == '$accId') {
-            return true;
-          }
+        if (e.entityType == 'saved_location') {
+          final id = _details?.raw['location_id'];
+          return id == null || e.affectsId(id);
         }
-        return e.entityType == 'extra_service';
+        final data = e.entityData;
+        final docId = data?['payment_document_id'] ?? data?['document_id'] ??
+            (e.parentType == 'payment_document' ? e.parentId : null);
+        if (docId != null) return docId.toString() == '$doc';
+        if (e.parentType == null && e.parentId != null &&
+            (e.entityType.startsWith('gis_pd_') || e.entityType == 'cashier_operation')) {
+          return e.parentId == doc;
+        }
+        final owner = data?['account_id'] ?? e.changes?['account_id'] ??
+            (e.parentType == 'account' ? e.parentId : null);
+        if (account == null) return true;
+        if (owner != null) return owner.toString() == '$account';
+        if (e.entityType == 'legal_case') return e.affectsId(account);
+        // Инвалидация без родителя требует проверки текущего снимка.
+        return e.entityData == null || e.entityType == 'resident';
       },
       onEvents: (events) {
         final deleted = events.any(
@@ -180,48 +224,20 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           _handleRemoteDocumentDeleted();
           return;
         }
-        // Мгновенно применяем свежий снимок legal_case до завершения silent GET,
-        // чтобы бейдж «Есть судебное решение» снялся за 0 мс при авто-взыскании.
-        final legalEvents = events
-            .where((e) => e.entityType == 'legal_case' && e.entityData != null)
-            .toList();
-        if (legalEvents.isNotEmpty && _details != null) {
-          final latestLegal = LegalCaseSummary.fromJson(
-            legalEvents.last.entityData!,
-          );
-          setState(() {
-            _details = _details!.copyWithLegalCase(latestLegal);
-          });
-        }
-        _loadDetails(silent: true);
-        if (_operationsPage != null ||
-            events.any((e) =>
-                e.entityType == 'cashier_operation' ||
-                e.entityType == 'receipt_reconcile')) {
-          _loadOperations(
-            limit: _operationsPage?.limit ?? 200,
-            silent: true,
-          );
-        }
-        final actor = events
-            .map((e) => e.actorName)
-            .whereType<String>()
-            .firstWhere((s) => s.trim().isNotEmpty, orElse: () => '');
-        _remoteBannerTimer?.cancel();
-        setState(() {
-          _remoteUpdateBanner = actor.isNotEmpty
-              ? 'Обновлено ($actor) — балансы и предпросмотр «Было → Стало» актуальны'
-              : 'Данные документа обновлены в реальном времени';
-        });
-        _remoteBannerTimer = Timer(const Duration(seconds: 5), () {
-          if (mounted) setState(() => _remoteUpdateBanner = null);
-        });
+        _loadDetails(
+          silent: true,
+          remote: true,
+          history: events.any((e) =>
+              e.entityType == 'cashier_operation' ||
+              e.entityType == 'receipt_reconcile'),
+        );
       },
     );
   }
 
   @override
   void dispose() {
+    _panelRevision.dispose();
     _remoteBannerTimer?.cancel();
     _outboxSyncSub?.close();
     _leftOuterScrollCtrl.dispose();
@@ -246,7 +262,28 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     });
   }
 
-  Future<void> _loadDetails({bool silent = false}) async {
+  void _refreshAfterOperation() {
+    if (mounted) _loadDetails(silent: true, remote: true, history: true);
+  }
+
+  Future<void> _loadDetails({
+    bool silent = false,
+    bool remote = false,
+    bool history = false,
+  }) async {
+    if (!mounted || _deletedRemotely) return;
+    final request = ++_detailsRequest;
+    _needHistory |= history || _operationsPage != null || _operationsLoading;
+    ++_historyRequest;
+    if (remote || _refreshRequired) {
+      _remoteBannerTimer?.cancel();
+      setState(() {
+        _refreshRequired = true;
+        _refreshFailed = false;
+        _remoteUpdateBanner = 'Проверяем изменения документа…';
+      });
+      _panelRevision.value++;
+    }
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -257,40 +294,65 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     try {
       final svc = ref.read(cashierServiceProvider);
       final res = await svc.getDetails(widget.docId);
-      if (!mounted) return;
+      if (!mounted || request != _detailsRequest) return;
+      final needsFresh = _refreshRequired;
       setState(() {
-        _details = res.details;
-        _servedFromCache = res.servedFromCache;
-        _cachedAt = res.cachedAt;
+        if (!needsFresh || !res.servedFromCache || _details == null) {
+          _details = res.details;
+          _servedFromCache = res.servedFromCache;
+          _cachedAt = res.cachedAt;
+        }
         _error = null;
         _isNetworkError = false;
         _isLoading = false;
+        _refreshRequired = _refreshFailed = needsFresh && res.servedFromCache;
+        if (needsFresh) {
+          _remoteUpdateBanner = _refreshFailed
+              ? 'Есть изменения. Пока доступна только сохранённая версия.'
+              : 'Документ обновлён. Проверьте сумму перед подтверждением.';
+        }
       });
+      _panelRevision.value++;
+      if (_refreshFailed) return;
+      if (needsFresh) {
+        _remoteBannerTimer = Timer(const Duration(seconds: 5), () {
+          if (mounted && !_deletedRemotely) setState(() => _remoteUpdateBanner = null);
+        });
+      }
       _loadXlsDetails();
-      if (_operationsPage != null) {
-        _loadOperations(limit: _operationsPage!.limit, silent: true);
+      if (_needHistory) {
+        _needHistory = false;
+        _loadOperations(limit: _operationsPage?.limit ?? 200, silent: true);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _detailsRequest) return;
       if (e is DioException && e.response?.statusCode == 404 && _details != null) {
         _handleRemoteDocumentDeleted();
         return;
       }
-      if (silent && _details != null) return;
       setState(() {
-        _error = ErrorMessageMapper.map(e);
-        _isNetworkError = isNetworkError(e);
+        if (_refreshRequired) {
+          _refreshFailed = true;
+          _remoteUpdateBanner = 'Не удалось обновить документ. Повторите загрузку.';
+        }
+        if (!silent || _details == null) {
+          _error = ErrorMessageMapper.map(e);
+          _isNetworkError = isNetworkError(e);
+        }
+        _operationsLoading = false;
         _isLoading = false;
       });
+      _panelRevision.value++;
     }
   }
 
   Future<void> _loadXlsDetails() async {
+    final request = _detailsRequest;
     final accountId = _details?.accountId;
     if (accountId == null) return;
     try {
       final rows = await ref.read(cashierServiceProvider).getXlsDetails(accountId);
-      if (mounted) setState(() => _xlsDetails = rows);
+      if (mounted && request == _detailsRequest) setState(() => _xlsDetails = rows);
     } catch (_) {
       // Необязательный блок — молча скрываем при отсутствии данных/прав.
     }
@@ -298,6 +360,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
   Future<void> _loadOperations({int limit = 200, bool silent = false}) async {
     if (_operationsLoading && !silent) return;
+    final request = ++_historyRequest;
     if (!silent) {
       setState(() {
         _operationsLoading = true;
@@ -308,14 +371,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       final page = await ref
           .read(cashierServiceProvider)
           .getOperations(widget.docId, limit: limit);
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
       setState(() {
         _operationsPage = page;
         _operationsError = null;
         _operationsLoading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
       if (silent && _operationsPage != null) return;
       setState(() {
         _operationsError = ErrorMessageMapper.map(e);
@@ -324,25 +387,42 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     }
   }
 
-  Future<void> _downloadServerReceiptPreview() async {
-    if (_downloadingServerPdf) return;
-    if (ref.read(isOfflineProvider)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Серверная квитанция PDF недоступна без интернета'),
-          backgroundColor: AppTheme.orange(context),
-        ),
-      );
+  Future<void> _downloadReceiptPreview() async {
+    final details = _details;
+    if (_downloadingPdf || details == null ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
       return;
     }
-    setState(() => _downloadingServerPdf = true);
+    setState(() => _downloadingPdf = true);
     try {
-      final bytes = await ref
-          .read(cashierServiceProvider)
-          .downloadServerReceiptPdf(widget.docId);
+      final pending = (ref.read(outboxDocItemsProvider(widget.docId)).value ??
+              const <OfflineOutboxDb>[])
+          .where((r) => r.status == OutboxStatus.pending || r.status == OutboxStatus.syncing)
+          .toList();
+      Uint8List? bytes;
+      if (!ref.read(isOfflineProvider) && pending.isEmpty && !_servedFromCache) {
+        try {
+          bytes = await ref.read(cashierServiceProvider).downloadServerReceiptPdf(widget.docId);
+        } catch (e) {
+          if (!isNetworkError(e)) rethrow;
+        }
+      }
+      if (!mounted) return;
+      final local = bytes == null;
+      if (bytes == null) {
+        final org = await ref.read(offlineCacheStoreProvider).getDefaultOrgRequisites();
+        bytes = await ReceiptPdfGenerator.generateLocalInvoice(
+          details.withPendingOutbox(pending),
+          orgRequisites: org,
+          hasPendingPayment: _pendingPaymentSum(pending) > 0.004,
+        );
+      }
+      if (!mounted || !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
+        return;
+      }
       final savedPath = await FileExportHelper.exportBytes(
         bytes: bytes,
-        fileName: 'receipt_${widget.docId}.pdf',
+        fileName: 'receipt_${widget.docId}${local ? '_local' : ''}.pdf',
         mimeType: 'application/pdf',
         subject: 'Квитанция №${widget.docId}',
       );
@@ -362,7 +442,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ),
       );
     } finally {
-      if (mounted) setState(() => _downloadingServerPdf = false);
+      if (mounted) setState(() => _downloadingPdf = false);
     }
   }
 
@@ -423,15 +503,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   void _openGisExtras() {
-    if (ref.read(isOfflineProvider)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Сведения ГИС ЖКХ недоступны без интернета'),
-          backgroundColor: AppTheme.orange(context),
-        ),
-      );
-      return;
-    }
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) return;
     final d = _details;
     if (d == null) return;
     final title = [
@@ -445,6 +517,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           documentId: widget.docId,
           documentTitle: title,
           pdType: d.gisPdType,
+          initialDocument: d.raw,
         ),
       ),
     ).then((_) {
@@ -642,9 +715,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   void _openMobileOperationSheet({
-    required CashierDocumentDetails effectiveDetails,
-    required bool canCreate,
-    required bool canUpdate,
     CashierPanelMode mode = CashierPanelMode.pay,
     CashierPaySubMode paySubMode = CashierPaySubMode.smart,
     String? serviceKey,
@@ -655,6 +725,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (sheetCtx) {
+        _paymentSheet = ModalRoute.of<void>(sheetCtx);
         return DraggableScrollableSheet(
           initialChildSize: 0.82,
           minChildSize: 0.45,
@@ -686,30 +757,30 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                         12,
                         MediaQuery.viewInsetsOf(ctx).bottom + 20,
                       ),
-                      child: CashierOperationPanel(
-                        details: effectiveDetails,
-                        initialMode: mode,
-                        initialPaySubMode: paySubMode,
-                        selectedServiceKey: serviceKey ?? _selectedServiceKey,
-                        canCreate: canCreate,
-                        canUpdate: canUpdate,
-                        inBottomSheet: true,
-                        isDocumentDeleted: _deletedRemotely,
-                        onOperationSuccess: () {
-                          _loadDetails(silent: true);
-                          _loadOperations(
-                            limit: _operationsPage?.limit ?? 200,
-                            silent: true,
-                          );
-                        },
-                        onConflictReload: () {
-                          _loadDetails(silent: true);
-                          _loadOperations(
-                            limit: _operationsPage?.limit ?? 200,
-                            silent: true,
-                          );
-                        },
-                        onOpenReceipt: _openReceiptDialog,
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _panelRevision,
+                        builder: (_, revision, child) => Consumer(
+                          builder: (context, ref, _) {
+                            final perms = ref.watch(permissionStateProvider);
+                            final pending = ref.watch(outboxDocItemsProvider(widget.docId)).value ??
+                                const <OfflineOutboxDb>[];
+                            return CashierOperationPanel(
+                              details: _details!.withPendingOutbox(pending),
+                              initialMode: mode,
+                              initialPaySubMode: paySubMode,
+                              selectedServiceKey: serviceKey ?? _selectedServiceKey,
+                              canCreate: perms.hasPermission(PermissionKey.accountCreate),
+                              canUpdate: perms.hasPermission(PermissionKey.accountUpdate),
+                              inBottomSheet: true,
+                              isDocumentDeleted: _deletedRemotely,
+                              refreshRequired: _refreshRequired,
+                              retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
+                              onOperationSuccess: _refreshAfterOperation,
+                              onConflictReload: _refreshAfterOperation,
+                              onOpenReceipt: _openReceiptDialog,
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ),
@@ -733,13 +804,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       address: d.address,
     );
     if (res != null && mounted) {
-      await _loadDetails(silent: true);
-      if (_operationsPage != null) {
-        await _loadOperations(
-          limit: _operationsPage!.limit,
-          silent: true,
-        );
-      }
+      await _loadDetails(silent: true, remote: true, history: true);
     }
   }
 
@@ -779,6 +844,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
+    final canReadAccount = perms.hasPermission(PermissionKey.accountRead);
     final canCreate = perms.hasPermission(PermissionKey.accountCreate);
     final canUpdate = perms.hasPermission(PermissionKey.accountUpdate);
     final canDelete = perms.hasPermission(PermissionKey.accountDelete);
@@ -818,6 +884,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           actions: _buildAppBarActions(
             context,
             isWideHeader: isWideHeader,
+            canReadAccount: canReadAccount,
             isOffline: isOffline,
             offlineMutedColor: offlineMutedColor,
             canDelete: canDelete,
@@ -865,7 +932,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 (canCreate || canUpdate))
             ? _buildMobileStickyBar(
                 context,
-                effectiveDetails,
                 canCreate: canCreate,
                 canUpdate: canUpdate,
               )
@@ -927,13 +993,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool isWideHeader,
     required bool isOffline,
     required Color offlineMutedColor,
+    required bool canReadAccount,
     required bool canDelete,
     required bool canReadLegal,
     required bool canReadReconcile,
     required bool canScanReconcile,
     required CashierDocumentDetails? effectiveDetails,
   }) {
-    final pdfButton = _downloadingServerPdf
+    final pdfButton = _downloadingPdf
         ? const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
             child: SizedBox(
@@ -944,16 +1011,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           )
         : IosCircleIconButton(
             key: const Key('cashier_appbar_pdf_btn'),
-            icon: isOffline
-                ? Icons.cloud_off_rounded
-                : Icons.picture_as_pdf_rounded,
-            iconColor: isOffline ? offlineMutedColor : null,
+            icon: Icons.picture_as_pdf_rounded,
             size: 34,
             iconSize: 18,
-            tooltip: isOffline
-                ? 'Квитанция PDF (недоступно офлайн)'
+            tooltip: isOffline || _servedFromCache
+                ? 'Квитанция PDF по данным устройства'
                 : 'Квитанция PDF',
-            onPressed: _details == null ? null : _downloadServerReceiptPreview,
+            onPressed: !canReadAccount || _details == null ? null : _downloadReceiptPreview,
           );
 
     if (!isWideHeader) {
@@ -973,6 +1037,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           context,
           isOffline: isOffline,
           offlineMutedColor: offlineMutedColor,
+          canReadAccount: canReadAccount,
           canDelete: canDelete,
           canReadLegal: canReadLegal,
           canReadReconcile: canReadReconcile,
@@ -999,13 +1064,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       IosCircleIconButton(
         key: const Key('cashier_appbar_gis_btn'),
         icon: Icons.playlist_add_rounded,
-        iconColor: isOffline ? offlineMutedColor : null,
         size: 34,
         iconSize: 18,
-        tooltip: isOffline
-            ? 'Сведения для ГИС ЖКХ (недоступно офлайн)'
-            : 'Сведения для ГИС ЖКХ',
-        onPressed: _details == null ? null : _openGisExtras,
+        tooltip: 'Сведения для ГИС ЖКХ',
+        onPressed: !canReadAccount || _details == null ? null : _openGisExtras,
       ),
       const SizedBox(width: 5),
       IosCircleIconButton(
@@ -1039,7 +1101,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             tooltip: isOffline
                 ? 'Удалить документ (недоступно офлайн)'
                 : 'Удалить документ',
-            onPressed: _details == null ? null : _deleteDocument,
+            onPressed: isOffline || _details == null ? null : _deleteDocument,
           ),
       ],
       if (_details != null && _details!.accountId != null) ...[
@@ -1137,6 +1199,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     BuildContext context, {
     required bool isOffline,
     required Color offlineMutedColor,
+    required bool canReadAccount,
     required bool canDelete,
     required bool canReadLegal,
     required bool canReadReconcile,
@@ -1221,14 +1284,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ),
         PopupMenuItem<String>(
           value: 'gis',
-          enabled: _details != null,
+          enabled: canReadAccount && _details != null,
           child: menuRow(
             icon: Icons.playlist_add_rounded,
             iconColor: AppTheme.systemIndigo,
-            label: isOffline
-                ? 'Сведения для ГИС ЖКХ (офлайн)'
-                : 'Сведения для ГИС ЖКХ',
-            muted: isOffline,
+            label: 'Сведения для ГИС ЖКХ',
           ),
         ),
         if (hasAccount) ...[
@@ -1295,7 +1355,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           const PopupMenuDivider(),
           PopupMenuItem<String>(
             value: 'delete',
-            enabled: _details != null && !_deletingDocument,
+            enabled: !isOffline && _details != null && !_deletingDocument,
             child: menuRow(
               icon: Icons.delete_outline_rounded,
               iconColor: AppTheme.red(ctx),
@@ -1342,9 +1402,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       });
       if (!isSplit) {
         _openMobileOperationSheet(
-          effectiveDetails: effectiveDetails,
-          canCreate: canCreate,
-          canUpdate: canUpdate,
           mode: CashierPanelMode.pay,
           paySubMode: CashierPaySubMode.byService,
           serviceKey: row.key,
@@ -1661,20 +1718,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   canCreate: canCreate,
                   canUpdate: canUpdate,
                   isDocumentDeleted: _deletedRemotely,
-                  onOperationSuccess: () {
-                    _loadDetails(silent: true);
-                    _loadOperations(
-                      limit: _operationsPage?.limit ?? 200,
-                      silent: true,
-                    );
-                  },
-                  onConflictReload: () {
-                    _loadDetails(silent: true);
-                    _loadOperations(
-                      limit: _operationsPage?.limit ?? 200,
-                      silent: true,
-                    );
-                  },
+                  refreshRequired: _refreshRequired,
+                  retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
+                  onOperationSuccess: _refreshAfterOperation,
+                  onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,
                 ),
                 if (canReadMeters && effectiveDetails.accountId != null) ...[
@@ -1766,8 +1813,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   }
 
   Widget _buildMobileStickyBar(
-    BuildContext context,
-    CashierDocumentDetails effectiveDetails, {
+    BuildContext context, {
     required bool canCreate,
     required bool canUpdate,
   }) {
@@ -1788,9 +1834,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 flex: 3,
                 child: FilledButton.icon(
                   onPressed: () => _openMobileOperationSheet(
-                    effectiveDetails: effectiveDetails,
-                    canCreate: canCreate,
-                    canUpdate: canUpdate,
                     mode: CashierPanelMode.pay,
                     paySubMode: CashierPaySubMode.smart,
                   ),
@@ -1804,9 +1847,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 flex: 3,
                 child: OutlinedButton(
                   onPressed: () => _openMobileOperationSheet(
-                    effectiveDetails: effectiveDetails,
-                    canCreate: canCreate,
-                    canUpdate: canUpdate,
                     mode: CashierPanelMode.pay,
                     paySubMode: CashierPaySubMode.byService,
                   ),
@@ -1817,9 +1857,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               Expanded(
                 child: FilledButton.tonalIcon(
                   onPressed: () => _openMobileOperationSheet(
-                    effectiveDetails: effectiveDetails,
-                    canCreate: canCreate,
-                    canUpdate: canUpdate,
                     mode: CashierPanelMode.correct,
                   ),
                   icon: const Icon(Icons.edit_note_rounded, size: 18),

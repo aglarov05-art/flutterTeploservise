@@ -130,11 +130,11 @@ class IncidentHeaderCard extends ConsumerWidget {
                 : (incident.status == IncidentStatus.closed ? 'Закрыт' : 'Решён')));
 
     // Серьёзность
-    final sev = incident.severity?.trim();
-    final (String, Color)? sevBadge = switch (sev) {
-      '1' => ('Критическая', red),
-      '2' => ('Высокая', orange),
-      '3' => ('Обычная', accent),
+    final (String, Color)? sevBadge = switch (incidentSeverityCode(incident.severity)) {
+      1 => ('Критическая', red),
+      2 => ('Высокая', orange),
+      3 => ('Обычная', accent),
+      4 => ('Низкая', accent),
       _ => null,
     };
 

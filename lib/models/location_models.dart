@@ -1,7 +1,15 @@
 import 'package:json_annotation/json_annotation.dart';
+import '../utils/api_json.dart';
 import 'incident_models.dart';
 
 part 'location_models.g.dart';
+
+const noBoilerBalanceReason = 'auto_no_boiler';
+
+/// Учитываем старый снимок до первой синхронизации с сервером. Связь
+/// с узлом теплосети не заменяет назначение котельной в карточке дома.
+bool requiresBoilerAssignment(int? boilerHouseId, {required bool hasRso}) =>
+    hasRso && (boilerHouseId == null || boilerHouseId == 0);
 
 @JsonSerializable(fieldRename: FieldRename.snake)
 class SavedLocationResponse {
@@ -18,7 +26,9 @@ class SavedLocationResponse {
   final double? totalArea;
   final int? yearBuilt;
   final String? fiasHouseGuid;
+  @JsonKey(name: 'fias_ao_guid', readValue: readApiIdentifier)
   final String? fiasAOGuid;
+  @JsonKey(name: 'location_uuid', readValue: readApiIdentifier)
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
@@ -114,6 +124,9 @@ class SavedLocationResponse {
 
   factory SavedLocationResponse.fromJson(Map<String, dynamic> json) => _$SavedLocationResponseFromJson(json);
   Map<String, dynamic> toJson() => _$SavedLocationResponseToJson(this);
+
+  bool isOffBalanceFor({required bool hasRso}) =>
+      isOffBalance == true || requiresBoilerAssignment(boilerHouseId, hasRso: hasRso);
 }
 
 @JsonSerializable(fieldRename: FieldRename.snake)
@@ -129,7 +142,9 @@ class SavedLocationCreate {
   final double? totalArea;
   final int? yearBuilt;
   final String? fiasHouseGuid;
+  @JsonKey(name: 'fias_ao_guid', readValue: readApiIdentifier)
   final String? fiasAOGuid;
+  @JsonKey(name: 'location_uuid', readValue: readApiIdentifier)
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
@@ -224,7 +239,9 @@ class SavedLocationUpdate {
   final double? totalArea;
   final int? yearBuilt;
   final String? fiasHouseGuid;
+  @JsonKey(name: 'fias_ao_guid', readValue: readApiIdentifier)
   final String? fiasAOGuid;
+  @JsonKey(name: 'location_uuid', readValue: readApiIdentifier)
   final String? locationUUID;
   final bool? providesHeating;
   final bool? providesHotWater;
@@ -359,6 +376,7 @@ class AccountResponse {
   final String? gisStatus;
   final String createdAt;
   final String? updatedAt;
+  @JsonKey(name: 'location_uuid', readValue: readApiIdentifier)
   final String? locationUUID;
 
   AccountResponse({
@@ -436,6 +454,12 @@ class AccountCreate {
   // подъезд нужны уже при создании. Раньше их собирала форма, но
   // AccountCreate этих полей не знал, и введённое оператором терялось:
   // счёт приходилось открывать заново и заполнять второй раз.
+  @JsonKey(includeIfNull: false)
+  final String? gisAccountType;
+  @JsonKey(includeIfNull: false)
+  final String? gisPremisesCharacteristic;
+  @JsonKey(includeIfNull: false)
+  final double? gisPaymentShare;
   final String? gisPremisesType;
   final String? gisPremisesNumber;
   final String? gisEntranceNumber;
@@ -455,6 +479,9 @@ class AccountCreate {
     this.closeDate,
     this.cadastralNumber,
     this.roomsCount,
+    this.gisAccountType,
+    this.gisPremisesCharacteristic,
+    this.gisPaymentShare,
     this.gisPremisesType,
     this.gisPremisesNumber,
     this.gisEntranceNumber,
@@ -625,7 +652,7 @@ HouseBuildingKind resolveHouseBuildingKind(SavedLocationResponse loc) {
 double resolveHouseDefaultHeightM(SavedLocationResponse loc) {
   final floors = loc.floors;
   if (floors != null && floors >= 1) {
-    return (floors * 3.0).clamp(4.0, 32.0);
+    return (floors * 3.0).clamp(3.0, 75.0);
   }
   return resolveHouseBuildingKind(loc) == HouseBuildingKind.privateHouse ? 5.5 : 12.0;
 }

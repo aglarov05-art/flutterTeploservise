@@ -19,8 +19,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
-import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_list_patcher.dart';
@@ -70,6 +70,9 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   static const int _pageSize = 50;
   int _loadSeq = 0;
+  int _statsSeq = 0;
+  int _locationsSeq = 0;
+  bool _refreshing = false;
 
   @override
   void initState() {
@@ -91,22 +94,38 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     _load(reset: true);
 
     subscribeRealtime(
-      const {'meter', 'meter_value'},
-      window: const Duration(milliseconds: 160),
+      const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
+      readsFromServer: true,
       onEvents: (events) {
-        _loadStats();
-        final onlyMeterEvents = events.isNotEmpty &&
+        if (events.any((e) => e.matchesEntity('saved_location'))) _loadLocations();
+        if (events.any((e) => e.matchesEntity('meter') || e.matchesEntity('meter_value') ||
+            e.matchesEntity('meter_settings') || e.matchesEntity('meter_gis_batch'))) {
+          _loadStats();
+        }
+        final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
         if (onlyMeterEvents && _tabController.index < 2) {
           var current = _items;
           var patchedOk = true;
+          final ids = current.map((m) => m.id).toSet();
           for (final ev in events) {
+            // В первых двух вкладках сортировка фиксирована по id по убыванию.
+            final newId = ev.entityIdInt;
+            final insert = ev.action == RealtimeAction.create &&
+                ev.entityData?['resources'] is List && newId != null &&
+                (_items.isEmpty || _items.length == _total || newId > _items.first.id);
+            if ((!insert && !RealtimeListPatcher.canPatchWindow(ev, ids)) ||
+                (ev.action == RealtimeAction.update && ev.entityData?['resources'] is! List)) {
+              patchedOk = false;
+              break;
+            }
             final next = RealtimeListPatcher.apply<MeterModel>(
               current,
               ev,
               idOf: (m) => m.id,
               fromJson: (json) => MeterModel.fromJson(json),
               matchesFilter: _matchesCurrentTabFilter,
+              sortBy: (a, b) => b.id.compareTo(a.id),
             );
             if (next == null) {
               patchedOk = false;
@@ -114,8 +133,9 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             }
             current = next;
           }
-          if (patchedOk && mounted) {
+          if (patchedOk && mounted && (current.length >= _items.length || _total == _items.length)) {
             setState(() {
+              _total += current.length - _items.length;
               _items = current;
               _selectedIds.removeWhere(
                 (id) => !current.any((m) => m.id == id),
@@ -159,26 +179,25 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Future<void> _loadLocations() async {
+    final request = ++_locationsSeq;
     try {
-      final resp = await ref.read(dioProvider).get<dynamic>('/locations/');
-      final raw = resp.data;
-      final list = (raw is List ? raw : const [])
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (mounted) setState(() => _locations = list);
+      final list = await ref.read(meterServiceProvider).listLocations();
+      if (mounted && request == _locationsSeq) setState(() => _locations = list);
     } catch (_) {}
   }
 
   Future<void> _loadStats() async {
+    final request = ++_statsSeq;
     try {
       final stats = await ref.read(meterServiceProvider).getStats();
-      if (mounted) setState(() => _stats = stats);
+      if (mounted && request == _statsSeq) setState(() => _stats = stats);
     } catch (_) {}
   }
 
   Future<void> _load({bool reset = false, bool silent = false}) async {
     final seq = ++_loadSeq;
+    _refreshing = true;
+    final target = silent && reset ? _items.length : _pageSize;
     final offset = reset ? 0 : _items.length;
 
     if (!silent) {
@@ -195,55 +214,35 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     try {
       final svc = ref.read(meterServiceProvider);
       final tab = _tabController.index;
-      final MeterListPage page;
+      Future<MeterListPage> loadPage(int start) => svc.listMeters(
+        scope: switch (tab) { 0 => 'ipu', 1 => 'odpu', _ => null },
+        status: tab == 2 || (tab < 2 && !_includeArchived) ? 'active' : null,
+        verification: tab == 2 ? 'due' : null,
+        gisNeedsAction: tab == 3 ? true : null,
+        resource: _filterResource,
+        locationId: _filterLocationId,
+        query: _searchQuery,
+        sortBy: tab == 2 ? 'next_verification_date' : 'id',
+        sortDir: tab == 2 ? 'asc' : 'desc',
+        limit: _pageSize,
+        offset: start,
+      );
 
-      if (tab == 0) {
-        page = await svc.listMeters(
-          scope: 'ipu',
-          status: _includeArchived ? null : 'active',
-          resource: _filterResource,
-          locationId: _filterLocationId,
-          query: _searchQuery,
-          limit: _pageSize,
-          offset: offset,
-        );
-      } else if (tab == 1) {
-        page = await svc.listMeters(
-          scope: 'odpu',
-          status: _includeArchived ? null : 'active',
-          resource: _filterResource,
-          locationId: _filterLocationId,
-          query: _searchQuery,
-          limit: _pageSize,
-          offset: offset,
-        );
-      } else if (tab == 2) {
-        page = await svc.listMeters(
-          status: 'active',
-          verification: 'due',
-          resource: _filterResource,
-          locationId: _filterLocationId,
-          query: _searchQuery,
-          sortBy: 'next_verification_date',
-          sortDir: 'asc',
-          limit: _pageSize,
-          offset: offset,
-        );
-      } else {
-        // Вкладка «ГИС: требуют действий» — серверная фильтрация и пагинация (>200 ПУ).
-        page = await svc.listMeters(
-          gisNeedsAction: true,
-          resource: _filterResource,
-          locationId: _filterLocationId,
-          query: _searchQuery,
-          limit: _pageSize,
-          offset: offset,
-        );
+      var page = await loadPage(offset);
+      final rows = [...page.items];
+      while (mounted && seq == _loadSeq && silent && reset &&
+          page.items.isNotEmpty && rows.length < target && rows.length < page.total) {
+        page = await loadPage(rows.length);
+        rows.addAll(page.items);
       }
-
       if (!mounted || seq != _loadSeq) return;
       setState(() {
-        _items = reset ? page.items : [..._items, ...page.items];
+        final unique = <int, MeterModel>{
+          if (!reset) for (final item in _items) item.id: item,
+          for (final item in rows) item.id: item,
+        };
+        _items = unique.values.toList();
+        _selectedIds.retainAll(unique.keys);
         _total = page.total;
         _loading = false;
         _loadingMore = false;
@@ -251,12 +250,13 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       });
     } catch (e) {
       if (!mounted || seq != _loadSeq) return;
-      if (silent && _items.isNotEmpty) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
-        _error = extractMeterError(e).message;
+        if (!silent || _items.isEmpty) _error = extractMeterError(e).message;
       });
+    } finally {
+      if (seq == _loadSeq) _refreshing = false;
     }
   }
 

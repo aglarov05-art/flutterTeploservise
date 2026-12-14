@@ -3,6 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
+import '../services/offline_billing_history.dart';
+import '../services/offline_cache_store.dart';
+import '../providers/connectivity_provider.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
@@ -100,6 +103,7 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
   bool _applying = false;
   Map<String, dynamic>? _preview;
   String? _error;
+  int _request = 0;
 
   static const _rateOptions = <(String, String, String, String, bool)>[
     (
@@ -175,13 +179,34 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
   }
 
   Future<void> _runPreview() async {
+    if (!mounted) return;
+    final request = ++_request;
+    final local = ref.read(isOfflineProvider);
+    if (local) _rateSource = 'anchor_charge_only';
     if (mounted) {
       setState(() {
         _loadingPreview = true;
+        _preview = null;
         _error = null;
       });
     }
     try {
+      if (local) {
+        final result = await OfflineBillingHistory.estimate(
+          ref.read(offlineCacheStoreProvider),
+          anchor: _anchorPeriod, location: widget.locationId,
+          account: widget.accountId, services: widget.services,
+          depth: _maxMonths, heatingSeasonOnly: _heatingSeasonOnly,
+        );
+        if (!mounted || request != _request) return;
+        setState(() {
+          _preview = result;
+          if (result == null) {
+            _error = 'Для оценки нужна полная история платёжных документов. Завершите её загрузку при подключении.';
+          }
+        });
+        return;
+      }
       final dio = ref.read(dioProvider);
       final resp = await dio.post(
         '/payment-documents/period/backfill-debt',
@@ -191,17 +216,17 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
           receiveTimeout: const Duration(seconds: 120),
         ),
       );
-      if (resp.statusCode == 200 && resp.data is Map && mounted) {
+      if (resp.statusCode == 200 && resp.data is Map && mounted && request == _request) {
         setState(() {
           _preview = Map<String, dynamic>.from(resp.data as Map);
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() => _error = ErrorMessageMapper.map(e));
       }
     } finally {
-      if (mounted) setState(() => _loadingPreview = false);
+      if (mounted && request == _request) setState(() => _loadingPreview = false);
     }
   }
 
@@ -255,7 +280,11 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
     final p = _preview;
     final accountsProcessed = (p?['accounts_processed'] as num?)?.toInt() ?? 0;
     final monthsCreated = (p?['months_created'] as num?)?.toInt() ?? 0;
-    final canApply = !_loadingPreview && !_applying && accountsProcessed > 0 && monthsCreated > 0;
+    final offline = ref.watch(isOfflineProvider);
+    ref.listen<bool>(isOfflineProvider, (previous, next) {
+      if (previous != next && !_applying) _runPreview();
+    });
+    final canApply = !offline && p?['offline_estimate'] != true && !_loadingPreview && !_applying && accountsProcessed > 0 && monthsCreated > 0;
 
     return AlertDialog(
       key: const Key('debt_backfill_dialog'),
@@ -310,7 +339,10 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Раскладывает входящую задолженность ($_anchorLabel) назад по '
+                        offline
+                            ? 'Оценка по начислению опорного месяца без сверки тарифов. '
+                              'Документы не изменятся. После подключения расчёт проверит сервер.'
+                            : 'Раскладывает входящую задолженность ($_anchorLabel) назад по '
                         'месяцам с учётом тарифов. Опорный документ $_anchorLabel и '
                         'кассовые операции не изменяются; разбивку можно отменить.',
                         style: TextStyle(
@@ -360,7 +392,7 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
               const SizedBox(height: 6),
               Column(
                 key: const Key('backfill_rate_source_options'),
-                children: _rateOptions.map((o) {
+                children: _rateOptions.where((o) => !offline || o.$1 == 'anchor_charge_only').map((o) {
                   final value = o.$1;
                   final title = o.$2;
                   final how = o.$3;
@@ -620,7 +652,7 @@ class _DebtBackfillDialogState extends ConsumerState<DebtBackfillDialog> {
           label: Text(
             _applying
                 ? 'Распределение...'
-                : 'Распределить по месяцам ($monthsCreated ПД)',
+                : offline ? 'Оценка без сети ($monthsCreated ПД)' : 'Распределить по месяцам ($monthsCreated ПД)',
           ),
           style: FilledButton.styleFrom(backgroundColor: indigo),
         ),

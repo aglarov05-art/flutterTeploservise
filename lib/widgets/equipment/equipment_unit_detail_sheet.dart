@@ -7,6 +7,7 @@
 /// Кроссплатформенный (Web/Mobile, загрузка файлов строго через байты).
 library;
 
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -17,6 +18,8 @@ import '../../models/equipment_models.dart';
 import '../../models/permission_key.dart';
 import '../../services/equipment_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../ios_ui.dart';
 import 'component_replace_dialog.dart';
@@ -76,7 +79,9 @@ class EquipmentUnitDetailSheet extends ConsumerStatefulWidget {
 
 class _EquipmentUnitDetailSheetState
     extends ConsumerState<EquipmentUnitDetailSheet>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, RealtimeScreenMixin<EquipmentUnitDetailSheet> {
+  int _request = 0;
+  bool _closed = false;
   late final TabController _tabController;
   EquipmentUnitDetailModel? _detail;
   bool _loading = true;
@@ -96,6 +101,35 @@ class _EquipmentUnitDetailSheetState
       _loading = false;
     } else {
       _loadDetail();
+      subscribeRealtime(
+        const {...equipmentEvents, 'boiler_house'},
+        where: (event) => affectsEquipmentUnit(event, widget.unitId, widget.boilerHouseId),
+        onEvents: (events) {
+          if (events.any((e) => e.action == RealtimeAction.delete &&
+              ((e.entityType == 'boiler_equipment_unit' && e.affectsId(widget.unitId)) ||
+               (e.entityType == 'boiler_house' && e.affectsId(widget.boilerHouseId))))) {
+            _closeRemoved();
+            return;
+          }
+          _loadDetail();
+        },
+      );
+    }
+  }
+
+  void _closeRemoved() {
+    if (!mounted || _closed) return;
+    _closed = true;
+    ++_request;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isFirst && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    } else {
+      setState(() {
+        _detail = null;
+        _loading = false;
+        _error = 'Карточка оборудования больше недоступна';
+      });
     }
   }
 
@@ -106,6 +140,8 @@ class _EquipmentUnitDetailSheetState
   }
 
   Future<void> _loadDetail() async {
+    if (!mounted || _closed) return;
+    final request = ++_request;
     setState(() {
       _loading = _detail == null;
       _error = null;
@@ -115,14 +151,22 @@ class _EquipmentUnitDetailSheetState
             widget.unitId,
             includeArchived: _includeArchived,
           );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
+          if (_pinPlacementComponent != null) {
+            _pinPlacementComponent = d.components
+                .where((c) => c.id == _pinPlacementComponent?.id).firstOrNull;
+          }
           _detail = d;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
+        if (e is DioException && const [403, 404, 410].contains(e.response?.statusCode)) {
+          _closeRemoved();
+          return;
+        }
         setState(() {
           _loading = false;
           _error = 'Не удалось загрузить карточку: $e';

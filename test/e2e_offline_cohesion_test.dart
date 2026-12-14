@@ -477,9 +477,20 @@ void main() {
         },
       );
 
+      // Локальное сохранение присваивает updatedAt. Черновик до сохранения
+      // устарел и не должен менять ни граф, ни привязки проверок.
+      const cut = [LatLng(42.9805, 47.5000)];
+      await expectLater(
+        repo.splitSegmentOffline(segment: segOrig, cutPoints: cut),
+        throwsStateError,
+      );
+      expect((await repo.getPendingPipeInspections()).single.pipeSegmentLocalUuid,
+          segOrig.localUuid);
+      final saved = await repo.activeSegment(segOrig.localUuid);
+      expect(saved?.backendId, segOrig.backendId);
       final splitRes = await repo.splitSegmentOffline(
-        segment: segOrig,
-        cutPoints: const [LatLng(42.9805, 47.5000)],
+        segment: saved!,
+        cutPoints: cut,
       );
       expect(splitRes.createdSegments.length, 2);
       final northPiece = splitRes.createdSegments[1]; // длиннее и ближе к 42.9818!

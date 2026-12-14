@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_billing_form.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Экран управления льготами — аналог blgot, blgotn из FoxPro.
 /// Позволяет просматривать, создавать, редактировать и удалять льготы абонентов.
@@ -46,6 +49,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     _load();
     subscribeRealtime(
       const {'benefit', 'account'},
+      readsFromServer: true,
       onEvents: (events) {
         final onlyBenefits = events.isNotEmpty &&
             events.every((e) => e.entityType == 'benefit' && !e.isBulkReload);
@@ -66,7 +70,8 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             }
             current = patched;
           }
-          if (ok) {
+          if (ok && !_isLoading) {
+            ++_loadVersion;
             setState(() => _benefits = current);
             return;
           }
@@ -87,7 +92,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     } catch (_) {}
   }
 
+  int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    final version = ++_loadVersion;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -99,16 +106,16 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       final params = <String, dynamic>{'limit': 500};
       if (_filterCategory != null) params['category'] = _filterCategory;
       final resp = await dio.get('/benefits/', queryParameters: params);
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (resp.statusCode == 200) {
         setState(
             () => _benefits = (resp.data as List).cast<Map<String, dynamic>>());
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (!silent || _benefits.isEmpty) setState(() => _error = '$e');
     }
-    if (mounted) setState(() => _isLoading = false);
+    if (mounted && version == _loadVersion) setState(() => _isLoading = false);
   }
 
   @override
@@ -354,10 +361,70 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
     String? normFormula;
     bool calculatingNorms = false;
 
-    final result = await showDialog<bool>(
+    bool saving = false;
+    Future<void> save(BuildContext ctx, LiveConflictController guard) async {
+      if (isNew && accountId == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: const Text('Выберите лицевой счёт'),
+            backgroundColor: AppTheme.red(context),
+          ));
+        }
+        return;
+      }
+
+      final body = <String, dynamic>{
+        'category': category,
+        'discount_percent': double.tryParse(pctCtrl.text) ?? 50,
+        'beneficiaries_count': int.tryParse(countCtrl.text) ?? 1,
+        'document_number': docNumCtrl.text.isEmpty ? null : docNumCtrl.text,
+        'effective_from': fromCtrl.text,
+        'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
+      };
+      if (!isNew || toCtrl.text.isNotEmpty) {
+        body['effective_to'] = toCtrl.text.isEmpty ? null : toCtrl.text;
+      }
+      if (isNew) body['account_id'] = accountId;
+
+      try {
+        final dio = ref.read(dioProvider);
+        if (isNew) {
+          await dio.post('/benefits/', data: body);
+        } else {
+          await dio.put('/benefits/${existing['id']}', data: body,
+            options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion));
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(isNew ? 'Льгота создана' : 'Обновлено'),
+            backgroundColor: AppTheme.green(context),
+          ));
+        }
+        if (ctx.mounted) Navigator.pop(ctx, true);
+        if (mounted) _load();
+      } catch (e) {
+        if (ctx.mounted && guard.handleHttpConflict(e)) return;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('$e'),
+            backgroundColor: AppTheme.red(context),
+          ));
+        }
+      }
+    }
+
+    await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, ss) => AlertDialog(
+      builder: (ctx) => LiveBillingForm(
+        entity: 'benefit',
+        path: 'benefits',
+        record: existing,
+        fields: {'discount_percent': pctCtrl, 'beneficiaries_count': countCtrl, 'document_number': docNumCtrl, 'effective_from': fromCtrl, 'effective_to': toCtrl, 'note': noteCtrl},
+        selection: () => {'category': category},
+        applySelection: (values) {
+          if (values['category'] != null) category = values['category'];
+        },
+        builder: (ctx, ss, guard) => AlertDialog(
           title: Text(isNew ? 'Новая льгота' : 'Редактирование льготы'),
           content: SizedBox(
             width: 420,
@@ -365,6 +432,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
                   if (isNew) ...[
                     InkWell(
                       borderRadius:
@@ -570,57 +638,20 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             TextButton(
                 onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: !guard.canSave || guard.hasConflict || saving ? null : () async {
+                ss(() => saving = true);
+                try {
+                  await save(ctx, guard);
+                } finally {
+                  if (ctx.mounted) ss(() => saving = false);
+                }
+              },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
             ),
           ],
         ),
       ),
     );
-    if (result != true) return;
-    if (isNew && accountId == null) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: const Text('Выберите лицевой счёт'),
-          backgroundColor: AppTheme.red(context),
-        ));
-      }
-      return;
-    }
-
-    final body = <String, dynamic>{
-      'category': category,
-      'discount_percent': double.tryParse(pctCtrl.text) ?? 50,
-      'beneficiaries_count': int.tryParse(countCtrl.text) ?? 1,
-      'document_number': docNumCtrl.text.isEmpty ? null : docNumCtrl.text,
-      'effective_from': fromCtrl.text,
-      'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
-    };
-    if (toCtrl.text.isNotEmpty) body['effective_to'] = toCtrl.text;
-    if (isNew) body['account_id'] = accountId;
-
-    try {
-      final dio = ref.read(dioProvider);
-      if (isNew) {
-        await dio.post('/benefits/', data: body);
-      } else {
-        await dio.put('/benefits/${existing['id']}', data: body);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(isNew ? 'Льгота создана' : 'Обновлено'),
-          backgroundColor: AppTheme.green(context),
-        ));
-      }
-      _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('$e'),
-          backgroundColor: AppTheme.red(context),
-        ));
-      }
-    }
   }
 
   Future<void> _pickAccount(

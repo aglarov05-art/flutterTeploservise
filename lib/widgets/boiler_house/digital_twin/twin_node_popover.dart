@@ -87,26 +87,12 @@ class TwinNodePopoverCard extends StatelessWidget {
     if (unit.inventoryNumber != null && unit.inventoryNumber!.trim().isNotEmpty) {
       return unit.inventoryNumber!.trim();
     }
-    switch (unit.kind) {
-      case 'boiler':
-        final n = (unit.boilerNumber ?? 1).toString().padLeft(3, '0');
-        return 'КОТ-$n';
-      case 'network_pump':
-        return 'НАС-${unit.nodeKey.endsWith('2') ? '02' : '01'}';
-      case 'makeup_pump':
-        return 'ПДП-01';
-      case 'gas_unit':
-        return 'ГРУ-01';
-      case 'electrical_panel':
-        return 'ГРЩ-01';
-      default:
-        return '—';
-    }
+    return '—';
   }
 
   @override
   Widget build(BuildContext context) {
-    final isFault = unit.isFault || (activeEvent != null && activeEvent!.severity == 'critical');
+    final isFault = unit.isFault || (activeEvent?.isSevere ?? false);
     final isWarning = !isFault && (unit.isWarning || (activeEvent != null && activeEvent!.severity == 'warning'));
     final alertReason = (unit.faultText != null && unit.faultText!.isNotEmpty)
         ? unit.faultText!
@@ -406,7 +392,7 @@ class TwinNodePopoverCard extends StatelessWidget {
           ),
           (
             label: 'Клапан ГРУ',
-            value: unit.valveOpen == false ? 'Перекрыт' : 'Открыт',
+            value: TelemetryFormat.valveLabel(unit.valveOpen),
             alert: unit.valveOpen == false,
             valueColor: unit.valveOpen == false
                 ? const Color(0xFFFF453A)
@@ -418,12 +404,7 @@ class TwinNodePopoverCard extends StatelessWidget {
         cells = [
           (
             label: 'Ввод',
-            value: switch (unit.inputSource) {
-              'reserve_avr' => 'Резерв АВР',
-              'diesel' => 'ДГУ',
-              'off' => 'Отключён',
-              _ => 'Основной',
-            },
+            value: TelemetryFormat.inputLabel(unit.inputSource),
             alert: unit.inputSource == 'off',
             valueColor: unit.inputSource == 'reserve_avr'
                 ? const Color(0xFFFBBF24)
@@ -612,8 +593,8 @@ class TwinPipePopoverCard extends StatelessWidget {
           ),
           (
             label: 'Клапан ГРУ',
-            value: latest.gasValveOpen == false ? 'Перекрыт' : 'Открыт',
-            sub: (latest.gasCh4Alarm || latest.gasCoAlarm) ? 'ТРЕВОГА газа!' : 'CH₄/CO норма',
+            value: TelemetryFormat.valveLabel(latest.gasValveOpen),
+            sub: (latest.gasCh4Alarm || latest.gasCoAlarm) ? 'ТРЕВОГА газа!' : null,
           ),
         ];
         break;

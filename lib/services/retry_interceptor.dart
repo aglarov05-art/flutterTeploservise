@@ -6,6 +6,8 @@ import '../utils/network_errors.dart';
 
 /// Отключает автоматические повторы для конкретного запроса.
 const retrySkipExtraKey = 'skip_retry';
+const retryConnectTimeoutKey = 'retry_original_connect';
+const retryReceiveTimeoutKey = 'retry_original_receive';
 
 /// Внутренний флаг: пока идут активные повторы, OfflineCacheInterceptor
 /// не должен подменять промежуточный сбой старым кэшем.
@@ -34,6 +36,7 @@ class RetryInterceptor extends Interceptor {
   final Random _random;
   final void Function(int attempt)? onRetrying;
   final void Function()? onRecovered;
+  final Future<Response?> Function(RequestOptions)? firstFailureCache;
 
   RetryInterceptor({
     required Dio dio,
@@ -48,6 +51,7 @@ class RetryInterceptor extends Interceptor {
     Random? random,
     this.onRetrying,
     this.onRecovered,
+    this.firstFailureCache,
   })  : _dio = dio,
         _delay = delayFn ?? Future<void>.delayed,
         _random = random ?? Random();
@@ -157,6 +161,11 @@ class RetryInterceptor extends Interceptor {
       return handler.next(err);
     }
 
+    if (options.method == 'GET' && firstFailureCache != null && isNetworkError(err)) {
+      final cached = await firstFailureCache!(options);
+      if (cached != null) return handler.resolve(cached);
+    }
+
     var lastError = err;
 
     for (var attempt = 1; attempt <= maxRetries; attempt++) {
@@ -178,6 +187,8 @@ class RetryInterceptor extends Interceptor {
 
       final retryOptions = options.copyWith(
         data: retryData,
+        connectTimeout: options.extra[retryConnectTimeoutKey] as Duration?,
+        receiveTimeout: options.extra[retryReceiveTimeoutKey] as Duration?,
         extra: retryExtra,
         headers: Map<String, dynamic>.from(options.headers),
       );

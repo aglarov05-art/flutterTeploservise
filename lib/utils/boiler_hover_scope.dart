@@ -20,7 +20,7 @@ class BoilerHoverScope {
   });
 
   bool containsHouse(int locationId, int? locationBoilerHouseId) {
-    return locationBoilerHouseId == boilerHouseId || houseIds.contains(locationId);
+    return locationBoilerHouseId == boilerHouseId && houseIds.contains(locationId);
   }
 
   bool containsSegment(PipeSegmentModel seg) {
@@ -41,7 +41,8 @@ class BoilerHoverScope {
 }
 
 /// Строит [BoilerHoverScope] для [boilerHouseId] без утечки в чужие котельные и дома:
-/// 1. Включает все дома с `loc.boilerHouseId == boilerHouseId`.
+/// 1. Включает только активные дома с прямой привязкой к котельной.
+///    Наличие ввода сохраняет подсветку участка, но не возвращает дом на карту.
 /// 2. Включает все не удалённые участки с `seg.boilerHouseId == boilerHouseId`.
 /// 3. Выполняет ограниченный BFS от узлов этой котельной, вводов в её дома и
 ///    концов её участков, строго останавливаясь на сегментах и узлах,
@@ -55,8 +56,8 @@ BoilerHoverScope computeBoilerHoverScope({
   final locBoilerById = <int, int?>{};
   final houseIds = <int>{};
   for (final loc in locations) {
-    locBoilerById[loc.id] = loc.boilerHouseId;
-    if (loc.boilerHouseId == boilerHouseId) {
+    locBoilerById[loc.id] = loc.boilerHouseId == 0 ? null : loc.boilerHouseId;
+    if (loc.boilerHouseId == boilerHouseId && !loc.isOffBalanceFor(hasRso: true)) {
       houseIds.add(loc.id);
     }
   }
@@ -129,16 +130,6 @@ BoilerHoverScope computeBoilerHoverScope({
   while (head < queue.length) {
     final cur = queue[head++];
     nodeUuids.add(cur);
-
-    final node = nodeByUuid[cur];
-    if (node != null &&
-        node.nodeType == NetworkNodeType.buildingEntry &&
-        node.locationId != null) {
-      final locBh = locBoilerById[node.locationId!];
-      if (locBh == null || locBh == boilerHouseId) {
-        houseIds.add(node.locationId!);
-      }
-    }
 
     for (final edge in adj[cur] ?? const <({String to, String segUuid})>[]) {
       segmentUuids.add(edge.segUuid);

@@ -3,12 +3,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
 import '../services/gis_details_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_conflict_guard.dart';
 import '../widgets/month_year_picker_dialog.dart';
+
+const _reasonKey = 'gis_recalc_reason';
+const _reasonTitle = 'Основание перерасчёта ЖКУ';
+const _reasonHint = 'Если оставить поле пустым, при перерасчёте в раздел 5 '
+    'попадёт «Корректировка начислений за ЖКУ».';
 
 /// Дополнительные листы платёжного документа: «Неустойки и судебные
 /// расходы», «ДПД», «Составляющие стоимости ЭЭ», «Платежные реквизиты».
@@ -23,12 +36,14 @@ class PdExtraScreen extends ConsumerStatefulWidget {
   /// Тип ПД: лист «ДПД» портал принимает только у документа с типом
   /// «Долговой», поэтому для «Текущего» раздел скрыт.
   final String? pdType;
+  final Map<String, dynamic> initialDocument;
 
   const PdExtraScreen({
     super.key,
     required this.documentId,
     required this.documentTitle,
     this.pdType,
+    this.initialDocument = const {},
   });
 
   @override
@@ -67,6 +82,9 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   final Map<String, List<PdExtraRow>> _rows = {};
   bool _loading = true;
   String? _error;
+  final _missing = <String, String>{};
+  int _request = 0;
+  late Map<String, dynamic> _document = widget.initialDocument;
 
   bool get _isDebtDoc => widget.pdType == 'Долговой';
 
@@ -124,6 +142,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         return docIdFromData == widget.documentId ||
             docIdFromData?.toString() == '${widget.documentId}';
       },
+      readsFromServer: true,
       onEvents: (events) {
         final docDeleted = events.any(
           (e) =>
@@ -150,15 +169,53 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         _error = null;
       });
     }
-    try {
-      final service = ref.read(gisDetailsServiceProvider);
-      for (final kind in _kinds) {
-        _rows[kind] = await service.getPdRows(kind, widget.documentId);
-      }
-    } catch (e) {
-      _error = _message(e);
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
+      return;
     }
-    if (mounted) setState(() => _loading = false);
+    final request = ++_request;
+    final service = ref.read(gisDetailsServiceProvider);
+    final rows = <String, List<PdExtraRow>>{};
+    final missing = <String, String>{};
+    // Если сеть прервалась посреди первого прогрева, остальные листы
+    // документа всё равно можно открыть.
+    Future<void> loadKind(String kind) async {
+      try {
+        rows[kind] = await service.getPdRows(kind, widget.documentId);
+      } catch (e) {
+        missing[kind] = isNetworkError(e)
+            ? 'Лист ещё не загружен. Обновите данные при подключении.'
+            : _message(e);
+      }
+    }
+    var document = _document;
+    Future<void> loadDocument() async {
+      try {
+        document = await service.getPdDocument(widget.documentId);
+      } catch (_) {
+        // При потере связи оставляем последнюю версию из карточки ПД.
+      }
+    }
+    await Future.wait([
+      ..._kinds.map(loadKind),
+      if (!ref.read(isOfflineProvider) &&
+          (request > 1 || !document.containsKey(_reasonKey) ||
+              serverVersionOf(document) == null))
+        loadDocument(),
+    ]);
+    if (!mounted || request != _request) return;
+    setState(() {
+      _document = document;
+      _rows
+        ..clear()
+        ..addAll(rows);
+      _missing
+        ..clear()
+        ..addAll(missing);
+      _error = rows.isEmpty && !document.containsKey(_reasonKey)
+          ? missing.values.firstOrNull
+          : null;
+      _loading = false;
+    });
   }
 
   String _message(Object error) {
@@ -180,6 +237,16 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
 
   @override
   Widget build(BuildContext context) {
+    final permissions = ref.watch(permissionStateProvider);
+    if (!permissions.hasPermission(PermissionKey.accountRead)) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Дополнительные сведения ПД')),
+        body: const Center(child: Text('Нет доступа к сведениям ПД')),
+      );
+    }
+    final offline = ref.watch(isOfflineProvider);
+    final canEdit = permissions.hasPermission(PermissionKey.accountUpdate) &&
+        ref.watch(writeAccessProvider);
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
@@ -231,6 +298,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
+                          _reasonCard(canEdit && !offline, offline),
                           if (!_isDebtDoc)
                             IosGlassCard(
                               tintColor: AppTheme.accent(context),
@@ -261,7 +329,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                           for (final kind in _kinds) ...[
                             _header(kind),
                             const SizedBox(height: 8),
-                            if ((_rows[kind] ?? []).isEmpty)
+                            if (_missing.containsKey(kind))
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 16),
+                                child: Text(_missing[kind]!),
+                              )
+                            else if ((_rows[kind] ?? []).isEmpty)
                               IosGlassCard(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 padding: const EdgeInsets.symmetric(
@@ -276,18 +349,19 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                               )
                             else
                               ...(_rows[kind] ?? [])
-                                  .map((r) => _tile(kind, r)),
-                            Padding(
-                              padding: const EdgeInsets.only(top: 4, bottom: 18),
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: OutlinedButton.icon(
-                                  icon: const Icon(Icons.add_rounded, size: 18),
-                                  label: const Text('Добавить'),
-                                  onPressed: () => _edit(kind),
+                                  .map((r) => _tile(kind, r, canEdit: canEdit, offline: offline)),
+                            if (canEdit && !_missing.containsKey(kind))
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4, bottom: 18),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: OutlinedButton.icon(
+                                    icon: const Icon(Icons.add_rounded, size: 18),
+                                    label: const Text('Добавить'),
+                                    onPressed: () => _edit(kind),
+                                  ),
                                 ),
                               ),
-                            ),
                           ],
                         ],
                       ),
@@ -295,6 +369,51 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                   ),
                 ),
     );
+  }
+
+  Widget _reasonCard(bool canEdit, bool offline) {
+    final reason = _document[_reasonKey]?.toString().trim() ?? '';
+    final known = _document.containsKey(_reasonKey);
+    final version = serverVersionOf(_document);
+    final editable = canEdit && known && version != null;
+    return IosGlassCard(
+      margin: const EdgeInsets.only(bottom: 16),
+      child: ListTile(
+        title: const Text(_reasonTitle, style: TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text([
+          if (!known)
+            'Обновите документ при подключении к серверу.'
+          else if (reason.isEmpty)
+            _reasonHint
+          else
+            reason,
+          if (offline && known) 'Без сети доступен только просмотр.',
+          if (canEdit && known && version == null)
+            'Для изменения обновите документ.',
+        ].join('\n')),
+        trailing: editable ? const Icon(Icons.edit_outlined) : null,
+        onTap: editable ? () => _editReason(reason, version) : null,
+      ),
+    );
+  }
+
+  Future<void> _editReason(String reason, String version) async {
+    final saved = await showDialog<Map<String, dynamic>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => _RecalcReasonDialog(
+        id: widget.documentId,
+        initial: reason,
+        version: version,
+      ),
+    );
+    if (!mounted || saved == null) return;
+    setState(() {
+      ++_request;
+      _document = saved;
+    });
+    _toast('Основание перерасчёта сохранено');
+    await _load(silent: true);
   }
 
   Widget _header(String kind) {
@@ -321,7 +440,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     );
   }
 
-  Widget _tile(String kind, PdExtraRow row) {
+  Widget _tile(String kind, PdExtraRow row, {required bool canEdit, required bool offline}) {
     final cs = Theme.of(context).colorScheme;
     final subtitle = <String>[];
     if (kind == 'penalties' && (row.data['reason'] ?? '').toString().isNotEmpty) {
@@ -339,13 +458,15 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         subtitle.add('счёт ${row.data['account_number']}');
       }
     }
+    final pending = row.data['_local_pending'] == true;
+    if (pending) subtitle.add('Ожидает отправки');
     final title = kind == 'debts'
         ? (_services[row.title] ?? row.title)
         : row.title;
 
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
-      onTap: () => _edit(kind, row),
+      onTap: canEdit ? () => _edit(kind, row) : null,
       padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
       child: Row(
         children: [
@@ -385,17 +506,19 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               ),
             ),
           ],
-          PopupMenuButton<String>(
-            icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
-            onSelected: (value) {
-              if (value == 'edit') _edit(kind, row);
-              if (value == 'delete') _delete(kind, row);
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(value: 'edit', child: Text('Изменить')),
-              PopupMenuItem(value: 'delete', child: Text('Удалить')),
-            ],
-          ),
+          if (canEdit)
+            PopupMenuButton<String>(
+              icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
+              onSelected: (value) {
+                if (value == 'edit') _edit(kind, row);
+                if (value == 'delete') _delete(kind, row);
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                if (!offline && !pending && (row.id ?? 0) > 0)
+                  const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+              ],
+            ),
         ],
       ),
     );
@@ -558,7 +681,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         ),
       ),
     );
-    if (saved != true) return;
+    if (saved != true || !mounted) return;
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate) ||
+        !ref.read(writeAccessProvider)) {
+      _toast('Нет доступа к изменению документа', error: true);
+      return;
+    }
 
     final value = double.tryParse(amount.text.replaceAll(',', '.'));
     if (kind == 'debts' && period == null) {
@@ -600,13 +728,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
 
     try {
       final api = ref.read(gisDetailsServiceProvider);
-      if (row?.id == null) {
-        await api.createPdRow(kind, widget.documentId, data);
-      } else {
-        await api.updatePdRow(kind, row!.id!, data);
-      }
+      final result = row?.id == null
+          ? await api.createPdRow(kind, widget.documentId, data)
+          : await api.updatePdRow(kind, row!.id!, data);
+      if (!mounted) return;
       await _load();
-      _toast('Сохранено');
+      _toast(result.data['_local_pending'] == true ? offlineSavedMessage : 'Сохранено');
     } catch (e) {
       _toast(_message(e), error: true);
     }
@@ -632,13 +759,155 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         ],
       ),
     );
-    if (ok != true) return;
+    if (ok != true || !mounted) return;
+    if (ref.read(isOfflineProvider) || row.data['_local_pending'] == true ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountUpdate)) {
+      return;
+    }
     try {
       await ref.read(gisDetailsServiceProvider).deletePdRow(kind, row.id!);
+      if (!mounted) return;
       await _load();
       _toast('Удалено');
     } catch (e) {
       _toast(_message(e), error: true);
     }
+  }
+}
+
+class _RecalcReasonDialog extends ConsumerStatefulWidget {
+  final int id;
+  final String initial;
+  final String version;
+
+  const _RecalcReasonDialog({
+    required this.id,
+    required this.initial,
+    required this.version,
+  });
+
+  @override
+  ConsumerState<_RecalcReasonDialog> createState() => _RecalcReasonDialogState();
+}
+
+class _RecalcReasonDialogState extends ConsumerState<_RecalcReasonDialog> {
+  late final _text = TextEditingController(text: widget.initial);
+  late final LiveConflictController _guard;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _guard = LiveConflictController(
+      entityType: 'payment_document',
+      entityId: widget.id,
+      initialVersion: widget.version,
+      detectChanges: true,
+      readCurrentValues: () => {_reasonKey: _text.text},
+      reloadSnapshot: () => ref.read(gisDetailsServiceProvider).getPdDocument(widget.id),
+      onSilentPatchCleanField: (key, value) {
+        if (key == _reasonKey) _text.text = value?.toString() ?? '';
+      },
+      onAcceptServerData: (data) {
+        if (data.containsKey(_reasonKey)) {
+          _text.text = data[_reasonKey]?.toString() ?? '';
+        }
+      },
+    )..attach(ref.read(realtimeEventBusProvider));
+  }
+
+  @override
+  void dispose() {
+    _guard.dispose();
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final permissions = ref.read(permissionStateProvider);
+    if (_saving || _guard.hasWarning || ref.read(isOfflineProvider) ||
+        !ref.read(writeAccessProvider) ||
+        !permissions.hasPermission(PermissionKey.accountRead) ||
+        !permissions.hasPermission(PermissionKey.accountUpdate)) {
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final saved = await ref.read(gisDetailsServiceProvider).saveRecalcReason(
+        widget.id,
+        _text.text,
+        version: _guard.baseVersion!,
+      );
+      if (mounted) Navigator.pop(context, saved);
+    } catch (e) {
+      if (!mounted) return;
+      if (!_guard.handleHttpConflict(e)) {
+        _error = isNetworkError(e)
+            ? 'Не удалось подтвердить сохранение. Ввод сохранён в окне. '
+                'Повторите после восстановления связи.'
+            : ErrorMessageMapper.map(e);
+      }
+      setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final permissions = ref.watch(permissionStateProvider);
+    final canRead = permissions.hasPermission(PermissionKey.accountRead);
+    final canEdit = canRead && permissions.hasPermission(PermissionKey.accountUpdate);
+    final offline = ref.watch(isOfflineProvider);
+    final writable = canEdit && !offline && ref.watch(writeAccessProvider);
+    return ListenableBuilder(
+      listenable: _guard,
+      builder: (ctx, _) => PopScope(
+        canPop: !_saving && !_guard.isDirty,
+        child: AlertDialog(
+          title: const Text(_reasonTitle),
+          scrollable: true,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (canRead) ...[
+                LiveConflictBanner(controller: _guard, entityLabel: 'Карточка ПД'),
+                TextField(
+                  controller: _text,
+                  readOnly: !writable || _saving || _guard.isDeletedRemotely,
+                  onChanged: (_) => setState(() => _guard.markDirty(_reasonKey)),
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(hintText: 'Укажите основание'),
+                ),
+                const SizedBox(height: 8),
+                const Text(_reasonHint, style: TextStyle(fontSize: 13)),
+              ],
+              if (!canEdit)
+                const Text('Нет права на изменение документа.')
+              else if (offline)
+                const Text('Ввод останется в окне. Сохраните его при подключении.'),
+              if (_error != null)
+                Text(_error!, style: TextStyle(color: AppTheme.red(context))),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: _saving ? null : () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: writable && !_saving && !_guard.hasWarning && _guard.isDirty
+                  ? _save
+                  : null,
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

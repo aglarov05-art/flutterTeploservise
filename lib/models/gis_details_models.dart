@@ -110,11 +110,13 @@ class GisParamValue {
 /// импортом из портала), но портал способен его отклонить — оператор
 /// должен узнать об этом сразу, а не из файла-результата.
 class GisParamSaveResult {
+  final bool queued;
   final List<GisParamValue> params;
   final List<String> warnings;
   final String? updatedAt;
 
   const GisParamSaveResult({
+    this.queued = false,
     required this.params,
     required this.warnings,
     this.updatedAt,
@@ -122,6 +124,7 @@ class GisParamSaveResult {
 
   factory GisParamSaveResult.fromJson(Map<String, dynamic> json) =>
       GisParamSaveResult(
+        queued: json['_local_pending'] == true || json['offline_queued'] == true,
         params: (json['params'] as List? ?? [])
             .map((e) => GisParamValue.fromJson(e as Map<String, dynamic>))
             .toList(),

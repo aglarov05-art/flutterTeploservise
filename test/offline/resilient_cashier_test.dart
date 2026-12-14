@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
@@ -583,97 +584,110 @@ void main() {
 
     tearDown(() => db.close());
 
-    testWidgets('Касса офлайн: платёж при SocketException попадает в offline_outbox и виден в UI',
-        (tester) async {
-      tester.view.physicalSize = const Size(1280, 960);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
+    for (final allowed in [false, true]) {
+      testWidgets(allowed
+          ? 'Касса офлайн: платёж при SocketException попадает в offline_outbox и виден в UI'
+          : 'Касса офлайн: без права автономной записи платёж не принят',
+          (tester) async {
+        tester.view.physicalSize = const Size(1280, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
 
-      final adapter = FakeAdapter();
-      adapter.on('GET', '/api/v1/payment-documents/42/details', (_) => const FakeReply(200, {
-            'id': 42,
-            'account_id': 100,
-            'fio': 'Иванов Иван Иванович',
-            'account_number': '12345',
-            'address': 'ул. Ленина, д. 1, кв. 5',
-            'period_date': '2026-11-01',
-            'services': [
-              {
-                'key': 'heating',
-                'label': 'Отопление',
+        final adapter = FakeAdapter();
+        adapter.on('GET', '/api/v1/payment-documents/42/details', (_) => const FakeReply(200, {
+              'id': 42,
+              'account_id': 100,
+              'fio': 'Иванов Иван Иванович',
+              'account_number': '12345',
+              'address': 'ул. Ленина, д. 1, кв. 5',
+              'period_date': '2026-11-01',
+              'services': [
+                {
+                  'key': 'heating',
+                  'label': 'Отопление',
+                  'debt_start': 2000.0,
+                  'charged': 0.0,
+                  'paid': 0.0,
+                  'recalc': 0.0,
+                  'debt_end': 2000.0,
+                }
+              ],
+              'totals': {
                 'debt_start': 2000.0,
                 'charged': 0.0,
                 'paid': 0.0,
                 'recalc': 0.0,
                 'debt_end': 2000.0,
-              }
+              },
+              'period_history': [],
+              'ledger': [],
+            }));
+        adapter.on('GET', '/api/v1/import/xls-details/100', (_) => const FakeReply(200, []));
+        adapter.on('POST', '/api/v1/payment-documents/42/calculate-service-payment',
+            (_) => const FakeReply.offline());
+        adapter.on('POST', '/api/v1/payment-documents/42/pay', (_) => const FakeReply.offline());
+
+        final dio = fakeDio(adapter);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              databaseProvider.overrideWithValue(db),
+              dioProvider.overrideWithValue(dio),
+              canEditOfflineProvider.overrideWithValue(allowed),
+              outboxActorScopeProvider.overrideWithValue(
+                const OutboxActorScope(organizationId: 10, userId: 7),
+              ),
+              permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+              outboxSyncActivityProvider.overrideWith(
+                (_) => const Stream<OutboxSyncActivity>.empty(),
+              ),
             ],
-            'totals': {
-              'debt_start': 2000.0,
-              'charged': 0.0,
-              'paid': 0.0,
-              'recalc': 0.0,
-              'debt_end': 2000.0,
-            },
-            'period_history': [],
-            'ledger': [],
-          }));
-      adapter.on('GET', '/api/v1/import/xls-details/100', (_) => const FakeReply(200, []));
-      adapter.on('POST', '/api/v1/payment-documents/42/calculate-service-payment',
-          (_) => const FakeReply.offline());
-      adapter.on('POST', '/api/v1/payment-documents/42/pay', (_) => const FakeReply.offline());
-
-      final dio = fakeDio(adapter);
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            databaseProvider.overrideWithValue(db),
-            dioProvider.overrideWithValue(dio),
-            outboxActorScopeProvider.overrideWithValue(
-              const OutboxActorScope(organizationId: 10, userId: 7),
+            child: const MaterialApp(
+              home: CashierDetailScreen(docId: 42),
             ),
-            permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
-            outboxSyncActivityProvider.overrideWith(
-              (_) => const Stream<OutboxSyncActivity>.empty(),
-            ),
-          ],
-          child: const MaterialApp(
-            home: CashierDetailScreen(docId: 42),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
+        );
+        await tester.pumpAndSettle();
 
-      // Открываем диалог оплаты по услуге
-      await tester.ensureVisible(find.text('Оплата по услуге'));
-      await tester.tap(find.text('Оплата по услуге'));
-      await tester.pumpAndSettle();
+        // Открываем диалог оплаты по услуге
+        await tester.ensureVisible(find.text('Оплата по услуге'));
+        await tester.tap(find.text('Оплата по услуге'));
+        await tester.pumpAndSettle();
 
-      // Вводим сумму 1500
-      final amountField = find.widgetWithText(TextField, 'Сумма оплаты по услуге');
-      expect(amountField, findsOneWidget);
-      await tester.enterText(amountField, '1500');
-      await tester.pump();
+        // Вводим сумму 1500
+        final amountField = find.widgetWithText(TextField, 'Сумма оплаты по услуге');
+        expect(amountField, findsOneWidget);
+        await tester.enterText(amountField, '1500');
+        await tester.pump();
 
-      // Нажимаем «Оплатить» (сервер возвращает SocketException → уходит в offline_outbox)
-      await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
-      await tester.pumpAndSettle();
+        // Нажимаем «Оплатить» (сервер возвращает SocketException → уходит в offline_outbox)
+        await tester.tap(find.byKey(const Key('cashier_sheet_submit_btn')));
+        await tester.pumpAndSettle();
 
-      // Проверяем БД offline_outbox
-      final items = await repo.getUnsyncedForOrganization(10, userId: 7);
-      expect(items, hasLength(1));
-      expect(items.single.status, OutboxStatus.pending);
-      expect(items.single.amount, 1500.0);
+        // Проверяем БД offline_outbox
+        final items = await repo.getUnsyncedForOrganization(10, userId: 7);
+        if (!allowed) {
+          expect(items, isEmpty);
+          expect(find.byKey(const Key('doc_pending_outbox_card')), findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump(Duration.zero);
+          return;
+        }
+        expect(items, hasLength(1));
+        expect(items.single.status, OutboxStatus.pending);
+        expect(items.single.amount, 1500.0);
 
-      // Проверяем Optimistic UI: карточка «Ожидает отправки» видна на экране кассы!
-      expect(find.byKey(const Key('doc_pending_outbox_card')), findsOneWidget);
-      expect(find.text('Ожидает отправки'), findsWidgets);
+        // Проверяем Optimistic UI: карточка «Ожидает отправки» видна на экране кассы!
+        expect(find.byKey(const Key('doc_pending_outbox_card')), findsOneWidget);
+        expect(find.text('Ожидает отправки'), findsWidgets);
 
-      // Закрываем подписки Drift до проверки !timersPending в конце testWidgets
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump(Duration.zero);
-    });
+        // Закрываем подписки Drift до проверки !timersPending в конце testWidgets
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(Duration.zero);
+      });
+
+    }
 
     testWidgets('ConnectivityBanner: скрыт онлайн, показывает жёлтый при reconnecting и оранжевый + чип офлайн',
         (tester) async {
@@ -696,6 +710,7 @@ void main() {
             outboxActorScopeProvider.overrideWithValue(
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
+            canEditOfflineProvider.overrideWithValue(true),
             effectiveConnectionStatusProvider.overrideWithValue(connStatus),
             isOfflineProvider.overrideWithValue(connStatus == ConnectionStatus.offline),
             pendingCountsProvider.overrideWith(

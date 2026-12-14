@@ -113,11 +113,15 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      // Подписываемся, чтобы провайдер оставался активным
-      final sub = container.listen(usersWithPresenceProvider, (_, _) {});
+      // Дожидаемся результата загрузки, в том числе на загруженном CI.
+      var loaded = Completer<void>();
+      final sub = container.listen(usersWithPresenceProvider, (_, next) {
+        if (!next.isLoading && !loaded.isCompleted) loaded.complete();
+      });
       addTearDown(sub.close);
 
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await loaded.future.timeout(const Duration(seconds: 5));
+      await container.pump();
       expect(container.read(usersWithPresenceProvider).users.map((u) => u.username), ['org1_user']);
 
       // Переключаем организацию на 2 — старый список обязан замениться без ручного refresh()
@@ -131,10 +135,12 @@ void main() {
           'created_at': '2026-01-02T00:00:00Z',
         },
       ];
+      loaded = Completer<void>();
       await TenantService.setOrganization(2);
       container.read(currentOrganizationProvider.notifier).set(2);
 
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await loaded.future.timeout(const Duration(seconds: 5));
+      await container.pump();
       expect(container.read(usersWithPresenceProvider).users.map((u) => u.username), ['org2_user']);
 
       // Чужое WS-событие из org 1 отбрасывается

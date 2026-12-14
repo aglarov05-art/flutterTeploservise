@@ -1,13 +1,14 @@
 import 'dart:async';
 import 'dart:developer' as dev;
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
 import '../database/database.dart';
 import '../models/incident_models.dart';
+import '../models/permission_key.dart';
+import '../services/permission_service.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../services/comment_service.dart';
@@ -19,6 +20,7 @@ import '../utils/chat_resilience.dart';
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import 'connectivity_provider.dart';
+import 'offline_edit_permission.dart';
 
 part 'chat_providers.g.dart';
 
@@ -39,6 +41,7 @@ class IncidentChat extends _$IncidentChat {
     final outboxRepo = ref.watch(offlineOutboxRepositoryProvider);
     final scope = ref.watch(outboxActorScopeProvider);
     final realtime = ref.watch(realtimeServiceProvider);
+    ref.onDispose(syncRepo.trackActiveChat(incidentId));
 
     // При переподключении WebSocket автоматически догружаем пропущенные
     // сообщения через catch-up (?after_id=maxId), не перекачивая всю историю.
@@ -181,12 +184,16 @@ class IncidentChat extends _$IncidentChat {
   ///
   /// Возвращает количество новых подгруженных сообщений.
   Future<int> catchUp({bool fullIfEmpty = false}) async {
-    if (incidentId < 0) return 0;
+    if (incidentId < 0 || ref.read(isOfflineProvider)) return 0;
     try {
       final commentService = ref.read(commentServiceProvider);
       final syncRepo = ref.read(syncRepositoryProvider);
 
-      final maxId = await syncRepo.getMaxCommentId(incidentId);
+      final version = syncRepo.snapshotVersion('incident_comment');
+      // The incident list may contain just one last_comment. It is not a
+      // complete chat and must not be used as the initial catch-up cursor.
+      final synced = await syncRepo.getChatSyncedAt(incidentId);
+      final maxId = synced == null ? null : await syncRepo.getMaxCommentId(incidentId);
       final List<IncidentComment> fetched;
       if (maxId != null && maxId > 0) {
         fetched = await commentService.getComments(incidentId, afterId: maxId);
@@ -196,10 +203,16 @@ class IncidentChat extends _$IncidentChat {
         fetched = const [];
       }
 
-      if (fetched.isNotEmpty) {
-        await syncRepo.upsertComments(incidentId, fetched);
-      }
-      await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
+      if (!ref.mounted) return 0;
+      final saved = await syncRepo.applySnapshotIfCurrent('incident_comment', version, () async {
+        if (maxId == null) {
+          await syncRepo.replaceChatHistory(incidentId, fetched);
+        } else {
+          await syncRepo.upsertComments(incidentId, fetched);
+          await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
+        }
+      });
+      if (!saved || !ref.mounted) return 0;
       ref.invalidate(chatFreshnessProvider(incidentId));
       return fetched.length;
     } catch (e) {
@@ -233,15 +246,18 @@ class IncidentChat extends _$IncidentChat {
 
     final syncRepo = ref.read(syncRepositoryProvider);
     final me = ref.read(currentUserProvider).value;
+    final initialScope = ref.read(outboxActorScopeProvider);
+    final outboxRepo = ref.read(offlineOutboxRepositoryProvider);
+    final allowOffline = initialScope.organizationId > 0 && initialScope.userId > 0 &&
+        ref.read(canEditOfflineProvider) &&
+        ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentCommentCreate);
+    if ((incidentId < 0 || ref.read(isOfflineProvider)) && !allowOffline) {
+      throw const OfflineWriteNotPermitted();
+    }
 
     // Инцидент создан без сети (отрицательный tempId): используем зависимую
     // очередь pending_changes, чтобы комментарий ушёл после получения realId.
-    if (incidentId < 0) {
-      if (kIsWeb && hasFileBytes) {
-        throw Exception(
-          'Отправка файлов в браузере доступна только при подключении к сети',
-        );
-      }
+    if (incidentId < 0 && !hasAttachment) {
       await syncRepo.addCommentOffline(
         incidentId: incidentId,
         text: trimmed.isNotEmpty ? trimmed : '📎 ${attachmentName ?? 'Вложение'}',
@@ -270,42 +286,45 @@ class IncidentChat extends _$IncidentChat {
     }
 
     Future<WriteOutcome> enqueueToOutbox() async {
-      final scope = ref.read(outboxActorScopeProvider);
-      final outboxRepo = ref.read(offlineOutboxRepositoryProvider);
+      final scope = initialScope;
+      if (!allowOffline) throw const OfflineWriteNotPermitted();
       final preview = trimmed.isNotEmpty
           ? (trimmed.length > 48 ? '${trimmed.substring(0, 48)}…' : trimmed)
           : '📎 ${resolvedFileName ?? 'Файл'}';
-      await outboxRepo.enqueue(
-        organizationId: scope.organizationId,
-        userId: scope.userId > 0 ? scope.userId : (me?.id ?? 0),
-        idempotencyKey: clientMsgId,
-        operationType: OutboxOperationType.incidentChatMessage,
-        title: 'Чат #$incidentId: $preview',
-        endpoint: permanentFilePath != null
-            ? '/incidents/$incidentId/comments/with-attachment'
-            : '/incidents/$incidentId/comments/',
-        method: 'POST',
-        payload: {
-          'incident_id': incidentId,
-          'text': trimmed,
-          'client_message_id': clientMsgId,
-          'user_id': ?me?.id,
-          'author_name': ?(me?.fullName ?? me?.username),
-          'local_file_path': ?permanentFilePath,
-          'attachment_name': ?resolvedFileName,
-        },
-        docId: incidentId,
-      );
+      final blobKey = hasFileBytes ? 'chat:$clientMsgId' : null;
+      await outboxRepo.transaction(() async {
+        if (blobKey != null) {
+          await outboxRepo.blobs.put(blobKey, attachmentBytes!,
+              name: resolvedFileName, pinned: true);
+        }
+        await outboxRepo.enqueue(
+          organizationId: scope.organizationId,
+          userId: scope.userId > 0 ? scope.userId : (me?.id ?? 0),
+          idempotencyKey: clientMsgId,
+          operationType: OutboxOperationType.incidentChatMessage,
+          title: 'Чат #$incidentId: $preview',
+          endpoint: hasAttachment
+              ? '/incidents/$incidentId/comments/with-attachment'
+              : '/incidents/$incidentId/comments/',
+          method: 'POST',
+          payload: {
+            'incident_id': incidentId,
+            'text': trimmed,
+            'client_message_id': clientMsgId,
+            'user_id': ?me?.id,
+            'author_name': ?(me?.fullName ?? me?.username),
+            'local_file_path': ?permanentFilePath,
+            'attachment_name': ?resolvedFileName,
+            'attachment_blob': ?blobKey,
+          },
+          docId: incidentId,
+        );
+      });
       return WriteOutcome.queued;
     }
 
     final isOffline = ref.read(isOfflineProvider);
-    if (isOffline) {
-      if (hasFileBytes) {
-        throw Exception(
-          'Отправка файлов в браузере доступна только при подключении к сети',
-        );
-      }
+    if (isOffline || incidentId < 0) {
       return enqueueToOutbox();
     }
 
@@ -353,7 +372,7 @@ class IncidentChat extends _$IncidentChat {
       return WriteOutcome.sent;
     } catch (e) {
       // Обрыв сети / таймаут / 502-504 → НЕ теряем текст и файл, ставим в offline_outbox!
-      if (!hasFileBytes && wasNotDelivered(e)) {
+      if (isNetworkError(e)) {
         dev.log(
           'ChatProvider: Network error while sending, queued to offline_outbox: $e',
           name: 'Chat',

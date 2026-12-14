@@ -3,6 +3,8 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
 import 'package:teploservice_flutter/services/comment_service.dart';
@@ -42,9 +44,119 @@ void main() {
     );
   });
 
-  tearDown(() => db.close());
+  tearDown(() async {
+    worker.dispose();
+    await db.close();
+  });
 
   Future<List<PendingChangeDb>> all() => db.select(db.pendingChanges).get();
+
+  test('текстовые уровни инцидента не превращаются в критические при чтении с устройства', () async {
+    for (final (raw, code) in const [
+      ('critical', '1'), ('high', '2'), ('medium', '3'), ('low', '4'), ('3', '3'), (null, null),
+    ]) {
+      await repo.upsertIncidents([IncidentResponse(id: 39, title: 'Обращение', severity: raw)]);
+      expect((await repo.watchIncidentById(39).first)?.severity, code, reason: raw);
+    }
+    final id = await repo.saveIncidentOffline(create: IncidentCreate(title: 'Заявка', severity: 'medium'));
+    expect((await repo.watchIncidentById(id).first)?.severity, '3');
+    await repo.updateIncidentOffline(IncidentUpdate(id: id, severity: 'high'));
+    expect((await repo.watchIncidentById(id).first)?.severity, '2');
+  });
+
+  test('старт после закрытия во время отправки ждёт сессию и восстанавливает запись', () async {
+    await repo.saveIncidentOffline(create: IncidentCreate(title: 'Порыв'));
+    await repo.updatePendingStatus((await all()).single.id, 'syncing');
+    server.on('POST', '/api/v1/incidents/', (_) => const FakeReply(201, {
+      'id': 725, 'title': 'Порыв',
+    }));
+    worker.start(syncImmediately: false);
+    expect(server.calls, isEmpty);
+    expect(await worker.syncPending(), 1);
+    expect(server.calls, ['POST /api/v1/incidents/']);
+    expect(await all(), isEmpty);
+  });
+
+  test('правка во время повторного обрыва не меняет уже отправленный POST', () async {
+    final tempId = await repo.saveIncidentOffline(
+      create: IncidentCreate(title: 'Порыв'),
+    );
+    server.on('POST', '/api/v1/incidents/', (_) => const FakeReply.offline());
+    expect(await worker.syncPending(), 0);
+    expect(worker.interruptedByNetwork, isTrue);
+    final original = server.requests.single;
+    await repo.updateIncidentOffline(IncidentUpdate(id: tempId, title: 'Уточнение'));
+    final rows = await repo.getPendingChanges();
+    expect(rows, hasLength(2));
+    const version = '2026-12-14T02:03:04.123456+00:00';
+    server.on('POST', '/api/v1/incidents/', (_) => const FakeReply(201, {
+      'id': 725, 'title': 'Порыв', 'updated_at': version,
+    }));
+    server.on('PUT', '/api/v1/incidents/725', (_) => const FakeReply(200, {
+      'id': 725, 'title': 'Уточнение',
+    }));
+    expect(await worker.syncPending(), 2);
+    final replay = server.requests[1];
+    expect(replay.headers['Idempotency-Key'], original.headers['Idempotency-Key']);
+    expect(replay.data, original.data);
+    final update = server.requests.last;
+    expect(update.path, '/incidents/725');
+    expect(update.data['title'], 'Уточнение');
+    expect(update.headers['If-Unmodified-Since'], version);
+    expect(await all(), isEmpty);
+  });
+
+  test('потеря ответа на создание ЛС и перезапуск сохраняют следующую правку', () async {
+    final store = OfflineCacheStore(db);
+    final accounts = OfflineAccounts(repo, store);
+    final temp = await accounts.create(AccountCreate(locationId: 8, accountNumber: '007'));
+    server.on('POST', '/api/v1/accounts/', (_) => const FakeReply.offline());
+    expect(await worker.syncPending(), 0);
+    final original = server.requests.single;
+    await repo.resetStuckSyncing();
+    await accounts.update(temp, AccountUpdate(address: 'Квартира 14'));
+    expect(await repo.getPendingChanges(), hasLength(2));
+    const version = '2026-12-14T02:03:04.654321+00:00';
+    server.on('POST', '/api/v1/accounts/', (_) => const FakeReply(201, {
+      'id': 9, 'account_number': '007', 'location_id': 8, 'updated_at': version,
+    }));
+    server.on('PUT', '/api/v1/accounts/9', (_) => const FakeReply(200, {
+      'id': 9, 'account_number': '007', 'location_id': 8, 'address': 'Квартира 14',
+    }));
+    expect(await worker.syncPending(), 2);
+    final replay = server.requests[1];
+    expect(replay.data, original.data);
+    expect(replay.headers['Idempotency-Key'], original.headers['Idempotency-Key']);
+    final update = server.requests.last;
+    expect(update.path, '/accounts/9');
+    expect(update.headers['If-Unmodified-Since'], version);
+    expect((await store.getRecords('account')).single['address'], 'Квартира 14');
+    expect(await all(), isEmpty);
+  });
+
+  test('dispose завершает текущую отправку и оставляет следующие записи в очереди', () async {
+    for (final id in [1, 2]) {
+      await repo.enqueueChange(
+        entityType: 'incident',
+        entityId: id,
+        actionType: 'update',
+        payload: {'title': 'Инцидент $id'},
+      );
+      server.on('PUT', '/api/v1/incidents/$id', (_) {
+        worker.dispose();
+        return FakeReply(200, {'id': id});
+      });
+    }
+
+    final done = worker.activity.drain<void>();
+    expect(await worker.syncNow(), 1);
+    await done.timeout(const Duration(seconds: 2));
+    expect(await worker.syncNow(), 0);
+    expect(server.calls, ['PUT /api/v1/incidents/1']);
+    final pending = await repo.getPendingChanges();
+    expect(pending.single.entityId, 2);
+    expect(pending.single.retryCount, 0);
+  });
 
   test('созданный без сети инцидент и комментарий к нему уходят за один проход', () async {
     final tempId = await repo.saveIncidentOffline(
@@ -214,7 +326,7 @@ void main() {
       expect((puts[0].data as Map).containsKey(SyncRepository.baseVersionField), isFalse);
     });
 
-    test('409 помечает и остальные правки объекта; «применить» снимает проверку', () async {
+    test('409 сохраняет версию конфликта при массовом повторе', () async {
       await db.into(db.incidents).insert(IncidentsCompanion.insert(
             backendId: const Value(11),
             lastServerUpdateAt: Value(DateTime.utc(2026, 11, 1)),
@@ -230,7 +342,8 @@ void main() {
 
       await repo.retryAllFailed();
       final payloads = (await all()).map(SyncRepository.decodePayload);
-      expect(payloads.every((p) => !p.containsKey(SyncRepository.baseVersionField)), isTrue);
+      expect(payloads.every((p) => p.containsKey(SyncRepository.baseVersionField)), isTrue);
+      expect((await all()).map((c) => c.syncStatus).toSet(), {'conflict'});
     });
   });
 }

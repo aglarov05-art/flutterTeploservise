@@ -99,8 +99,6 @@ class _ManagementCompanyListScreenState
 
   @override
   Widget build(BuildContext context) {
-    final companiesAsync = ref.watch(managementCompaniesProvider);
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Управляющие компании'),
@@ -132,47 +130,49 @@ class _ManagementCompanyListScreenState
 
               // List
               Expanded(
-                child: companiesAsync.when(
-                  loading: () => const Center(child: CircularProgressIndicator()),
-                  error: (err, _) => IosEmptyState(
-                    icon: Icons.error_outline_rounded,
-                    iconColor: AppTheme.red(context),
-                    title: 'Ошибка загрузки',
-                    subtitle: '$err',
-                    action: FilledButton.icon(
-                      onPressed: () => ref.invalidate(managementCompaniesProvider),
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
-                      label: const Text('Повторить'),
-                    ),
-                  ),
-                  data: (companies) {
-                    // Apply search filter
-                    final filtered = _searchQuery.isEmpty
-                        ? companies
-                        : companies
-                            .where((c) => c.name
-                                .toLowerCase()
-                                .contains(_searchQuery.toLowerCase()))
-                            .toList();
-
-                    if (filtered.isEmpty) {
-                      return _buildEmptyState();
-                    }
-
-                    return RefreshIndicator(
-                      onRefresh: () async {
-                        ref.invalidate(managementCompaniesProvider);
-                      },
-                      child: ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
-                        itemCount: filtered.length,
-                        itemBuilder: (context, index) {
-                          final company = filtered[index];
-                          return _buildCompanyCard(company);
-                        },
+                child: Consumer(
+                  builder: (context, ref, _) => ref.watch(managementCompaniesProvider).when(
+                    loading: () => const Center(child: CircularProgressIndicator()),
+                    error: (err, _) => IosEmptyState(
+                      icon: Icons.error_outline_rounded,
+                      iconColor: AppTheme.red(context),
+                      title: 'Ошибка загрузки',
+                      subtitle: '$err',
+                      action: FilledButton.icon(
+                        onPressed: () => ref.invalidate(managementCompaniesProvider),
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: const Text('Повторить'),
                       ),
-                    );
-                  },
+                    ),
+                    data: (companies) {
+                      // Apply search filter
+                      final filtered = _searchQuery.isEmpty
+                          ? companies
+                          : companies
+                              .where((c) => c.name
+                                  .toLowerCase()
+                                  .contains(_searchQuery.toLowerCase()))
+                              .toList();
+
+                      if (filtered.isEmpty) {
+                        return _buildEmptyState();
+                      }
+
+                      return RefreshIndicator(
+                        onRefresh: () async {
+                          ref.invalidate(managementCompaniesProvider);
+                        },
+                        child: ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
+                          itemCount: filtered.length,
+                          itemBuilder: (context, index) {
+                            final company = filtered[index];
+                            return _buildCompanyCard(company);
+                          },
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
             ],

@@ -492,6 +492,7 @@ class CashierDocumentDetails {
   final List<CashierLedgerEvent> ledger;
   final Map<String, dynamic>? accountingStart;
   final String? estimatedPeriodFrom;
+  final List<ReceiptDebtItem> debtBreakdown;
   final LegalCaseSummary? legalCase;
   final bool hasCourtDecision;
   final Map<String, dynamic> raw;
@@ -540,6 +541,7 @@ class CashierDocumentDetails {
     required this.ledger,
     this.accountingStart,
     this.estimatedPeriodFrom,
+    this.debtBreakdown = const [],
     this.legalCase,
     this.hasCourtDecision = false,
     required this.raw,
@@ -620,6 +622,10 @@ class CashierDocumentDetails {
           ? Map<String, dynamic>.from(j['accounting_start'] as Map)
           : null,
       estimatedPeriodFrom: j['estimated_period_from']?.toString(),
+      debtBreakdown: ((j['debt_breakdown'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => ReceiptDebtItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
       legalCase: parsedLegalCase,
       hasCourtDecision: parsedHasCourtDecision,
       raw: Map<String, dynamic>.from(j),
@@ -663,6 +669,7 @@ class CashierDocumentDetails {
       ledger: ledger,
       accountingStart: accountingStart,
       estimatedPeriodFrom: estimatedPeriodFrom,
+      debtBreakdown: debtBreakdown,
       legalCase: nextLegalCase,
       hasCourtDecision: nextHasDecision,
       raw: nextRaw,
@@ -905,7 +912,9 @@ class CashierDocumentDetails {
       periodHistory: periodHistory,
       ledger: [...ledger, ...optimisticEvents],
       accountingStart: accountingStart,
-      estimatedPeriodFrom: estimatedPeriodFrom,
+      // Остатки по месяцам устарели до подтверждения локальных платежей.
+      estimatedPeriodFrom: optimisticEvents.isEmpty ? estimatedPeriodFrom : null,
+      debtBreakdown: optimisticEvents.isEmpty ? debtBreakdown : const [],
       legalCase: legalCase,
       hasCourtDecision: hasCourtDecision,
       raw: raw,
@@ -1007,6 +1016,8 @@ class OperationPreviewResult {
   final List<Map<String, dynamic>> coveredPeriods;
   final String? periodFrom;
   final String? periodTo;
+  final String? periodDisplayHeader;
+  final double? roundingDelta;
   final Map<String, double> distribution;
   final List<AffectedFuturePeriod> affectedFuturePeriods;
   final CashierUndoSummary? targetOperation;
@@ -1034,6 +1045,8 @@ class OperationPreviewResult {
     required this.coveredPeriods,
     this.periodFrom,
     this.periodTo,
+    this.periodDisplayHeader,
+    this.roundingDelta,
     required this.distribution,
     required this.affectedFuturePeriods,
     this.targetOperation,
@@ -1075,6 +1088,8 @@ class OperationPreviewResult {
           .toList(),
       periodFrom: j['period_from']?.toString(),
       periodTo: j['period_to']?.toString(),
+      periodDisplayHeader: j['period_display_header']?.toString(),
+      roundingDelta: j['rounding_delta'] == null ? null : _toDouble(j['rounding_delta']),
       distribution: distRaw.map((k, v) => MapEntry(k, _toDouble(v))),
       affectedFuturePeriods: ((j['affected_future_periods'] as List?) ?? const [])
           .whereType<Map>()
@@ -2071,6 +2086,7 @@ class ReceiptDataModel {
     CashierDocumentDetails details, {
     Map<String, dynamic>? orgRequisites,
     bool isOfflinePending = true,
+    String? receiptNumber,
   }) {
     final periodLabel = formatPeriodRu(details.periodDate);
     final totalDebtStart = _round2(details.totals.debtStart);
@@ -2228,7 +2244,7 @@ class ReceiptDataModel {
     return ReceiptDataModel(
       docId: details.id,
       receiptScope: 'document',
-      receiptNumber: 'Ч-${details.id}${isOfflinePending ? '-ОФЛ' : ''}',
+      receiptNumber: receiptNumber ?? 'Ч-${details.id}${isOfflinePending ? '-ОФЛ' : ''}',
       paymentDate: nowIso,
       cashierName: configuredCashier,
       accountNumber: details.accountNumber,

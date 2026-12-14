@@ -1,39 +1,57 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
 import '../services/management_company_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 
-/// Provider for the full list of management companies (реактивный к WS: УК и привязки домов).
-final managementCompaniesProvider = FutureProvider<List<ManagementCompanyResponse>>((ref) async {
-  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
+/// Start a fresh authorised read immediately, without building a loading
+/// frame for each edit. Only the newest request can update this subscription.
+Stream<T> _companyUpdates<T>(Ref ref, Future<T> Function() read, {String? id}) {
+  ref.watch(currentOrganizationProvider);
   final bus = ref.watch(realtimeEventBusProvider);
-  final sub = bus
-      .onEntitiesCoalesced(const {'management_company', 'saved_location'})
-      .listen((_) {
-    ref.invalidateSelf();
-  });
-  ref.onDispose(sub.cancel);
-  final service = ref.watch(managementCompanyServiceProvider);
-  return service.getAllManagementCompanies();
-});
+  final results = StreamController<T>();
+  var serial = 0;
+  Future<void> fetch() async {
+    if (results.isClosed) return;
+    final ticket = ++serial;
+    try {
+      final value = await read();
+      if (ticket == serial && !results.isClosed) results.add(value);
+    } catch (error, stack) {
+      if (ticket == serial && !results.isClosed) results.addError(error, stack);
+    }
+  }
 
-/// Provider for a single management company by ID (реактивный к WS: УК и дома).
-final managementCompanyDetailProvider = FutureProvider.family<ManagementCompanyResponse, String>((ref, id) async {
-  ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
-  final bus = ref.watch(realtimeEventBusProvider);
   final sub = bus
       .onEntitiesCoalesced(
         const {'management_company', 'saved_location'},
-        where: (e) =>
-            e.isBulkReload ||
-            e.entityType == 'saved_location' ||
-            e.affectsId(id),
+        readsFromServer: true,
+        where: (event) =>
+            id == null ||
+            event.entityType != 'management_company' ||
+            event.matchesEntity('saved_location') ||
+            event.affectsId(id),
       )
-      .listen((_) {
-    ref.invalidateSelf();
+      .listen((_) => unawaited(fetch()));
+  ref.onDispose(() {
+    ++serial;
+    unawaited(sub.cancel());
+    unawaited(results.close());
   });
-  ref.onDispose(sub.cancel);
-  final service = ref.watch(managementCompanyServiceProvider);
-  return service.getManagementCompany(id);
-});
+  unawaited(fetch());
+  return results.stream;
+}
+
+final managementCompaniesProvider =
+    StreamProvider.autoDispose<List<ManagementCompanyResponse>>((ref) {
+      final api = ref.watch(managementCompanyServiceProvider);
+      return _companyUpdates(ref, api.getAllManagementCompanies);
+    });
+
+final managementCompanyDetailProvider = StreamProvider.autoDispose
+    .family<ManagementCompanyResponse, String>((ref, id) {
+      final api = ref.watch(managementCompanyServiceProvider);
+      return _companyUpdates(ref, () => api.getManagementCompany(id), id: id);
+    });

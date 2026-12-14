@@ -334,6 +334,50 @@ void main() {
   // ═══════════════════════════════════════════════════════════════════════
 
   group('MeterFormSheet dynamic fields & GIS-lock', () {
+    testWidgets('Смена дома снимает привязку старого ЛС, доступны все страницы ЛС', (tester) async {
+      tester.view.physicalSize = const Size(900, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final adapter = _MockAdapter();
+      adapter.jsonHandlers['GET /locations/'] = (_) => [
+        {'id': 10, 'name': 'Дом А'},
+        {'id': 11, 'name': 'Дом Б'},
+      ];
+      adapter.jsonHandlers['GET /accounts/'] = (opts) {
+        final q = opts.queryParameters;
+        if (q['location_id'] == 10) return [{'id': 12, 'account_number': 'Тест-А'}];
+        return List.generate(501, (i) => {'id': i + 1000, 'account_number': 'Б-${i + 1}'})
+            .skip(q['skip'] as int)
+            .take(q['limit'] as int)
+            .toList();
+      };
+      final dio = Dio()..httpClientAdapter = adapter;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [dioProvider.overrideWithValue(dio)],
+        child: const MaterialApp(
+          home: Scaffold(body: MeterFormSheet(defaultLocationId: 10, defaultAccountId: 12)),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Л/С Тест-А'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('meter_form_location_dropdown')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Дом Б').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Л/С Тест-А'), findsNothing);
+      expect(find.text('Л/С не привязан'), findsOneWidget);
+      await tester.tap(find.text('Выбрать Л/С'));
+      await tester.pumpAndSettle();
+      final search = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+      await tester.enterText(search, 'Б-501');
+      await tester.pumpAndSettle();
+      expect(find.text('Л/С Б-501'), findsOneWidget);
+      await tester.tap(find.text('Л/С Б-501'));
+      await tester.tap(find.text('Готово'));
+      await tester.pumpAndSettle();
+      expect(find.text('Л/С Б-501'), findsOneWidget);
+    });
+
     testWidgets('adapts fields by meter kind, resource, auto_calc_volume and shows GIS-lock', (tester) async {
       tester.view.physicalSize = const Size(900, 1000);
       tester.view.devicePixelRatio = 1.0;
@@ -691,6 +735,39 @@ void main() {
   // ═══════════════════════════════════════════════════════════════════════
 
   group('MeterGisExchangeSheet wizard', () {
+    testWidgets('В мастере ГИС можно найти дом за пределами первых двенадцати', (tester) async {
+      tester.view.physicalSize = const Size(900, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final adapter = _MockAdapter();
+      adapter.jsonHandlers['GET /locations/'] = (_) => List.generate(
+            101, (i) => {'id': i + 1, 'name': 'Дом ${i + 1}'},
+          );
+      adapter.jsonHandlers['POST /meters/gis/validate'] = (_) => {
+            'mode': 'info',
+            'items': [],
+          };
+      final dio = Dio()..httpClientAdapter = adapter;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [dioProvider.overrideWithValue(dio)],
+        child: const MaterialApp(home: Scaffold(body: MeterGisExchangeSheet())),
+      ));
+      await tester.pumpAndSettle();
+
+      final field = find.descendant(
+        of: find.byType(DropdownMenu<int>),
+        matching: find.byType(TextField),
+      );
+      await tester.tap(field);
+      await tester.enterText(field, 'Дом 101');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Дом 101').last);
+      await tester.pumpAndSettle();
+      final request = adapter.calls.lastWhere((c) => c.path == '/meters/gis/validate');
+      expect(request.data['location_ids'], [101]);
+      expect(find.widgetWithText(FilterChip, 'Дом 101'), findsOneWidget);
+    });
+
     testWidgets('runs pre-flight validation, downloads valid export, imports dry-run then apply', (tester) async {
       tester.view.physicalSize = const Size(1000, 900);
       tester.view.devicePixelRatio = 1.0;

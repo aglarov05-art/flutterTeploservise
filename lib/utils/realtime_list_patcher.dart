@@ -29,6 +29,21 @@ class RealtimeListPatcher {
     return ids;
   }
 
+  /// Окно серверной пагинации нельзя расширять по одному событию.
+  /// Строки за его пределами, вставки и смена порядка требуют свежего окна.
+  static bool canPatchWindow(
+    RealtimeDomainEvent event,
+    Set<int> loadedIds,
+  ) {
+    if (event.action == RealtimeAction.delete) {
+      final ids = _deleteTargetIds(event);
+      return ids.isNotEmpty && ids.every((id) => loadedIds.contains(int.tryParse(id)));
+    }
+    if (event.action != RealtimeAction.update || event.entityData == null) return false;
+    final rawId = event.entityData?['id'] ?? event.entityId;
+    return loadedIds.contains(int.tryParse('$rawId'));
+  }
+
   /// Очищает множество выбранных элементов [selected] от ID, которых больше нет
   /// в обновлённом списке [nextItems], не сбрасывая остальное выделение.
   static Set<K> pruneSelection<K, T>(
@@ -42,7 +57,9 @@ class RealtimeListPatcher {
       final id = idOf(item);
       if (id != null) alive.add(id);
     }
-    return selected.where(alive.contains).toSet();
+    // Все экраны держат final Set и используют его для отправки массовой команды.
+    selected.retainAll(alive);
+    return selected;
   }
 
   /// Применяет [event] к списку [current].

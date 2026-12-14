@@ -98,6 +98,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
+  int _request = 0;
   bool _autoFilling = false;
   String? _error;
   late final LiveConflictController _conflictCtrl;
@@ -127,20 +128,15 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
     _load();
     subscribeRealtime(
       {'house_work'},
-      onEvents: (events) {
-        if (!_dirty) {
-          _load(silent: true);
-        } else {
-          _conflictCtrl.markDirty('items');
-          for (final ev in events) {
-            _conflictCtrl.handleRemoteEvent(ev);
-          }
-        }
+      readsFromServer: true,
+      onEvents: (_) => _load(silent: true),
+      where: (e) {
+        if (e.isSystemReload) return true;
+        final owner = e.locationId ?? e.changes?['location_id'] ??
+            (e.parentType == 'saved_location' ? e.parentId : null);
+        if (owner != null && owner.toString() != widget.locationId.toString()) return false;
+        return true;
       },
-      where: (e) =>
-          e.action == RealtimeAction.reload ||
-          e.locationId == widget.locationId ||
-          e.parentId == widget.locationId,
     );
   }
 
@@ -170,6 +166,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
+    final request = ++_request;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -182,6 +179,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
         dio.get('/house-works/${widget.locationId}'),
         dio.get('/house-works/catalog'),
       ]);
+      if (!mounted || request != _request) return;
       final worksData = responses[0].data as Map<String, dynamic>;
       final catalogData = responses[1].data as Map<String, dynamic>;
 
@@ -194,20 +192,34 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
 
       _buildTree(catalogItems);
 
-      if (!mounted) return;
+      if (_dirty) {
+        final version = worksData['updated_at']?.toString();
+        if (version == null || version != _conflictCtrl.baseVersion) {
+          _conflictCtrl.markDirty('items');
+          _conflictCtrl.handleRemoteEvent(RealtimeDomainEvent.fromActionMap({
+            'entity_type': 'house_work',
+            'entity_id': widget.locationId,
+            'action_type': 'update',
+            'entity_data': worksData,
+          }));
+        }
+        setState(() => _loading = false);
+        return;
+      }
       _conflictCtrl.resetDirty(
         newBaseVersion: worksData['updated_at']?.toString(),
       );
       setState(() {
         _items = items;
+        _error = null;
         _dirty = false;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _loading = false;
-        _error = _errorText(e);
+        if (!silent || _items.isEmpty) _error = _errorText(e);
       });
     }
   }
@@ -266,7 +278,8 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
   }
 
   Future<void> _save() async {
-    if (!_conflictCtrl.canSave) return;
+    if (_conflictCtrl.hasWarning) return;
+    ++_request;
     setState(() => _saving = true);
     try {
       final dio = ref.read(dioProvider);
@@ -541,7 +554,7 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
                               )
                             : FilledButton.icon(
                                 onPressed:
-                                    (_dirty && _conflictCtrl.canSave) ? _save : null,
+                                    (_dirty && !_conflictCtrl.hasWarning) ? _save : null,
                                 icon: const Icon(Icons.save_rounded, size: 18),
                                 label: const Text('Сохранить'),
                               ),

@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show File;
+import 'package:universal_io/universal_io.dart' show File;
 
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -27,6 +27,7 @@ import '../widgets/address_matcher_widgets.dart';
 import '../widgets/ai_data_consent_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
+import 'local_address_compare_screen.dart';
 
 /// Экран «Сравнение адресов» — спокойный 3-шаговый сценарий:
 ///   Шаг 1. Выбор списков (файл ↔ база сервера / два файла / шаблоны + недавние проверки)
@@ -240,7 +241,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _refreshRecentSessions();
         }
       },
-      window: const Duration(milliseconds: 150),
+      readsFromServer: true,
     );
     _wsStateSub = ref.read(realtimeServiceProvider).connectionState.listen((connected) {
       if (!mounted) return;
@@ -297,6 +298,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _initLoad() async {
+    if (ref.read(isOfflineProvider)) {
+      setState(() => _loadingMeta = false);
+      return;
+    }
     setState(() => _loadingMeta = true);
     try {
       final svc = ref.read(addressMatcherServiceProvider);
@@ -384,7 +389,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() => _loadingMeta = false);
-      _showSnack('Ошибка загрузки настроек: ${_errText(e)}', isError: true);
+      if (!ref.read(isOfflineProvider)) {
+        _showSnack('Ошибка загрузки настроек: ${_errText(e)}', isError: true);
+      }
     }
   }
 
@@ -3117,9 +3124,33 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   // ШАГ 1: Выбор списков (минимум шума, максимум ясности)
   // ═════════════════════════════════════════════════════════════════════════
 
+  Widget _localCompareButton() => ActionChip(
+    key: const ValueKey('local_address_compare'),
+    visualDensity: VisualDensity.compact,
+    avatar: const Icon(Icons.offline_bolt_outlined, size: 17),
+    label: const Text('Сверить на устройстве'),
+    onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => LocalAddressCompareScreen(
+        filePickerOverride: widget.filePickerOverride,
+        compareApartments: _matchMode == 'apartments',
+      ),
+    )),
+  );
+
   Widget _buildStep1Setup() {
-    if (_loadingMeta) {
-      return const Center(child: CircularProgressIndicator());
+    final offline = ref.watch(isOfflineProvider);
+    if (_loadingMeta || (offline && _summary == null)) {
+      return ListView(
+        padding: const EdgeInsets.all(20),
+        children: [
+          Text('Что проверяем', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 6),
+          const Text('Сравните два списка CSV или XLSX либо проверьте адреса по сохранённым домам. Файлы останутся на устройстве.'),
+          Align(alignment: Alignment.centerLeft, child: _localCompareButton()),
+          if (_loadingMeta && !offline) const LinearProgressIndicator(),
+          if (offline) const Text('Серверные проверки, DaData и ИИ будут доступны при подключении.'),
+        ],
+      );
     }
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 920;
@@ -3212,11 +3243,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 ],
               ),
               const SizedBox(height: 10),
-              // 2 лаконичных статус-чипа с переходом в Настройки и словарь
+              // Автономная сверка и настройки поиска
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
+                  _localCompareButton(),
                   ActionChip(
                     visualDensity: VisualDensity.compact,
                     avatar: Icon(

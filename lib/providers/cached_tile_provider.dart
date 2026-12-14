@@ -1,12 +1,51 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:dio_cache_interceptor/dio_cache_interceptor.dart';
 import 'package:http_cache_hive_store/http_cache_hive_store.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/painting.dart' show ImageProvider;
 import 'package:flutter_map_cache/flutter_map_cache.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:path_provider/path_provider.dart';
 import '../utils/app_logger.dart';
+
+/// Офлайн читаем хранилище напрямую. Даже отсутствующий или устаревший
+/// тайл не вызывает HTTP-запроса. Прозрачную подложку не сохраняем в Hive.
+class OfflineTileProvider extends TileProvider {
+  OfflineTileProvider(CacheStore? Function() store) {
+    _dio.interceptors.add(InterceptorsWrapper(onRequest: (request, handler) async {
+      List<int>? bytes;
+      try {
+        final key = CacheOptions.defaultCacheKeyBuilder(url: request.uri);
+        bytes = (await store()?.get(key))?.content;
+      } catch (e) {
+        logDebug('⚠️ [TileCache] Не удалось прочитать тайл: $e');
+      }
+      handler.resolve(Response<List<int>>(
+        requestOptions: request,
+        statusCode: 200,
+        data: bytes == null || bytes.isEmpty ? TileProvider.transparentImage : bytes,
+      ));
+    }));
+  }
+
+  final _dio = Dio();
+
+  @override
+  bool get supportsCancelLoading => true;
+
+  @override
+  ImageProvider<Object> getImageWithCancelLoadingSupport(
+    TileCoordinates coordinates,
+    TileLayer options,
+    Future<void> cancelLoading,
+  ) => CachedImageProvider(
+        dio: _dio,
+        url: getTileUrl(coordinates, options),
+        headers: headers,
+        cancelLoading: cancelLoading,
+      );
+}
 
 /// Singleton that provides a cached [TileProvider] for flutter_map.
 ///
@@ -32,6 +71,19 @@ class CachedTileProviderManager {
   ];
 
   CacheStore? _store;
+  late final TileProvider offlineTileProvider = OfflineTileProvider(() => _store);
+
+  CachedTileProvider _onlineProvider() => CachedTileProvider(
+        store: _store!,
+        dio: Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 5),
+          receiveTimeout: const Duration(seconds: 8),
+        )),
+        maxStale: const Duration(days: 365),
+        hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
+        hitCacheOnNetworkFailure: true,
+      );
+
   bool _initialized = false;
   String? _cachePath;
 
@@ -42,25 +94,18 @@ class CachedTileProviderManager {
   /// Must be called once at app startup (e.g., in main.dart).
   Future<void> init() async {
     if (_initialized) return;
-    // На Web браузер кэширует тайлы сам через HTTP-кэш; файловый HiveCacheStore не нужен.
-    if (kIsWeb) {
-      _initialized = false;
-      return;
+    // A null Hive path selects IndexedDB in the browser.
+    if (!kIsWeb) {
+      final dir = await getApplicationSupportDirectory();
+      _cachePath = '${dir.path}/map_tile_cache';
     }
-    final dir = await getApplicationSupportDirectory();
-    _cachePath = '${dir.path}/map_tile_cache';
 
     try {
       _store = HiveCacheStore(
-        _cachePath!,
+        _cachePath,
         hiveBoxName: 'map_tiles',
       );
-      _cachedProvider = CachedTileProvider(
-        store: _store!,
-        maxStale: const Duration(days: 365),
-        hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
-        hitCacheOnNetworkFailure: true,
-      );
+      _cachedProvider = _onlineProvider();
       _initialized = true;
     } catch (e) {
       // Hive box corrupted at init — удаляем и пересоздаём
@@ -74,20 +119,15 @@ class CachedTileProviderManager {
     try {
       await _store?.close();
       _store = null;
-      final cacheDir = Directory(_cachePath!);
-      if (await cacheDir.exists()) {
-        await cacheDir.delete(recursive: true);
+      if (!kIsWeb) {
+        final cacheDir = Directory(_cachePath!);
+        if (await cacheDir.exists()) await cacheDir.delete(recursive: true);
       }
       _store = HiveCacheStore(
-        _cachePath!,
+        _cachePath,
         hiveBoxName: 'map_tiles',
       );
-      _cachedProvider = CachedTileProvider(
-        store: _store!,
-        maxStale: const Duration(days: 365),
-        hitCacheOnErrorCodes: _hitCacheOnErrorCodes,
-        hitCacheOnNetworkFailure: true,
-      );
+      _cachedProvider = _onlineProvider();
       _initialized = true;
       logDebug('✅ [TileCache] Cache recreated successfully');
     } catch (e) {

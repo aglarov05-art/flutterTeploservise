@@ -1,8 +1,9 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
 import '../utils/offline_write.dart';
 
 final commentServiceProvider = Provider<CommentService>((ref) {
@@ -34,6 +35,9 @@ class CommentService {
       '/incidents/$incidentId/comments/',
       queryParameters: query.isEmpty ? null : query,
     );
+    if (response.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Offline response is not an authoritative chat history');
+    }
     return (response.data as List)
         .map((e) => IncidentComment.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
@@ -123,18 +127,21 @@ class CommentService {
 
   /// Скачивает вложение сообщения чата с авторизацией и сохраняет в [savePath].
   Future<File> downloadAttachment(String attachmentUrl, String savePath) async {
-    final cleanPath = attachmentUrl.startsWith('/api/v1')
-        ? attachmentUrl.substring('/api/v1'.length)
-        : attachmentUrl;
-    await _dio.download(cleanPath, savePath);
-    return File(savePath);
+    final bytes = await downloadAttachmentBytes(attachmentUrl);
+    return File(savePath).writeAsBytes(bytes);
   }
 
   /// Скачивает вложение сообщения чата в байты (для Web и кроссплатформенного экспорта).
   Future<List<int>> downloadAttachmentBytes(String attachmentUrl) async {
-    final cleanPath = attachmentUrl.startsWith('/api/v1')
-        ? attachmentUrl.substring('/api/v1'.length)
-        : attachmentUrl;
+    final base = Uri.parse(_dio.options.baseUrl);
+    final url = base.resolve(attachmentUrl);
+    final cleanPath = url.path.startsWith('/api/v1/')
+        ? url.path.substring('/api/v1'.length)
+        : url.path;
+    if (url.origin != base.origin ||
+        !RegExp(r'^/incidents/\d+/comments/\d+/attachment$').hasMatch(cleanPath)) {
+      throw const FormatException('Некорректный адрес вложения');
+    }
     final resp = await _dio.get<List<int>>(
       cleanPath,
       options: Options(responseType: ResponseType.bytes),

@@ -33,6 +33,7 @@ Future<void> showHouseDetailSheet(
   BuildContext context, {
   required SavedLocationResponse initialLocation,
   required void Function(SavedLocationResponse loc) onEditLocation,
+  ValueChanged<SavedLocationResponse>? onDraw3DBuilding,
   required void Function(SavedLocationResponse loc) onDeleteLocation,
   required void Function(BoilerHouseResponse bh) onOpenBoilerIncidents,
   required void Function(SavedLocationResponse loc) onOpenLocationIncidents,
@@ -48,6 +49,7 @@ Future<void> showHouseDetailSheet(
     builder: (sheetCtx) => _HouseDetailSheet(
       initialLocation: initialLocation,
       onEditLocation: onEditLocation,
+      onDraw3DBuilding: onDraw3DBuilding,
       onDeleteLocation: onDeleteLocation,
       onOpenBoilerIncidents: onOpenBoilerIncidents,
       onOpenLocationIncidents: onOpenLocationIncidents,
@@ -59,6 +61,7 @@ Future<void> showHouseDetailSheet(
 
 class _HouseDetailSheet extends ConsumerStatefulWidget {
   final SavedLocationResponse initialLocation;
+  final ValueChanged<SavedLocationResponse>? onDraw3DBuilding;
   final void Function(SavedLocationResponse loc) onEditLocation;
   final void Function(SavedLocationResponse loc) onDeleteLocation;
   final void Function(BoilerHouseResponse bh) onOpenBoilerIncidents;
@@ -68,6 +71,7 @@ class _HouseDetailSheet extends ConsumerStatefulWidget {
 
   const _HouseDetailSheet({
     required this.initialLocation,
+    this.onDraw3DBuilding,
     required this.onEditLocation,
     required this.onDeleteLocation,
     required this.onOpenBoilerIncidents,
@@ -792,6 +796,17 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             onOpenLocationIncidents(loc);
           },
         ),
+        if (canUpdateLocation && widget.onDraw3DBuilding != null)
+          IosNavTile(
+            icon: Icons.view_in_ar_rounded,
+            iconColor: accent,
+            title: 'Изменить 3D-контур',
+            subtitle: 'Стены, высота и этажность на карте',
+            onTap: () {
+              Navigator.pop(sheetCtx);
+              widget.onDraw3DBuilding!(loc);
+            },
+          ),
         if (canUpdateLocation)
           IosNavTile(
             icon: isOffBalance

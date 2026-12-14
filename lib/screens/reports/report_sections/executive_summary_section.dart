@@ -122,6 +122,19 @@ class ExecutiveInsightsCard extends StatelessWidget {
       final balAdj = (overview['balance_adjustment'] as num?)?.toDouble() ?? 0;
       final adjCount = (overview['accounts_with_adjustment_count'] as num?)?.toInt() ?? 0;
 
+      if (overview['interval_debt_end'] != null) {
+        out.add(_InsightItem(
+          Icons.calculate_outlined, AppTheme.systemIndigo, balanceCheckLabel(overview),
+        ));
+        final archived = (overview['archived_in_range_debt'] as num?)?.toDouble() ?? 0;
+        if (archived.abs() >= 0.005) {
+          out.add(_InsightItem(
+            Icons.archive_outlined, AppTheme.orange(context),
+            'В оборотах учтены выбывшие ЛС с долгом ${fmtRub(archived)}. В срезе последнего месяца этих ЛС нет.',
+          ));
+        }
+      }
+
       if (isOpenPeriod && currentDue > 0.01) {
         out.add(_InsightItem(
           Icons.schedule_rounded,

@@ -17,6 +17,7 @@ import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
+import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
@@ -92,6 +93,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   int? _defaultLocationId;
 
   bool _busy = false;
+  int _request = 0;
+  int _revision = 0;
+  bool _refreshing = false;
   String? _error;
   BulkResult? _result;
 
@@ -112,9 +116,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     _load();
     subscribeRealtime(
       const {'account', 'saved_location', 'boiler_house'},
-      window: const Duration(milliseconds: 250),
+      readsFromServer: true,
       onEvents: (events) {
-        if (_busy) return;
+        ++_revision;
         final hintedIds = <int>{};
         for (final e in events) {
           if (e.locationId != null) hintedIds.add(e.locationId!);
@@ -146,6 +150,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     bool silent = false,
     Set<int> changedHintIds = const {},
   }) async {
+    final request = ++_request;
+    _refreshing = true;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -155,7 +161,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     final prevById = {for (final h in _houses) h.id: h};
     try {
       final info = await ref.read(accountsBulkServiceProvider).houses();
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       final houses = info.houses;
       final changed = <int>{};
       if (silent && prevById.isNotEmpty) {
@@ -171,9 +177,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         }
       }
       setState(() {
+        _loadError = null;
         _houses = houses;
         _orphanAccounts = info.orphanAccounts;
-        if (!silent) {
+        if (!silent || _loading) {
           // По умолчанию отмечается то, что нужно создавать: дом без
           // счетов и с заполненным числом квартир. В режиме очистки не
           // отмечается ничего — см. _applyDefaultSelection.
@@ -201,12 +208,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (silent && _houses.isNotEmpty) return;
       setState(() {
         _loadError = _errorText(e);
         _loading = false;
       });
+    } finally {
+      if (request == _request) _refreshing = false;
     }
   }
 
@@ -377,7 +386,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   // ─────────────────────── очистка и дубли ───────────────────────
 
   /// Чистка дублей адресной базы: сначала пробный прогон, потом спрос.
+  bool _confirmStillCurrent(int revision) {
+    if (revision == _revision && !_refreshing) return true;
+    _toast('Данные изменились. Проверьте обновлённый список и повторите действие.');
+    return false;
+  }
+
   Future<void> _dedupe() async {
+    final revision = _revision;
     setState(() {
       _busy = true;
       _error = null;
@@ -415,7 +431,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       confirmLabel: 'Убрать',
       icon: Icons.cleaning_services_rounded,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || !_confirmStillCurrent(revision)) return;
 
     setState(() => _busy = true);
     try {
@@ -463,6 +479,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   }
 
   Future<void> _clear() async {
+    final revision = _revision;
     final count = _selectedAccountsCount;
     final confirmed = await showDialog<bool>(
       context: context,
@@ -524,7 +541,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_confirmStillCurrent(revision)) return;
 
     setState(() {
       _busy = true;
@@ -559,8 +576,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   Future<void> _preview() => _run(dryRun: true);
 
   Future<void> _create() async {
+    final revision = _revision;
     final confirmed = await _confirm();
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || !_confirmStillCurrent(revision)) return;
     await _run(dryRun: false);
   }
 
@@ -685,12 +703,16 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
               accountType: _accountType,
               dryRun: dryRun,
             );
+      if (!mounted) return;
       setState(() => _result = result);
+      if (result.offlineQueued) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineSavedMessage)));
+      }
       // После реального создания перечитываем список: у домов
       // изменилось число счетов, и галочки должны сняться сами.
       if (!dryRun) await _load();
     } catch (e) {
-      setState(() => _error = _errorText(e));
+      if (mounted) setState(() => _error = _errorText(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }

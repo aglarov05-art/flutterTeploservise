@@ -2,9 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/database/database.dart' show AppDatabase;
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/accounts_bulk_service.dart';
 import 'package:teploservice_flutter/services/boiler_house_service.dart';
@@ -12,15 +13,9 @@ import 'package:teploservice_flutter/services/comment_service.dart';
 import 'package:teploservice_flutter/services/data_import_service.dart';
 import 'package:teploservice_flutter/services/gis_service.dart';
 import 'package:teploservice_flutter/services/incident_report_service.dart';
+import 'package:teploservice_flutter/services/meter_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
-
-class _FakeSyncRepository implements SyncRepository {
-  @override
-  Future<void> upsertBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
 
 class _MockDioAdapter implements HttpClientAdapter {
   RequestOptions? lastRequest;
@@ -142,6 +137,46 @@ void main() {
       expect(result.exported, equals(12));
       expect(result.skipped, equals(1));
       expect(result.warnings, equals(['Нет ФИАС у дома #5']));
+    });
+
+    test('GIS preserves ZIP downloads without Content-Disposition', () async {
+      final adapter = _MockDioAdapter();
+      final dio = createDio(adapter);
+      final gis = GisService(dio);
+      adapter.replyBytes([80, 75, 3, 4], headers: {
+        Headers.contentTypeHeader: ['application/zip'],
+        'x-export-exported': ['5001'],
+      });
+      final period = DateTime(2026, 11, 18);
+      final result = await gis.exportPaymentDocuments(period: period);
+      expect(result.fileName, endsWith('.zip'));
+      expect(result.isArchive, isTrue);
+      expect(result.bytes, [80, 75, 3, 4]);
+      expect(result.exported, 5001);
+      expect(adapter.lastRequest!.queryParameters, {'period': '2026-11-01'});
+      final meters = await MeterService(dio).exportGisInfo();
+      expect(meters.fileName, endsWith('.zip'));
+      expect(adapter.lastRequest!.queryParameters['only_valid'], isTrue);
+    });
+
+    test('GIS answers can be downloaded again without a new mark', () async {
+      final adapter = _MockDioAdapter();
+      final gis = GisService(createDio(adapter));
+      adapter.replyBytes([1, 2], headers: {
+        'x-export-warnings': [Uri.encodeComponent('Ответ слишком длинный')],
+      });
+      final first = await gis.exportAnswers(onlyUnsent: true);
+      expect(adapter.lastRequest!.queryParameters, {
+        'only_unsent': true,
+        'mark_sent': true,
+      });
+      expect(first.hasIssues, isTrue);
+      expect(first.warnings.single, 'Ответ слишком длинный');
+      await gis.exportAnswers(markSent: false);
+      expect(adapter.lastRequest!.queryParameters, {
+        'only_unsent': false,
+        'mark_sent': false,
+      });
     });
 
     test('importUpload and importPortalBundleFiles send FormData from bytes', () async {
@@ -281,11 +316,15 @@ void main() {
       final adapter = _MockDioAdapter();
       adapter.replyJson({
         'id': 11,
-        'url': '/uploads/boiler_11.jpg',
+        'url': '/uploads/photos/boiler_house/3/boiler_11.jpg',
         'created_at': '2026-11-25T00:00:00Z',
       });
 
-      final service = BoilerHouseService(createDio(adapter), _FakeSyncRepository());
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      final dio = createDio(adapter);
+      final service = BoilerHouseService(dio, repo);
       final photo = await service.uploadBoilerHousePhotoBytes(
         3,
         [0xFF, 0xD8, 0xFF],
@@ -294,6 +333,14 @@ void main() {
       );
 
       expect(photo.id, equals(11));
+      final saved = await db.select(db.boilerPhotos).getSingle();
+      expect(saved.boilerHouseId, 3);
+      expect(saved.backendId, 11);
+      final key = OfflineCacheInterceptor.cacheKey(
+        RequestOptions(baseUrl: dio.options.baseUrl, path: photo.url),
+      );
+      final cached = await repo.getPhotoBytes('http:$key');
+      expect(cached?.bytes, orderedEquals([0xFF, 0xD8, 0xFF]));
       expect(adapter.lastRequest!.path, equals('/boiler-houses/3/photos/'));
       final form = adapter.lastRequest!.data as FormData;
       expect(form.files.single.value.filename, equals('boiler.jpg'));

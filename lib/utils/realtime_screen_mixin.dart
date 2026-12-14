@@ -4,7 +4,7 @@ import '../services/realtime_event_bus.dart';
 
 /// Миксин для мгновенной подписки `ConsumerStatefulWidget`-экранов на [RealtimeEventBus].
 ///
-/// Схлопывает пачки событий за [window] (по умолчанию 100 мс), проверяет `mounted`
+/// Объединяет события за [window] (по умолчанию за один такт), проверяет `mounted`
 /// и автоматически отменяет все подписки в `dispose()`.
 mixin RealtimeScreenMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> {
   final List<StreamSubscription<dynamic>> _realtimeSubs = [];
@@ -14,11 +14,19 @@ mixin RealtimeScreenMixin<T extends ConsumerStatefulWidget> on ConsumerState<T> 
     Set<String> entities, {
     required void Function(List<RealtimeDomainEvent> events) onEvents,
     bool Function(RealtimeDomainEvent event)? where,
-    Duration window = const Duration(milliseconds: 100),
+    // Для экранов с собственным GET после сброса HTTP-кэша.
+    // Читатели Drift дожидаются применения локальной транзакции.
+    bool readsFromServer = false,
+    Duration window = Duration.zero,
   }) {
     final bus = ref.read(realtimeEventBusProvider);
     final sub = bus
-        .onEntitiesCoalesced(entities, window: window, where: where)
+        .onEntitiesCoalesced(
+          entities,
+          window: window,
+          where: where,
+          readsFromServer: readsFromServer,
+        )
         .listen((events) {
       if (!mounted) return;
       onEvents(events);

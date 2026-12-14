@@ -42,15 +42,6 @@ Widget _sourceSwitcherRow({
   );
 }
 
-String _period(String? iso) {
-  if (iso == null) return '—';
-  final d = DateTime.tryParse(iso);
-  if (d == null) return iso;
-  const m = ['', 'янв', 'фев', 'мар', 'апр', 'май', 'июн',
-             'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
-  return '${m[d.month]} ${d.year}';
-}
-
 String _date(String? iso) {
   if (iso == null) return '—';
   final d = DateTime.tryParse(iso);
@@ -106,6 +97,7 @@ class CashierShiftSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final days = (data['by_day'] as List? ?? const []).cast<Map<String, dynamic>>();
     final services =
         ((data['by_service'] as List?) ?? const []).cast<Map<String, dynamic>>();
     final cashiers =
@@ -116,7 +108,7 @@ class CashierShiftSection extends StatelessWidget {
       icon: Icons.point_of_sale,
       title: 'Кассовая смена',
       color: AppTheme.green(context),
-      subtitle: _date(data['date'] as String?),
+      subtitle: data['date'] == null ? 'За весь период' : _date(data['date'] as String?),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -124,9 +116,9 @@ class CashierShiftSection extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              _Metric(label: 'Принято', value: _money(data['total'] as num?),
+              _Metric(label: 'Принято в кассе', value: _money(data['total'] as num?),
                   color: AppTheme.green(context)),
-              _Metric(label: 'Операций',
+              _Metric(label: 'Чеков',
                   value: '${(data['operations'] as num?)?.toInt() ?? 0}',
                   color: AppTheme.accent(context)),
               _Metric(label: 'Лицевых счетов',
@@ -139,13 +131,42 @@ class CashierShiftSection extends StatelessWidget {
                     hint: 'в сумму не входят'),
               if (((data['xls_registry_total'] as num?)?.toDouble() ?? 0) > 0.01)
                 _Metric(
-                  label: 'Реестры XLS за день',
+                  label: 'Реестры XLS',
                   value: _money(data['xls_registry_total'] as num?),
                   color: Colors.teal,
                   hint: '${(data['xls_registry_count'] as num?)?.toInt() ?? 0} плат.',
                 ),
             ],
           ),
+          if (days.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text('Смены по дням', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columnSpacing: 16, horizontalMargin: 4,
+                dataRowMinHeight: 32, dataRowMaxHeight: 40, headingRowHeight: 36,
+                columns: const [
+                  DataColumn(label: Text('Дата')),
+                  DataColumn(label: Text('Касса'), numeric: true),
+                  DataColumn(label: Text('Чеки'), numeric: true),
+                  DataColumn(label: Text('ЛС'), numeric: true),
+                  DataColumn(label: Text('Средний чек'), numeric: true),
+                  DataColumn(label: Text('Отмены'), numeric: true),
+                  DataColumn(label: Text('XLS'), numeric: true),
+                ],
+                rows: [for (final day in days) DataRow(cells: [
+                  DataCell(Text(day['date'] == null ? 'Без даты' : _date(day['date'] as String?))),
+                  DataCell(Text(_money(day['total'] as num?))),
+                  DataCell(Text('${day['operations'] ?? 0}')),
+                  DataCell(Text('${day['accounts'] ?? 0}')),
+                  DataCell(Text(_money(day['average'] as num?))),
+                  DataCell(Text('${day['undone'] ?? 0}')),
+                  DataCell(Text(_money(day['xls_registry_total'] as num?))),
+                ])],
+              ),
+            ),
+          ],
           if (services.isNotEmpty) ...[
             const SizedBox(height: 14),
             Text('По услугам',
@@ -179,10 +200,10 @@ class CashierShiftSection extends StatelessWidget {
               );
             }),
           ],
-          if (services.isEmpty && cashiers.isEmpty)
+          if (services.isEmpty && cashiers.isEmpty && days.isEmpty && (data['xls_registry_count'] ?? 0) == 0)
             Padding(
               padding: const EdgeInsets.only(top: 12),
-              child: Text('За этот день платежей не было',
+              child: Text('За период платежей не было',
                   style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(150))),
             ),
         ],
@@ -237,23 +258,12 @@ class PaymentsRegisterSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final allRows = ((data['rows'] as List?) ?? const [])
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-    final rows = searchQuery.isEmpty
-        ? allRows
-        : filterItems<Map<String, dynamic>>(
-            allRows,
-            searchQuery,
-            (r) => r['fio']?.toString() ?? '',
-            getLocationName: (r) => r['location_name']?.toString() ?? '',
-            getAddress: (r) => r['address']?.toString() ?? '',
-            getAccountNumber: (r) => r['account_number']?.toString() ?? '',
-          );
+    final allRows = data['rows'] as List? ?? const [];
+    final rows = filterReportRows(allRows, searchQuery);
     final truncated = data['truncated'] == true;
     final count = (data['count'] as num?)?.toInt() ?? allRows.length;
-    final byChannel = data['by_channel'] as Map?;
+    final selected = searchQuery.isEmpty ? data : summarizePayments(rows);
+    final byChannel = selected['by_channel'] as Map?;
     final chCashier = byChannel?['cashier'] as Map?;
     final chXls = byChannel?['xls_registry'] as Map?;
     final src = activeSource ?? data['source']?.toString() ?? 'all';
@@ -263,7 +273,7 @@ class PaymentsRegisterSection extends StatelessWidget {
       title: 'Реестр платежей',
       color: Colors.teal,
       subtitle: 'платежей: ${searchQuery.isEmpty ? count : '${rows.length}/$count'} · '
-          'итог: ${_money(data['total'] as num?)} · ${_sourceLabel(src)}',
+          'итог: ${_money(selected['total'] as num?)} · ${_sourceLabel(src)}',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -305,14 +315,10 @@ class PaymentsRegisterSection extends StatelessWidget {
                   style: TextStyle(fontSize: 11, color: AppTheme.orange(context)),
                 ),
               ),
-            ...rows.take(60).map((r) => _entry(context, r)),
-            if (rows.length > 60)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text('…и ещё ${rows.length - 60} в PDF / Excel',
-                    style: TextStyle(
-                        fontSize: 11, color: cs.onSurface.withAlpha(140))),
-              ),
+            _RegisterRows(
+              key: ValueKey((src, searchQuery)),
+              rows: rows, entry: _entry,
+            ),
           ],
         ],
       ),
@@ -321,7 +327,7 @@ class PaymentsRegisterSection extends StatelessWidget {
 
   Widget _entry(BuildContext context, Map<String, dynamic> r) {
     final cs = Theme.of(context).colorScheme;
-    final period = r['period_from'] as String?;
+    final period = paymentPeriodLabel(r);
     final channelLabel = r['channel_label']?.toString();
     final isXls = r['channel'] == 'xls_registry';
     final hasDoc = r['doc_id'] != null;
@@ -363,7 +369,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                       _date(r['date'] as String?),
                       if (r['time'] != null) r['time'].toString(),
                       r['service']?.toString() ?? '',
-                      if (period != null) 'за ${_period(period)}',
+                      if (period.isNotEmpty) 'за $period',
                       r['cashier']?.toString() ?? '',
                     ].where((e) => e.isNotEmpty).join(' · '),
                     style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
@@ -593,7 +599,7 @@ class CollectionSummarySection extends StatelessWidget {
     final paidAccounts = (data['paid_accounts'] as num?)?.toInt() ?? 0;
     final uniqueAccounts = (data['unique_accounts'] as num?)?.toInt() ?? 0;
     final unpaidAccounts = (data['unpaid_accounts'] as num?)?.toInt() ?? 0;
-    final grossDebt = (data['gross_debt'] as num?)?.toDouble() ??
+    final grossDebt = ((data['period_end_gross_debt'] ?? data['gross_debt']) as num?)?.toDouble() ??
         ((data['debt_end'] as num?)?.toDouble() ?? 0);
     final debtDelta = (data['debt_delta'] as num?)?.toDouble() ?? 0;
     final avgDebtDebtor = (data['avg_debt_per_debtor'] as num?)?.toDouble() ??
@@ -950,4 +956,30 @@ class DebtDistributionSection extends StatelessWidget {
             ),
     );
   }
+}
+
+class _RegisterRows extends StatefulWidget {
+  final List<Map<String, dynamic>> rows;
+  final Widget Function(BuildContext context, Map<String, dynamic> row) entry;
+
+  const _RegisterRows({super.key, required this.rows, required this.entry});
+
+  @override
+  State<_RegisterRows> createState() => _RegisterRowsState();
+}
+
+class _RegisterRowsState extends State<_RegisterRows> {
+  int _visible = 60;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      for (final row in widget.rows.take(_visible)) widget.entry(context, row),
+      if (widget.rows.length > _visible)
+        TextButton(
+          onPressed: () => setState(() => _visible += 60),
+          child: Text('Показано $_visible из ${widget.rows.length}. Загрузить ещё'),
+        ),
+    ],
+  );
 }

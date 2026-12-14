@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -100,6 +100,13 @@ class SyncWorker {
   String? _baseVersion;
 
   bool _isSyncing = false;
+  Completer<void>? _idle;
+  Future<void>? _startup;
+  bool _interrupted = false;
+
+  /// При возврате сети предыдущий запрос ещё может завершаться с ошибкой.
+  Future<void> get whenIdle => _idle?.future ?? Future<void>.value();
+  bool get interruptedByNetwork => _interrupted;
   bool _rerunRequested = false;
   bool _disposed = false;
   Timer? _timer;
@@ -132,12 +139,13 @@ class SyncWorker {
 
   Stream<SyncActivity> get activity => _activityController.stream;
 
-  void start() {
+  void start({bool syncImmediately = true}) {
+    if (_disposed) return;
     logDebug('🚀 [SyncWorker] Starting...');
 
     // Приложение могли убить посреди отправки — такие изменения остались
     // бы в 'syncing' навсегда.
-    _repository.resetStuckSyncing().catchError((Object e) {
+    _startup ??= _repository.resetStuckSyncing().catchError((Object e) {
       logDebug('⚠️ [SyncWorker] reset stuck failed: $e');
     });
 
@@ -150,7 +158,7 @@ class SyncWorker {
     });
 
     // Initial sync on start (если сервер доступен).
-    if (!_isServerUnreachable()) {
+    if (syncImmediately && !_isServerUnreachable()) {
       syncPending();
     }
   }
@@ -192,9 +200,15 @@ class SyncWorker {
       return 0;
     }
     _isSyncing = true;
+    _idle = Completer<void>();
+    _interrupted = false;
     var sent = 0;
 
     try {
+      // Восстановить зависшие операции до чтения очереди даже при ручной
+      // отправке в момент открытия базы.
+      if (_startup != null) await _startup;
+      if (_disposed) return 0;
       do {
         _rerunRequested = false;
         final now = DateTime.now();
@@ -208,25 +222,30 @@ class SyncWorker {
         _emitActivity(SyncActivity(isSyncing: true, lastSentCount: sent));
 
         for (final listed in pendingChanges) {
+          if (_disposed) break;
           // Перечитываем: отправка предыдущего изменения могла заменить
           // временный id в этом (комментарий к только что созданному
           // инциденту), и старый снимок отправился бы с ним.
           final change = await _repository.getPendingChangeById(listed.id);
+          if (_disposed) break;
           if (change == null || change.syncStatus != 'pending') continue;
-          final outcome = await _processChange(change);
+          final outcome = await asOfflineReplay(() => _processChange(change));
           if (outcome == _Outcome.sent) sent++;
           // Сервер не отвечает — остальные изменения ждут связи.
           if (outcome == _Outcome.serverUnreachable) {
+            _interrupted = true;
             _rerunRequested = false;
             break;
           }
         }
-        await _repository.purgeSyncedChanges();
-      } while (_rerunRequested);
+        if (!_disposed) await _repository.purgeSyncedChanges();
+      } while (!_disposed && _rerunRequested);
     } catch (e) {
       logDebug('❌ [SyncWorker] Sync loop failed: $e');
     } finally {
       _isSyncing = false;
+      _idle?.complete();
+      _idle = null;
       _emitActivity(SyncActivity(isSyncing: false, lastSentCount: sent));
     }
     return sent;
@@ -296,7 +315,16 @@ class SyncWorker {
   Future<_Outcome> _processChange(PendingChangeDb change) async {
     final attemptAt = DateTime.now();
     try {
-      await _repository.updatePendingStatus(change.id, 'syncing');
+      if (change.entityType != 'heating_network_batch') {
+        await _repository.updatePendingStatus(change.id, 'syncing', attemptedAt: attemptAt);
+        // A final local edit may have merged into a not-yet-sent POST
+        // between selecting the row and marking it in flight.
+        change = await _repository.getPendingChangeById(change.id) ?? change;
+      }
+      if (_disposed) {
+        await _repository.updatePendingStatus(change.id, 'pending');
+        return _Outcome.deferred;
+      }
 
       final payload = SyncRepository.decodePayload(change);
       // Служебные поля очереди — в заголовки, не в тело запроса.
@@ -327,7 +355,7 @@ class SyncWorker {
           await _processAccountChange(change, payload);
           break;
         case 'heating_network_batch':
-          await _processHeatingNetworkBatch();
+          await _processHeatingNetworkBatch(change);
           break;
         case 'equipment_batch':
           await _processEquipmentBatch();
@@ -377,7 +405,7 @@ class SyncWorker {
 
     // 409 — объект изменил кто-то другой. Данные ЖКХ финансовые: потерять
     // чужое серверное изменение опаснее, чем свою правку без сети.
-    if (status == 409) {
+    if (status == 409 || status == 412) {
       // Остальные правки того же объекта сделаны поверх той же устаревшей
       // версии — они конфликтуют так же, и серверная версия не должна
       // блокироваться ими.
@@ -385,11 +413,11 @@ class SyncWorker {
         await _repository.markPendingConflict(change.entityType, change.entityId!,
             'Изменено другим пользователем: ${humanizeError(e)}');
       }
-      await _refreshFromServer(change);
       await _repository.updatePendingStatus(change.id, 'conflict',
           retryCount: newRetryCount,
           lastError: 'Изменено другим пользователем: ${humanizeError(e)}',
           attemptedAt: attemptAt);
+      await _refreshFromServer(change);
       _showToast('$label был изменён другим пользователем. Ваши изменения не применены.');
       return _Outcome.rejected;
     }
@@ -398,6 +426,9 @@ class SyncWorker {
         newRetryCount >= maxServerErrorRetries) {
       await _repository.updatePendingStatus(change.id, 'failed',
           retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
+      if (SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
+        await _refreshFromServer(change);
+      }
       _showToast('Ошибка синхронизации ($label): ${humanizeError(e)}');
       return _Outcome.rejected;
     }
@@ -445,7 +476,7 @@ class SyncWorker {
           await _repository.deleteIncident(id);
           break;
         case 'boiler_house':
-          await _repository.deleteBoilerHouse(id);
+          await _repository.deleteBoilerHouseCascade(id);
           break;
         case 'saved_location':
           await _repository.deleteSavedLocation(id);
@@ -469,15 +500,18 @@ class SyncWorker {
           await _incidentService.getIncident(id);
           break;
         case 'boiler_house':
-          await _boilerHouseService.getBoilerHouse(id);
+          await _boilerHouseService.getBoilerHouse(id, requireServer: true);
           break;
         case 'saved_location':
-          await _locationService.getSavedLocation(id);
+          await _locationService.getSavedLocation(id, requireServer: true);
           break;
         case 'account':
           // GET сам обновит запись офлайн-кэша (OfflineResolver.absorb).
           await _dio.get('/accounts/$id');
           break;
+      }
+      if (SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
+        await _heatingNetworkService?.fetchFullNetwork(forceRefresh: true);
       }
     } catch (e) {
       logDebug('⚠️ [SyncWorker] refresh after conflict failed: $e');
@@ -646,7 +680,10 @@ class SyncWorker {
         final incidentCreate = IncidentCreate.fromJson(payload);
         final result = await _incidentService.createIncident(incidentCreate, idempotencyKey: _idemKey);
         if (change.entityId != null && change.entityId! < 0 && result.id > 0) {
-          await _repository.resolveTemporaryId('incident', change.entityId!, result.id);
+          await _repository.transaction(() async {
+            await _repository.resolveTemporaryId('incident', change.entityId!, result.id);
+            await _repository.rebasePending('incident', result.id, result.updatedAt ?? result.createdAt);
+          });
           logDebug('🔗 [SyncWorker] Resolved temp ID ${change.entityId} → ${result.id}');
         }
         break;
@@ -654,6 +691,7 @@ class SyncWorker {
         final id = change.entityId;
         if (id == null || id == 0) break;
         if (id < 0) throw const _DependencyNotReady();
+        if (payload.containsKey('id')) payload['id'] = id;
         await _resolveIncidentNetworkRefsFromDrift(payload);
         // Возобновление закрытого инцидента: обычное обновление не может
         // стереть finishedAt (поля null не сериализуются).
@@ -718,11 +756,18 @@ class SyncWorker {
     if (incidentId < 0) throw const _DependencyNotReady();
     final localPath = payload['local_path'] as String?;
     final tempId = payload['temp_photo_id'] as int?;
-    if (localPath == null || !await File(localPath).exists()) {
-      // Файл пропал (очистили данные приложения) — загружать нечего.
-      logDebug('⚠️ [SyncWorker] Offline photo file missing: $localPath');
-      if (tempId != null) await _repository.deleteIncidentPhoto(tempId);
+    if (payload['blob_key'] case final String key) {
+      final file = await _repository.getPhotoBytes(key);
+      if (file == null || tempId == null) {
+        throw const FormatException('Локальная копия фотографии не найдена');
+      }
+      await _incidentService.uploadIncidentPhotoBytes(incidentId, file.bytes,
+          filename: file.name ?? 'photo.jpg', idempotencyKey: _idemKey);
+      await _repository.acknowledgePhotoBytes(change.id, tempId, key);
       return;
+    }
+    if (localPath == null || !await File(localPath).exists()) {
+      throw const FormatException('Локальная копия фотографии не найдена');
     }
     await _incidentService.uploadIncidentPhoto(incidentId, localPath, idempotencyKey: _idemKey);
     if (tempId != null) await _repository.deleteIncidentPhoto(tempId);
@@ -752,7 +797,8 @@ class SyncWorker {
       case 'update':
         if (change.entityId != null) {
           final update = BoilerHouseUpdate(
-            address: payload['name'] as String?,
+            address: (payload['address'] ?? payload['name']) as String?,
+            managementCompanyId: payload['management_company_id']?.toString(),
             latitude: (payload['latitude'] as num?)?.toDouble(),
             longitude: (payload['longitude'] as num?)?.toDouble(),
             siteNumber: payload['site_number'] as String?,
@@ -857,8 +903,11 @@ class SyncWorker {
         if (created is Map<String, dynamic> && created['id'] != null) {
           final realId = created['id'] as int;
           if (id != null && id < 0) {
-            await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
-            await _repository.remapPendingEntityId('account', id, realId);
+            await _repository.transaction(() async {
+              await _cacheStore.deleteRecord(OfflineCollections.account, '$id');
+              await _repository.remapPendingEntityId('account', id, realId);
+              await _repository.rebasePending('account', realId, serverVersionOf(created));
+            });
           }
           await _cacheStore.putRecords(
               OfflineCollections.account, OfflineResolver.accountRecords([created]));
@@ -891,11 +940,20 @@ class SyncWorker {
 
   /// Атомарная пакетная выгрузка всех pending узлов, участков и удалений теплосети
   /// (Nodes -> Segments -> Soft-delete), затем догрузка ожидающих фото шурфов/ТК.
-  Future<void> _processHeatingNetworkBatch() async {
+  Future<void> _processHeatingNetworkBatch(PendingChangeDb change) async {
     final service = _heatingNetworkService;
-    if (service == null) return;
+    if (service == null) throw const _DependencyNotReady();
 
-    final pending = await _repository.getPendingHeatingNetworkChanges();
+    // Freeze the list and its coalesced idempotency key atomically. Mutations
+    // made during the request are assigned a new queue item.
+    final pending = await _repository.transaction(() async {
+      final fresh = await _repository.getPendingChangeById(change.id);
+      if (fresh == null) throw const _DependencyNotReady();
+      final payload = SyncRepository.decodePayload(fresh);
+      _idemKey = payload[SyncRepository.idempotencyField] as String? ?? _idemKey;
+      await _repository.updatePendingStatus(change.id, 'syncing');
+      return _repository.getPendingHeatingNetworkChanges();
+    });
     final hasGraphChanges = pending.pendingNodes.isNotEmpty ||
         pending.pendingSegments.isNotEmpty ||
         pending.deletedNodeUuids.isNotEmpty ||

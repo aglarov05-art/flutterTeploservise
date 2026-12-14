@@ -100,6 +100,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
   bool _loading = true;
   bool _saving = false;
   bool _dirty = false;
+  int _request = 0;
   bool _autoFilling = false;
   String? _error;
   late int _year;
@@ -133,21 +134,18 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
     _conflictCtrl.addListener(_onConflictChanged);
     _load();
     subscribeRealtime(
-      {'work_plan'},
-      onEvents: (events) {
-        if (!_dirty) {
-          _load(silent: true);
-        } else {
-          _conflictCtrl.markDirty('items');
-          for (final ev in events) {
-            _conflictCtrl.handleRemoteEvent(ev);
-          }
-        }
+      {'house_work', 'work_plan'},
+      readsFromServer: true,
+      onEvents: (_) => _load(silent: true),
+      where: (e) {
+        if (e.isSystemReload) return true;
+        final owner = e.locationId ?? e.changes?['location_id'] ??
+            (e.parentType == 'saved_location' ? e.parentId : null);
+        if (owner != null && owner.toString() != widget.locationId.toString()) return false;
+        final year = e.entityData?['year'] ?? e.changes?['year'];
+        if (year != null && year.toString() != _year.toString()) return false;
+        return true;
       },
-      where: (e) =>
-          e.action == RealtimeAction.reload ||
-          e.locationId == widget.locationId ||
-          e.parentId == widget.locationId,
     );
   }
 
@@ -177,6 +175,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
+    final request = ++_request;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -190,6 +189,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
             queryParameters: {'year': _year}),
         dio.get('/house-works/catalog'),
       ]);
+      if (!mounted || request != _request) return;
       final plansData = responses[0].data as Map<String, dynamic>;
       final catalogData = responses[1].data as Map<String, dynamic>;
 
@@ -202,20 +202,34 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
 
       _buildTree(catalogItems);
 
-      if (!mounted) return;
+      if (_dirty) {
+        final version = plansData['updated_at']?.toString();
+        if (version == null || version != _conflictCtrl.baseVersion) {
+          _conflictCtrl.markDirty('items');
+          _conflictCtrl.handleRemoteEvent(RealtimeDomainEvent.fromActionMap({
+            'entity_type': 'work_plan',
+            'entity_id': widget.locationId,
+            'action_type': 'update',
+            'entity_data': plansData,
+          }));
+        }
+        setState(() => _loading = false);
+        return;
+      }
       _conflictCtrl.resetDirty(
         newBaseVersion: plansData['updated_at']?.toString(),
       );
       setState(() {
         _items = items;
+        _error = null;
         _dirty = false;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _loading = false;
-        _error = _errorText(e);
+        if (!silent || _items.isEmpty) _error = _errorText(e);
       });
     }
   }
@@ -271,7 +285,8 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
   }
 
   Future<void> _save() async {
-    if (!_conflictCtrl.canSave) return;
+    if (_conflictCtrl.hasWarning) return;
+    ++_request;
     setState(() => _saving = true);
     try {
       final dio = ref.read(dioProvider);
@@ -547,7 +562,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
                               )
                             : FilledButton.icon(
                                 onPressed:
-                                    (_dirty && _conflictCtrl.canSave) ? _save : null,
+                                    (_dirty && !_conflictCtrl.hasWarning) ? _save : null,
                                 icon: const Icon(Icons.save_rounded, size: 18),
                                 label: const Text('Сохранить'),
                               ),

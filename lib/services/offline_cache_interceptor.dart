@@ -1,5 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
+import 'offline_blob_store.dart';
+import 'offline_resolver_domains.dart';
+import 'local_reports_engine.dart';
+import 'offline_whatsapp.dart';
+import 'local_report_exports.dart';
 import 'package:dio/dio.dart';
 import '../utils/app_logger.dart';
 import '../utils/io_error_checks.dart';
@@ -29,27 +35,92 @@ class OfflineCacheInterceptor extends Interceptor {
   final OfflineCacheStore Function() _store;
   final bool Function() _isServerUnreachable;
 
-  OfflineCacheInterceptor(this._store, this._isServerUnreachable);
+  final bool Function()? isUncertain;
+  final bool Function()? isActive;
+  final Future<void> Function(RequestOptions options)? revalidate;
+  // One immediate first paint per list and complete snapshot. A manual
+  // refresh, pagination request or reload after a write must see the server.
+  final _openedLists = <String, DateTime>{};
+  DateTime? _lastWrite;
+  static const _initialLists = {
+    '/accounts', '/meters', '/meter-readings', '/benefits', '/subsidies',
+    '/residents', '/announcements', '/legal-cases', '/debt-notices',
+    '/tariffs', '/extra-services', '/org-requisites', '/gis/executors',
+    '/house-documents', '/house-works', '/work-plans', '/work-reports',
+    '/whatsapp/campaigns', '/whatsapp/dialogs',
+  };
+  final bool Function(String path)? canRead;
+
+  OfflineCacheInterceptor(this._store, this._isServerUnreachable, {
+    this.isUncertain, this.canRead, this.isActive, this.revalidate,
+  });
 
   /// Маршруты, которые в HTTP-кэш не пишутся:
   /// - авторизация и синхронизация — кэшировать нечего и нельзя;
   /// - профиль — у него свой кэш с привязкой к сессии (UserCacheService);
   /// - большие списки, которые и так лежат в Drift (инциденты, дома,
   ///   котельные) — их пересериализация на каждом обновлении карты дорога.
-  static const _skipPrefixes = ['/auth', '/sync', '/health', '/users/me'];
+  static const _skipPrefixes = [
+    '/auth', '/sync', '/health', '/users/me', '/permissions',
+    // Статус может содержать одноразовый QR и устаревает при обрыве связи.
+    '/whatsapp/session', '/whatsapp/proxy',
+    // Контроль перед отправкой в ГИС и окончательные выгрузки требуют свежей проверки.
+    '/gis/preflight', '/gis/export',
+  ];
   static const _skipExact = {'/incidents', '/locations', '/boiler-houses'};
 
   /// Ответы крупнее этого не сохраняются (символы JSON).
-  static const _maxBodyChars = 4 * 1024 * 1024;
+  static const _maxBodyChars = 32 * 1024 * 1024;
+  static const _snapshotKey = 'offline_cache_snapshot';
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
-    if (!_isServerUnreachable() || options.extra[offlineBypassExtraKey] == true) {
-      return handler.next(options);
+    if (isActive?.call() == false) {
+      return handler.reject(DioException.requestCancelled(
+          requestOptions: options, reason: 'Подключение уже закрыто', stackTrace: StackTrace.current));
     }
-    if (options.method.toUpperCase() == 'GET') {
-      final cached = await _lookup(options);
+    final path = normalizePath(options);
+    final offline = _isServerUnreachable();
+    final bypass = options.extra[offlineBypassExtraKey] == true;
+    final read = options.method == 'GET' &&
+        options.extra[offlineNoStoreExtraKey] != true &&
+        options.extra[offlineSkipFallbackExtraKey] != true;
+    if (read && _shouldStore(path)) {
+      options.extra[_snapshotKey] = _store().version(path);
+    }
+    final uncertain = isUncertain?.call() == true;
+    if (read && !bypass && (offline || uncertain)) {
+      final cached = await lookup(options);
       if (cached != null) return handler.resolve(cached);
+    }
+    if (read && !bypass && !offline && !uncertain &&
+        options.responseType == ResponseType.json && revalidate != null &&
+        _initialLists.contains(path) && canRead?.call(path) != false) {
+      final local = await _firstPaint(options, path);
+      if (local != null) return handler.resolve(local);
+    }
+    if (!offline || bypass) {
+      // The connection can fail between two pings even while Wi-Fi stays
+      // connected. Limit only the first attempt of ordinary interactive reads.
+      // A cache miss can retry with the original timeout on a reachable server.
+      if (!bypass && read && (uncertain ||
+          (isUncertain != null && options.extra[retrySkipExtraKey] != true &&
+              (_shouldStore(path) || _skipExact.contains(path))))) {
+        const fast = Duration(milliseconds: 2200);
+        final connect = options.connectTimeout;
+        final receive = options.receiveTimeout;
+        if (connect != null && connect > fast) {
+          options.extra[retryConnectTimeoutKey] = connect;
+          options.connectTimeout = fast;
+        }
+        if (options.responseType == ResponseType.json && receive != null &&
+            receive > fast && receive <= const Duration(seconds: 30)) {
+          options.extra[retryReceiveTimeoutKey] = receive;
+          options.receiveTimeout = fast;
+        }
+        if (uncertain) options.extra[retrySkipExtraKey] = true;
+      }
+      return handler.next(options);
     }
     final shortCircuitOpts = options.copyWith(
       extra: {
@@ -57,24 +128,75 @@ class OfflineCacheInterceptor extends Interceptor {
         offlineShortCircuitExtraKey: true,
       },
     );
-    handler.reject(DioException(
+    final miss = read && _shouldStore(path) && canRead?.call(path) != false;
+    final failure = DioException(
       requestOptions: shortCircuitOpts,
       type: DioExceptionType.connectionError,
       error: createOfflineException('Сервер недоступен (offline)'),
-      message: 'Нет подключения к интернету',
-    ));
+      message: miss ? missingOfflineDataMessage : 'Нет подключения к интернету',
+    );
+    // Старые экраны могут выводить исключение строкой. Не включать сюда URL
+    // и техническое описание ошибки. Тип ошибки сохраняется для очереди.
+    failure.stringBuilder = (e) => e.message!;
+    handler.reject(failure);
+  }
+
+  Future<Response?> _firstPaint(RequestOptions options, String path) async {
+    try {
+      final store = _store();
+      final query = normalizedQuery(options);
+      if (query.containsKey('search') || query.containsKey('q') ||
+          (query['skip'] ?? query['offset'] ?? '0') != '0') {
+        return null;
+      }
+      final updated = await store.warmedAt('all');
+      if (updated == null || updated == _openedLists[path] ||
+          DateTime.now().difference(updated) > const Duration(minutes: 30) ||
+          (_lastWrite != null && !updated.isAfter(_lastWrite!))) {
+        return null;
+      }
+      _openedLists[path] = updated;
+      final result = await OfflineResolver.resolve(store, path, query);
+      if (result == null || isActive?.call() == false ||
+          options.extra[_snapshotKey] != _store().version(path) ||
+          canRead?.call(path) == false) {
+        return null;
+      }
+      if (!_isServerUnreachable()) {
+        final refresh = options.copyWith(
+          extra: {...options.extra, offlineSkipFallbackExtraKey: true, retrySkipExtraKey: true},
+          headers: Map<String,dynamic>.of(options.headers),
+        );
+        unawaited(revalidate!(refresh).catchError((Object e) {
+          logDebug('Не удалось обновить $path в фоне: $e');
+        }));
+      }
+      return _response(options, result, updated);
+    } catch (e) {
+      logDebug('Первый локальный показ $path пропущен: $e');
+      return null;
+    }
   }
 
   @override
-  void onResponse(Response response, ResponseInterceptorHandler handler) {
+  void onResponse(Response response, ResponseInterceptorHandler handler) async {
     final options = response.requestOptions;
+    if (const {'POST', 'PUT', 'PATCH', 'DELETE'}.contains(options.method) &&
+        _initialLists.any((p) => normalizePath(options) == p || normalizePath(options).startsWith('$p/'))) {
+      _lastWrite = DateTime.now();
+    }
     if (options.method.toUpperCase() == 'GET' &&
-        options.responseType == ResponseType.json &&
+        (response.statusCode ?? 0) >= 200 && (response.statusCode ?? 0) < 300 &&
         response.extra[offlineCacheExtraKey] != true &&
         options.extra[offlineNoStoreExtraKey] != true &&
-        (response.data is Map || response.data is List) &&
         _shouldStore(normalizePath(options))) {
-      unawaited(_save(response));
+      if (options.responseType == ResponseType.bytes && response.data is List<int> &&
+          response.statusCode == 200 && !options.headers.containsKey('Range')) {
+        await _saveBytes(response);
+      } else if (options.responseType == ResponseType.json &&
+          (response.data is Map || response.data is List)) {
+        await _save(response);
+      }
     }
     handler.next(response);
   }
@@ -88,8 +210,16 @@ class OfflineCacheInterceptor extends Interceptor {
       return handler.next(err);
     }
     if (options.method.toUpperCase() == 'GET' && isNetworkError(err)) {
-      final cached = await _lookup(options);
+      final cached = await lookup(options);
       if (cached != null) return handler.resolve(cached);
+      if (options.extra[offlineBypassExtraKey] != true &&
+          options.extra[offlineNoStoreExtraKey] != true &&
+          err.response == null && _shouldStore(normalizePath(options)) &&
+          canRead?.call(normalizePath(options)) != false) {
+        final failure = err.copyWith(message: missingOfflineDataMessage);
+        failure.stringBuilder = (_) => missingOfflineDataMessage;
+        return handler.next(failure);
+      }
     }
     handler.next(err);
   }
@@ -109,32 +239,90 @@ class OfflineCacheInterceptor extends Interceptor {
       final encoded = jsonEncode(response.data);
       if (encoded.length > _maxBodyChars) return;
       final store = _store();
-      await store.putHttp(cacheKey(options), path, encoded, response.statusCode ?? 200);
-      await OfflineResolver.absorb(store, path, normalizedQuery(options), response.data);
+      final token = options.extra[_snapshotKey];
+      if (token == null) return;
+      await store.saveIfCurrent(path, token, () async {
+        await store.putHttp(cacheKey(options), path, encoded, response.statusCode ?? 200);
+        await OfflineResolver.absorb(store, path, normalizedQuery(options), response.data);
+      });
     } catch (e) {
       logDebug('⚠️ [OfflineCache] save skipped: $e');
     }
   }
 
-  Future<Response?> _lookup(RequestOptions options) async {
+  Future<void> _saveBytes(Response response) async {
+    try {
+      final options = response.requestOptions;
+      final path = normalizePath(options);
+      final store = _store();
+      final token = options.extra[_snapshotKey];
+      if (token == null) return;
+      final bytes = response.data as List<int>;
+      await store.saveIfCurrent(path, token, () =>
+        OfflineBlobStore(store.database).put('http:${cacheKey(options)}',
+          bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+          mimeType: response.headers.value('content-type'),
+          name: response.headers.value('content-disposition')));
+    } catch (e) {
+      logDebug('Offline binary cache write skipped: $e');
+    }
+  }
+
+  Future<Response?> lookup(RequestOptions options) async {
     try {
       final store = _store();
       final path = normalizePath(options);
+      if (options.extra[offlineNoStoreExtraKey] == true ||
+          options.extra[offlineBypassExtraKey] == true ||
+          _skipPrefixes.any((p) => path == p || path.startsWith('$p/')) ||
+          canRead?.call(path) == false) {
+        return null;
+      }
+      final token = options.extra[_snapshotKey];
+      if (token != null && token != store.version(path)) return null;
       final query = normalizedQuery(options);
+      if (options.responseType == ResponseType.bytes) {
+        if (options.headers.containsKey('Range')) return null;
+        final generated = await localReportExport(store, path, query);
+        if (generated != null) {
+          final result = _response(options, generated, await store.warmedAt('all'));
+          result.headers.set('content-type', (path.startsWith('/receipts/') || path == '/payment-documents/export/pdf')
+              ? 'application/pdf'
+              : path.endsWith('/export')
+              ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+              : switch (query['format']) {
+                  'pdf' => 'application/pdf',
+                  'csv' => 'text/csv; charset=utf-8',
+                  _ => 'application/json',
+                });
+          return result;
+        }
+        final blob = await OfflineBlobStore(store.database).get('http:${cacheKey(options)}');
+        if (blob == null) return null;
+        final response = _response(options, blob.bytes, blob.savedAt);
+        if (blob.mimeType != null) response.headers.set('content-type', blob.mimeType!);
+        if (blob.name != null) response.headers.set('content-disposition', blob.name!);
+        return response;
+      }
+      if (options.responseType != ResponseType.json) return null;
 
       // Для детальной карточки документа и справочников периодов/домов ПД
       // приоритет у точного HTTP-кэша (в нём полная история / точные периоды),
       // и лишь при его отсутствии собираем ответ из предзагруженных записей.
       final preferHttpFirst = OfflineResolver._docDetailsById.hasMatch(path) ||
-          OfflineResolver._docOperationsById.hasMatch(path) ||
-          path == '/payment-documents/periods' ||
-          path == '/payment-documents/locations';
+          ((path == '/payment-documents/periods' || path == '/payment-documents/locations') &&
+            await store.warmedAt('payment_documents_full') == null);
       if (preferHttpFirst) {
         final exactEntry = await store.getHttp(cacheKey(options));
         if (exactEntry != null) {
           logDebug('📴 [OfflineCache] Served cached exact: $path (saved ${exactEntry.savedAt})');
-          return _response(options, jsonDecode(exactEntry.body), exactEntry.savedAt,
-              statusCode: exactEntry.statusCode);
+          final data = jsonDecode(exactEntry.body);
+          final details = OfflineResolver._docDetailsById.firstMatch(path);
+          if (details != null && data is Map<String, dynamic>) {
+            await OfflineResolverDomains.applyPenalties(store, int.parse(details[1]!), data,
+                savedAt: exactEntry.savedAt);
+          }
+          return _response(options, data, exactEntry.savedAt, statusCode: exactEntry.statusCode);
         }
       }
 
@@ -257,6 +445,13 @@ class OfflineResolver {
     String path,
     Map<String, String> query,
   ) async {
+    if (path.startsWith('/whatsapp/') && OfflineWhatsapp.supports(path)) {
+      return OfflineWhatsapp.resolve(store, path, query);
+    }
+    final domain = await OfflineResolverDomains.resolve(store, path, query);
+    if (domain != null) return domain;
+    final report = await LocalReportsEngine.resolve(store, path, query);
+    if (report != null) return report;
     if (path == '/org-requisites/default') {
       return store.getDefaultOrgRequisites();
     }
@@ -279,25 +474,18 @@ class OfflineResolver {
       return {'items': rows, 'total': rows.length};
     }
     if (path == '/payment-documents/reports/cashier-shift') {
+      // Для диапазона и фильтров нужна точная запись HTTP-кэша.
+      if (query.keys.any((key) => key != 'shift_date')) return null;
       final dateKey = (query['shift_date'] ?? '').isNotEmpty
           ? query['shift_date']!
           : 'today';
       return store.getRecord(OfflineCollections.cashierShift, dateKey);
     }
 
-    if (path == '/accounts/count') {
+    if (path == '/accounts' || path == '/accounts/count') {
       if (!await _hasOrWarmed(store, OfflineCollections.account, 'accounts')) return null;
-      final locationId = int.tryParse(query['location_id'] ?? '');
-      final rows = await store.getRecords(OfflineCollections.account,
-          parentId: locationId);
-      return rows.length;
-    }
-
-    if (path == '/accounts') {
-      if (!await _hasOrWarmed(store, OfflineCollections.account, 'accounts')) return null;
-      final locationId = int.tryParse(query['location_id'] ?? '');
-      final rows = await store.getRecords(OfflineCollections.account,
-          parentId: locationId);
+      final rows = await OfflineResolverDomains.accountsInScope(store, query);
+      if (path == '/accounts/count') return rows.length;
       rows.sort((a, b) => _num(a['id']).compareTo(_num(b['id'])));
       return _page(rows, query);
     }
@@ -307,20 +495,12 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument) && await store.warmedAt('payment_documents_full') == null) {
         return null;
       }
-      var rows = await _paymentDocs(store, query);
-      final reqPeriod = (query['period_date'] ?? '').trim();
-      if (reqPeriod.isNotEmpty) {
-        final byPeriod = rows
-            .where((d) => _samePeriod(d['period_date']?.toString(), reqPeriod))
-            .toList();
-        if (byPeriod.isEmpty) return null;
-        rows = byPeriod;
-      }
+      var rows = await OfflineResolverDomains.paymentDocuments(store, query);
       rows = _filterDocs(rows, query);
-      if (rows.isEmpty &&
+      if (rows.isEmpty && await store.warmedAt('payment_documents_full') == null &&
           await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
         return null;
       }
@@ -351,20 +531,12 @@ class OfflineResolver {
     }
 
     if (path == '/payment-documents/statistics') {
-      if (!await store.hasCollection(OfflineCollections.paymentDocument)) {
+      if (!await store.hasCollection(OfflineCollections.paymentDocument) && await store.warmedAt('payment_documents_full') == null) {
         return null;
       }
-      var rows = await _paymentDocs(store, query);
-      final reqPeriod = (query['period_date'] ?? '').trim();
-      if (reqPeriod.isNotEmpty) {
-        final byPeriod = rows
-            .where((d) => _samePeriod(d['period_date']?.toString(), reqPeriod))
-            .toList();
-        if (byPeriod.isEmpty) return null;
-        rows = byPeriod;
-      }
+      var rows = await OfflineResolverDomains.paymentDocuments(store, query);
       rows = _filterDocs(rows, query);
-      if (rows.isEmpty &&
+      if (rows.isEmpty && await store.warmedAt('payment_documents_full') == null &&
           await _shouldDeferEmptyPaymentDocsToHttpCache(store, query)) {
         return null;
       }
@@ -391,80 +563,21 @@ class OfflineResolver {
       };
     }
 
-    if (path == '/payment-documents/periods') {
-      if (!await _hasOrWarmed(
-          store, OfflineCollections.paymentDocument, 'payment_documents')) {
-        return null;
-      }
-      final rows = await store.getRecords(OfflineCollections.paymentDocument);
-      final periods = <String>{
-        for (final d in rows)
-          if ((d['period_date']?.toString() ?? '').isNotEmpty)
-            d['period_date'].toString(),
-      }.toList()
-        ..sort((a, b) => b.compareTo(a));
-      return periods;
-    }
-
-    if (path == '/payment-documents/locations') {
-      if (!await _hasOrWarmed(
-          store, OfflineCollections.paymentDocument, 'payment_documents')) {
-        return null;
-      }
-      final docs = await store.getRecords(OfflineCollections.paymentDocument);
-      final accounts = await store.getRecords(OfflineCollections.account);
-      final accountToLoc = <int, int>{};
-      final locNames = <int, String>{};
-      for (final a in accounts) {
-        final aid = _int(a['id']);
-        final lid = _int(a['location_id']);
-        if (aid != null && lid != null) {
-          accountToLoc[aid] = lid;
-          final nm = (a['location_name'] ?? '').toString().trim();
-          if (nm.isNotEmpty) locNames[lid] = nm;
-        }
-      }
-      final driftLocs = await store.getSavedLocationsAsApiJson();
-      for (final loc in driftLocs) {
-        final lid = _int(loc['id']);
-        final nm = (loc['name'] ?? '').toString().trim();
-        if (lid != null && nm.isNotEmpty) locNames[lid] = nm;
-      }
-      final counts = <int, int>{};
-      for (final d in docs) {
-        final aid = _int(d['account_id']);
-        final lid = _int(d['location_id']) ?? (aid != null ? accountToLoc[aid] : null);
-        if (lid != null) {
-          counts[lid] = (counts[lid] ?? 0) + 1;
-          final nm = (d['location_name'] ?? '').toString().trim();
-          if (nm.isNotEmpty && !locNames.containsKey(lid)) locNames[lid] = nm;
-        }
-      }
-      final out = <Map<String, dynamic>>[
-        for (final e in counts.entries)
-          <String, dynamic>{
-            'id': e.key,
-            'name': locNames[e.key] ?? 'Дом #${e.key}',
-            'docs_count': e.value,
-          },
-      ]..sort((a, b) =>
-          '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase()));
-      return out;
-    }
-
-    if (path == '/locations/count') {
-      final rows = await store.getSavedLocationsAsApiJson();
-      if (rows.isEmpty) return null;
-      return rows.length;
-    }
-
-    if (path == '/locations') {
+    if (path == '/locations' || path == '/locations/count') {
       final rows = await store.getSavedLocationsAsApiJson(
         query: query['q'],
         assignedOnly: query['assigned_only'] == 'true',
         unassignedOnly: query['unassigned_only'] == 'true',
       );
-      if (rows.isEmpty) return null;
+      if (rows.isEmpty && await store.warmedAt('locations') == null &&
+          await store.warmedAt('all') == null) {
+        return null;
+      }
+      final balance = query['off_balance'] ?? 'exclude';
+      if (balance != 'all') {
+        rows.removeWhere((row) => (row['is_off_balance'] == true) != (balance == 'only'));
+      }
+      if (path == '/locations/count') return rows.length;
       return _page(rows, query);
     }
     if (_locationById.firstMatch(path) case final m?) {
@@ -501,7 +614,19 @@ class OfflineResolver {
     if (_docDetailsById.firstMatch(path) case final m?) {
       final doc = await store.getRecord(OfflineCollections.paymentDocument, m.group(1)!);
       if (doc != null) {
-        return _buildFallbackDocDetails(doc);
+        final details = buildFallbackDocDetails(doc);
+        await OfflineResolverDomains.applyPenalties(store, int.parse(m[1]!), details);
+        // В списке ПД нет приглашения. При первом открытии без сети
+        // персональный QR берём из отдельно предзагруженного Л/С.
+        final accountId = _int(doc['account_id']);
+        if (accountId != null && _inviteToken(doc).isEmpty) {
+          final account = await store.getRecord(OfflineCollections.account, '$accountId');
+          if (account != null && _int(account['id']) == accountId) {
+            final token = _inviteToken(account);
+            if (token.isNotEmpty) details['account_qr_invite_token'] = token;
+          }
+        }
+        return details;
       }
     }
 
@@ -561,40 +686,64 @@ class OfflineResolver {
     Map<String, String> query,
     Object? data,
   ) async {
-    if (path == '/accounts' && data is List) {
+    if (path == '/payment-documents/reports/presets' && data is List) {
+      final existing = await store.getRecords('custom_report_preset');
+      final dirty = {for (final r in existing) if (r['_local_pending'] == true && r['id'] is int) r['id'] as int};
+      await store.replaceRecords('custom_report_preset',
+          idRecords(data).where((r) => !dirty.contains(int.tryParse(r.id))).toList(), preserve: dirty);
+      await store.markWarmed('presets');
+    } else if (path == '/accounts' && data is List) {
       final locationId = int.tryParse(query['location_id'] ?? '');
       final skip = int.tryParse(query['skip'] ?? '') ?? 0;
       final limit = int.tryParse(query['limit'] ?? '') ?? 5000;
-      final records = accountRecords(data);
+      final dirty = await store.pendingAccountIds();
+      final records = accountRecords(data)
+          .where((r) => !dirty.contains(int.tryParse(r.id))).toList();
       // Полный список дома (первая и единственная страница) — заменяем
       // целиком, чтобы ушли счета, удалённые на сервере.
-      if (locationId != null && skip == 0 && data.length < limit) {
+      final complete = query.keys.every(const {'location_id', 'skip', 'limit'}.contains);
+      if (complete && locationId != null && skip == 0 && data.length < limit) {
         await store.replaceRecords(OfflineCollections.account, records,
-            parentId: locationId);
+            parentId: locationId, preserve: dirty);
       } else {
         await store.putRecords(OfflineCollections.account, records);
       }
     } else if (_accountById.hasMatch(path) && data is Map<String, dynamic>) {
-      await store.putRecords(OfflineCollections.account, accountRecords([data]));
+      if (!(await store.pendingAccountIds()).contains(_int(data['id']))) {
+        await store.putRecords(OfflineCollections.account, accountRecords([data]));
+      }
     } else if (path == '/management-companies' && data is List) {
-      await store.replaceRecords(
-          OfflineCollections.managementCompany, idRecords(data));
+      final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+      final limit = int.tryParse(query['limit'] ?? '') ?? 1000;
+      if (skip == 0 && data.length < limit && query.keys.every(const {'skip','limit'}.contains)) {
+        await store.replaceRecords(OfflineCollections.managementCompany, idRecords(data));
+      } else {
+        await store.putRecords(OfflineCollections.managementCompany, idRecords(data));
+      }
     } else if (path == '/org-requisites/default' && data is Map<String, dynamic>) {
       await store.putRecords(
           OfflineCollections.orgRequisites, [OfflineRecord('default', data)]);
     } else if (path == '/org-requisites' && data is List) {
       await store.putRecords(OfflineCollections.orgRequisites, idRecords(data));
     } else if (path == '/tariffs' && data is List) {
-      await store.replaceRecords(OfflineCollections.tariff, idRecords(data));
+      if (query['active_only'] == 'false' && query.keys.every((k) => k == 'active_only')) {
+        await store.replaceRecords(OfflineCollections.tariff, idRecords(data));
+      } else {
+        await store.putRecords(OfflineCollections.tariff, idRecords(data));
+      }
     } else if (path == '/extra-services') {
       final List<dynamic>? items = data is List
           ? data
           : (data is Map && data['items'] is List ? data['items'] as List : null);
       if (items != null) {
-        await store.replaceRecords(OfflineCollections.extraService, idRecords(items));
+        if (query.keys.every((k) => k == 'active_only') && query['active_only'] != 'true' &&
+            (data is! Map || data['total'] == items.length)) {
+          await store.replaceRecords(OfflineCollections.extraService, idRecords(items));
+        } else {
+          await store.putRecords(OfflineCollections.extraService, idRecords(items));
+        }
       }
     } else if (path == '/payment-documents' &&
-        (query['period_date'] ?? '').isEmpty &&
         data is Map &&
         data['items'] is List) {
       await store.putRecords(
@@ -602,6 +751,7 @@ class OfflineResolver {
         paymentDocRecords(data['items'] as List),
       );
     } else if (path == '/payment-documents/reports/cashier-shift' &&
+        query.keys.every((key) => key == 'shift_date') &&
         data is Map<String, dynamic>) {
       final dateKey = (query['shift_date'] ?? '').isNotEmpty
           ? query['shift_date']!
@@ -609,11 +759,17 @@ class OfflineResolver {
       await store.putRecords(
           OfflineCollections.cashierShift, [OfflineRecord(dateKey, data)]);
     }
+    await OfflineResolverDomains.absorb(store, path, query, data);
+  }
+
+  static String _inviteToken(Map<String, dynamic> data) {
+    final token = data['account_qr_invite_token']?.toString().trim() ?? '';
+    return token.isNotEmpty ? token : data['qr_invite_token']?.toString().trim() ?? '';
   }
 
   /// Собирает базовую карточку платёжного документа офлайн, если детальный
   /// эндпоинт `/details` ещё не открывался онлайн, но сам документ предзагружен.
-  static Map<String, dynamic> _buildFallbackDocDetails(Map<String, dynamic> doc) {
+  static Map<String, dynamic> buildFallbackDocDetails(Map<String, dynamic> doc) {
     const baseServices = [
       ('heating', 'Отопление'),
       ('hot_water', 'Горячая вода'),
@@ -789,28 +945,6 @@ class OfflineResolver {
     return !fullyWarmed;
   }
 
-  static Future<List<Map<String, dynamic>>> _paymentDocs(
-    OfflineCacheStore store,
-    Map<String, String> query,
-  ) async {
-    final accountId = int.tryParse(query['account_id'] ?? '');
-    if (accountId != null) {
-      return store.getRecords(OfflineCollections.paymentDocument, parentId: accountId);
-    }
-    final locationId = int.tryParse(query['location_id'] ?? '');
-    if (locationId != null) {
-      final accounts = await store.getRecords(OfflineCollections.account,
-          parentId: locationId);
-      final ids = accounts.map((a) => _int(a['id'])).whereType<int>().toSet();
-      if (ids.isNotEmpty) {
-        return store.getRecords(OfflineCollections.paymentDocument, parentIds: ids);
-      }
-      final allDocs = await store.getRecords(OfflineCollections.paymentDocument);
-      return allDocs.where((d) => _int(d['location_id']) == locationId).toList();
-    }
-    return store.getRecords(OfflineCollections.paymentDocument);
-  }
-
   static List<Map<String, dynamic>> _filterDocs(
     List<Map<String, dynamic>> rows,
     Map<String, String> query,
@@ -918,15 +1052,4 @@ class OfflineResolver {
 
   static int? _int(Object? v) => v is int ? v : int.tryParse('${v ?? ''}');
 
-  static bool _samePeriod(String? docPeriod, String requested) {
-    if (docPeriod == null || docPeriod.isEmpty) return false;
-    final a = docPeriod.trim();
-    final b = requested.trim();
-    if (a == b) return true;
-    // Сравниваем год-месяц (2026-11 vs 2026-11-01)
-    if (a.length >= 7 && b.length >= 7) {
-      return a.substring(0, 7) == b.substring(0, 7);
-    }
-    return false;
-  }
 }

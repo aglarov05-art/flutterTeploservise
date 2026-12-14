@@ -33,12 +33,16 @@ class _AnnouncementsManagementScreenState
     super.initState();
     _load();
     subscribeRealtime(
-      {'resident_announcement'},
+      {'resident_announcement', 'account', 'saved_location'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
 
+  int _liveRequest = 0;
+
   Future<void> _load({bool silent = false}) async {
+    final load = ++_liveRequest;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -49,14 +53,14 @@ class _AnnouncementsManagementScreenState
       final page = await ref
           .read(announcementServiceProvider)
           .listAnnouncements(tab: _tab);
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       setState(() {
         _page = page;
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (!silent || _page == null) {
         setState(() {
           _error = '$e';
@@ -564,12 +568,16 @@ class _AnnouncementViewsSheetState
     _load();
     subscribeRealtime(
       {'resident_announcement'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
       where: (e) => e.affectsId(widget.announcementId),
     );
   }
 
+  int _liveRequest = 0;
+
   Future<void> _load({bool silent = false}) async {
+    final load = ++_liveRequest;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -580,14 +588,14 @@ class _AnnouncementViewsSheetState
       final page = await ref
           .read(announcementServiceProvider)
           .getViews(widget.announcementId);
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       setState(() {
         _data = page;
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (!silent || _data == null) {
         setState(() {
           _error = '$e';

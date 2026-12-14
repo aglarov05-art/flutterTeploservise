@@ -1,9 +1,11 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import '../models/organization_models.dart';
 import 'tenant_service.dart';
+import 'server_reachability_service.dart';
+import '../database/offline_identity.dart';
 import '../providers/user_presence_provider.dart';
 import 'auth_service.dart';
 import 'base_api_service.dart';
@@ -276,29 +278,44 @@ final usersMapProvider = Provider<AsyncValue<Map<int, APIUserResponse>>>((ref) {
 /// Отказ сервера (401/403) кэшем НЕ маскируется — пробрасывается дальше.
 final currentUserProvider = FutureProvider<APIUserResponse>((ref) async {
   final authService = ref.watch(authServiceProvider);
+  final identity = ref.watch(offlineIdentityProvider);
+  final cachedProfile = UserCacheService.current;
+  if (cachedProfile != null && cachedProfile.id == identity.user &&
+      UserCacheService.canUseOfflineRead(cachedProfile) &&
+      ref.read(serverReachabilityProvider) != ServerReachability.reachable) {
+    ref.listen(serverReachabilityProvider, (_, next) {
+      if (next == ServerReachability.reachable) ref.invalidateSelf();
+    });
+    return cachedProfile;
+  }
   try {
     final user = await authService.getCurrentUser();
+    if (!ref.mounted) return user;
     if (user.organizationFunction != null) {
       final fn = OrganizationFunction.fromApi(user.organizationFunction);
       await TenantService.setOrganizationFunction(fn);
+      if (!ref.mounted) return user;
       ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
     }
     await UserCacheService.saveUser(user);
+    if (!ref.mounted) return user;
     // Обновляем профиль (вкл. can_edit_offline) в OfflineAuthVault для офлайн-входа.
     await ref.read(offlineAuthVaultProvider).updateUserProfile(
           serverBaseUrl: AppConstants.baseUrl,
           user: user,
         );
     // Офлайн-кэш другого пользователя этого устройства — удалить.
+    if (!ref.mounted) return user;
     await ref.read(offlineCacheStoreProvider).ensureOwner(user.id);
     return user;
   } catch (e) {
     if (isNetworkError(e)) {
       final cached = await UserCacheService.getCachedUser();
-      if (cached != null) {
+      if (cached != null && cached.id == identity.user && UserCacheService.canUseOfflineRead(cached) && ref.mounted) {
         if (cached.organizationFunction != null) {
           final fn = OrganizationFunction.fromApi(cached.organizationFunction);
           await TenantService.setOrganizationFunction(fn);
+          if (!ref.mounted) return cached;
           ref.read(currentOrganizationFunctionProvider.notifier).set(fn);
         }
         return cached;

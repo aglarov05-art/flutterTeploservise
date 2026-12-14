@@ -1,6 +1,5 @@
-import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:developer' as dev;
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,17 +14,80 @@ import '../utils/heating_network_geometry.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
-import '../utils/platform_info.dart';
+import 'offline_outbox_repository.dart';
+import '../services/offline_blob_store.dart';
+import '../services/tenant_service.dart';
 
 final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
-  return SyncRepository(db);
+  return SyncRepository(
+    db,
+    hasRso: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso)),
+  );
 });
 
 class SyncRepository {
   final AppDatabase _db;
+  final bool _hasRso;
 
-  SyncRepository(this._db);
+  SyncRepository(this._db, {bool? hasRso})
+      : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso;
+
+  // Snapshot tokens are registered before a GET. A later realtime mutation
+  // invalidates an older response even when the last row has been deleted.
+  final Map<String, int> _snapshotVersions = {};
+  int snapshotVersion(String scope) => _snapshotVersions[scope] ?? 0;
+  void invalidateSnapshot(String scope) {
+    _snapshotVersions[scope] = snapshotVersion(scope) + 1;
+  }
+
+  Future<bool> applySnapshotIfCurrent(
+    String scope,
+    int version,
+    Future<void> Function() apply,
+  ) => _db.transaction(() async {
+    if (snapshotVersion(scope) != version) return false;
+    await apply();
+    return true;
+  });
+
+  Future<T> transaction<T>(Future<T> Function() body) => _db.transaction(body);
+
+  Future<Set<int>> pendingIds(String entityType) async {
+    final rows = await (_db.select(_db.pendingChanges)
+          ..where((r) => r.entityType.equals(entityType) &
+              r.syncStatus.isNotIn(const ['synced', 'resolved'])))
+        .get();
+    return {for (final row in rows) if (row.entityId != null) row.entityId!};
+  }
+
+  Future<void> removeCachedEquipment(int boilerId) => _db.transaction(() async {
+    await (_db.delete(_db.equipmentDocumentsLocal)
+      ..where((t) => t.boilerHouseId.equals(boilerId))).go();
+    await (_db.delete(_db.equipmentChangeLogsLocal)
+      ..where((t) => t.boilerHouseId.equals(boilerId))).go();
+    await (_db.delete(_db.equipmentComponentsLocal)
+      ..where((t) => t.boilerHouseId.equals(boilerId) & t.syncStatus.equals('synced'))).go();
+    await (_db.delete(_db.boilerEquipmentUnitsLocal)
+      ..where((t) => t.boilerHouseId.equals(boilerId) & t.syncStatus.equals('synced'))).go();
+  });
+
+  Future<Set<int>> cachedEquipmentBoilers() async {
+    final ids = <int>{};
+    for (final table in [
+      _db.boilerEquipmentUnitsLocal.actualTableName,
+      _db.equipmentComponentsLocal.actualTableName,
+      _db.equipmentDocumentsLocal.actualTableName,
+      _db.equipmentChangeLogsLocal.actualTableName,
+    ]) {
+      final rows = await _db.customSelect(
+        'SELECT DISTINCT boiler_house_id FROM $table WHERE boiler_house_id > 0',
+      ).get();
+      ids.addAll(rows.map((row) => row.read<int>('boiler_house_id')));
+    }
+    return ids;
+  }
+
 
   // ----------------------------------------------------------------------
   // Incidents
@@ -42,7 +104,7 @@ class SyncRepository {
     // ушла бы уже поверх старых данных на экране). Такие инциденты
     // пропускаем: после отправки правки сервер пришлёт актуальную версию.
     // 'syncing' не считаем: это ответ на ту самую отправку.
-    final dirty = await _incidentIdsWithPendingEdits();
+    final dirty = await _idsWithPendingEdits('incident');
     if (dirty.isNotEmpty) {
       incidents = incidents.where((i) => !dirty.contains(i.id)).toList();
       if (incidents.isEmpty) return;
@@ -105,7 +167,12 @@ class SyncRepository {
               .get();
               
           for (final local in existingLocals) {
-            // Delete the offline relations and the offline incident itself
+            // A websocket ack may precede the POST response. Reattach any
+            // unsent comments, photos and documents before replacing the row.
+            if (local.backendId < 0 && incident.id > 0) {
+              await resolveTemporaryId('incident', local.backendId, incident.id);
+              continue;
+            }
             await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(local.backendId))).go();
             await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(local.backendId))).go();
             await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(local.backendId))).go();
@@ -176,9 +243,15 @@ class SyncRepository {
                 authorName: Value(_extractCommentAuthorName(lc)),
                 authorPosition: const Value(null),
                 authorAvatarUrl: Value(lc.author?.avatarUrl),
+                clientMessageId: Value(lc.clientMessageId),
+                attachmentUrl: Value(lc.attachmentUrl),
+                attachmentName: Value(lc.attachmentName),
+                attachmentSize: Value(lc.attachmentSize),
+                attachmentContentType: Value(lc.attachmentContentType),
                 id: lc.id.toString(),
               ),
-              mode: InsertMode.insertOrReplace,
+              // A list preview may omit attachment and delivery metadata.
+              mode: InsertMode.insertOrIgnore,
             );
           }
         }
@@ -284,6 +357,132 @@ class SyncRepository {
     }
   }
 
+  /// Публикуем уже загруженную историю в типизированной таблице, которую
+  /// читают чат, карточка и журнал. Отрицательные ID остаются до отправки.
+  Future<void> installChatSnapshot(String stage, int version) async {
+    if (snapshotVersion('incident_comment') != version) {
+      throw StateError('История чатов изменилась во время синхронизации');
+    }
+    await (_db.delete(_db.incidentComments)..where((t) => t.backendId.isBiggerThanValue(0))).go();
+    await _readSnapshot(stage, (batch) async {
+      final messages = batch.map(IncidentComment.fromJson).toList();
+      if (messages.any((c) => c.id <= 0 || c.incidentId <= 0)) {
+        throw const FormatException('Неверный идентификатор сообщения');
+      }
+      await upsertComments(0, messages);
+    });
+    if (snapshotVersion('incident_comment') != version) {
+      throw StateError('Во время загрузки пришли сообщения');
+    }
+  }
+
+  Future<void> _readSnapshot(String stage, Future<void> Function(List<Map<String, dynamic>>) process) async {
+    final records = _db.cachedRecords;
+    var cursor = '';
+    while (true) {
+      final batch = await (_db.select(records)
+            ..where((t) => t.collection.equals(stage) & t.recordId.isBiggerThanValue(cursor))
+            ..orderBy([(t) => OrderingTerm.asc(t.recordId)])
+            ..limit(500))
+          .get();
+      if (batch.isEmpty) break;
+      await process(batch.map((r) => jsonDecode(r.body) as Map<String, dynamic>).toList());
+      cursor = batch.last.recordId;
+    }
+  }
+
+  /// Полный паспорт из четырёх постраничных разделов, без GET по каждому
+  /// агрегату. Локальные изменения и ещё не отправленные удаления сохраняем.
+  Future<void> installEquipmentSnapshot(String stage, String section, int version) async {
+    void checkVersion() {
+      if (snapshotVersion('equipment') != version) {
+        throw StateError('Оборудование изменилось во время синхронизации');
+      }
+    }
+
+    checkVersion();
+    switch (section) {
+      case 'boiler_equipment':
+        await (_db.delete(_db.boilerEquipmentUnitsLocal)..where((t) => t.syncStatus.equals('synced'))).go();
+      case 'equipment_components':
+        await (_db.delete(_db.equipmentComponentsLocal)..where((t) => t.syncStatus.equals('synced'))).go();
+      case 'equipment_documents':
+        await (_db.delete(_db.equipmentDocumentsLocal)..where((t) => t.backendId.isBiggerThanValue(0))).go();
+      case 'equipment_change_logs':
+        await (_db.delete(_db.equipmentChangeLogsLocal)..where((t) => t.backendId.isBiggerThanValue(0))).go();
+      default:
+        throw ArgumentError.value(section);
+    }
+    await _readSnapshot(stage, (rows) => _db.batch((batch) {
+      checkVersion();
+      for (final row in rows) {
+        if ((row['local_uuid'] as String?)?.isNotEmpty != true) {
+          throw const FormatException('Не задан идентификатор оборудования');
+        }
+        switch (section) {
+          case 'boiler_equipment':
+            batch.insert(_db.boilerEquipmentUnitsLocal,
+                _equipmentUnitCompanion(BoilerEquipmentUnitModel.fromJson(row)), mode: InsertMode.insertOrIgnore);
+          case 'equipment_components':
+            batch.insert(_db.equipmentComponentsLocal,
+                _equipmentComponentCompanion(EquipmentComponentModel.fromJson(row)), mode: InsertMode.insertOrIgnore);
+          case 'equipment_documents':
+            batch.insert(_db.equipmentDocumentsLocal, _equipmentDocumentCompanion(EquipmentDocumentModel.fromJson(row)));
+          case 'equipment_change_logs':
+            batch.insert(_db.equipmentChangeLogsLocal, _equipmentChangeLogCompanion(EquipmentChangeLogModel.fromJson(row)));
+        }
+      }
+    }));
+    checkVersion();
+  }
+
+  final _activeChats = <int, int>{};
+
+  void Function() trackActiveChat(int incidentId) {
+    _activeChats.update(incidentId, (count) => count + 1, ifAbsent: () => 1);
+    return () {
+      final count = _activeChats[incidentId] ?? 0;
+      if (count <= 1) {
+        _activeChats.remove(incidentId);
+      } else {
+        _activeChats[incidentId] = count - 1;
+      }
+    };
+  }
+
+  /// The latest comment displayed in the incident list does not mean the
+  /// whole history was fetched. Reload only active chats and cached histories.
+  Future<Set<int>> cachedChats() async {
+    const prefix = 'chat_synced_at_';
+    final rows = await (_db.select(_db.syncMetadata)
+          ..where((r) => r.syncKey.like('$prefix%')))
+        .get();
+    return {
+      ..._activeChats.keys.where((id) => id > 0),
+      for (final row in rows)
+        if (int.tryParse(row.syncKey.substring(prefix.length)) case final int id)
+          if (id > 0) id,
+    };
+  }
+
+  Future<void> replaceChatHistory(int incidentId, List<IncidentComment> comments,
+      {bool unavailable = false}) => _db.transaction(() async {
+    if (comments.any((c) => c.id <= 0 || c.incidentId != incidentId)) {
+      throw const FormatException('Invalid comment or parent id');
+    }
+    await (_db.delete(_db.incidentComments)
+          ..where((r) => r.incidentId.equals(incidentId) & r.backendId.isBiggerThanValue(0)))
+        .go();
+    await upsertComments(incidentId, comments);
+    if (unavailable) {
+      await (_db.delete(_db.syncMetadata)
+            ..where((r) => r.syncKey.equals('chat_synced_at_$incidentId')))
+          .go();
+    } else {
+      await saveChatSyncedAt(incidentId, DateTime.now());
+    }
+  });
+
   /// Максимальный серверный ID комментария в чате инцидента (для catch-up `?after_id=`).
   Future<int?> getMaxCommentId(int incidentId) async {
     final row = await (_db.select(_db.incidentComments)
@@ -307,7 +506,9 @@ class SyncRepository {
   /// Время последней загрузки/догрузки чата инцидента (для бейджа «данные от HH:mm»).
   Future<DateTime?> getChatSyncedAt(int incidentId) async {
     final row = await (_db.select(_db.syncMetadata)
-          ..where((t) => t.syncKey.equals('chat_synced_at_$incidentId')))
+          ..where((t) => t.syncKey.isIn(['chat_synced_at_$incidentId', 'offline:incident_comments']))
+          ..orderBy([(t) => OrderingTerm.desc(t.lastQueriedAt)])
+          ..limit(1))
         .getSingleOrNull();
     return row?.lastQueriedAt;
   }
@@ -382,7 +583,6 @@ class SyncRepository {
         _db.incidentComments,
       },
     ).watch()
-      .transform(_DebounceStreamTransformer(const Duration(milliseconds: 300), leading: true))
       .asyncMap((_) async {
         final rows = await query.get();
         final stopwatch = Stopwatch()..start();
@@ -477,7 +677,6 @@ class SyncRepository {
         _db.incidentComments,
       },
     ).watch()
-      .transform(_DebounceStreamTransformer(const Duration(milliseconds: 100), leading: true))
       .asyncMap((_) async {
         final rows = await incidentQuery.get();
         if (rows.isEmpty) return null;
@@ -541,7 +740,7 @@ class SyncRepository {
           type: Value(create.title),
           details: Value(create.description),
           status: Value(create.status?.name),
-          severity: Value(int.tryParse(create.severity ?? '1') ?? 1),
+          severity: Value(incidentSeverityCode(create.severity)),
           resourceHotWaterStopped: Value(create.resourceHotWaterStopped == 1),
           resourceHeatingStopped: Value(create.resourceHeatingStopped == 1),
           createdAt: Value(DateTime.now()),
@@ -646,7 +845,7 @@ class SyncRepository {
         details: Value.absentIfNull(update.description),
         status: Value.absentIfNull(update.status?.name),
         severity: update.severity != null
-            ? Value(int.tryParse(update.severity!) ?? 1)
+            ? Value(incidentSeverityCode(update.severity))
             : const Value.absent(),
         resourceHotWaterStopped: update.resourceHotWaterStopped != null
             ? Value(update.resourceHotWaterStopped == 1)
@@ -770,6 +969,16 @@ class SyncRepository {
   /// убираются из очереди. Если инцидент и создан без сети — на сервер
   /// не уходит ничего.
   Future<void> deleteIncidentOffline(int id) async {
+    final attachments = await (_db.select(_db.offlineOutbox)
+          ..where((t) => t.status.isNotValue(OutboxStatus.synced) &
+              t.operationType.isIn(const [
+                OutboxOperationType.incidentChatMessage, 'mutation:incident_attachment'
+              ]) & t.endpoint.like('/incidents/$id/%'))
+          ..orderBy([(t) => OrderingTerm.desc(t.id)])).get();
+    final outbox = OfflineOutboxRepository(_db);
+    for (final item in attachments) {
+      await outbox.deleteItem(item.id);
+    }
     final related = await (_db.select(_db.pendingChanges)
           ..where((t) =>
               t.entityType.isIn(const ['incident', 'incident_comment', 'incident_photo']) &
@@ -850,39 +1059,62 @@ class SyncRepository {
 
   /// OFFLINE: фото без сети.
   ///
-  /// Файл копируется в постоянный каталог (временный файл камеры ОС может
-  /// удалить), в БД появляется строка с `file://`-ссылкой — фото сразу
-  /// видно в карточке. Загрузка — при появлении связи (SyncWorker).
+  /// Use the original filename for both attempts. Multipart idempotency
+  /// compares the filename and content, even if the camera file is gone.
   Future<void> savePhotoOffline({
     required int incidentId,
     required String sourcePath,
-    required Directory pendingDir,
+    @Deprecated('Photo bytes now use the scoped database') Directory? pendingDir,
+    String? idempotencyKey,
   }) async {
-    await pendingDir.create(recursive: true);
-    final ext = sourcePath.contains('.') ? sourcePath.substring(sourcePath.lastIndexOf('.')) : '.jpg';
-    final saved = await File(sourcePath).copy(
-      '${pendingDir.path}${AppPlatform.pathSeparator}${const Uuid().v4()}$ext',
+    final file = File(sourcePath);
+    await savePhotoBytesOffline(
+      incidentId: incidentId,
+      bytes: await file.readAsBytes(),
+      name: file.uri.pathSegments.last,
+      idempotencyKey: idempotencyKey,
     );
+  }
+
+  /// Web pickers expose bytes, not durable filesystem paths. The record and
+  /// the upload are committed together, including for a temporary incident.
+  Future<void> savePhotoBytesOffline({
+    required int incidentId,
+    required Uint8List bytes,
+    required String name,
+    String? idempotencyKey,
+  }) => transaction(() async {
     final tempId = newTempId();
-    await _db.into(_db.incidentPhotos).insert(
-          IncidentPhotosCompanion.insert(
-            id: 'local_$tempId',
-            backendId: Value(tempId),
-            incidentId: Value(incidentId),
-            url: Value(Uri.file(saved.path).toString()),
-            fileName: saved.uri.pathSegments.last,
-            fileSize: Value(await saved.length()),
-            createdAt: Value(DateTime.now()),
-          ),
-          mode: InsertMode.insertOrReplace,
-        );
+    final key = 'incident-photo:${const Uuid().v4()}';
+    await OfflineBlobStore(_db).put(key, bytes, name: name, pinned: true);
+    await _db.into(_db.incidentPhotos).insert(IncidentPhotosCompanion.insert(
+      id: 'local_$tempId',
+      backendId: Value(tempId),
+      incidentId: Value(incidentId),
+      url: Value(key),
+      fileName: name,
+      fileSize: Value(bytes.length),
+      createdAt: Value(DateTime.now()),
+    ));
     await enqueueChange(
       entityType: 'incident_photo',
       entityId: incidentId,
       actionType: 'create',
-      payload: {'local_path': saved.path, 'temp_photo_id': tempId},
+      payload: {'blob_key': key, 'temp_photo_id': tempId,
+        idempotencyField: ?idempotencyKey},
     );
-  }
+  });
+
+  OfflineBlobStore get photoBlobs => OfflineBlobStore(_db);
+
+  Future<OfflineBlob?> getPhotoBytes(String key) => photoBlobs.get(key);
+
+  Future<void> acknowledgePhotoBytes(int changeId, int tempId, String key) =>
+      transaction(() async {
+        await deleteIncidentPhoto(tempId);
+        await OfflineBlobStore(_db).delete(key);
+        await updatePendingStatus(changeId, 'synced', clearError: true);
+      });
 
   /// Отмена фото, ещё не загруженного на сервер: строка, очередь и файл.
   Future<void> discardOfflinePhoto(int tempPhotoId) async {
@@ -892,6 +1124,9 @@ class SyncRepository {
     for (final c in changes) {
       final payload = decodePayload(c);
       if (payload['temp_photo_id'] == tempPhotoId) {
+        if (payload['blob_key'] case final String key) {
+          await OfflineBlobStore(_db).delete(key);
+        }
         final path = payload['local_path'] as String?;
         if (path != null) {
           try {
@@ -945,6 +1180,7 @@ class SyncRepository {
               ));
         }
 
+        await OfflineOutboxRepository(_db).resolveOutboxId(tempId, realId);
         // Фото и комментарии, добавленные к ещё не отправленному инциденту.
         await (_db.update(_db.incidentPhotos)..where((t) => t.incidentId.equals(tempId)))
             .write(IncidentPhotosCompanion(incidentId: Value(realId)));
@@ -961,9 +1197,265 @@ class SyncRepository {
     });
   }
 
+  /// Не запускаем серверный автоподбор поверх ещё не отправленного паспорта.
+  Future<Set<(bool, int)>> pendingBuildingEdits() async {
+    final jobs = await (_db.select(_db.pendingChanges)
+          ..where((t) =>
+              t.entityType.isIn(const ['boiler_house', 'saved_location']) &
+              t.syncStatus.isIn(const ['pending', 'syncing'])))
+        .get();
+    return {
+      for (final job in jobs)
+        if (job.entityId != null) (job.entityType == 'saved_location', job.entityId!),
+    };
+  }
+
+  /// Защита оптимистичного переноса при фоновом обновлении графа до PUT.
+  /// Источник этих изменений — задача здания, отдельный batch не нужен.
+  Future<({Set<String> nodes, Set<String> segments})> _pendingBuildingLinks() async {
+    final jobs = await (_db.select(_db.pendingChanges)..where((t) =>
+        t.entityType.isIn(const ['boiler_house', 'saved_location']) &
+        t.syncStatus.isIn(const ['pending', 'syncing']) & t.actionType.equals('update'))).get();
+    final nodes = <String>{}, segments = <String>{};
+    for (final job in jobs) {
+      final data = decodePayload(job);
+      nodes.addAll((data['_building_nodes'] as List? ?? const []).whereType<String>());
+      segments.addAll((data['_building_segments'] as List? ?? const []).whereType<String>());
+    }
+    return (nodes: nodes, segments: segments);
+  }
+
+  /// Версия, которую сервер действительно заменил нашим PUT. Если перед
+  /// переносом кто-то уже менял участок, обычный контроль конфликтов остаётся.
+  Future<void> acceptBuildingNetworkVersions(Object? raw) async {
+    if (raw is! Map) return;
+    final changed = <String, Map<String, ({DateTime before, String after})>>{};
+    for (final field in ['nodes', 'segments']) {
+      for (final row in (raw[field] as List? ?? const []).whereType<Map>()) {
+        final uuid = row['local_uuid'];
+        final before = DateTime.tryParse(row['before']?.toString() ?? '');
+        final after = row['after'];
+        if (uuid is! String || before == null || after is! String ||
+            DateTime.tryParse(after) == null) {
+          continue;
+        }
+        (changed[field] ??= {})[uuid] = (before: before, after: after);
+      }
+    }
+    if (changed.isEmpty) return;
+    invalidateSnapshot('heating_network');
+    await transaction(() async {
+      for (final task in await _networkTasks()) {
+        if (task.syncStatus != 'pending') continue;
+        final payload = decodePayload(task);
+        var dirty = false;
+        for (final field in changed.keys) {
+          final key = field == 'nodes' ? 'node_versions' : 'segment_versions';
+          final versions = networkVersions(payload, key);
+          for (final entry in changed[field]!.entries) {
+            final expected = DateTime.tryParse(versions[entry.key] ?? '');
+            if (expected?.isAtSameMomentAs(entry.value.before) != true) continue;
+            versions[entry.key] = entry.value.after;
+            dirty = true;
+          }
+          payload[key] = versions;
+        }
+        if (dirty) {
+          await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(task.id)))
+              .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
+        }
+      }
+      for (final field in changed.keys) {
+        for (final entry in changed[field]!.entries) {
+          final uuid = entry.key;
+          final after = entry.value.after;
+          // WebSocket мог уже доставить эту или более свежую версию.
+          if (field == 'nodes') {
+            final row = await (_db.select(_db.networkNodes)
+              ..where((t) => t.localUuid.equals(uuid))).getSingleOrNull();
+            if (row == null || row.syncStatus != 'synced' ||
+                DateTime.tryParse(row.updatedAt ?? '')?.isAtSameMomentAs(entry.value.before) != true) {
+              continue;
+            }
+            await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(uuid)))
+                .write(NetworkNodesCompanion(updatedAt: Value(after)));
+          } else {
+            final row = await (_db.select(_db.pipeSegments)
+              ..where((t) => t.localUuid.equals(uuid))).getSingleOrNull();
+            if (row == null || row.syncStatus != 'synced' ||
+                DateTime.tryParse(row.updatedAt ?? '')?.isAtSameMomentAs(entry.value.before) != true) {
+              continue;
+            }
+            await (_db.update(_db.pipeSegments)..where((t) => t.localUuid.equals(uuid)))
+                .write(PipeSegmentsCompanion(updatedAt: Value(after)));
+          }
+        }
+      }
+    });
+  }
+
+  /// Геометрия здания и вводы меняются в одной транзакции. На сервер
+  /// уходит только правка здания: его PUT сам обновляет весь связанный граф.
+  /// Оставляем нетронутыми статусы ранее отложенных правок труб.
+  Future<void> applyBuildingFootprint({
+    required bool isHouse,
+    required int id,
+    required Map<String, dynamic> additionalData,
+    required LatLng center,
+    String? updatedAt,
+    Map<String, dynamic>? offlineUpdate,
+    Object? networkVersions,
+    String? baseVersion,
+    int? floors,
+    String? houseKind,
+  }) => _db.transaction(() async {
+    final entity = isHouse ? 'saved_location' : 'boiler_house';
+    if (offlineUpdate == null && (await _idsWithPendingEdits(entity)).contains(id)) return;
+    final version = updatedAt == null ? null : DateTime.tryParse(updatedAt);
+    final data = Value(jsonEncode(additionalData));
+    late final LatLng oldCenter;
+    late final String? oldJson;
+    if (isHouse) {
+      final row = await (_db.select(_db.savedLocations)
+        ..where((t) => t.backendId.equals(id))).getSingleOrNull();
+      if (row == null || (version != null && row.updatedAt?.isAfter(version) == true)) return;
+      oldCenter = LatLng(row.latitude ?? 0, row.longitude ?? 0);
+      oldJson = row.additionalDataJson;
+      await (_db.update(_db.savedLocations)..where((t) => t.id.equals(row.id)))
+          .write(SavedLocationsCompanion(
+        latitude: Value(center.latitude),
+        longitude: Value(center.longitude),
+        additionalDataJson: data,
+        floors: Value(floors ?? row.floors),
+        gisHouseKind: Value(houseKind ?? row.gisHouseKind),
+        updatedAt: Value(version ?? row.updatedAt),
+      ));
+    } else {
+      final row = await (_db.select(_db.boilerHouses)
+        ..where((t) => t.backendId.equals(id))).getSingleOrNull();
+      if (row == null || (version != null && row.updatedAt?.isAfter(version) == true)) return;
+      oldCenter = LatLng(row.latitude ?? 0, row.longitude ?? 0);
+      oldJson = row.additionalDataJson;
+      await (_db.update(_db.boilerHouses)..where((t) => t.backendId.equals(id)))
+          .write(BoilerHousesCompanion(
+        latitude: Value(center.latitude),
+        longitude: Value(center.longitude),
+        additionalDataJson: data,
+        updatedAt: Value(version ?? row.updatedAt),
+      ));
+    }
+    final moved = <String>[], attached = <String>{};
+    final targets = <String, LatLng>{};
+    final targetVersions = <String, DateTime>{};
+    final segmentVersions = <String, DateTime>{};
+    if (networkVersions is Map) {
+      for (final row in (networkVersions['segments'] as List? ?? const []).whereType<Map>()) {
+        final after = DateTime.tryParse(row['after']?.toString() ?? '');
+        if (row['local_uuid'] is String && after != null) {
+          segmentVersions[row['local_uuid'] as String] = after;
+        }
+      }
+      for (final row in (networkVersions['nodes'] as List? ?? const []).whereType<Map>()) {
+        if (row['local_uuid'] is String && row['latitude'] is num && row['longitude'] is num) {
+          final after = DateTime.tryParse(row['after']?.toString() ?? '');
+          if (after != null) targetVersions[row['local_uuid'] as String] = after;
+          targets[row['local_uuid'] as String] = LatLng((row['latitude'] as num).toDouble(),
+              (row['longitude'] as num).toDouble());
+        }
+      }
+    }
+    Future<void> queueEdit() async {
+      if (offlineUpdate != null) {
+        await enqueueChange(entityType: entity, entityId: id, actionType: 'update',
+            payload: {...offlineUpdate, '_building_nodes': moved, '_building_segments': attached.toList()},
+            baseVersion: baseVersion);
+      }
+    }
+    final ring = parseBoilerBuildingPolygon(additionalData);
+    if (ring == null) return queueEdit();
+    List<LatLng>? old;
+    if (oldJson != null) {
+      try {
+        final decoded = jsonDecode(oldJson);
+        if (decoded is Map<String, dynamic>) old = parseBoilerBuildingPolygon(decoded);
+      } on FormatException {
+        // В старом кэше геометрия могла отсутствовать.
+      }
+    }
+    final sameRing = old != null && old.length == ring.length &&
+        old.indexed.every((pair) => pair.$2 == ring[pair.$1]);
+    if (sameRing && targets.isEmpty) {
+      return queueEdit();
+    }
+    final nodes = await (_db.select(_db.networkNodes)..where((t) =>
+        t.isDeleted.equals(false) & (isHouse
+          ? t.locationId.equals(id) & t.nodeType.equals(NetworkNodeType.buildingEntry.wire)
+          : t.boilerHouseId.equals(id) & t.nodeType.equals(NetworkNodeType.boilerHouse.wire)))).get();
+    for (final n in nodes) {
+      final entry = LatLng(n.latitude, n.longitude);
+      final nodeVersion = DateTime.tryParse(n.updatedAt ?? '');
+      final cutoff = targetVersions[n.localUuid] ?? version;
+      if (cutoff != null && n.syncStatus == 'synced' && nodeVersion != null &&
+          nodeVersion.isAfter(cutoff)) {
+        continue;
+      }
+      final target = n.syncStatus == 'synced' ? targets[n.localUuid] : null;
+      if (sameRing && target == null) continue;
+      final point = target ?? relocatedBuildingEntry(
+          entry: entry, oldCenter: oldCenter, oldRing: old, newRing: ring);
+      // По WS мог прийти только узел. До прихода сегмента замыкаем и его.
+      if (point == null || (point == entry && target == null)) continue;
+      await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(n.localUuid)))
+          .write(NetworkNodesCompanion(latitude: Value(point.latitude), longitude: Value(point.longitude)));
+      moved.add(n.localUuid);
+      await _movePipeEnds(n.localUuid, point,
+          attached: attached, serverVersions: segmentVersions);
+    }
+    if (moved.isNotEmpty) invalidateSnapshot('heating_network');
+    await queueEdit();
+  });
+
+  Future<void> _movePipeEnds(String uuid, LatLng point, {
+    String? pendingAt,
+    Set<String>? attached,
+    Map<String, DateTime> serverVersions = const {},
+    Set<String> deleted = const {},
+    Map<String, String>? versions,
+  }) async {
+    final rows = await (_db.select(_db.pipeSegments)..where((t) =>
+        t.isDeleted.equals(false) &
+        (t.startNodeLocalUuid.equals(uuid) | t.endNodeLocalUuid.equals(uuid)))).get();
+    for (final row in rows) {
+      if (deleted.contains(row.localUuid)) continue;
+      final cutoff = serverVersions[row.localUuid];
+      if (cutoff != null && row.syncStatus == 'synced' &&
+          DateTime.tryParse(row.updatedAt ?? '')?.isAfter(cutoff) == true) {
+        continue;
+      }
+      attached?.add(row.localUuid);
+      if (row.syncStatus == 'synced' && row.backendId != null && row.updatedAt != null) {
+        versions?[row.localUuid] = row.updatedAt!;
+      }
+      final pts = List.of(_mapPipeSegmentDb(row).coordinates);
+      if (pts.length < 2) continue;
+      if (row.startNodeLocalUuid == uuid) pts.first = point;
+      if (row.endNodeLocalUuid == uuid) pts.last = point;
+      await (_db.update(_db.pipeSegments)..where((t) => t.localUuid.equals(row.localUuid)))
+          .write(PipeSegmentsCompanion(
+        coordinatesJson: Value(jsonEncode([for (final p in pts) [p.latitude, p.longitude]])),
+        calculatedLengthM: Value(calculatePolylineLengthM(pts)),
+        syncStatus: pendingAt == null ? const Value.absent() : const Value('pending'),
+        updatedAt: pendingAt == null ? const Value.absent() : Value(pendingAt),
+      ));
+    }
+  }
+
   Future<void> upsertBoilerHouses(List<BoilerHouseResponse> boilerHouses) async {
+    if (boilerHouses.isEmpty) return;
+    final dirty = await _idsWithPendingEdits('boiler_house');
     await _db.batch((batch) {
       for (final bh in boilerHouses) {
+        if (dirty.contains(bh.id)) continue;
         batch.insert(
           _db.boilerHouses,
           BoilerHousesCompanion.insert(
@@ -985,6 +1477,17 @@ class SyncRepository {
           ),
           mode: InsertMode.insertOrReplace,
         );
+        if (bh.photos != null) {
+          batch.deleteWhere(_db.boilerPhotos, (t) =>
+              t.boilerHouseId.equals(bh.id) & t.backendId.isBiggerThanValue(0));
+          for (final photo in bh.photos!) {
+            batch.insert(
+              _db.boilerPhotos,
+              _boilerPhoto(bh.id, photo),
+              mode: InsertMode.insertOrReplace,
+            );
+          }
+        }
       }
     });
   }
@@ -992,7 +1495,6 @@ class SyncRepository {
 
   Stream<List<BoilerHouseResponse>> watchAllBoilerHouses() {
     return _db.select(_db.boilerHouses).watch()
-      .transform(_DebounceStreamTransformer(const Duration(milliseconds: 500), leading: true))
       .map((rows) {
       return rows.map((dbBh) => _mapBoilerHouseToResponse(dbBh)).toList();
     });
@@ -1048,12 +1550,14 @@ class SyncRepository {
         await (_db.delete(_db.affectedHouses)
               ..where((t) => t.savedLocationId.isBiggerOrEqualValue(0)))
             .go();
-        await _db.delete(_db.housePhotos).go();
-        await _db.delete(_db.savedLocations).go();
+        await (_db.delete(_db.housePhotos)
+              ..where((t) => t.backendId.isBiggerOrEqualValue(0))).go();
+        await (_db.delete(_db.savedLocations)..where((t) => t.backendId.isBiggerThanValue(0))).go();
       }
       if (isFull || normalized.contains('boiler_house')) {
-        await _db.delete(_db.boilerPhotos).go();
-        await _db.delete(_db.boilerHouses).go();
+        await (_db.delete(_db.boilerPhotos)
+              ..where((t) => t.backendId.isBiggerOrEqualValue(0))).go();
+        await (_db.delete(_db.boilerHouses)..where((t) => t.backendId.isBiggerThanValue(0))).go();
       }
       if (isFull || normalized.contains('management_company')) {
         await _db.delete(_db.managementCompanies).go();
@@ -1073,6 +1577,10 @@ class SyncRepository {
 
   Future<void> upsertSavedLocations(List<SavedLocationResponse> locations) async {
     if (locations.isEmpty) return;
+    final dirty = await _idsWithPendingEdits('saved_location');
+    if (dirty.isNotEmpty) {
+      locations = locations.where((loc) => !dirty.contains(loc.id)).toList();
+    }
     final backendIds = locations.where((l) => l.id > 0).map((l) => l.id).toList();
 
     await _db.transaction(() async {
@@ -1164,6 +1672,8 @@ class SyncRepository {
           }
 
           if (loc.photos != null) {
+            batch.deleteWhere(_db.housePhotos, (t) =>
+                t.houseId.equals(loc.id) & t.backendId.isBiggerThanValue(0));
             for (final photo in loc.photos!) {
               batch.insert(
                 _db.housePhotos,
@@ -1214,7 +1724,6 @@ class SyncRepository {
     ]);
 
     return query.watch()
-      .transform(_DebounceStreamTransformer(const Duration(milliseconds: 500), leading: true))
       .map((rows) {
       final Map<int, SavedLocationDb> locsMap = {};
       final Map<int, List<HousePhotoDb>> photosMap = {};
@@ -1292,7 +1801,7 @@ class SyncRepository {
     if (actionType == 'create' && payload[idempotencyField] == null) {
       payload = {...payload, idempotencyField: const Uuid().v4()};
     }
-    if (baseVersion != null) {
+    if (baseVersion != null || actionType == 'update' && (entityId ?? 0) < 0) {
       payload = {...payload, baseVersionField: baseVersion};
     }
     await _db.into(_db.pendingChanges).insert(
@@ -1352,9 +1861,15 @@ class SyncRepository {
     await (_db.delete(_db.pendingChanges)..where((t) => t.id.equals(id))).go();
   }
 
-  /// Полная очистка очереди (выход из аккаунта) вместе с файлами фото,
-  /// ждавшими загрузки.
+  /// Только для явного сброса локальных изменений. Выход сохраняет очередь.
   Future<void> clearPendingQueue() async {
+    final queued = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.entityType.equals('incident_photo'))).get();
+    for (final item in queued) {
+      if (decodePayload(item)['blob_key'] case final String key) {
+        await photoBlobs.delete(key);
+      }
+    }
     for (final path in await pendingPhotoPaths()) {
       try {
         final f = File(path);
@@ -1376,33 +1891,41 @@ class SyncRepository {
         .go();
   }
 
-  /// «Повторить»: изменение снова ставится в очередь с чистым счётчиком.
-  ///
-  /// Для конфликта (409) повтор — осознанное «применить мою правку поверх
-  /// серверной версии»: базовая версия снимается, иначе сервер снова
-  /// ответил бы 409.
-  Future<void> retryPendingChange(int id) async {
+  /// A conflict may only be retried against the version actually reviewed.
+  /// A concurrent edit after the review must still produce a 409.
+  Future<bool> retryPendingChange(int id, {String? reviewedVersion}) async {
     final row = await getPendingChangeById(id);
-    if (row == null) return;
-    await _requeue(row);
+    if (row == null || !const {'failed', 'conflict'}.contains(row.syncStatus)) {
+      return false;
+    }
+    return _requeue(row, reviewedVersion: reviewedVersion);
   }
 
+  /// Массовый повтор не заменяет решение пользователя по каждому конфликту.
   Future<void> retryAllFailed() async {
     final rows = await (_db.select(_db.pendingChanges)
-          ..where((t) => t.syncStatus.isIn(const ['failed', 'conflict'])))
+          ..where((t) => t.syncStatus.equals('failed')))
         .get();
     for (final row in rows) {
       await _requeue(row);
     }
   }
 
-  Future<void> _requeue(PendingChangeDb row) async {
+  Future<bool> _requeue(PendingChangeDb row, {String? reviewedVersion}) async {
     Value<Uint8List?> payload = const Value.absent();
     if (row.syncStatus == 'conflict') {
-      final p = decodePayload(row);
-      if (p.remove(baseVersionField) != null) payload = Value(encodePayload(p));
+      if (row.actionType != 'update' || reviewedVersion == null ||
+          DateTime.tryParse(reviewedVersion) == null) {
+        return false;
+      }
+      payload = Value(encodePayload({
+        ...decodePayload(row),
+        baseVersionField: reviewedVersion,
+        idempotencyField: const Uuid().v4(),
+      }));
     }
-    await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(row.id))).write(
+    final count = await (_db.update(_db.pendingChanges)
+      ..where((t) => t.id.equals(row.id) & t.syncStatus.equals(row.syncStatus))).write(
       PendingChangesCompanion(
         syncStatus: const Value('pending'),
         retryCount: const Value(0),
@@ -1410,6 +1933,7 @@ class SyncRepository {
         payload: payload,
       ),
     );
+    return count == 1;
   }
 
   /// После сбоя приложения во время отправки статус мог остаться
@@ -1479,7 +2003,7 @@ class SyncRepository {
   Future<String?> incidentBaseVersion(int id) async {
     final row = await (_db.select(_db.incidents)..where((t) => t.backendId.equals(id)))
         .getSingleOrNull();
-    return row?.lastServerUpdateAt?.toUtc().toIso8601String();
+    return row?.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z');
   }
 
   /// Влить правку в ещё не отправленное создание той же записи.
@@ -1498,11 +2022,18 @@ class SyncRepository {
               t.syncStatus.isIn(const ['pending', 'failed']))
           ..limit(1))
         .getSingleOrNull();
-    if (pendingCreate == null) return false;
+    // The server may already have accepted a create whose response was lost.
+    // Never change its body under the same key. Queue a dependent PUT instead.
+    if (pendingCreate == null || pendingCreate.lastAttemptAt != null ||
+        pendingCreate.syncStatus != 'pending') {
+      return false;
+    }
     final payload = decodePayload(pendingCreate)..addAll(changes);
-    await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(pendingCreate.id)))
+    final count = await (_db.update(_db.pendingChanges)..where((t) =>
+        t.id.equals(pendingCreate.id) & t.syncStatus.equals('pending') &
+        t.lastAttemptAt.isNull()))
         .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
-    return true;
+    return count == 1;
   }
 
   /// Убрать из очереди все неотправленные действия над записью — например,
@@ -1519,15 +2050,18 @@ class SyncRepository {
   /// Временный id заменён настоящим в отложенных действиях
   /// (для сущностей без своей таблицы в Drift, например лицевых счетов).
   Future<void> remapPendingEntityId(String entityType, int tempId, int realId) async {
-    await (_db.update(_db.pendingChanges)
-          ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(tempId)))
-        .write(PendingChangesCompanion(entityId: Value(realId)));
+    await _db.transaction(() async {
+      await (_db.update(_db.pendingChanges)
+            ..where((t) => t.entityType.equals(entityType) & t.entityId.equals(tempId)))
+          .write(PendingChangesCompanion(entityId: Value(realId)));
+      await OfflineOutboxRepository(_db).resolveOutboxId(tempId, realId);
+    });
   }
 
-  Future<Set<int>> _incidentIdsWithPendingEdits() async {
+  Future<Set<int>> _idsWithPendingEdits(String type) async {
     final rows = await (_db.select(_db.pendingChanges)
           ..where((t) =>
-              t.entityType.equals('incident') &
+              t.entityType.equals(type) &
               t.syncStatus.equals('pending')))
         .get();
     // 'failed' сюда не входит: сервер правку отклонил, и его версия
@@ -1538,6 +2072,22 @@ class SyncRepository {
     };
   }
 
+  int _replayGeneration = 0;
+  int get replayGeneration => _replayGeneration;
+
+  /// A restored database can start again below the previous ActionLog head.
+  /// Drop only v2 ordering state. The v3 epoch/cursor belongs to the transport.
+  Future<void> resetReplay(int watermark, String cursorKey, String scannedKey) async {
+    await (_db.delete(_db.syncMetadata)
+          ..where((t) => t.syncKey.like('realtime:%') |
+                         t.syncKey.isIn([cursorKey, scannedKey])))
+        .go();
+    await updateSyncCursor(cursorKey, watermark);
+    await updateSyncCursor(scannedKey, watermark);
+    await updateSyncCursor('realtime:reset', watermark);
+    _replayGeneration++;
+  }
+
   Future<int?> getSyncCursor(String key) async {
     final row = await (_db.select(_db.syncMetadata)
           ..where((t) => t.syncKey.equals(key)))
@@ -1546,28 +2096,36 @@ class SyncRepository {
   }
 
   Future<void> updateSyncCursor(String key, int actionId) async {
-    await _db.into(_db.syncMetadata).insertOnConflictUpdate(
-      SyncMetadataCompanion.insert(
-        syncKey: key,
-        lastActionId: Value(actionId),
-        lastQueriedAt: Value(DateTime.now()),
+    final next = SyncMetadataCompanion.insert(
+      syncKey: key,
+      lastActionId: Value(actionId),
+      lastQueriedAt: Value(DateTime.now()),
+    );
+    // A slower HTTP page can finish after a newer WS action. Compare in
+    // SQLite so a concurrent write cannot slip between a read and an update.
+    await _db.into(_db.syncMetadata).insert(
+      next,
+      onConflict: DoUpdate(
+        (_) => next,
+        where: (old) => old.lastActionId.isSmallerThanValue(actionId),
       ),
     );
   }
 
   Future<void> deleteIncident(int backendId) async {
     await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(backendId))).go();
-    await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(backendId))).go();
+    await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
+    await (_db.delete(_db.incidentComments)..where((t) => t.incidentId.equals(backendId) & t.backendId.isBiggerThanValue(0))).go();
     await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(backendId))).go();
   }
 
   /// Remove local incidents that no longer exist on the server.
   /// Called after a full GET /incidents/ refresh to reconcile stale data.
   Future<void> reconcileIncidents(List<int> serverIncidentIds) async {
-    if (serverIncidentIds.isEmpty) return;
+    final dirty = await pendingIds('incident');
 
     final localIncidents = await _db.select(_db.incidents).get();
-    final serverIdSet = serverIncidentIds.toSet();
+    final serverIdSet = serverIncidentIds.toSet()..addAll(dirty);
 
     final toDelete = localIncidents
         .where((inc) => inc.backendId > 0 && !serverIdSet.contains(inc.backendId))
@@ -1578,9 +2136,7 @@ class SyncRepository {
 
     await _db.transaction(() async {
       for (final id in toDelete) {
-        await (_db.delete(_db.affectedHouses)..where((t) => t.incidentId.equals(id))).go();
-        await (_db.delete(_db.incidentPhotos)..where((t) => t.incidentId.equals(id))).go();
-        await (_db.delete(_db.incidents)..where((t) => t.backendId.equals(id))).go();
+        await deleteIncident(id);
       }
     });
 
@@ -1589,11 +2145,11 @@ class SyncRepository {
 
   /// Remove local boiler houses that no longer exist on the server.
   /// Called after a full GET /boiler-houses/ refresh to reconcile stale data.
-  Future<void> reconcileBoilerHouses(List<int> serverIds) async {
-    if (serverIds.isEmpty) return;
+  Future<void> reconcileBoilerHouses(List<int> serverIds, {bool cascade = true}) async {
+    final dirty = await pendingIds('boiler_house');
 
     final local = await _db.select(_db.boilerHouses).get();
-    final serverIdSet = serverIds.toSet();
+    final serverIdSet = serverIds.toSet()..addAll(dirty);
 
     final toDelete = local
         .where((bh) => bh.backendId > 0 && !serverIdSet.contains(bh.backendId))
@@ -1604,7 +2160,11 @@ class SyncRepository {
 
     await _db.transaction(() async {
       for (final id in toDelete) {
-        await deleteBoilerHouseCascade(id);
+        if (cascade) {
+          await deleteBoilerHouseCascade(id);
+        } else {
+          await deleteBoilerHouse(id);
+        }
       }
     });
 
@@ -1614,10 +2174,10 @@ class SyncRepository {
   /// Remove local saved locations that no longer exist on the server.
   /// Called after a full GET /locations/ refresh to reconcile stale data.
   Future<void> reconcileSavedLocations(List<int> serverIds) async {
-    if (serverIds.isEmpty) return;
+    final dirty = await pendingIds('saved_location');
 
     final local = await _db.select(_db.savedLocations).get();
-    final serverIdSet = serverIds.toSet();
+    final serverIdSet = serverIds.toSet()..addAll(dirty);
 
     final toDelete = local
         .where((loc) => (loc.backendId ?? 0) > 0 && !serverIdSet.contains(loc.backendId))
@@ -1636,31 +2196,44 @@ class SyncRepository {
   }
 
   Future<void> deleteBoilerHouse(int backendId) async {
+    await (_db.delete(_db.boilerPhotos)..where((t) => t.boilerHouseId.equals(backendId))).go();
     await (_db.delete(_db.boilerHouses)..where((t) => t.backendId.equals(backendId))).go();
   }
 
-  /// Каскадное удаление котельной: удаляет связанные дома, инциденты и саму котельную.
-  /// Зеркалит CASCADE delete на уровне PostgreSQL в бэкенде.
+  /// Подтверждённое удаление на сервере. Потеря права на просмотр
+  /// котельной обрабатывается отдельно через [deleteBoilerHouse].
   Future<void> deleteBoilerHouseCascade(int boilerHouseBackendId) async {
     await _db.transaction(() async {
-      // 1. Найти и удалить все дома этой котельной
-      final locations = await (_db.select(_db.savedLocations)
-        ..where((t) => t.boilerHouseId.equals(boilerHouseBackendId))).get();
-      for (final loc in locations) {
-        final locId = loc.backendId ?? 0;
-        if (locId > 0) {
-          await deleteSavedLocation(locId);
-        }
+      // Запрос, начатый до удаления, не должен восстановить старую привязку.
+      invalidateSnapshot('saved_location');
+      // Меняем только связь и автоматический статус. Дата и версия придут
+      // с сервера. Ручные причины, фото, ЛС и локальные правки сохраняются.
+      if (_hasRso) {
+        await (_db.update(_db.savedLocations)
+              ..where((t) =>
+                  t.boilerHouseId.equals(boilerHouseBackendId) &
+                  t.isOffBalance.equals(false)))
+            .write(const SavedLocationsCompanion(
+              boilerHouseId: Value(null),
+              isOffBalance: Value(true),
+              offBalanceReason: Value(noBoilerBalanceReason),
+              offBalanceManual: Value(false),
+              offBalanceSince: Value(null),
+            ));
       }
+      await (_db.update(_db.savedLocations)
+            ..where((t) => t.boilerHouseId.equals(boilerHouseBackendId)))
+          .write(const SavedLocationsCompanion(boilerHouseId: Value(null)));
 
-      // 2. Найти и удалить все инциденты этой котельной
+      // Инциденты удаляются вместе с котельной, кроме неотправленных правок.
       final incidents = await (_db.select(_db.incidents)
         ..where((t) => t.boilerHouseId.equals(boilerHouseBackendId))).get();
+      final pending = await pendingIds('incident');
       for (final inc in incidents) {
+        if (inc.backendId <= 0 || pending.contains(inc.backendId)) continue;
         await deleteIncident(inc.backendId);
       }
 
-      // 3. Удалить саму котельную
       await deleteBoilerHouse(boilerHouseBackendId);
     });
     dev.log('🗑️ [SyncRepo] Cascade-deleted boiler house $boilerHouseBackendId with related data', name: 'SYNC');
@@ -1750,12 +2323,7 @@ class SyncRepository {
     });
   }
 
-  Future<void> upsertBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {
-    if (photos.isEmpty || boilerHouseId <= 0) return;
-    await _db.batch((batch) {
-      for (final photo in photos) {
-        batch.insert(
-          _db.boilerPhotos,
+  BoilerPhotosCompanion _boilerPhoto(int boilerHouseId, PhotoInfo photo) =>
           BoilerPhotosCompanion.insert(
             backendId: Value(photo.id),
             url: Value(photo.url),
@@ -1766,7 +2334,15 @@ class SyncRepository {
                 : photo.url.split('/').last,
             id: photo.id.toString(),
             boilerHouseId: Value(boilerHouseId),
-          ),
+          );
+
+  Future<void> upsertBoilerPhotos(int boilerHouseId, List<PhotoInfo> photos) async {
+    if (photos.isEmpty || boilerHouseId <= 0) return;
+    await _db.batch((batch) {
+      for (final photo in photos) {
+        batch.insert(
+          _db.boilerPhotos,
+          _boilerPhoto(boilerHouseId, photo),
           mode: InsertMode.insertOrReplace,
         );
       }
@@ -1778,7 +2354,7 @@ class SyncRepository {
     if (boilerHouseId <= 0) return;
     await _db.transaction(() async {
       await (_db.delete(_db.boilerPhotos)
-            ..where((t) => t.boilerHouseId.equals(boilerHouseId)))
+            ..where((t) => t.boilerHouseId.equals(boilerHouseId) & t.backendId.isBiggerThanValue(0)))
           .go();
       if (photos.isNotEmpty) {
         await upsertBoilerPhotos(boilerHouseId, photos);
@@ -1855,11 +2431,11 @@ class SyncRepository {
       title: incident.type,
       description: incident.details,
       status: IncidentStatus.fromAny(incident.status),
-      severity: incident.severity?.toString() ?? '1',
+      severity: incident.severity?.toString(),
       resourceHotWaterStopped: (incident.resourceHotWaterStopped == true) ? 1 : 0,
       resourceHeatingStopped: (incident.resourceHeatingStopped == true) ? 1 : 0,
       createdAt: incident.createdAt?.toIso8601String(),
-      updatedAt: incident.lastServerUpdateAt?.toIso8601String(),
+      updatedAt: incident.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       resolvedAt: incident.resolvedAt?.toIso8601String(),
       startedAt: incident.startedAt?.toIso8601String(),
       finishedAt: incident.finishedAt?.toIso8601String(),
@@ -2041,7 +2617,7 @@ class SyncRepository {
       boilerHouseUUID: bh.boilerHouseUUID,
       additionalData: parsedAdditional,
       createdAt: bh.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
-      updatedAt: bh.updatedAt?.toIso8601String(),
+      updatedAt: bh.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       totalBoilersCount: bh.totalBoilersCount,
     );
   }
@@ -2071,7 +2647,7 @@ class SyncRepository {
       heatLoadHeatingGcalH: loc.heatLoadHeatingGcalH,
       heatLoadDhwGcalH: loc.heatLoadDhwGcalH,
       createdAt: loc.updatedAt?.toIso8601String() ?? DateTime.now().toIso8601String(),
-      updatedAt: loc.updatedAt?.toIso8601String(),
+      updatedAt: loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       // Характеристики и поля ГИС — без них карточка дома открывалась
       // пустой, хотя на сервере значения были сохранены.
       cadastralNumber: loc.cadastralNumber,
@@ -2221,6 +2797,7 @@ class SyncRepository {
     bool reconcileMissing = false,
   }) async {
     await _db.transaction(() async {
+      final links = await _pendingBuildingLinks();
       final pendingNodeRows = await (_db.select(_db.networkNodes)
             ..where((t) => t.syncStatus.equals('pending')))
           .get();
@@ -2231,6 +2808,8 @@ class SyncRepository {
           .get();
       final pendingSegUuids = pendingSegRows.map((e) => e.localUuid).toSet();
 
+      pendingNodeUuids.addAll(links.nodes);
+      pendingSegUuids.addAll(links.segments);
       final nodeUuidById = <int, String>{};
       for (final n in nodes) {
         if (n.backendId != null) nodeUuidById[n.backendId!] = n.localUuid;
@@ -2275,7 +2854,7 @@ class SyncRepository {
               ..where((t) => t.syncStatus.equals('synced')))
             .get();
         for (final row in existingSyncedSegs) {
-          if (!serverSegUuids.contains(row.localUuid)) {
+          if (!serverSegUuids.contains(row.localUuid) && !links.segments.contains(row.localUuid)) {
             await (_db.delete(_db.pipeSegments)
                   ..where((t) => t.localUuid.equals(row.localUuid)))
                 .go();
@@ -2286,7 +2865,7 @@ class SyncRepository {
               ..where((t) => t.syncStatus.equals('synced')))
             .get();
         for (final row in existingSyncedNodes) {
-          if (!serverNodeUuids.contains(row.localUuid)) {
+          if (!serverNodeUuids.contains(row.localUuid) && !links.nodes.contains(row.localUuid)) {
             await (_db.delete(_db.networkNodes)
                   ..where((t) => t.localUuid.equals(row.localUuid)))
                 .go();
@@ -2300,6 +2879,7 @@ class SyncRepository {
     final existing = await (_db.select(_db.networkNodes)
           ..where((t) => t.localUuid.equals(node.localUuid)))
         .getSingleOrNull();
+    if ((await _pendingBuildingLinks()).nodes.contains(node.localUuid)) return;
     if (existing != null && existing.syncStatus == 'pending') return;
     await _db.into(_db.networkNodes).insert(
           _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
@@ -2317,6 +2897,7 @@ class SyncRepository {
     final existing = await (_db.select(_db.pipeSegments)
           ..where((t) => t.localUuid.equals(seg.localUuid)))
         .getSingleOrNull();
+    if ((await _pendingBuildingLinks()).segments.contains(seg.localUuid)) return;
     if (existing != null && existing.syncStatus == 'pending') return;
 
     var startUuid = seg.startNodeLocalUuid;
@@ -2351,18 +2932,99 @@ class SyncRepository {
         .go();
   }
 
+  Future<PipeSegmentModel?> activeSegment(String uuid) async {
+    final row = await (_db.select(_db.pipeSegments)
+          ..where((t) => t.localUuid.equals(uuid) & t.isDeleted.equals(false)))
+        .getSingleOrNull();
+    return row == null ? null : _mapPipeSegmentDb(row);
+  }
+
+  Future<List<PendingChangeDb>> _networkTasks() =>
+      (_db.select(_db.pendingChanges)
+        ..where((t) => t.entityType.equals('heating_network_batch') &
+            t.syncStatus.isNotIn(const ['synced', 'resolved']))
+        ..orderBy([(t) => OrderingTerm.asc(t.id)])).get();
+
+  static Map<String, String> networkVersions(Map<String, dynamic> payload, String field) =>
+      Map<String, String>.from(payload[field] as Map? ?? const {});
+
+  Future<({Map<String, String> nodes, Map<String, String> segments})>
+      networkBatchVersions(String? key) async {
+    final tasks = await _networkTasks();
+    final nodes = <String, String>{};
+    final segments = <String, String>{};
+    for (final task in tasks) {
+      final payload = decodePayload(task);
+      if (key != null && payload[idempotencyField] != key) continue;
+      nodes.addAll(networkVersions(payload, 'node_versions'));
+      segments.addAll(networkVersions(payload, 'segment_versions'));
+    }
+    return (nodes: nodes, segments: segments);
+  }
+
   /// Optimistic UI: мгновенно применяет локальные изменения в Drift (`syncStatus = 'pending'`)
   /// и ставит в `PendingChanges` пакетную задачу `heating_network_batch`.
   /// При сдвиге существующего узла (изменение lat/lon) автоматически подтягивает
   /// крайние координаты и длину всех примыкающих активных сегментов в той же транзакции.
-  Future<void> saveLocalNetworkMutation({
+  Future<String> saveLocalNetworkMutation({
     List<NetworkNodeModel> upsertNodes = const [],
     List<PipeSegmentModel> upsertSegments = const [],
     List<String> deleteNodeUuids = const [],
     List<String> deleteSegmentUuids = const [],
+    PipeSegmentModel? expectedSegment,
+    NetworkNodeModel? expectedNode,
   }) async {
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-    await _db.transaction(() async {
+    return _db.transaction(() async {
+      final nowIso = DateTime.now().toUtc().toIso8601String();
+      bool sameVersion(String? current, String? expected) {
+        if (current == expected) return true;
+        final a = DateTime.tryParse(current ?? '');
+        final b = DateTime.tryParse(expected ?? '');
+        return a != null && b != null && a.isAtSameMomentAs(b);
+      }
+      if (expectedSegment != null) {
+        final live = await activeSegment(expectedSegment.localUuid);
+        final version = expectedSegment.updatedAt ?? expectedSegment.createdAt;
+        if (live == null || live.backendId != expectedSegment.backendId ||
+            !sameVersion(live.updatedAt ?? live.createdAt, version)) {
+          throw StateError('Участок изменён или удалён. Откройте его заново.');
+        }
+      }
+      if (expectedNode != null) {
+        final live = await (_db.select(_db.networkNodes)..where((t) =>
+            t.localUuid.equals(expectedNode.localUuid) & t.isDeleted.equals(false))).getSingleOrNull();
+        if (live == null || live.backendId != expectedNode.backendId ||
+            !sameVersion(live.updatedAt ?? live.createdAt, expectedNode.updatedAt ?? expectedNode.createdAt)) {
+          throw StateError('Узел изменён или удалён. Откройте его заново.');
+        }
+      }
+      final tasks = await _networkTasks();
+      final sending = tasks.any((t) => t.syncStatus == 'syncing');
+      final nodeVersions = <String, String>{};
+      final segmentVersions = <String, String>{};
+      for (final task in tasks) {
+        final saved = decodePayload(task);
+        nodeVersions.addAll(networkVersions(saved, 'node_versions'));
+        segmentVersions.addAll(networkVersions(saved, 'segment_versions'));
+      }
+      final nodeIds = {...deleteNodeUuids, for (final n in upsertNodes) n.localUuid};
+      final segmentIds = {...deleteSegmentUuids, for (final s in upsertSegments) s.localUuid};
+      if (nodeIds.isNotEmpty) {
+        final nodes = await (_db.select(_db.networkNodes)..where((t) =>
+            t.localUuid.isIn(nodeIds) & t.syncStatus.equals('synced'))).get();
+        for (final n in nodes) {
+          final version = n.updatedAt ?? n.createdAt;
+          if (n.backendId != null && version != null) nodeVersions[n.localUuid] = version;
+        }
+      }
+      if (segmentIds.isNotEmpty) {
+        final segments = await (_db.select(_db.pipeSegments)..where((t) =>
+            t.localUuid.isIn(segmentIds) & t.syncStatus.equals('synced'))).get();
+        for (final s in segments) {
+          final version = s.updatedAt ?? s.createdAt;
+          if (s.backendId != null && version != null) segmentVersions[s.localUuid] = version;
+        }
+      }
       // Фиксируем узлы, у которых изменились координаты, чтобы синхронизировать концы труб
       final movedNodes = <NetworkNodeModel>[];
       for (final node in upsertNodes) {
@@ -2409,37 +3071,8 @@ class SyncRepository {
       if (movedNodes.isNotEmpty) {
         final delSet = deleteSegmentUuids.toSet();
         for (final moved in movedNodes) {
-          final adjRows = await (_db.select(_db.pipeSegments)
-                ..where((t) =>
-                    t.isDeleted.equals(false) &
-                    (t.startNodeLocalUuid.equals(moved.localUuid) |
-                        t.endNodeLocalUuid.equals(moved.localUuid))))
-              .get();
-          for (final row in adjRows) {
-            if (delSet.contains(row.localUuid)) continue;
-            final seg = _mapPipeSegmentDb(row);
-            if (seg.coordinates.length < 2) continue;
-            final pts = List<LatLng>.from(seg.coordinates);
-            if (seg.startNodeLocalUuid == moved.localUuid) {
-              pts[0] = LatLng(moved.latitude, moved.longitude);
-            }
-            if (seg.endNodeLocalUuid == moved.localUuid) {
-              pts[pts.length - 1] = LatLng(moved.latitude, moved.longitude);
-            }
-            final newLen = calculatePolylineLengthM(pts);
-            await (_db.update(_db.pipeSegments)
-                  ..where((t) => t.localUuid.equals(seg.localUuid)))
-                .write(
-              PipeSegmentsCompanion(
-                coordinatesJson: Value(
-                  jsonEncode(pts.map((p) => [p.latitude, p.longitude]).toList()),
-                ),
-                calculatedLengthM: Value(newLen),
-                syncStatus: const Value('pending'),
-                updatedAt: Value(nowIso),
-              ),
-            );
-          }
+          await _movePipeEnds(moved.localUuid, moved.latLng,
+              deleted: delSet, pendingAt: nowIso, versions: segmentVersions);
         }
       }
 
@@ -2448,7 +3081,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(segUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null) {
+        if (existing.backendId == null && !sending) {
           // Ещё не отправлен на сервер — удаляем локально без следа
           await (_db.delete(_db.pipeSegments)..where((t) => t.localUuid.equals(segUuid))).go();
         } else {
@@ -2467,7 +3100,7 @@ class SyncRepository {
               ..where((t) => t.localUuid.equals(nodeUuid)))
             .getSingleOrNull();
         if (existing == null) continue;
-        if (existing.backendId == null) {
+        if (existing.backendId == null && !sending) {
           await (_db.delete(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).go();
         } else {
           await (_db.update(_db.networkNodes)..where((t) => t.localUuid.equals(nodeUuid))).write(
@@ -2481,37 +3114,26 @@ class SyncRepository {
       }
 
       // Коалесинг очереди: достаточно одной актуальной pending-задачи heating_network_batch
-      final existingTask = await (_db.select(_db.pendingChanges)
-            ..where((t) =>
-                t.entityType.equals('heating_network_batch') &
-                t.syncStatus.equals('pending')))
-          .getSingleOrNull();
+      final existingTask = tasks.where((t) => t.syncStatus == 'pending').firstOrNull;
+      final payload = {
+        'batch_marker': nowIso,
+        'node_versions': nodeVersions,
+        'segment_versions': segmentVersions,
+        idempotencyField: const Uuid().v4(),
+      };
       if (existingTask == null) {
         await enqueueChange(
           entityType: 'heating_network_batch',
           entityId: 0,
           actionType: 'create',
-          payload: {
-            'batch_marker': nowIso,
-            idempotencyField: const Uuid().v4(),
-          },
+          payload: payload,
           priority: 2,
         );
       } else {
-        // Новый ключ идемпотентности, т.к. состав пакета в Drift изменился
-        await (_db.update(_db.pendingChanges)
-              ..where((t) => t.id.equals(existingTask.id)))
-            .write(
-          PendingChangesCompanion(
-            payload: Value(
-              encodePayload({
-                'batch_marker': nowIso,
-                idempotencyField: const Uuid().v4(),
-              }),
-            ),
-          ),
-        );
+        await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(existingTask.id)))
+            .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
       }
+      return nowIso;
     });
   }
 
@@ -2646,6 +3268,7 @@ class SyncRepository {
       upsertNodes: [...createdNodes, ...reboundEndpointNodes],
       upsertSegments: createdSegments,
       deleteSegmentUuids: [segment.localUuid],
+      expectedSegment: segment.backendId == null ? null : segment,
     );
 
     // Сохраняем локальные фото шурфов, опрессовки и отложенные инциденты,
@@ -2797,12 +3420,51 @@ class SyncRepository {
   /// переводит синхронизированные сущности в `'synced'` и удаляет мягко удалённые.
   Future<void> reconcileBatchSyncResult(
     NetworkBatchSyncResult result, {
+    Map<String, String?> sentNodes = const {},
+    Map<String, String?> sentSegments = const {},
     List<String> deletedNodeUuids = const [],
     List<String> deletedSegmentUuids = const [],
   }) async {
     await _db.transaction(() async {
+      // An edit may be made while the server processes the previous batch.
+      // Preserve its geometry, attach the assigned id and rebase the next job.
+      final laterNodes = <String>{};
+      final laterSegments = <String>{};
+      if (sentNodes.isNotEmpty || sentSegments.isNotEmpty) {
+        final pending = await getPendingHeatingNetworkChanges();
+        laterNodes.addAll(pending.pendingNodes.where((n) =>
+            !sentNodes.containsKey(n.localUuid) || n.updatedAt != sentNodes[n.localUuid]).map((n) => n.localUuid));
+        laterNodes.addAll(pending.deletedNodeUuids);
+        laterSegments.addAll(pending.pendingSegments.where((s) =>
+            !sentSegments.containsKey(s.localUuid) || s.updatedAt != sentSegments[s.localUuid]).map((s) => s.localUuid));
+        laterSegments.addAll(pending.deletedSegmentUuids);
+        for (final task in await _networkTasks()) {
+          if (task.syncStatus != 'pending') continue;
+          final payload = decodePayload(task);
+          final nodes = networkVersions(payload, 'node_versions');
+          final segments = networkVersions(payload, 'segment_versions');
+          for (final n in result.nodes) {
+            if (n.updatedAt != null && laterNodes.contains(n.localUuid)) nodes[n.localUuid] = n.updatedAt!;
+          }
+          for (final s in result.segments) {
+            if (s.updatedAt != null && laterSegments.contains(s.localUuid)) segments[s.localUuid] = s.updatedAt!;
+          }
+          payload['node_versions'] = nodes;
+          payload['segment_versions'] = segments;
+          await (_db.update(_db.pendingChanges)..where((t) => t.id.equals(task.id)))
+              .write(PendingChangesCompanion(payload: Value(encodePayload(payload))));
+        }
+      }
       await _db.batch((batch) {
         for (final node in result.nodes) {
+          if (laterNodes.contains(node.localUuid)) {
+            final id = node.backendId ?? result.nodeIdMap[node.localUuid];
+            if (id != null) {
+              batch.update(_db.networkNodes, NetworkNodesCompanion(backendId: Value(id)),
+                  where: (t) => t.localUuid.equals(node.localUuid));
+            }
+            continue;
+          }
           batch.insert(
             _db.networkNodes,
             _networkNodeCompanion(node.copyWith(syncStatus: 'synced')),
@@ -2810,6 +3472,14 @@ class SyncRepository {
           );
         }
         for (final seg in result.segments) {
+          if (laterSegments.contains(seg.localUuid)) {
+            final id = seg.backendId ?? result.segmentIdMap[seg.localUuid];
+            if (id != null) {
+              batch.update(_db.pipeSegments, PipeSegmentsCompanion(backendId: Value(id)),
+                  where: (t) => t.localUuid.equals(seg.localUuid));
+            }
+            continue;
+          }
           batch.insert(
             _db.pipeSegments,
             _pipeSegmentCompanion(seg.copyWith(syncStatus: 'synced')),
@@ -2950,6 +3620,12 @@ class SyncRepository {
     return rows.map(_mapPipeInspectionDb).toList();
   }
 
+  Future<Map<int, String>> cachedInspectionSegments() async {
+    final rows = await (_db.select(_db.pipeInspectionsLocal)
+          ..where((t) => t.pipeSegmentId.isBiggerThanValue(0))).get();
+    return {for (final r in rows) r.pipeSegmentId!: r.pipeSegmentLocalUuid};
+  }
+
   Future<void> upsertServerPipeInspections(
     int segmentId,
     List<PipeInspectionModel> items, {
@@ -2960,8 +3636,10 @@ class SyncRepository {
             ..where((t) =>
                 t.pipeSegmentId.equals(segmentId) & t.syncStatus.equals('synced')))
           .go();
+      final protected = (await getPendingPipeInspections()).map((item) => item.localUuid).toSet();
       await _db.batch((batch) {
         for (final item in items) {
+          if (protected.contains(item.localUuid)) continue;
           batch.insert(
             _db.pipeInspectionsLocal,
             _pipeInspectionCompanion(
@@ -2996,9 +3674,10 @@ class SyncRepository {
   }
 
   Future<void> upsertSinglePipeInspection(PipeInspectionModel item) async {
+    final row = _pipeInspectionCompanion(item);
     await _db.into(_db.pipeInspectionsLocal).insert(
-          _pipeInspectionCompanion(item),
-          mode: InsertMode.insertOrReplace,
+          row,
+          onConflict: DoUpdate((_) => row, where: (old) => old.syncStatus.equals('synced')),
         );
   }
 
@@ -3076,7 +3755,7 @@ class SyncRepository {
 
   Future<void> deletePipeInspectionByBackendId(int backendId) async {
     await (_db.delete(_db.pipeInspectionsLocal)
-          ..where((t) => t.backendId.equals(backendId)))
+          ..where((t) => t.backendId.equals(backendId) & t.syncStatus.equals('synced')))
         .go();
   }
 
@@ -3403,7 +4082,7 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       type: Value(incident.title),
       details: Value(incident.description),
       status: Value(incident.status?.name),
-      severity: Value(int.tryParse(incident.severity ?? '1') ?? 1),
+      severity: Value(incidentSeverityCode(incident.severity)),
       resourceHotWaterStopped: Value(incident.resourceHotWaterStopped == 1),
       resourceHeatingStopped: Value(incident.resourceHeatingStopped == 1),
       createdAt: Value(incident.createdAt != null ? DateTime.parse(incident.createdAt!) : null),
@@ -3624,16 +4303,43 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
     );
   }
 
+  Future<Set<int>> cachedEquipmentDetails() async {
+    final ids = <int>{};
+    for (final table in [
+      _db.equipmentComponentsLocal.actualTableName,
+      _db.equipmentDocumentsLocal.actualTableName,
+      _db.equipmentChangeLogsLocal.actualTableName,
+    ]) {
+      final rows = await _db.customSelect(
+        'SELECT DISTINCT equipment_unit_id FROM $table WHERE equipment_unit_id > 0',
+      ).get();
+      ids.addAll(rows.map((r) => r.read<int>('equipment_unit_id')));
+    }
+    const prefix = 'equipment:detail:';
+    final markers = await (_db.select(_db.syncMetadata)
+          ..where((t) => t.syncKey.like('$prefix%'))).get();
+    ids.addAll(markers.map((row) => int.tryParse(row.syncKey.substring(prefix.length))).whereType<int>());
+    return ids;
+  }
+
+  Future<void> _clearUnitChildren(int id) async {
+    await (_db.delete(_db.equipmentComponentsLocal)
+          ..where((t) => t.equipmentUnitId.equals(id) & t.syncStatus.equals('synced'))).go();
+    await (_db.delete(_db.equipmentDocumentsLocal)
+          ..where((t) => t.equipmentUnitId.equals(id))).go();
+    await (_db.delete(_db.equipmentChangeLogsLocal)
+          ..where((t) => t.equipmentUnitId.equals(id))).go();
+    await (_db.delete(_db.syncMetadata)
+          ..where((t) => t.syncKey.equals('equipment:detail:$id'))).go();
+  }
+
   Future<void> upsertBoilerHouseEquipmentSummary(
     BoilerHouseEquipmentSummaryModel summary,
   ) async {
     await _db.transaction(() async {
       final serverUnitUuids = summary.units.map((u) => u.localUuid).toSet();
       for (final u in summary.units) {
-        await _db.into(_db.boilerEquipmentUnitsLocal).insert(
-              _equipmentUnitCompanion(u),
-              mode: InsertMode.insertOrReplace,
-            );
+        await upsertSingleEquipmentUnit(u);
       }
       // Удаляем исчезнувшие с сервера synced-агрегаты этой котельной, не трогая pending
       final existing = await (_db.select(_db.boilerEquipmentUnitsLocal)
@@ -3643,31 +4349,33 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
           .get();
       for (final row in existing) {
         if (!serverUnitUuids.contains(row.localUuid)) {
+          if (row.backendId != null) await _clearUnitChildren(row.backendId!);
           await (_db.delete(_db.boilerEquipmentUnitsLocal)
                 ..where((t) => t.localUuid.equals(row.localUuid)))
               .go();
         }
       }
+      await (_db.delete(_db.equipmentComponentsLocal)
+            ..where((t) => t.boilerHouseId.equals(summary.boilerHouseId) &
+                t.equipmentUnitId.isNull() & t.syncStatus.equals('synced'))).go();
       for (final c in summary.boilerHouseComponents) {
-        await _db.into(_db.equipmentComponentsLocal).insert(
-              _equipmentComponentCompanion(c),
-              mode: InsertMode.insertOrReplace,
-            );
+        await upsertSingleEquipmentComponent(c);
       }
     });
   }
 
-  Future<void> upsertUnitDetail(EquipmentUnitDetailModel detail) async {
+  Future<void> upsertUnitDetail(EquipmentUnitDetailModel detail,
+      {bool includeArchived = false}) async {
     await _db.transaction(() async {
-      await _db.into(_db.boilerEquipmentUnitsLocal).insert(
-            _equipmentUnitCompanion(detail.unit),
-            mode: InsertMode.insertOrReplace,
-          );
+      final id = detail.unit.id;
+      if (id != null && id > 0) {
+        // The default response excludes retired components.
+        if (includeArchived) await _clearUnitChildren(id);
+        await updateSyncCursor('equipment:detail:$id', 1);
+      }
+      await upsertSingleEquipmentUnit(detail.unit);
       for (final c in detail.components) {
-        await _db.into(_db.equipmentComponentsLocal).insert(
-              _equipmentComponentCompanion(c),
-              mode: InsertMode.insertOrReplace,
-            );
+        await upsertSingleEquipmentComponent(c);
       }
       for (final d in detail.documents) {
         await _db.into(_db.equipmentDocumentsLocal).insert(
@@ -3685,28 +4393,31 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
   }
 
   Future<void> upsertSingleEquipmentUnit(BoilerEquipmentUnitModel unit) async {
+    final row = _equipmentUnitCompanion(unit);
     await _db.into(_db.boilerEquipmentUnitsLocal).insert(
-          _equipmentUnitCompanion(unit),
-          mode: InsertMode.insertOrReplace,
-        );
+      row,
+      onConflict: DoUpdate((_) => row, where: (old) => old.syncStatus.equals('synced')),
+    );
   }
 
-  Future<void> deleteEquipmentUnitByBackendId(int backendId) async {
+  Future<void> deleteEquipmentUnitByBackendId(int backendId) => _db.transaction(() async {
+    await _clearUnitChildren(backendId);
     await (_db.delete(_db.boilerEquipmentUnitsLocal)
-          ..where((t) => t.backendId.equals(backendId)))
+          ..where((t) => t.backendId.equals(backendId) & t.syncStatus.equals('synced')))
         .go();
-  }
+  });
 
   Future<void> upsertSingleEquipmentComponent(EquipmentComponentModel comp) async {
+    final row = _equipmentComponentCompanion(comp);
     await _db.into(_db.equipmentComponentsLocal).insert(
-          _equipmentComponentCompanion(comp),
-          mode: InsertMode.insertOrReplace,
-        );
+      row,
+      onConflict: DoUpdate((_) => row, where: (old) => old.syncStatus.equals('synced')),
+    );
   }
 
   Future<void> deleteEquipmentComponentByBackendId(int backendId) async {
     await (_db.delete(_db.equipmentComponentsLocal)
-          ..where((t) => t.backendId.equals(backendId)))
+          ..where((t) => t.backendId.equals(backendId) & t.syncStatus.equals('synced')))
         .go();
   }
 
@@ -4295,63 +5006,5 @@ extension SyncRepositoryEquipmentExtension on SyncRepository {
       performedAt: r.performedAt,
       createdAt: r.createdAt,
     );
-  }
-}
-
-
-class _DebounceStreamTransformer<T> extends StreamTransformerBase<T, T> {
-  final Duration duration;
-  final bool leading;
-  
-  _DebounceStreamTransformer(this.duration, {this.leading = false});
-
-  @override
-  Stream<T> bind(Stream<T> stream) {
-    Timer? timer;
-    StreamController<T>? controller;
-    StreamSubscription<T>? subscription;
-    bool isFirstEvent = true;
-
-    controller = StreamController<T>(
-      onListen: () {
-        subscription = stream.listen(
-          (event) {
-            if (leading && isFirstEvent) {
-              isFirstEvent = false;
-              if (controller != null && !controller.isClosed) {
-                controller.add(event);
-              }
-              return;
-            }
-            isFirstEvent = false;
-            timer?.cancel();
-            timer = Timer(duration, () {
-              if (controller != null && !controller.isClosed) {
-                controller.add(event);
-              }
-            });
-          },
-          onError: (Object error, StackTrace stackTrace) {
-            if (controller != null && !controller.isClosed) {
-              controller.addError(error, stackTrace);
-            }
-          },
-          onDone: () {
-            timer?.cancel();
-            if (controller != null && !controller.isClosed) {
-              controller.close();
-            }
-          },
-        );
-      },
-      onPause: () => subscription?.pause(),
-      onResume: () => subscription?.resume(),
-      onCancel: () {
-        timer?.cancel();
-        return subscription?.cancel();
-      },
-    );
-
-    return controller.stream;
   }
 }

@@ -200,6 +200,7 @@ class SecureStorageService {
   /// Раньше использовался clearAll() → deleteAll(), который стирал device_id
   /// при каждом logout, генерируя новый UUID при следующем login.
   Future<void> clearAuthData() async {
+    _globalClearEpoch++;
     await deleteAccessToken();
     await deleteRefreshToken();
   }

@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -19,6 +23,398 @@ import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_mini_c
 import 'package:teploservice_flutter/widgets/heating_network/pipe_segment_sheet.dart';
 
 void main() {
+  group('3D-здания и интерактивная история редактора', () {
+    const center = LatLng(42.98, 47.5);
+    const metre = 180 / (math.pi * kEarthRadiusM);
+    LatLng point(double east, double north) => LatLng(
+      center.latitude + north * metre,
+      center.longitude + east * metre / math.cos(center.latitudeInRad),
+    );
+    final rect = [center, point(24, 0), point(24, 12), point(0, 12)];
+    final pipe = PipeSegmentModel(
+      localUuid: 's',
+      startNodeLocalUuid: 'a',
+      endNodeLocalUuid: 'b',
+      coordinates: rect.take(3).toList(),
+      calculatedLengthM: 36,
+    );
+
+    late ProviderContainer container;
+    late NetworkEditorController ctrl;
+    NetworkEditorState state() => container.read(networkEditorProvider);
+
+    setUp(() {
+      container = ProviderContainer();
+      ctrl = container.read(networkEditorProvider.notifier);
+    });
+    tearDown(() => container.dispose());
+
+    test('Фасад под 37°, ортогональная проекция глубины с обеих сторон и третий клик', () {
+      const theta = 37 * math.pi / 180;
+      final c = math.cos(theta);
+      final s = math.sin(theta);
+      final facade = point(24 * c, 24 * s);
+      for (final depth in [12.5, -12.5]) {
+        final cursor = point(9 * c - depth * s, 9 * s + depth * c);
+        final box = buildRotatedRectangleFrom3Points(center, facade, cursor);
+        expect(box.angleDeg, closeTo(37, 1e-5));
+        expect(box.widthM, closeTo(24, 1e-5));
+        expect(box.depthM, closeTo(depth.abs(), 1e-5));
+        expect(pipeTurnAngleDeg(center, facade, box.points[2]), closeTo(90, 0.001));
+        ctrl.startDrawHouseBuilding(initialAimMode: AimInputMode.centerCrosshair);
+        expect(state().isDraftRectangle, isTrue);
+        ctrl.addBuildingVertex(center);
+        ctrl.addBuildingVertex(facade);
+        ctrl.updateAim(
+          cursor,
+          SnapTarget(
+            kind: SnapTargetKind.segmentEdge,
+            point: center,
+            distancePx: 2,
+            label: 'труба',
+            segment: pipe,
+          ),
+        );
+        expect(state().currentSnap, isNull);
+        expect(state().previewBuildingPoints, box.points);
+        expect(state().liveDraftBuildingAreaM2, closeTo(300, 1));
+        ctrl.addBuildingVertex(cursor);
+        expect(state().isBuildingContourClosed, isTrue);
+        expect(state().canSaveBuilding, isTrue);
+        ctrl.addBuildingVertex(point(4, 7));
+        expect(state().draftBuildingPoints, box.points);
+        ctrl.undoLastStep();
+        expect(state().isBuildingContourClosed, isFalse);
+        expect(state().draftBuildingPoints, [center, facade]);
+        ctrl.redoLastStep();
+        expect(state().draftBuildingPoints, box.points);
+      }
+    });
+
+    test('Выравнивание 90° сохраняет площадь и центроид, работает на Г-образном контуре', () {
+      for (final ring in [
+        [center, point(24, 1), point(24, 11), point(-1, 12)],
+        [center, point(24, 1), point(23, 9), point(10, 8), point(10, 19), point(0, 20)],
+      ]) {
+        final result = orthogonalizeBuildingPolygon(ring);
+        expect(detectPolygonSelfIntersections(result), isEmpty);
+        expect(polygonAreaM2(result), closeTo(polygonAreaM2(ring), 1e-5));
+        expect(haversineDistanceM(polygonCentroid(result), polygonCentroid(ring)), lessThan(1e-5));
+        for (var i = 0; i < result.length; i++) {
+          final angle = pipeTurnAngleDeg(
+            result[i],
+            result[(i + 1) % result.length],
+            result[(i + 2) % result.length],
+          );
+          expect(angle, closeTo(90, 0.001));
+        }
+      }
+    });
+
+    test('Песочные часы нельзя сохранить до исправления, ремонт отменяется', () {
+      final bow = [rect[0], rect[2], rect[1], rect[3]];
+      expect(detectPolygonSelfIntersections(bow), {0, 2});
+      expect(normalizePolygonWinding(bow), rect);
+      expect(normalizePolygonWinding([rect.first, rect[3], rect[2], rect[1]]), rect);
+      ctrl.startDrawBoilerBuilding();
+      ctrl.setBuildingMode(BuildingDrawingMode.polygon);
+      bow.forEach(ctrl.addBuildingVertex);
+      expect(state().canSaveBuilding, isFalse);
+      ctrl.repairCrossedQuadrilateral();
+      expect(state().canSaveBuilding, isTrue);
+      ctrl.undoLastStep();
+      expect(state().draftBuildingPoints, bow);
+      ctrl.redoLastStep();
+      expect(state().draftBuildingPoints, rect);
+      ctrl.moveBuildingVertex(2, rect[1]);
+      expect(state().canSaveBuilding, isFalse);
+      expect(detectPolygonSelfIntersections([center, point(1, 1), point(2, 2)]), isNotEmpty);
+    });
+
+    test('Один drag даёт один шаг. Поворот, стена и этажность обратимы', () {
+      ctrl.startDrawHouseBuilding(initialPoints: rect, initialFloors: 18);
+      expect(state().draftBuildingHeightM, 54);
+      expect(state().canUndo, isFalse);
+      ctrl.beginInteractiveDrag();
+      for (var i = 1; i <= 45; i++) {
+        ctrl.moveBuildingVertex(2, point(24, 12 + i / 10));
+      }
+      ctrl.endInteractiveDrag();
+      final moved = state().draftBuildingPoints;
+      expect(state().buildingUndoStack, hasLength(1));
+      ctrl.undoLastStep();
+      expect(state().draftBuildingPoints, rect);
+      expect(state().isBuildingContourClosed, isTrue);
+      ctrl.beginInteractiveDrag();
+      ctrl.endInteractiveDrag();
+      ctrl.redoLastStep();
+      expect(state().draftBuildingPoints, moved);
+      ctrl.undoLastStep();
+      ctrl.slideWall(0, metre * 3, metre * 5);
+      expect(haversineDistanceM(state().draftBuildingPoints[0], point(0, 3)), lessThan(0.001));
+      expect(haversineDistanceM(state().draftBuildingPoints[1], point(24, 3)), lessThan(0.001));
+      expect(state().canRedo, isFalse);
+      ctrl.undoLastStep();
+      ctrl.rotateBuilding(math.pi / 2);
+      final rotated = state().draftBuildingPoints;
+      expect(haversineDistanceM(polygonCentroid(rotated), polygonCentroid(rect)), lessThan(0.001));
+      expect(haversineDistanceM(rotated[0], rotated[1]), closeTo(24, 0.001));
+      ctrl.undoLastStep();
+      expect(state().draftBuildingPoints, rect);
+      ctrl.redoLastStep();
+      expect(state().draftBuildingPoints, rotated);
+      ctrl.setHouseFloors(26);
+      expect(state().draftHouseFloors, 25);
+      expect(state().draftBuildingHeightM, 75);
+      ctrl.setBuildingHeightM(39);
+      expect(state().draftHouseFloors, 13);
+      ctrl.undoLastStep();
+      expect(state().draftHouseFloors, 25);
+    });
+
+    test('Один drag вершины трубы до и после сохранения, история ножниц и привязки', () {
+      ctrl.startEditVertices(pipe);
+      ctrl.beginInteractiveDrag();
+      for (var i = 0; i < 40; i++) {
+        ctrl.moveIntermediateVertex(1, point(24, i / 10));
+      }
+      ctrl.endInteractiveDrag();
+      final moved = state().editingVertices;
+      expect(state().vertexUndoStack, hasLength(1));
+      ctrl.undoLastStep();
+      expect(state().editingVertices, pipe.coordinates);
+      ctrl.redoLastStep();
+      expect(state().editingVertices, moved);
+      ctrl.startScissors(pipe);
+      expect(state().canUndo, isFalse);
+      ctrl.addScissorsCutPoint(point(12, 0));
+      ctrl.undoLastStep();
+      expect(state().scissorsCuts, isEmpty);
+      ctrl.redoLastStep();
+      expect(state().scissorsCuts, hasLength(1));
+      ctrl.enterEditor();
+      ctrl.startBranchFromSegmentEdge(targetSegment: pipe, cutPoint: point(12, 0));
+      ctrl.addDrawPoint(point(12, 5), null, []);
+      ctrl.beginInteractiveDrag();
+      ctrl.moveIntermediateVertex(1, point(12, 6));
+      ctrl.moveIntermediateVertex(1, point(12, 7));
+      ctrl.endInteractiveDrag();
+      ctrl.undoLastStep();
+      expect(state().draftPoints.last, point(12, 5));
+      ctrl.undoLastStep();
+      ctrl.undoLastStep();
+      expect(state().startSnap, isNull);
+      ctrl.redoLastStep();
+      expect(state().startSnap?.segment, pipe);
+      ctrl.redoLastStep();
+      ctrl.redoLastStep();
+      expect(state().draftPoints.last, point(12, 7));
+    });
+
+    test('Ввод на фасаде передаётся в узлы и концы трассы при наличии старого узла в центре', () {
+      final station = BoilerHouseResponse(
+        id: 7,
+        address: 'Котельная',
+        latitude: center.latitude,
+        longitude: center.longitude,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final house = SavedLocationResponse(
+        id: 43,
+        name: 'Дом',
+        latitude: point(80, 0).latitude,
+        longitude: point(80, 0).longitude,
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final old = NetworkNodeModel(
+        localUuid: 'center',
+        nodeType: NetworkNodeType.buildingEntry,
+        locationId: house.id,
+        latitude: house.latitude,
+        longitude: house.longitude,
+      );
+      final exit = point(12, 0);
+      final entry = point(64, 6);
+      final snap = SnapTarget(
+        kind: SnapTargetKind.location,
+        point: entry,
+        distancePx: 0,
+        label: house.name,
+        location: house,
+        isWallEntry: true,
+      );
+      ctrl.startFromBoilerHouse(station, exitPoint: exit, existingNodes: [old]);
+      final draft = ctrl.buildFinishedSegmentDraft(
+        endNodeType: NetworkNodeType.buildingEntry,
+        endSnap: snap,
+        existingNodes: [old],
+      )!;
+      expect(draft.startNode.latLng, exit);
+      expect(draft.endNode.latLng, entry);
+      expect(draft.segment.coordinates, [exit, entry]);
+      expect(draft.newlyCreatedNodes, hasLength(2));
+      final withNear = ctrl.buildFinishedSegmentDraft(
+        endNodeType: NetworkNodeType.buildingEntry,
+        endSnap: snap,
+        existingNodes: [old, draft.endNode],
+      )!;
+      expect(withNear.endNode, same(draft.endNode));
+    });
+
+    testWidgets('Мобильная панель УК. Прицел скрыт после замыкания, этажи и отмена работают', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(375, 812));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      ctrl.startDrawHouseBuilding(initialAimMode: AimInputMode.centerCrosshair);
+      Widget panel() => MaterialApp(
+        home: Scaffold(
+          body: NetworkEditorOverlay(
+            state: state(),
+            editorController: ctrl,
+            canEditNetwork: false,
+            canEditBoilers: false,
+            onExit: ctrl.exitEditor,
+            onSelectTool: ctrl.setTool,
+            onToggleAimMode: ctrl.toggleAimMode,
+            onToggleHideSchematicLines: ctrl.toggleHideSchematicLines,
+            onUndo: ctrl.undoLastStep,
+            onCancelChain: ctrl.cancelCurrentChain,
+            onAddPointAtCrosshair: () {},
+            onCommitJunctionAndSwitchPipe: () {},
+            onFinishSegment: () {},
+            onPlaceChamberAtCrosshair: () {},
+            onCommitVertices: () {},
+            onExecuteScissorsSplit: () {},
+            onSelectBrush: ctrl.setActiveBrush,
+            onToggleBrushPicker: ctrl.toggleBrushPicker,
+            onSelectBuildingHeight: ctrl.setBuildingHeightM,
+            onSelectHouseKind: ctrl.setDraftHouseKind,
+            onFinishBoilerBuilding: () {},
+            onAutoDetectBuilding: () {},
+          ),
+        ),
+      );
+      await tester.pumpWidget(panel());
+      expect(find.byKey(const ValueKey('editor_tool_3d_boiler_tab')), findsNothing);
+      expect(find.byKey(const ValueKey('editor_tool_3d_house_tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_add_building_point')), findsOneWidget);
+      expect(find.byKey(const ValueKey('editor_3d_mode_rectangle')), findsOneWidget);
+      ctrl.addBuildingVertex(center);
+      ctrl.addBuildingVertex(point(24, 0));
+      ctrl.updateAim(point(16, 12), null);
+      await tester.pumpWidget(panel());
+      expect(find.textContaining('24.0 × 12.0 м'), findsOneWidget);
+      ctrl.addBuildingVertex(point(16, 12));
+      await tester.pumpWidget(panel());
+      expect(find.byKey(const ValueKey('editor_add_building_point')), findsNothing);
+      expect(find.byKey(const ValueKey('editor_3d_square')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('editor_floor_plus')));
+      expect(state().draftHouseFloors, 5);
+      await tester.tap(find.byKey(const ValueKey('editor_3d_undo_btn')));
+      await tester.pumpWidget(panel());
+      expect(state().draftHouseFloors, 4);
+      await tester.tap(find.byKey(const ValueKey('editor_3d_redo_btn')));
+      expect(state().draftHouseFloors, 5);
+    });
+
+    testWidgets('Ручка вершины и поворота в FlutterMap, Ctrl-Z и Ctrl-Shift-Z', (tester) async {
+      ctrl.startDrawBoilerBuilding(initialPoints: rect);
+      final camera = MapController();
+      addTearDown(camera.dispose);
+      HardwareKeyboard.instance.addHandler(ctrl.handleShortcut);
+      addTearDown(() => HardwareKeyboard.instance.removeHandler(ctrl.handleShortcut));
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) {
+                  return FlutterMap(
+                    mapController: camera,
+                    options: MapOptions(
+                      initialCenter: polygonCentroid(rect),
+                      initialZoom: 19,
+                      interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
+                    ),
+                    children: buildNetworkEditorMapLayers(
+                      editorState: ref.watch(networkEditorProvider),
+                      editorController: ctrl,
+                      mapController: camera,
+                      onMoveVertex: ctrl.moveIntermediateVertex,
+                      onInsertVertex: ctrl.insertIntermediateVertex,
+                      onRemoveVertex: ctrl.removeIntermediateVertex,
+                      onMoveBuildingVertex: ctrl.moveBuildingVertex,
+                      onInsertBuildingVertex: ctrl.insertBuildingVertex,
+                      onTranslateBuilding: ctrl.translateBuilding,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final vertex = find.byKey(const ValueKey('b3d_vh_0'));
+      final gesture = await tester.startGesture(tester.getCenter(vertex));
+      await gesture.moveBy(const Offset(10, 5));
+      await tester.pump();
+      await gesture.moveBy(const Offset(10, 5));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      final moved = state().draftBuildingPoints;
+      expect(moved.first, isNot(center));
+      expect(state().buildingUndoStack, hasLength(1));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      expect(state().draftBuildingPoints, rect);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(state().draftBuildingPoints, moved);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyQ);
+      await tester.pumpAndSettle();
+      expect(state().buildingUndoStack, hasLength(2));
+      await tester.drag(find.byKey(const ValueKey('b3d_rotate_h')), const Offset(32, 0));
+      await tester.pumpAndSettle();
+      expect(state().buildingUndoStack, hasLength(3));
+      final wall = find.byKey(const ValueKey('b3d_mid_h_0'));
+      final before = state().draftBuildingPoints;
+      await tester.drag(wall, const Offset(0, 22));
+      await tester.pumpAndSettle();
+      expect(state().buildingUndoStack, hasLength(4));
+      expect(state().draftBuildingPoints, hasLength(4));
+      expect(state().draftBuildingPoints.first, isNot(before.first));
+      expect(state().draftBuildingPoints[1], isNot(before[1]));
+      expect(state().draftBuildingPoints.last, before.last);
+      await tester.tap(wall);
+      await tester.pumpAndSettle();
+      expect(state().draftBuildingPoints, hasLength(5));
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      expect(state().draftBuildingPoints, hasLength(4));
+
+      ctrl.enterEditor();
+      for (final p in pipe.coordinates) {
+        ctrl.addDrawPoint(p, null, []);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('90°'), findsOneWidget);
+      await tester.drag(find.byKey(const ValueKey('draft_vh_1')), const Offset(18, 12));
+      await tester.pumpAndSettle();
+      expect(state().draftPoints[1], isNot(pipe.coordinates[1]));
+      ctrl.undoLastStep();
+      expect(state().draftPoints, pipe.coordinates);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('Phase 5: Интерактивный конструктор трасс, Snapping 20 pt, Ножницы и паспорта', () {
     test('Snapping 20 pt: приоритет Узел > Котельная > Дом и промах вне радиуса', () {
       const node = NetworkNodeModel(

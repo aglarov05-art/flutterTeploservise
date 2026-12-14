@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/connectivity_provider.dart';
+import '../repositories/sync_repository.dart';
+import 'offline_cache_store.dart';
 import 'base_api_service.dart';
 import 'realtime_event_bus.dart';
 import 'realtime_service.dart';
@@ -35,7 +38,17 @@ class UnreadCountItem {
 /// Riverpod provider для ChatReadService (API)
 final chatReadServiceProvider = Provider<ChatReadService>((ref) {
   final dio = ref.watch(dioProvider);
-  return ChatReadService(dio);
+  ref.listen(isOfflineProvider, (before, offline) {
+    if (before == true && !offline) {
+      ref.read(unreadCountsProvider.notifier).fetchAll().ignore();
+    }
+  });
+  return ChatReadService(
+    dio,
+    store: ref.watch(offlineCacheStoreProvider),
+    latestSeen: ref.watch(syncRepositoryProvider).getMaxCommentId,
+    offline: () => !ref.mounted || ref.read(isOfflineProvider),
+  );
 });
 
 /// Provider для хранения состояния непрочитанных (Map: incidentId -> unreadCount)
@@ -133,6 +146,7 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
     try {
       final service = ref.read(chatReadServiceProvider);
       final items = await service.getUnreadCounts();
+      if (!ref.mounted) return;
 
       final now = DateTime.now();
       _recentlyReadAt.removeWhere((_, ts) => now.difference(ts).inSeconds >= 5);
@@ -235,18 +249,73 @@ class UnreadCountsNotifier extends Notifier<Map<int, int>> {
 class ChatReadService {
   final Dio _dio;
 
-  ChatReadService(this._dio);
+  final OfflineCacheStore? store;
+  final Future<int?> Function(int)? latestSeen;
+  final bool Function()? offline;
+
+  ChatReadService(this._dio, {this.store, this.latestSeen, this.offline});
+
+  Future<void> _saveRead(int incidentId, int? cursor) async {
+    if (cursor == null || cursor <= 0 || store == null) return;
+    await store!.putRecords(OfflineCollections.chatReadPending, [
+      OfflineRecord('$incidentId:$cursor', {'incident_id': incidentId, 'through': cursor}),
+    ]);
+  }
+
+  Future<Map<int, int>> _pending() async {
+    final cache = store;
+    if (cache == null) return const {};
+    final rows = await cache.getRecords(OfflineCollections.chatReadPending);
+    final pending = <int,int>{};
+    for (final row in rows) {
+      final id = row['incident_id'] as int;
+      final cursor = row['through'] as int;
+      if (cursor > (pending[id] ?? 0)) pending[id] = cursor;
+    }
+    if (offline?.call() == true) return pending;
+    for (final id in pending.keys.toList()) {
+      if (offline?.call() == true) break;
+      try {
+        // Нельзя повторять mark-read после сбоя: он захватил бы и сообщения,
+        // которые пришли позже. Сервер двигает этот курсор только вперёд.
+        final response = await _dio.post('/incidents/$id/chat/read-through/${pending[id]}');
+        if (response.data is! Map || response.data['last_read_comment_id'] is! int) continue;
+      } on DioException catch (e) {
+        if (!const {403,404,410}.contains(e.response?.statusCode)) break;
+      }
+      for (final row in rows.where((r) => r['incident_id'] == id)) {
+        await cache.deleteRecord(OfflineCollections.chatReadPending, "$id:${row['through']}");
+      }
+      pending.remove(id);
+    }
+    return pending;
+  }
 
   /// Получить непрочитанные для всех инцидентов
   Future<List<UnreadCountItem>> getUnreadCounts() async {
-    final response = await _dio.get('/chat/unread-counts');
-    return (response.data as List)
-        .map((e) => UnreadCountItem.fromJson(e as Map<String, dynamic>))
-        .toList();
+    final pending = await _pending();
+    try {
+      final response = await _dio.get('/chat/unread-counts');
+      return (response.data as List)
+          .map((e) => UnreadCountItem.fromJson(e as Map<String, dynamic>))
+          .where((item) => (pending[item.incidentId] ?? -1) < item.maxCommentId)
+          .toList();
+    } on DioException {
+      if (offline?.call() == true) return const [];
+      rethrow;
+    }
   }
 
   /// Пометить все комментарии инцидента как прочитанные
   Future<void> markAsRead(int incidentId) async {
-    await _dio.post('/incidents/$incidentId/chat/mark-read');
+    if (incidentId <= 0) return;
+    final cursor = await latestSeen?.call(incidentId);
+    if (offline?.call() == true) return _saveRead(incidentId, cursor);
+    try {
+      await _dio.post('/incidents/$incidentId/chat/mark-read');
+    } on DioException catch (e) {
+      if (e.response != null || cursor == null) rethrow;
+      await _saveRead(incidentId, cursor);
+    }
   }
 }

@@ -12,7 +12,7 @@ final organizationsProvider =
   final sub = bus
       .onEntitiesCoalesced(
         {'organization', 'user'},
-        window: const Duration(milliseconds: 150),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);

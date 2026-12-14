@@ -1,4 +1,5 @@
-import 'dart:io';
+import '../database/offline_identity.dart';
+import 'package:universal_io/universal_io.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
@@ -11,7 +12,7 @@ import 'platform_info.dart';
 Future<Directory> pendingChatAttachmentsDirectory() async {
   final docs = await getApplicationDocumentsDirectory();
   final dir = Directory(
-    '${docs.path}${AppPlatform.pathSeparator}pending_chat_attachments',
+    '${docs.path}${AppPlatform.pathSeparator}pending_chat_attachments${AppPlatform.pathSeparator}${OfflineIdentityNotifier.attachmentScope}',
   );
   if (!await dir.exists()) {
     await dir.create(recursive: true);

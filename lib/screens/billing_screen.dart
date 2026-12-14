@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../services/base_api_service.dart';
+import '../providers/connectivity_provider.dart';
+import 'offline_billing_dialog.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -111,7 +113,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         'benefit',
         'subsidy',
       },
-      window: const Duration(milliseconds: 250),
+      readsFromServer: true,
       onEvents: (_) => _loadRecentPeriods(silent: true),
     );
   }
@@ -157,6 +159,19 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     }
   }
 
+  Future<void> _planOffline({required bool closing}) async {
+    setState(() => _isCharging = true);
+    try {
+      await showOfflineBillingDialog(context, ref,
+        month: _selectedDate, location: _selectedLocationId, locationName: _selectedLocationName,
+        serviceLabels: serviceLabels, selected: _selectAll ? null : Set.of(_selectedServices),
+        copyPrevious: _copyPrevious, closing: closing,
+      );
+    } finally {
+      if (mounted) setState(() => _isCharging = false);
+    }
+  }
+
   Future<void> _runMassCharge() async {
     final services = _selectAll ? null : _selectedServices.toList();
 
@@ -170,6 +185,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       return;
     }
 
+    if (ref.read(isOfflineProvider)) return _planOffline(closing: false);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -340,6 +356,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   /// Закрытие текущего периода (POST /payment-documents/period/close):
   /// создаёт платёжные документы следующего месяца, перенося долг конца → долг начала.
   Future<void> _closePeriod() async {
+    if (ref.read(isOfflineProvider)) return _planOffline(closing: true);
     // Финансовый предохранитель кассы: нельзя закрывать смену/период, пока
     // в локальной очереди есть неотправленные платежи.
     final allowed = await CashierFinancialGuard.checkBeforeShiftClose(context, ref);
@@ -521,7 +538,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isUndoingClose = true;
@@ -685,7 +702,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         },
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isDeletingPeriods = true;
@@ -845,7 +862,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     setState(() {
       _isUndoingBackfill = true;
@@ -974,6 +991,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       _isUndoingClose ||
                       _isDeletingPeriods ||
                       _isUndoingBackfill;
+                  final offline = ref.watch(isOfflineProvider);
                   final selectedInfo = _selectedPeriodInfo;
                   final isSelectedClosed = selectedInfo?['is_closed'] == true;
                   final isSelectedBackfillOnly =
@@ -1015,6 +1033,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                         label: Text(
                           _isCharging
                               ? 'Начисление...'
+                              : offline ? 'Предпросмотр начисления без сети'
                               : 'Запустить начисление (${_formatPeriod(_selectedDate)})',
                           style: const TextStyle(
                               fontSize: 15.5, fontWeight: FontWeight.w600),
@@ -1039,6 +1058,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                           label: Text(
                             _isClosingPeriod
                                 ? 'Закрытие периода...'
+                                : offline ? 'Запланировать закрытие периода'
                                 : 'Закрыть период (${_formatPeriod(_selectedDate)})',
                             style: const TextStyle(
                                 fontSize: 14, fontWeight: FontWeight.w600),

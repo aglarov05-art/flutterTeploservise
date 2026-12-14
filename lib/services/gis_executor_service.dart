@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'realtime_event_bus.dart';
 import 'tenant_service.dart';
@@ -20,6 +21,7 @@ class GisExecutor {
   final String? status;
   final bool isDefault;
   final bool isActive;
+  final String? version;
 
   const GisExecutor({
     required this.id,
@@ -31,6 +33,7 @@ class GisExecutor {
     this.status,
     this.isDefault = false,
     this.isActive = true,
+    this.version,
   });
 
   factory GisExecutor.fromJson(Map<String, dynamic> json) => GisExecutor(
@@ -43,6 +46,7 @@ class GisExecutor {
         status: json['status']?.toString(),
         isDefault: json['is_default'] == true,
         isActive: json['is_active'] != false,
+        version: serverVersionOf(json),
       );
 
   Map<String, dynamic> toJson() => {
@@ -78,7 +82,7 @@ final gisExecutorsProvider =
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
-      .onEntitiesCoalesced({'gis_executor'}, window: const Duration(milliseconds: 120))
+      .onEntitiesCoalesced({'gis_executor'}, readsFromServer: true)
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
   return ref.watch(gisExecutorServiceProvider).list();
@@ -103,8 +107,16 @@ class GisExecutorService {
     return GisExecutor.fromJson(resp.data as Map<String, dynamic>);
   }
 
-  Future<GisExecutor> update(int id, Map<String, dynamic> changes) async {
-    final resp = await _dio.put('/gis/executors/$id', data: changes);
+  Future<GisExecutor> update(
+    int id,
+    Map<String, dynamic> changes, {
+    String? ifUnmodifiedSince,
+  }) async {
+    final resp = await _dio.put(
+      '/gis/executors/$id',
+      data: changes,
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
+    );
     return GisExecutor.fromJson(resp.data as Map<String, dynamic>);
   }
 

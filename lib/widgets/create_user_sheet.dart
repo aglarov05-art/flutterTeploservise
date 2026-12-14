@@ -1088,7 +1088,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
         'role': _selectedRole.serverValue,
         'can_edit_offline': _canEditOffline,
       },
-    )..attach(ref.read(realtimeEventBusProvider));
+    )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     _conflictCtrl.addListener(_onConflictStateChanged);
 
     _usernameCtrl.addListener(() {
@@ -1323,7 +1323,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Offline-доступ',
+                            'Запись без интернета',
                             style: TextStyle(
                               color: cs.onSurface,
                               fontSize: 15,
@@ -1332,7 +1332,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            'Редактирование без интернета',
+                            'Чтение доступно в пределах прав сотрудника',
                             style: TextStyle(
                               color: cs.onSurface.withAlpha(135),
                               fontSize: 12,

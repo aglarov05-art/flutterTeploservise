@@ -60,6 +60,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
 
   /// Локальное переключение между фотореалистичным 3D-разрезом и 2D-схемой.
   bool _schematicMode = false;
+  int _boilerGroup = 0;
 
   /// Позволяет временно свернуть наложенный алерт-баннер, чтобы рассмотреть зал целиком.
   bool _alertCollapsed = false;
@@ -80,6 +81,17 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
   @override
   void didUpdateWidget(covariant BoilerDigitalTwinCanvas oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final boilers = widget.latest.boilers;
+    if (oldWidget.latest.boilerHouseId != widget.latest.boilerHouseId) {
+      _boilerGroup = 0;
+      _selectedNodeKey = _hoveredNodeKey = null;
+      _selectedPipe = _hoveredPipe = null;
+    } else {
+      final selected = boilers.indexWhere((b) => b.nodeKey == _selectedNodeKey);
+      if (selected >= 0) _boilerGroup = selected ~/ 4;
+      if (_boilerGroup * 4 >= boilers.length) _boilerGroup = 0;
+      if (_selectedUnit == null) _selectedNodeKey = null;
+    }
     final oldEventId = _findPrimaryEvent(oldWidget.activeEvents)?.id;
     final newEventId = _primaryCriticalEvent?.id;
     if (oldEventId != newEventId && newEventId != null) {
@@ -277,6 +289,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     Offset localPos,
     Size size,
     Boiler3DSceneLayout layout,
+    List<UnitTelemetryModel> boilers,
     Map<String, Offset> pins,
   ) {
     if (size.width <= 0 || size.height <= 0) return null;
@@ -284,23 +297,8 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     final ny = localPos.dy / size.height;
 
     // 1. Котлы 1..N (эллипс корпуса барабана + зона горелки спереди)
-    final boilers = widget.latest.boilers;
-    for (int i = 0; i < boilers.length; i++) {
-      final slot = layout.slotForBoiler(i, boilers.length);
-      final dx = nx - slot.drumCenter.dx;
-      final dy = ny - slot.drumCenter.dy;
-      final rx = slot.glowSize.width * 0.56;
-      final ry = slot.glowSize.height * 0.58;
-      final inDrum = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry) <= 1.0;
-
-      final bdx = nx - slot.burnerCenter.dx;
-      final bdy = ny - slot.burnerCenter.dy;
-      final inBurner = (bdx * bdx + bdy * bdy) <= (0.044 * 0.044);
-
-      if (inDrum || inBurner) {
-        return boilers[i].nodeKey;
-      }
-    }
+    final hit = layout.boilerAt(Offset(nx, ny));
+    if (hit != null && hit < boilers.length) return boilers[hit].nodeKey;
 
     // 2. Электрощит Э (прямоугольник корпуса у правой стены)
     final elec = widget.latest.electricalPanel;
@@ -374,12 +372,18 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     final useCustomImage = widget.config.twinVisualMode == 'custom_image' &&
         widget.config.customSchematicUrl != null &&
         widget.config.customSchematicUrl!.isNotEmpty;
-    final use3DCutaway = !useCustomImage && !_schematicMode;
-
-    final layout3d = Boiler3DSceneLayout.forBoilerCount(widget.latest.boilers.length);
+    final groups = Boiler3DSceneLayout.boilerGroups(widget.latest.boilers);
+    final use3DCutaway = !useCustomImage && !_schematicMode && groups.isNotEmpty;
+    final currentGroup = groups.isEmpty ? 0 : _boilerGroup.clamp(0, groups.length - 1);
+    final visibleBoilers = groups.isEmpty ? const <UnitTelemetryModel>[] : groups[currentGroup];
+    final sceneUnits = [
+      ...visibleBoilers,
+      ...widget.latest.units.where((u) => u.kind != 'boiler'),
+    ];
+    final layout3d = Boiler3DSceneLayout.forBoilerCount(visibleBoilers.length);
     final customPins = _extractCustomPins();
     final pins = use3DCutaway
-        ? layout3d.computePins(widget.latest.units, customPins: customPins)
+        ? layout3d.computePins(sceneUnits)
         : _computeSchematicPins(widget.latest.units, customPins);
     final pipeGroups = use3DCutaway
         ? layout3d.pipePaths
@@ -442,17 +446,54 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                       selected: _selectedPipe == TwinPipeKind.makeup,
                       onTap: () => _selectPipe(TwinPipeKind.makeup),
                     ),
-                    if (!useCustomImage)
+                    if (!useCustomImage && groups.isNotEmpty)
                       _ViewModeTogglePill(
                         is3D: !_schematicMode,
                         onChanged: (is3d) {
                           HapticFeedback.selectionClick();
-                          setState(() => _schematicMode = !is3d);
+                          setState(() {
+                            _schematicMode = !is3d;
+                            _hoveredNodeKey = null;
+                            _hoveredPipe = null;
+                            final index = groups.indexWhere((g) => g.any((b) => b.nodeKey == _selectedNodeKey));
+                            if (index >= 0) _boilerGroup = index;
+                          });
                         },
                       ),
                   ],
                 ),
               ),
+
+              if (use3DCutaway && groups.length > 1)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final (index, group) in groups.indexed)
+                        ChoiceChip(
+                          key: ValueKey('twin_boiler_group_$index'),
+                          label: Text('${group.length == 1 ? "Котёл" : "Котлы"} ${group.map((b) => b.boilerNumber ?? b.badge).join(", ")}'),
+                          avatar: group.any((b) => b.isFault ||
+                              TelemetryAlertResolver.resolveUnitSeverity(b, widget.activeEvents) != null)
+                              ? Icon(Icons.warning_amber_rounded, size: 17, color: AppTheme.red(context))
+                              : null,
+                          selected: index == currentGroup,
+                          showCheckmark: false,
+                          onSelected: (selected) {
+                            if (!selected) return;
+                            setState(() {
+                              _boilerGroup = index;
+                              _selectedNodeKey = null;
+                              _hoveredNodeKey = null;
+                              _hoveredPipe = null;
+                            });
+                          },
+                        ),
+                    ],
+                  ),
+                ),
 
               // Интерактивное 3D / 2D полотно котельной (точное 16:9 в 3D — 0 дрейфа пинов!)
               Padding(
@@ -478,7 +519,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                             : SystemMouseCursors.basic,
                         onHover: (ev) {
                           final bodyHit = use3DCutaway
-                              ? _hitTest3DUnitBody(ev.localPosition, size, layout3d, pins)
+                              ? _hitTest3DUnitBody(ev.localPosition, size, layout3d, visibleBoilers, pins)
                               : null;
                           final pipeHit = bodyHit == null
                               ? _hitTestPipes(ev.localPosition, size, pipeGroups)
@@ -502,7 +543,7 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                           behavior: HitTestBehavior.opaque,
                           onTapUp: (details) {
                             final bodyHit = use3DCutaway
-                                ? _hitTest3DUnitBody(details.localPosition, size, layout3d, pins)
+                                ? _hitTest3DUnitBody(details.localPosition, size, layout3d, visibleBoilers, pins)
                                 : null;
                             if (bodyHit != null) {
                               _selectNode(bodyHit);
@@ -529,17 +570,13 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                                       child: Image.network(
                                         widget.config.customSchematicUrl!,
                                         fit: BoxFit.cover,
-                                        errorBuilder: (_, _, _) => _build3DCutawayScene(
-                                          size,
-                                          layout3d,
-                                          isDark,
-                                        ),
+                                        errorBuilder: (_, _, _) => _buildVectorHall(size, pins, pipeGroups, isDark),
                                       ),
                                     ),
                                   )
                                 else if (use3DCutaway)
                                   Positioned.fill(
-                                    child: _build3DCutawayScene(size, layout3d, isDark),
+                                    child: _build3DCutawayScene(size, layout3d, isDark, visibleBoilers, pins),
                                   )
                                 else
                                   Positioned.fill(
@@ -681,7 +718,11 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 6, 12, 9),
                 child: Text(
-                  widget.latest.boilers.length <= 1
+                  use3DCutaway && groups.length > 1
+                      ? 'Нажмите на котёл, насос или трубу. Остальные котлы доступны в группах над разрезом.'
+                      : groups.isEmpty
+                      ? 'Нажмите на оборудование или трубу, чтобы открыть показания'
+                      : widget.latest.boilers.length <= 1
                       ? 'Нажмите на котёл (1), насосы (Н, П), ГРУ (Г), щит (Э) или на саму трубу'
                       : 'Нажмите на котёл (1–${widget.latest.boilers.length}), насосы (Н, П), ГРУ (Г), щит (Э) или на саму трубу',
                   textAlign: TextAlign.center,
@@ -756,7 +797,10 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
     Size size,
     Boiler3DSceneLayout layout,
     bool isDark,
+    List<UnitTelemetryModel> boilers,
+    Map<String, Offset> pins,
   ) {
+    final activePaths = layout.activePaths(boilers, online: widget.latest.isOnline);
     return Stack(
       key: ValueKey('boiler_twin_3d_scene_v${layout.variantCount}'),
       fit: StackFit.expand,
@@ -807,7 +851,9 @@ class _BoilerDigitalTwinCanvasState extends State<BoilerDigitalTwinCanvas>
                   latest: widget.latest,
                   activeEvents: widget.activeEvents,
                   layout: layout,
-                  pins: layout.computePins(widget.latest.units, customPins: _extractCustomPins()),
+                  pins: pins,
+                  boilers: boilers,
+                  activePaths: activePaths,
                   flowPhase: _flowCtrl.value,
                   pulsePhase: _pulseCtrl.value,
                   selectedPipe: _selectedPipe,
@@ -1051,6 +1097,8 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
   final BoilerTelemetryLatestModel latest;
   final List<BoilerTelemetryEventModel> activeEvents;
   final Boiler3DSceneLayout layout;
+  final List<UnitTelemetryModel> boilers;
+  final Map<TwinPipeKind, List<List<Offset>>> activePaths;
   final Map<String, Offset> pins;
   final double flowPhase;
   final double pulsePhase;
@@ -1062,6 +1110,8 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
     required this.latest,
     required this.activeEvents,
     required this.layout,
+    required this.boilers,
+    required this.activePaths,
     required this.pins,
     required this.flowPhase,
     required this.pulsePhase,
@@ -1116,12 +1166,12 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final boilers = latest.boilers;
-    final hasAnyFlow = (latest.supplyFlowTH ?? 1.0) > 0.1 &&
+    final hasAnyFlow = latest.isOnline && (latest.supplyFlowTH ?? 0) > 0.1 &&
         boilers.any((b) => b.isRunning);
-    final hasGasFlow = latest.gasValveOpen != false &&
+    final hasGasFlow = latest.isOnline && latest.gasValveOpen != false &&
+        (latest.gasFlowM3H ?? 0) > 0 &&
         boilers.any((b) => b.flameOn == true);
-    final hasMakeupFlow = (latest.makeupFlowTH ?? 0.0) > 0.3;
+    final hasMakeupFlow = latest.isOnline && (latest.makeupFlowTH ?? 0) > 0.3;
 
     // 1. Подсветка, аварийное свечение и мягкий поток по 3D-трубопроводам
     _paintPipeOverlay(
@@ -1191,7 +1241,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
             ).createShader(rect),
         );
         canvas.restore();
-      } else if (boiler.isRunning && boiler.flameOn == true) {
+      } else if (latest.isOnline && latest.gasValveOpen != false && boiler.isRunning && boiler.flameOn == true) {
         final burner = _pt(slot.burnerCenter, size);
         final r = (size.width * 0.022).clamp(10.0, 26.0) * (0.9 + 0.18 * pulsePhase);
         final burnerRect = Rect.fromCircle(center: burner, radius: r);
@@ -1265,49 +1315,53 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
     final isHighlighted = selectedPipe == kind || hoveredPipe == kind;
     final scale = (size.width / 1100.0).clamp(0.55, 1.15);
 
-    for (final normPts in groups) {
-      if (normPts.length < 2) continue;
-      final path = _buildPath(normPts, size);
+    if (isHighlighted || alertSeverity != null) {
+      for (final normPts in groups) {
+        if (normPts.length < 2) continue;
+        final path = _buildPath(normPts, size);
 
-      if (alertSeverity != null) {
-        final alertColor = alertSeverity == 'critical'
-            ? const Color(0xFFEF4444)
-            : const Color(0xFFF59E0B);
-        canvas.drawPath(
-          path,
-          Paint()
-            ..color = alertColor.withValues(alpha: 0.30 + 0.24 * pulsePhase)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (15.0 + 3.0 * pulsePhase) * scale
-            ..strokeCap = StrokeCap.round
-            ..strokeJoin = StrokeJoin.round
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
-        );
+        if (alertSeverity != null) {
+          final alertColor = alertSeverity == 'critical'
+              ? const Color(0xFFEF4444)
+              : const Color(0xFFF59E0B);
+          canvas.drawPath(
+            path,
+            Paint()
+              ..color = alertColor.withValues(alpha: 0.30 + 0.24 * pulsePhase)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = (15.0 + 3.0 * pulsePhase) * scale
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7),
+          );
+        }
+
+        if (isHighlighted) {
+          canvas.drawPath(
+            path,
+            Paint()
+              ..color = glowColor.withValues(alpha: 0.46)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 14.0 * scale
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
+          );
+          canvas.drawPath(
+            path,
+            Paint()
+              ..color = Colors.white.withValues(alpha: 0.80)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 3.2 * scale
+              ..strokeCap = StrokeCap.round
+              ..strokeJoin = StrokeJoin.round,
+          );
+        }
       }
-
-      if (isHighlighted) {
-        canvas.drawPath(
-          path,
-          Paint()
-            ..color = glowColor.withValues(alpha: 0.46)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 14.0 * scale
-            ..strokeCap = StrokeCap.round
-            ..strokeJoin = StrokeJoin.round
-            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-        );
-        canvas.drawPath(
-          path,
-          Paint()
-            ..color = Colors.white.withValues(alpha: 0.80)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 3.2 * scale
-            ..strokeCap = StrokeCap.round
-            ..strokeJoin = StrokeJoin.round,
-        );
-      }
-
-      if (flowing) {
+    }
+    if (flowing) {
+      for (final points in activePaths[kind] ?? const <List<Offset>>[]) {
+        final path = _buildPath(points, size);
         final dashPaint = Paint()
           ..color = pulseColor.withValues(alpha: isHighlighted ? 0.92 : 0.54)
           ..style = PaintingStyle.stroke
@@ -1337,6 +1391,7 @@ class _Boiler3DLiveOverlayPainter extends CustomPainter {
       oldDelegate.latest != latest ||
       oldDelegate.activeEvents != activeEvents ||
       oldDelegate.layout != layout ||
+      oldDelegate.boilers != boilers ||
       oldDelegate.selectedPipe != selectedPipe ||
       oldDelegate.hoveredPipe != hoveredPipe ||
       oldDelegate.selectedNodeKey != selectedNodeKey;
@@ -1873,11 +1928,12 @@ class _BoilerHall25DPainter extends CustomPainter {
     _drawTank(canvas, size);
     _drawElectricalCabinet(canvas, size);
 
-    final hasAnyFlow = (latest.supplyFlowTH ?? 1.0) > 0.1 &&
+    final hasAnyFlow = latest.isOnline && (latest.supplyFlowTH ?? 0) > 0.1 &&
         latest.boilers.any((b) => b.isRunning);
-    final hasGasFlow = latest.gasValveOpen != false &&
+    final hasGasFlow = latest.isOnline && latest.gasValveOpen != false &&
+        (latest.gasFlowM3H ?? 0) > 0 &&
         latest.boilers.any((b) => b.flameOn == true);
-    final hasMakeupFlow = (latest.makeupFlowTH ?? 0.0) > 0.3;
+    final hasMakeupFlow = latest.isOnline && (latest.makeupFlowTH ?? 0) > 0.3;
 
     _drawPipe(
       canvas,
@@ -2088,7 +2144,8 @@ class _BoilerHall25DPainter extends CustomPainter {
     final bw = (size.width * (bCount <= 3 ? 0.13 : 0.095)).clamp(46.0, 96.0);
     final bh = (size.height * 0.25).clamp(58.0, 114.0);
     final rect = Rect.fromCenter(center: center, width: bw, height: bh);
-    final isRunning = boiler.isRunning;
+    final isRunning = latest.isOnline && boiler.isRunning;
+    final flame = isRunning && latest.gasValveOpen != false && boiler.flameOn == true;
     final isFault = boiler.isFault;
 
     final supplyY = size.height * 0.20;
@@ -2121,7 +2178,7 @@ class _BoilerHall25DPainter extends CustomPainter {
       gasPath,
       Paint()
         ..color = (isDark ? const Color(0xFFFFB300) : const Color(0xFFF59E0B))
-            .withValues(alpha: boiler.flameOn == true ? 0.95 : 0.32)
+            .withValues(alpha: flame ? 0.95 : 0.32)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 4.0
         ..strokeJoin = StrokeJoin.round,
@@ -2175,11 +2232,11 @@ class _BoilerHall25DPainter extends CustomPainter {
     canvas.drawRRect(
       RRect.fromRectAndRadius(burnerRect, const Radius.circular(5)),
       Paint()
-        ..color = boiler.flameOn == true
+        ..color = flame
             ? const Color(0xFFDC2626)
             : (isDark ? const Color(0xFF475569) : const Color(0xFF64748B)),
     );
-    if (boiler.flameOn == true) {
+    if (flame) {
       canvas.drawCircle(
         Offset(center.dx, rect.bottom - 10),
         3.5 + pulsePhase * 1.5,

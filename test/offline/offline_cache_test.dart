@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/repositories/offline_accounts.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
@@ -34,6 +35,28 @@ void main() {
       };
 
   group('OfflineResolver', () {
+    test('первый чек без сети использует приглашение именно своего ЛС', () async {
+      await store.putRecords(OfflineCollections.account, OfflineResolver.accountRecords([
+        {...account(1, 10), 'qr_invite_token': 'OtherOffline1234'},
+        {...account(2, 10), 'qr_invite_token': 'TestOffline12345'},
+      ]));
+      await store.putRecords(OfflineCollections.paymentDocument, OfflineResolver.paymentDocRecords([
+        doc(101, 2, 500),
+        doc(102, 3, 0),
+        {...doc(103, 1, 0), 'account_qr_invite_token': 'ExistingToken123'},
+      ]));
+
+      Future<String> portalUrl(int id) async {
+        final raw = await OfflineResolver.resolve(store, '/payment-documents/$id/details', {});
+        final details = CashierDocumentDetails.fromJson(raw as Map<String, dynamic>);
+        return ReceiptDataModel.fromLocalDetails(details).effectiveInfoQrs.first.url;
+      }
+
+      expect(await portalUrl(101), endsWith('?r=TestOffline12345'));
+      expect(await portalUrl(102), ReceiptDataModel.defaultJkhPortalUrl);
+      expect(await portalUrl(103), endsWith('?r=ExistingToken123'));
+    });
+
     test('коллекция не предзагружена — null, перехватчик пойдёт в HTTP-кэш', () async {
       expect(await OfflineResolver.resolve(store, '/accounts', {'location_id': '1'}), isNull);
     });

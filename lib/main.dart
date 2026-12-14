@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io' show File;
+import 'package:universal_io/universal_io.dart' show File;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -15,12 +15,14 @@ import 'services/server_manager.dart';
 import 'providers/cached_tile_provider.dart';
 
 import 'services/sync_worker.dart';
+import 'services/reconnect_sync.dart';
 import 'services/outbox_sync_service.dart';
 import 'services/background_process_gate.dart';
 import 'services/realtime_service.dart';
 import 'services/data_sync_service.dart';
 import 'services/sync_service.dart';
 import 'services/wns_push_service.dart';
+import 'services/mobile_push_service.dart';
 import 'services/chat_read_service.dart';
 import 'services/boiler_house_service.dart';
 import 'services/incident_service.dart';
@@ -28,8 +30,9 @@ import 'services/location_service.dart';
 import 'services/secure_storage_service.dart';
 import 'services/permission_service.dart';
 import 'services/server_reachability_service.dart';
-import 'services/user_cache_service.dart';
 import 'services/user_service.dart';
+import 'services/user_cache_service.dart';
+import 'database/offline_identity.dart';
 import 'services/offline_cache_service.dart';
 import 'services/offline_tile_warmer.dart';
 import 'providers/offline_edit_permission.dart';
@@ -71,15 +74,15 @@ void main() async {
   // ============================================================
   // Инициализация ServerManager
   // ============================================================
+  // Менеджер загружается до ProviderScope. Переключить сервер можно после
+  // получения менеджера из провайдера, когда доступен контроллер сессии.
+  late Future<void> Function() resetServerSession;
   final serverManager = ServerManagerNotifier(
     read: (key) => SecureStorageService.readRaw('sm_$key'),
     write: (key, value) => SecureStorageService.writeRaw('sm_$key', value),
     onServerSwitch: () async {
       // Очищаем токены, контекст организации и кэш пользователя при смене сервера
-      await SecureStorageService.deleteRaw(AppConstants.accessTokenKey);
-      await SecureStorageService.deleteRaw(AppConstants.refreshTokenKey);
-      await TenantService.clear();
-      await UserCacheService.clear();
+      await resetServerSession();
       debugPrint('🖥️ [Main] Токены и контекст тенанта очищены при смене сервера');
     },
   );
@@ -87,6 +90,7 @@ void main() async {
 
   // Устанавливаем текущие URL в AppConstants
   _syncConstants(serverManager.state);
+  await UserCacheService.preload();
 
   // Слушаем изменения сервера для обновления AppConstants
   serverManager.addListener(() {
@@ -96,7 +100,10 @@ void main() async {
   runApp(
     ProviderScope(
       overrides: [
-        serverManagerProvider.overrideWith((_) => serverManager),
+        serverManagerProvider.overrideWith((ref) {
+          resetServerSession = () => ref.read(authProvider.notifier).resetForServerSwitch();
+          return serverManager;
+        }),
       ],
       child: const MyApp(),
     ),
@@ -136,6 +143,39 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   Timer? _periodicWarmTimer;
   bool _wasOffline = false;
   bool _catchingUp = false;
+  bool _catchUpAgain = false;
+
+  Future<void> _resumeQueues(
+    BackgroundProcessGate gate,
+    int generation, {
+    bool initial = false,
+  }) async {
+    final identity = ref.read(offlineIdentityProvider);
+    bool current() => mounted && _syncInitialized &&
+        gate.isGenerationCurrent(generation) && !ref.read(isOfflineProvider) &&
+        ref.read(offlineIdentityProvider) == identity;
+    if (!current() || identity.user == null) return;
+    final permissions = ref.read(permissionStateProvider.notifier);
+    try {
+      await Future.wait([
+        initial ? permissions.ensureLoaded() : permissions.loadFromServer(),
+        initial ? ref.read(currentUserProvider.future) : ref.refresh(currentUserProvider.future),
+      ]);
+    } catch (e) {
+      logDebug('⚠️ [Main] Queue profile refresh deferred: $e');
+      return;
+    }
+    if (!current() || !ref.read(permissionStateProvider).isLoaded ||
+        ref.read(currentUserProvider).value?.id != identity.user) {
+      return;
+    }
+    await syncAfterReconnect(
+      worker: ref.read(syncWorkerProvider),
+      sender: ref.read(outboxSyncServiceProvider),
+      isCurrent: current,
+    );
+  }
+
   DateTime? _pausedAt;
 
   /// Связь с сервером восстановилась после offline-периода.
@@ -144,22 +184,38 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   /// 1. Сначала отправляем СВОИ накопленные изменения и платежи кассы (`offline_outbox` + `pending_changes`).
   /// 2. Затем восстанавливаем актуальные данные из базы (изменения других пользователей:
   ///    котельные, дома, инциденты, счета, платёжные документы, УК, сотрудники).
+  void _checkRecovery() {
+    // Обновления интерфейса и HTTP-пробы приходят в любом порядке.
+    scheduleMicrotask(() {
+      if (!mounted || !_syncInitialized || !_wasOffline ||
+          ref.read(isOfflineProvider) ||
+          ref.read(serverReachabilityProvider) != ServerReachability.reachable) {
+        return;
+      }
+      _wasOffline = false;
+      unawaited(_onServerBack());
+    });
+  }
+
   Future<void> _onServerBack() async {
-    if (_catchingUp || !_syncInitialized) return;
-    _catchingUp = true;
+    if (!_syncInitialized || ref.read(isOfflineProvider)) return;
+    if (_catchingUp) {
+      _catchUpAgain = true;
+      return;
+    }
     final gate = ref.read(backgroundProcessGateProvider);
+    if (gate.mode == BackgroundProcessMode.transitioning ||
+        gate.mode == BackgroundProcessMode.login) {
+      return;
+    }
+    _catchingUp = true;
     final gen = gate.transitionTo(
       BackgroundProcessMode.active,
       reason: 'server_back',
     );
     logDebug('🌐 [Main] Server reachable again — catching up (gen=$gen)');
     try {
-      ref.invalidate(currentUserProvider);
-      await ref.read(permissionStateProvider.notifier).loadFromServer();
-      if (!mounted || !gate.isGenerationCurrent(gen)) return;
-      await ref.read(outboxSyncServiceProvider).syncNow();
-      if (!mounted || !gate.isGenerationCurrent(gen)) return;
-      await ref.read(syncWorkerProvider).syncNow();
+      await _resumeQueues(gate, gen);
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
       final realtime = ref.read(realtimeServiceProvider);
       if (!realtime.isConnected) {
@@ -167,6 +223,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       }
       await ref.read(syncServiceProvider).incrementalSync();
       if (!mounted || !gate.isGenerationCurrent(gen)) return;
+      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
       // Полный reconcile основных коллекций в Drift, чтобы подтянуть правки других пользователей.
       await Future.wait([
         () async {
@@ -199,6 +256,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       logDebug('⚠️ [Main] Post-offline catch-up failed: $e');
     } finally {
       _catchingUp = false;
+      // Связь могла вернуться повторно, пока завершалась старая попытка.
+      if (_catchUpAgain) {
+        _catchUpAgain = false;
+        if (mounted && _syncInitialized && !ref.read(isOfflineProvider)) {
+          unawaited(_onServerBack());
+        }
+      }
     }
   }
 
@@ -206,7 +270,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   /// - ждёт загрузку И профиля, И матрицы прав (без гонки!);
   /// - реквизиты, тарифы и смена греются для всех;
   /// - полная поэтапная выгрузка базы (дома, котельные, инциденты, счета, ПД,
-  ///   УК, сотрудники, тайлы карты) — если включено право работы без интернета.
+  ///   УК, сотрудники, тайлы карты) — для каждого активного сотрудника в пределах его прав.
   /// - защищён generation counter'ом [BackgroundProcessGate] (BUG-11).
   void _warmOfflineCache({bool force = false}) {
     final gate = ref.read(backgroundProcessGateProvider);
@@ -221,7 +285,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         ]);
         if (!mounted || !gate.isGenerationCurrent(gen) || ref.read(isOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmResilientEssentials();
-        if (!mounted || !gate.isGenerationCurrent(gen) || !ref.read(canEditOfflineProvider)) return;
+        if (!mounted || !gate.isGenerationCurrent(gen) || !ref.read(canReadOfflineProvider)) return;
         await ref.read(offlineCacheServiceProvider).warmCache(force: force);
         if (!mounted || !gate.isGenerationCurrent(gen) || ref.read(isOfflineProvider)) return;
         await ref.read(offlineTileWarmerProvider).warmAroundObjects();
@@ -236,10 +300,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   Future<void> _cleanupOrphanedOfflinePhotos() async {
     if (kIsWeb) return;
     try {
+      final identity = ref.read(offlineIdentityProvider);
+      if (identity.user == null) return;
       final dir = await pendingPhotosDirectory();
       if (await dir.exists()) {
         final keep = await ref.read(syncRepositoryProvider).pendingPhotoPaths();
         await for (final entity in dir.list()) {
+          if (!mounted || ref.read(offlineIdentityProvider) != identity) return;
           if (entity is File && !keep.contains(entity.path)) {
             await entity.delete();
           }
@@ -251,6 +318,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             .read(offlineOutboxRepositoryProvider)
             .pendingChatAttachmentPaths();
         await for (final entity in chatDir.list()) {
+          if (!mounted || ref.read(offlineIdentityProvider) != identity) return;
           if (entity is File && !keepChat.contains(entity.path)) {
             await entity.delete();
           }
@@ -278,7 +346,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       syncWorkerProvider,
       (prev, next) {
         prev?.stop();
-        next.start();
+        next.start(syncImmediately: _syncInitialized);
       },
       fireImmediately: true,
     );
@@ -286,7 +354,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       outboxSyncServiceProvider,
       (prev, next) {
         prev?.stop();
-        next.start();
+        next.start(syncImmediately: _syncInitialized);
       },
       fireImmediately: true,
     );
@@ -305,6 +373,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     _interfaceTransitionSub = null;
     _reachabilitySub?.close();
     _reachabilitySub = null;
+    _catchUpAgain = false;
     _gateOfflineSub?.close();
     _gateOfflineSub = null;
     _offlineAccessSub?.close();
@@ -391,17 +460,13 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
             reason: 'app_resumed_reachable',
           );
 
-          await ref.read(outboxSyncServiceProvider).syncPending();
-          if (!mounted || !gate.isGenerationCurrent(gen)) return;
-          await ref.read(syncWorkerProvider).syncPending();
+          if (!_catchingUp) await _resumeQueues(gate, gen);
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
           final realtimeService = ref.read(realtimeServiceProvider);
           await realtimeService.nudgedReconnect(reason: 'app_resumed');
+          await realtimeService.transport?.resume();
           if (!mounted || !gate.isGenerationCurrent(gen)) return;
 
-          // Обновляем права доступа при возврате из фона
-          // (администратор мог изменить права, пока приложение было свёрнуто)
-          ref.read(permissionStateProvider.notifier).loadFromServer();
 
           // Догоняем пропущенные данные через HTTP (checkAndFillGap + incrementalSync)
           final dataSync = ref.read(dataSyncServiceProvider);
@@ -481,6 +546,11 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
                 : BackgroundProcessMode.active,
             reason: isOffline ? 'connectivity_offline' : 'connectivity_online',
           );
+          if (isOffline) {
+            _wasOffline = true;
+          } else if (prev == true) {
+            _checkRecovery();
+          }
         },
         fireImmediately: true,
       );
@@ -537,6 +607,30 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
       // 2. Start DataSyncService (listens to WS messages)
       await dataSyncService.start();
+      realtimeService.transport?.bind((scopes, {required recovery, required entityIds, required actionHead}) async {
+        if (!mounted || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
+          throw StateError('Session paused');
+        }
+        if (scopes.contains('user_permission') || scopes.contains('system')) {
+          await ref.read(permissionStateProvider.notifier).loadFromServer();
+          if (!mounted || lastPermissionLoadError != null ||
+              !ref.read(permissionStateProvider).isLoaded) {
+            throw StateError('Current permissions could not be confirmed');
+          }
+        }
+        if (!mounted || !ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) {
+          throw StateError('Session paused');
+        }
+        if (scopes.any(const {'user', 'user_permission', 'system', 'organization'}.contains)) {
+          ref.invalidate(currentUserProvider);
+        }
+        await ref.read(dataSyncServiceProvider).applyCommittedScopes(
+          scopes, recovery: recovery, entityIds: entityIds, actionHead: actionHead,
+        );
+        if (mounted && scopes.any(const {'chat_read', 'incident_comment', 'system'}.contains)) {
+          await ref.read(unreadCountsProvider.notifier).fetchAll();
+        }
+      });
 
       // 2.5 Права от администратора в реальном времени.
       _permissionSub?.cancel();
@@ -556,17 +650,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
 
       // 2.6 OFFLINE: сервер снова доступен → догоняем всё, что пропустили.
       _reachabilitySub?.close();
-      _wasOffline = ref.read(isOfflineProvider);
+      _wasOffline = initialOffline || ref.read(isOfflineProvider);
       _reachabilitySub = ref.listenManual<ServerReachability>(
         serverReachabilityProvider,
         (prev, next) {
           if (next == ServerReachability.unreachable) {
             _wasOffline = true;
           } else if (next == ServerReachability.reachable && _wasOffline) {
-            _wasOffline = false;
-            _onServerBack();
+            _checkRecovery();
           }
         },
+        fireImmediately: true,
       );
 
       // 2.7 OFFLINE: как только у пользователя включается право работы без интернета
@@ -574,7 +668,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // фоновую докачку базы на устройство.
       _offlineAccessSub?.close();
       _offlineAccessSub = ref.listenManual<bool>(
-        canEditOfflineProvider,
+        canReadOfflineProvider,
         (prev, next) {
           if (next && prev != true) {
             _warmOfflineCache(force: true);
@@ -589,7 +683,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         if (!mounted || !_syncInitialized) return;
         if (!ref.read(isOfflineProvider) &&
             ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed &&
-            ref.read(canEditOfflineProvider)) {
+            ref.read(canReadOfflineProvider)) {
           _warmOfflineCache();
         }
       });
@@ -628,6 +722,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         return;
       }
 
+      // После перезапуска с сетью не будет события offline → online.
+      // Начинаем отправку, когда известен сотрудник, до перезагрузки списков.
+      if (!initialOffline && !_catchingUp) {
+        try {
+          await _resumeQueues(gate, initGen, initial: true);
+        } catch (e) {
+          logDebug('⚠️ [Main] Startup queues deferred: $e');
+        }
+        if (!mounted || !gate.isGenerationCurrent(initGen)) return;
+      }
+
       // 3. Connect WebSocket
       await realtimeService.connect();
       if (!mounted || !gate.isGenerationCurrent(initGen)) return;
@@ -655,6 +760,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       _warmOfflineCache();
       _cleanupOrphanedOfflinePhotos();
 
+      if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).start();
       // 5. Register WNS channel for Windows push notifications
       if (AppPlatform.isWindows) {
         final wnsPushService = ref.read(wnsPushServiceProvider);
@@ -671,6 +777,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     if (authState.status != AuthStatus.authenticated) {
       if (_syncInitialized) {
         _cancelSessionSubscriptions();
+        if (AppPlatform.isMobile) ref.read(mobilePushServiceProvider).cancel();
         ref.read(backgroundProcessGateProvider).transitionTo(
           BackgroundProcessMode.login,
           reason: 'unauthenticated',

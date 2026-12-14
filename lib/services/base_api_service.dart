@@ -10,7 +10,13 @@ import 'server_reachability_service.dart';
 import 'offline_auth_vault_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
+import 'offline_mutation_router.dart';
+import 'permission_service.dart';
+import 'tenant_service.dart';
+import '../models/permission_key.dart';
+import '../database/offline_identity.dart';
 import 'retry_interceptor.dart';
+import 'realtime_transport.dart';
 import '../providers/connectivity_provider.dart';
 import '../utils/constants.dart';
 import '../utils/app_logger.dart';
@@ -18,9 +24,10 @@ import '../utils/network_errors.dart';
 
 final dioProvider = Provider<Dio>((ref) {
   // КРИТИЧНО: Наблюдаем за serverStateProvider, чтобы Dio пересоздавался при смене сервера
-  final serverState =
-      ref.watch(serverStateProvider).value ?? ref.read(serverManagerProvider).state;
-  final currentBaseUrl = serverState.currentBaseUrl;
+  final manager = ref.read(serverManagerProvider);
+  final currentBaseUrl = ref.watch(serverStateProvider.select(
+    (event) => (event.value ?? manager.state).currentBaseUrl,
+  ));
 
   final dio = Dio(
     BaseOptions(
@@ -41,6 +48,86 @@ final dioProvider = Provider<Dio>((ref) {
   // доступности сервера — нужен только канал для отчёта.
   final reachability = ref.read(serverReachabilityProvider.notifier);
   final refreshCoordinator = ref.watch(tokenRefreshCoordinatorProvider);
+
+  final cache = OfflineCacheInterceptor(
+    () => ref.read(offlineCacheStoreProvider),
+    () => !ref.mounted || ref.read(isOfflineProvider),
+    isActive: () => ref.mounted,
+    revalidate: (request) async {
+      if (ref.mounted) await dio.fetch<dynamic>(request);
+    },
+    isUncertain: () => ref.mounted && ref.read(serverReachabilityProvider) != ServerReachability.reachable,
+    canRead: (path) {
+      if (!ref.mounted || ref.read(offlineIdentityProvider).user == null) return false;
+      if (path.startsWith('/backups/') || (path.startsWith('/organizations') && path != '/organizations/current')) {
+        return TenantService.isSuperadmin;
+      }
+      final rights = ref.read(permissionStateProvider);
+      if (!rights.isLoaded) return false;
+      final scope = path.split('/').skip(1).firstOrNull;
+      if (path == '/payment-documents/export/pdf' || path.startsWith('/payment-documents/reports/') || path == '/payment-documents/collection-analytics' || path == '/benefits/summary') return rights.hasReportAccess;
+      if (path.startsWith('/archives/export/')) {
+        return rights.hasPermission(PermissionKey.dataExport);
+      }
+      if (const {
+        '/heating-network/temporary-repairs',
+        '/heating-network/analytics/emergency-segments',
+        '/heating-network/analytics/summary-1tep',
+        '/heating-network/analytics/loads',
+      }.contains(path)) {
+        return rights.hasPermission(PermissionKey.incidentRead) ||
+            rights.hasPermission(PermissionKey.heatingNetworkRead);
+      }
+      if (path == '/chat/unread-counts' ||
+          RegExp(r'^/incidents/[^/]+/comments(/|$)').hasMatch(path)) {
+        return rights.hasPermission(PermissionKey.incidentRead) &&
+            rights.hasPermission(PermissionKey.incidentCommentRead);
+      }
+      if (path.startsWith('/uploads/photos/')) {
+        return switch (path.split('/').elementAtOrNull(3)) {
+          'incident' => rights.hasPermission(PermissionKey.incidentRead),
+          'saved_location' => rights.hasPermission(PermissionKey.savedLocationRead),
+          'boiler_house' => rights.hasPermission(PermissionKey.boilerHouseRead),
+          _ => false,
+        };
+      }
+      if (path.startsWith('/gis/')) {
+        if (path == '/gis/templates') return rights.hasPermission(PermissionKey.dataExport);
+        if (path == '/gis/details/catalog') return rights.hasPermission(PermissionKey.savedLocationRead);
+        if (path.startsWith('/gis/executors')) return rights.hasPermission(PermissionKey.incidentRead);
+        final house = RegExp(r'^/gis/details/(params|entrances|lifts|house-summary)(/|$)').hasMatch(path);
+        return rights.hasPermission(house ? PermissionKey.savedLocationRead : PermissionKey.accountRead);
+      }
+      if (RegExp(r'^/boiler-houses/\d+/(digital-twin|appeals|maintenance/overview|telemetry/(efficiency|trends|commissioning|data-quality))$').hasMatch(path) ||
+          scope == 'telemetry') {
+        return rights.hasPermission(PermissionKey.boilerHouseRead) || rights.hasPermission(PermissionKey.equipmentRead);
+      }
+      final permission = switch (scope) {
+        'archives' => PermissionKey.reportRead,
+        'accounts' || 'payment-documents' || 'benefits' || 'subsidies' ||
+        'activity-monitor' || 'receipts' || 'org-requisites' || 'meter-readings' ||
+        'tariffs' || 'extra-services' || 'debt-notices' || 'payment-promises' => PermissionKey.accountRead,
+        'meters' => PermissionKey.meterRead,
+        'locations' || 'house-documents' || 'house-works' || 'work-plans' ||
+        'work-reports' => PermissionKey.savedLocationRead,
+        'boiler-houses' => PermissionKey.boilerHouseRead,
+        'incidents' => PermissionKey.incidentRead,
+        'incident-reports' => PermissionKey.reportRead,
+        'residents' => PermissionKey.residentRead,
+        'resident-dossiers' => PermissionKey.residentDossierRead,
+        'announcements' || 'whatsapp' => PermissionKey.announcementRead,
+        'legal-cases' => PermissionKey.legalCaseRead,
+        'receipt-reconcile' => PermissionKey.receiptReconcileRead,
+        'management-companies' => PermissionKey.managementCompanyRead,
+        'equipment' => PermissionKey.equipmentRead,
+        'heating-network' => PermissionKey.heatingNetworkRead,
+        'users' => PermissionKey.userRead,
+        'action-logs' => PermissionKey.actionLogRead,
+        _ => null,
+      };
+      return permission == null || rights.hasPermission(permission);
+    },
+  );
 
   // Порядок важен:
   // 1. AuthInterceptor — добавляет токен/device_id и обрабатывает 401 refresh.
@@ -68,16 +155,19 @@ final dioProvider = Provider<Dio>((ref) {
         }
       },
       onRecovered: reachability.reportSuccess,
+      firstFailureCache: (options) async {
+        reachability.reportFailure();
+        return cache.lookup(options);
+      },
     ),
   );
   dio.interceptors.add(ReachabilityInterceptor(reachability));
-  dio.interceptors.add(
-    OfflineCacheInterceptor(
-      () => ref.read(offlineCacheStoreProvider),
-      () => ref.read(isOfflineProvider),
-    ),
-  );
+  dio.interceptors.add(OfflineMutationInterceptor.fromRef(ref));
+  dio.interceptors.add(cache);
 
+  dio.httpClientAdapter = RealtimeAdapter(
+    dio.httpClientAdapter, ref.watch(realtimeTransportProvider),
+  );
   return dio;
 });
 
@@ -153,6 +243,9 @@ class TokenRefreshCoordinator {
 
   Completer<TokenRefreshResult>? _refreshCompleter;
 
+  /// Продолжение старого запроса больше не должно записывать пару после выхода.
+  void invalidateSession() => _refreshCompleter = null;
+
   TokenRefreshCoordinator(
     this._storageService, {
     Dio? refreshDio,
@@ -201,27 +294,30 @@ class TokenRefreshCoordinator {
       return _refreshCompleter!.future;
     }
 
-    // Если другой поток только что обновил access_token до нашего входа в мьютекс,
-    // повторно ротировать refresh_token не нужно.
-    if (failedAccessToken != null && failedAccessToken.isNotEmpty) {
-      final currentAccess = await _storageService.getAccessToken();
-      if (currentAccess != null &&
-          currentAccess.isNotEmpty &&
-          currentAccess != failedAccessToken &&
-          !isAccessTokenExpiringSoon(
-            currentAccess,
-            leeway: const Duration(seconds: 5),
-          )) {
-        return TokenRefreshResult.success;
-      }
-    }
-
+    // Захватываем очередь до первого await, включая чтение access_token.
     final completer = Completer<TokenRefreshResult>();
     _refreshCompleter = completer;
+    bool isCurrent() => identical(_refreshCompleter, completer);
     var result = TokenRefreshResult.networkError;
 
     try {
+      if (failedAccessToken != null && failedAccessToken.isNotEmpty) {
+        final currentAccess = await _storageService.getAccessToken();
+        if (!isCurrent()) return result;
+        if (currentAccess != null &&
+            currentAccess.isNotEmpty &&
+            currentAccess != failedAccessToken &&
+            !isAccessTokenExpiringSoon(
+              currentAccess,
+              leeway: const Duration(seconds: 5),
+            )) {
+          result = TokenRefreshResult.success;
+          return result;
+        }
+      }
+
       final refreshToken = await _storageService.getRefreshToken();
+      if (!isCurrent()) return result;
       if (refreshToken == null || refreshToken.isEmpty) {
         result = TokenRefreshResult.rejected;
         return result;
@@ -241,22 +337,31 @@ class TokenRefreshCoordinator {
         AppConstants.refresh,
         data: {'refresh_token': refreshToken},
       );
+      if (!isCurrent()) return result;
 
       if (response.statusCode == 200 && response.data is Map) {
         final data = response.data as Map;
         final newAccessToken = data['access_token'] as String?;
         final newRefreshToken = data['refresh_token'] as String?;
 
-        if (newAccessToken != null) {
-          await _storageService.saveAccessToken(newAccessToken);
+        if (newAccessToken == null || newAccessToken.isEmpty ||
+            (newRefreshToken != null && newRefreshToken.isEmpty)) {
+          return result;
         }
+        await _storageService.saveAccessToken(newAccessToken);
+        if (!isCurrent()) return result;
         if (newRefreshToken != null) {
           await _storageService.saveRefreshToken(newRefreshToken);
+          if (!isCurrent()) return result;
         }
-        if (newAccessToken != null && _onTokensRefreshed != null) {
-          unawaited(_onTokensRefreshed(newAccessToken, newRefreshToken));
+        try {
+          await _onTokensRefreshed?.call(newAccessToken, newRefreshToken);
+        } catch (_) {
+          // Основная пара уже сохранена. Сбой офлайн-кэша не отменяет ротацию.
+          logDebug('⚠️ [TokenRefresh] Offline token cache update failed');
         }
 
+        if (!isCurrent()) return result;
         logDebug('🔄 [TokenRefresh] Token refreshed successfully');
         result = TokenRefreshResult.success;
         return result;
@@ -267,6 +372,7 @@ class TokenRefreshCoordinator {
           : TokenRefreshResult.networkError;
       return result;
     } catch (e) {
+      if (!isCurrent()) return result;
       logDebug('❌ [TokenRefresh] Token refresh failed: $e');
       final status = e is DioException ? e.response?.statusCode : null;
       // Разлогинивать ТОЛЬКО при подтверждённом ответе сервера 401 Unauthorized.
@@ -277,7 +383,7 @@ class TokenRefreshCoordinator {
       return result;
     } finally {
       completer.complete(result);
-      _refreshCompleter = null;
+      if (isCurrent()) _refreshCompleter = null;
     }
   }
 }

@@ -97,6 +97,7 @@ class _EntranceAssignmentScreenState
     subscribeRealtime(
       const {'account', 'gis_entrance'},
       where: (e) => e.isBulkReload || e.locationId == widget.locationId,
+      readsFromServer: true,
       onEvents: (_) => _loadPlaced(),
     );
   }

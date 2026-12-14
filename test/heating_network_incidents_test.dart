@@ -303,6 +303,24 @@ void main() {
       expect(st.downstreamSummary, contains('310 чел.'));
     });
 
+    test('Ввод в сети не возвращает в инцидент отсутствующий или непривязанный дом', () async {
+      final container = ProviderContainer(overrides: [isOfflineProvider.overrideWithValue(true)]);
+      addTearDown(container.dispose);
+      final ctrl = container.read(incidentFormControllerProvider(null).notifier);
+      ctrl.applyNetworkPreset(boilerHouseId: 10, pipeSegmentId: 50);
+      final impact = await ctrl.pickDownstreamAffectedHouses(
+        localNodes: nodes,
+        localSegments: segments,
+        localLocations: [
+          locations.first,
+          SavedLocationResponse.fromJson({...locations[1].toJson(), 'boiler_house_id': null}),
+          // Дом 103 уже отфильтрован поставщиком данных карты.
+        ],
+      );
+      expect(impact!.affectedHouseIds, [101]);
+      expect(impact.totalResidents, 180);
+    });
+
     test('IncidentFormController: онлайн-подбор вызывает /downstream-impact', () async {
       final fakeSvc = _FakeHeatingNetworkService();
       final container = ProviderContainer(

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
@@ -9,8 +10,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
@@ -43,6 +46,7 @@ class _AlwaysPermittedNotifier extends PermissionStateNotifier {
   PermissionSnapshot build() => const PermissionSnapshot(
         isLoaded: true,
         isAdmin: true,
+        permissions: {PermissionKey.incidentCommentCreate: true},
       );
 }
 
@@ -96,6 +100,55 @@ void main() {
       if (await tempRoot.exists()) {
         await tempRoot.delete(recursive: true);
       }
+    });
+
+    test('Web: вложение из памяти хранится до подтверждения и уходит с тем же ключом', () async {
+      final adapter = FakeAdapter();
+      final dio = fakeDio(adapter);
+      final realtime = _FakeRealtimeService();
+      addTearDown(realtime.closeTestStreams);
+      const actor = OutboxActorScope(organizationId: 10, userId: 7);
+      final container = ProviderContainer(overrides: [
+        databaseProvider.overrideWithValue(db),
+        dioProvider.overrideWithValue(dio),
+        realtimeServiceProvider.overrideWithValue(realtime),
+        isOfflineProvider.overrideWithValue(true),
+        effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
+        canEditOfflineProvider.overrideWithValue(true),
+        permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
+        outboxActorScopeProvider.overrideWithValue(actor),
+        currentUserIdProvider.overrideWithValue(7),
+      ]);
+      addTearDown(container.dispose);
+      final sub = container.listen(incidentChatProvider(77), (_, _) {});
+      addTearDown(sub.close);
+      final bytes = Uint8List.fromList([1, 2, 3, 4]);
+      final sent = await container.read(incidentChatProvider(77).notifier)
+          .sendComment('Котельная', attachmentBytes: bytes, attachmentName: 'котёл.jpg');
+      expect(sent, WriteOutcome.queued);
+      final row = (await outboxRepo.getUnsyncedForOrganization(10,userId:7)).single;
+      final key = 'chat:${row.idempotencyKey}';
+      expect((await outboxRepo.blobs.get(key))?.bytes, bytes);
+      adapter.on('POST','/api/v1/incidents/77/comments/with-attachment', (req) {
+        final form = req.data as FormData;
+        expect(form.files.single.value.filename, 'котёл.jpg');
+        expect(form.files.single.value.length, bytes.length);
+        expect(req.headers['Idempotency-Key'], row.idempotencyKey);
+        return FakeReply(201, {
+          'id': 903, 'incident_id':77, 'text':'Котельная', 'user_id':7,
+          'created_at':'2026-11-24T12:00:00Z', 'client_message_id':row.idempotencyKey,
+          'attachment_url':'/api/v1/incidents/77/comments/903/attachment',
+          'attachment_name':'котёл.jpg', 'attachment_content_type':'image/jpeg',
+        });
+      });
+      final service = OutboxSyncService(
+        repository: outboxRepo, dio: dio, actorScope: () => actor,
+        isServerUnreachable: () => false, syncRepository: syncRepo,
+      );
+      addTearDown(service.dispose);
+      expect(await service.syncNow(), 1);
+      expect(await outboxRepo.blobs.get(key), isNull);
+      expect(await service.syncNow(), 0);
     });
 
     test('текст и вложение без сети: постоянная копия, outbox, отправка 1 раз, дедуп и удаление копии',
@@ -162,6 +215,8 @@ void main() {
           realtimeServiceProvider.overrideWithValue(fakeRealtime),
           isOfflineProvider.overrideWithValue(true),
           effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
+          canEditOfflineProvider.overrideWithValue(true),
+          permissionStateProvider.overrideWith(_AlwaysPermittedNotifier.new),
           outboxActorScopeProvider.overrideWithValue(
             const OutboxActorScope(organizationId: 10, userId: 7),
           ),
@@ -246,6 +301,9 @@ void main() {
         ),
       ]);
 
+      // Полная история ранее открытого чата уже была получена. Одна
+      // запись last_comment из списка инцидентов не образует такой курсор.
+      await syncRepo.saveChatSyncedAt(88, DateTime.utc(2026, 11, 24, 10));
       final adapter = FakeAdapter();
       final capturedAfterIds = <dynamic>[];
       adapter.on('GET', '/api/v1/incidents/88/comments/', (req) {
@@ -429,6 +487,8 @@ void main() {
 
       final sent = await worker.syncNow();
       expect(sent, 2);
+      expect(adapter.requests.where((r) => ['PUT','DELETE'].contains(r.method))
+          .every((r) => r.headers['X-Offline-Write'] == '1'), isTrue);
       expect(capturedKeys['PUT'], isNotNull);
       expect(capturedKeys['PUT']!.isNotEmpty, isTrue);
       expect(capturedKeys['DELETE'], isNotNull);
@@ -479,6 +539,7 @@ void main() {
             outboxActorScopeProvider.overrideWithValue(
               const OutboxActorScope(organizationId: 10, userId: 7),
             ),
+            canEditOfflineProvider.overrideWithValue(true),
             effectiveConnectionStatusProvider.overrideWithValue(ConnectionStatus.offline),
             isOfflineProvider.overrideWithValue(true),
             syncActivityProvider.overrideWith(

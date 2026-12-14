@@ -81,7 +81,7 @@ class _ManagementCompanyFormScreenState
           }
           _suppressDirty = false;
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
 
       for (final e in ctrlMap.entries) {
         e.value.addListener(() {

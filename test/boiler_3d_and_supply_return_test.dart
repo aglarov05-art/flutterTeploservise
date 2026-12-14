@@ -10,12 +10,14 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/heating_network_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/telemetry_models.dart';
 import 'package:teploservice_flutter/providers/network_editor_controller.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/heating_network_geometry.dart';
 import 'package:teploservice_flutter/utils/heating_network_styles.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_3d_map_layer.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/boiler_map_telemetry.dart';
 import 'package:teploservice_flutter/widgets/boiler_house_form_dialog.dart';
 import 'package:teploservice_flutter/widgets/heating_network/network_editor_overlay.dart';
 import 'package:teploservice_flutter/widgets/heating_network/network_legend_pill.dart';
@@ -50,6 +52,199 @@ PipeSegmentModel _pipe({
 }
 
 void main() {
+  group('Общая геометрия 3D-слоя и выбора объектов', () {
+    const center = LatLng(42.985, 47.505);
+    MapCamera camera(double zoom) => MapCamera(
+      crs: const Epsg3857(),
+      center: center,
+      zoom: zoom,
+      rotation: 0,
+      nonRotatedSize: const math.Point<double>(800, 600),
+    );
+    final house = SavedLocationResponse(
+      id: 781,
+      name: 'Дом без котельной',
+      latitude: center.latitude,
+      longitude: center.longitude,
+      floors: 25,
+      additionalData: {
+        kBoilerBuildingPolygonKey: serializeBoilerBuildingPolygon(
+          defaultBoilerBuildingFootprint(center, widthM: 48, depthM: 20),
+        ),
+        kBoilerBuildingHeightMKey: 75,
+      },
+      createdAt: '2026-12-12T10:00:00Z',
+    );
+
+    test('Дом УК виден до фильтра, крыша и фасад кликабельны', () {
+      final cam = camera(19);
+      final g = computeHouse3DScreenGeometry(location: house, camera: cam);
+      expect(g.heightM, 75);
+      expect(g.onRoof(g.roofCenter), isTrue);
+      expect(g.hitTest(g.baseCenter), isTrue);
+      expect(
+        findHouse3DAtScreenPoint(
+          screenPoint: g.roofCenter,
+          camera: cam,
+          houses: [house],
+          fallbackRadiusPt: 0,
+        ),
+        same(house),
+      );
+      expect(
+        findHouse3DAtScreenPoint(
+          screenPoint: g.roofCenter,
+          camera: cam,
+          houses: [house],
+          filterBoilerHouseId: 2,
+        ),
+        isNull,
+      );
+    });
+
+    test('Центроид устойчив к вставке вершин на стене, вырожденный контур даёт центр BBox', () {
+      const points = [Offset.zero, Offset(9, 0), Offset(9, 3), Offset(3, 3), Offset(3, 9), Offset(0, 9)];
+      expect(screenPolygonCentroid(points), const Offset(3.3, 3.3));
+      expect(
+        screenPolygonCentroid([points.first, const Offset(8, 0), ...points.skip(1)]),
+        screenPolygonCentroid(points),
+      );
+      expect(screenPolygonCentroid(const [Offset.zero, Offset(2, 0), Offset(8, 0)]), const Offset(4, 0));
+    });
+
+    test('Задние и боковые стены отсекаются при любом направлении обхода', () {
+      const ring = [Offset.zero, Offset(20, 0), Offset(20, 12), Offset(0, 12)];
+      for (final poly in [ring, ring.reversed.toList()]) {
+        final wall = visibleBuildingWalls(poly).single;
+        expect(poly[wall.i].dy, 12);
+        expect(poly[wall.next].dy, 12);
+      }
+    });
+
+    test('Г- и П-образные крыши не пересекают проёмы даже на узких крыльях', () {
+      const l = [Offset.zero, Offset(60, 0), Offset(60, 20), Offset(14, 20), Offset(14, 48), Offset(0, 48)];
+      const u = [
+        Offset.zero,
+        Offset(60, 0),
+        Offset(60, 60),
+        Offset(58, 60),
+        Offset(58, 4),
+        Offset(2, 4),
+        Offset(2, 60),
+        Offset(0, 60),
+      ];
+      for (final ring in [l, u, u.reversed.toList()]) {
+        final deck = inwardOffsetScreenPolygon(ring, 6);
+        expect(deck, hasLength(ring.length));
+        expect(deck.every((p) => pointInScreenPolygon(p, ring)), isTrue);
+        expect(signedScreenArea(deck).abs(), lessThan(signedScreenArea(ring).abs()));
+        final roof = PitchedRoofGeometry(ring, 12, detailed: true, compact: false);
+        expect(roof.isHipped, isFalse);
+        expect(roof.contains(const Offset(30, 30)), isFalse);
+        expect(roof.slopes, hasLength(ring.length));
+        for (final slope in roof.slopes) {
+          for (var i = 0; i < 2; i++) {
+            final midpoint = Offset.lerp(slope[i], slope[3 - i], .5)!;
+            expect(pointInScreenPolygon(midpoint, ring), isTrue);
+          }
+        }
+      }
+      final hipped = PitchedRoofGeometry(
+        const [Offset.zero, Offset(40, 0), Offset(40, 20), Offset(0, 20)],
+        8,
+        detailed: true,
+        compact: false,
+      );
+      expect(hipped.isHipped, isTrue);
+      expect(hipped.eaves.first.dx, closeTo(-1.2, 1e-6));
+    });
+
+    test('Плавный LOD без скачка около прежней границы 14 px', () {
+      final zoom =
+          18 +
+          math.log(
+                14 /
+                    screenRingBounds(
+                      computeHouse3DScreenGeometry(location: house, camera: camera(18)).basePolygon,
+                    ).width,
+              ) /
+              math.ln2;
+      final g1 = computeHouse3DScreenGeometry(location: house, camera: camera(zoom - .001));
+      final g2 = computeHouse3DScreenGeometry(location: house, camera: camera(zoom + .001));
+      expect((g1.extrudePx - g2.extrudePx).abs(), lessThan(.2));
+      expect((g1.roofBounds.width - g2.roofBounds.width).abs(), lessThan(.2));
+    });
+
+    test('Сетка защищает многоколоночную плашку от конкурирующих адресов', () {
+      final grid = RoofLabelGrid();
+      expect(grid.tryPlace(const Rect.fromLTWH(20, 35, 220, 28)), isTrue);
+      expect(grid.tryPlace(const Rect.fromLTWH(235, 60, 70, 15)), isFalse);
+      expect(grid.tryPlace(const Rect.fromLTWH(80, 40, 40, 15)), isFalse);
+      expect(grid.tryPlace(const Rect.fromLTWH(240, 69, 40, 15)), isTrue);
+    });
+
+    testWidgets('Передний дом УК перекрывает котельную и доступен по той же геометрии, что и рендер', (
+      tester,
+    ) async {
+      final key = GlobalKey<Boiler3DBuildingLayerState>();
+      final plant = BoilerHouseResponse(
+        id: 712,
+        address: 'Котельная',
+        latitude: center.latitude + .000025,
+        longitude: center.longitude,
+        createdAt: '2026-12-12T10:00:00Z',
+      );
+      final active = TelemetryOverviewModel(
+        boilerHouseId: plant.id,
+        isOnline: true,
+        source: 'sensor',
+        overallStatus: 'normal',
+        thermalPowerGcalH: 1.2,
+        supplyTempC: 72,
+        measuredAt: DateTime.utc(2026),
+      );
+      expect(mapTelemetryCaption(active), contains('Норма'));
+      expect(mapTelemetryCaption(active.asOffline()), 'Нет связи');
+      final controller = MapController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FlutterMap(
+              mapController: controller,
+              options: const MapOptions(initialCenter: center, initialZoom: 19),
+              children: [
+                Boiler3DBuildingLayer(
+                  key: key,
+                  boilerHouses: [plant],
+                  houses: [house],
+                  colorStatuses: const {},
+                  telemetry: {plant.id: active},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 160));
+      final state = key.currentState!;
+      final plantGeom = computeBoiler3DScreenGeometry(boilerHouse: plant, camera: controller.camera);
+      final g = computeHouse3DScreenGeometry(location: house, camera: controller.camera);
+      expect(plantGeom.hitTest(plantGeom.chimneyTop), isTrue);
+      expect(g.hitTest(plantGeom.roofCenter), isTrue);
+      expect(state.hitTestBuilding(plantGeom.roofCenter)?.house, same(house));
+      final roof = state.hitTestBuilding(g.roofCenter)!;
+      expect(roof.onRoof, isTrue);
+      expect(roof.extrudePx, g.extrudePx);
+      for (final zoom in [13.0, 16.0, 19.0]) {
+        controller.moveAndRotate(center, zoom, 37);
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
+
   group('1. Параллельные линии «Подача / Обратка» и геометрия 3D-полигона', () {
     test('offsetPolylineMeters раздвигает подачу и обратку симметрично с miter-join на 90°', () {
       const base = [
@@ -245,12 +440,13 @@ void main() {
   });
 
   group('2. Рисование 3D-котельной в NetworkEditorController и Drift v33', () {
-    test('NetworkEditorController: свободные углы по умолчанию (без залипания 90°), 4 угла, авто-полигон, высота, undo', () {
+    test('NetworkEditorController: свободные углы многоугольника (без залипания 90°), 4 угла, авто-полигон, высота, undo', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
       final ctrl = container.read(networkEditorProvider.notifier);
       ctrl.startDrawBoilerBuilding(forBoilerHouseId: 2564, initialHeightM: 9.0);
+      ctrl.setBuildingMode(BuildingDrawingMode.polygon);
 
       var st = container.read(networkEditorProvider);
       expect(st.isActive, isTrue);
@@ -314,7 +510,7 @@ void main() {
       expect(container.read(networkEditorProvider).draftBuildingPoints.length, 4);
 
       ctrl.undoLastStep();
-      expect(container.read(networkEditorProvider).draftBuildingPoints.length, 3);
+      expect(container.read(networkEditorProvider).draftBuildingPoints.length, 5);
 
       ctrl.cancelCurrentChain();
       expect(container.read(networkEditorProvider).draftBuildingPoints, isEmpty);

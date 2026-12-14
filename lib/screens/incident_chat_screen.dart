@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -26,6 +26,9 @@ import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../widgets/chat_report_dialog.dart';
 import '../widgets/ios_ui.dart';
+import '../services/offline_blob_store.dart';
+import '../widgets/pending_photo_image.dart';
+import '../widgets/offline_photo_image.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/user_profile_sheet.dart';
@@ -257,14 +260,18 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   Future<void> _openAttachment(IncidentComment comment) async {
     try {
       if (AppPlatform.isWeb) {
-        if (comment.attachmentUrl == null || comment.attachmentUrl!.isEmpty) {
-          return;
-        }
         final safeName = (comment.attachmentName ?? 'attachment_${comment.id}')
             .replaceAll(RegExp(r'[/\\]'), '_');
-        final bytes = await ref
-            .read(commentServiceProvider)
-            .downloadAttachmentBytes(comment.attachmentUrl!);
+        final List<int> bytes;
+        if (comment.attachmentUrl == null || comment.attachmentUrl!.isEmpty) {
+          final photo = await ref.read(offlineBlobStoreProvider).get('chat:${comment.clientMessageId}');
+          if (photo == null) return;
+          bytes = photo.bytes;
+        } else {
+          bytes = await ref
+              .read(commentServiceProvider)
+              .downloadAttachmentBytes(comment.attachmentUrl!);
+        }
         await FileExportHelper.exportBytes(
           bytes: Uint8List.fromList(bytes),
           fileName: safeName,
@@ -807,6 +814,26 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         localPath != null && AppPlatform.fileExistsSync(localPath);
     final name = comment.attachmentName ?? 'Вложение';
 
+    if (kIsWeb && comment.isImageAttachment && comment.isPendingLocal && comment.clientMessageId != null) {
+      return InkWell(
+        onTap: () => _openAttachment(comment),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
+          child: PendingPhotoImage('chat:${comment.clientMessageId}', fit: BoxFit.contain),
+        ),
+      );
+    }
+    if (comment.isImageAttachment && comment.attachmentUrl != null &&
+        !hasLocalFile && !comment.isPendingLocal) {
+      return InkWell(
+        onTap: () => _openAttachment(comment),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 220, maxHeight: 180),
+          child: OfflinePhotoImage(comment.attachmentUrl!, fit: BoxFit.contain,
+              errorBuilder: (_, _, _) => _attachmentChip(name, textColor, comment)),
+        ),
+      );
+    }
     if (!kIsWeb && comment.isImageAttachment && hasLocalFile) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 6),

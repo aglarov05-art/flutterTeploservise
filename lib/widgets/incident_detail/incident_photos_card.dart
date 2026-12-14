@@ -1,4 +1,5 @@
-import 'dart:io';
+import '../offline_photo_image.dart';
+import 'package:universal_io/universal_io.dart';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -15,9 +16,10 @@ import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
-import '../../utils/offline_files.dart';
+import 'package:uuid/uuid.dart';
 import '../../utils/offline_write.dart';
 import '../fullscreen_image_viewer.dart';
+import '../pending_photo_image.dart';
 import '../ios_ui.dart';
 
 class IncidentPhotosCard extends ConsumerStatefulWidget {
@@ -115,34 +117,23 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       setState(() => _isUploading = true);
 
       final service = ref.read(incidentServiceProvider);
-      if (kIsWeb) {
-        final bytes = await image.readAsBytes();
-        await service.uploadIncidentPhotoBytes(
-          widget.incidentId,
-          bytes,
-          filename: image.name.isNotEmpty ? image.name : 'photo.jpg',
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Фото успешно загружено'),
-              backgroundColor: AppTheme.green(context),
-            ),
-          );
-        }
-        return;
-      }
-      // OFFLINE: без сети (и для инцидента, созданного без сети) фото
-      // сохраняется на устройстве и загружается при появлении связи.
+      final repository = ref.read(syncRepositoryProvider);
+      final isOffline = ref.read(isOfflineProvider) || widget.incidentId < 0;
+      final allowed = ref.read(canEditOfflineProvider) &&
+          ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate);
+      final bytes = await image.readAsBytes();
+      final name = image.name.isEmpty ? 'photo.jpg' : image.name;
+      final key = const Uuid().v4();
       final outcome = await offlineAwareWrite(
-        isOffline: ref.read(isOfflineProvider) || widget.incidentId < 0,
-        canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => service.uploadIncidentPhoto(widget.incidentId, image.path),
-        offline: () async => ref.read(syncRepositoryProvider).savePhotoOffline(
-              incidentId: widget.incidentId,
-              sourcePath: image.path,
-              pendingDir: await pendingPhotosDirectory(),
-            ),
+        isOffline: isOffline,
+        canEditOffline: allowed,
+        idempotencyKey: key,
+        online: () => service.uploadIncidentPhotoBytes(
+          widget.incidentId, bytes, filename: name, idempotencyKey: key,
+        ),
+        offline: () => repository.savePhotoBytesOffline(
+          incidentId: widget.incidentId, bytes: bytes, name: name, idempotencyKey: key,
+        ),
       );
       debugPrint('[Photos] Upload outcome: $outcome');
 
@@ -250,6 +241,8 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   void _openFullscreen(BuildContext context, int index) {
+    final changes = ref.read(syncRepositoryProvider).watchIncidentById(widget.incidentId)
+        .map((incident) => incident?.photos ?? const <PhotoInfo>[]);
     Navigator.push(
       context,
       PageRouteBuilder<void>(
@@ -257,6 +250,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         reverseTransitionDuration: const Duration(milliseconds: 180),
         pageBuilder: (_, _, _) => FullscreenImageViewer(
           photos: widget.photos,
+          changes: changes,
           initialIndex: index,
           title: 'Фото инцидента',
         ),
@@ -502,14 +496,16 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
             color: Colors.transparent,
             child: InkWell(
               onTap: isDeleting ? null : () => _openFullscreen(context, index),
-              child: !kIsWeb && photo.url.startsWith('file:')
+              child: photo.url.startsWith('incident-photo:')
+                  ? PendingPhotoImage(photo.url, fit: BoxFit.cover)
+                  : !kIsWeb && photo.url.startsWith('file:')
                   // OFFLINE: снято без сети, лежит на устройстве.
                   ? Image.file(
                       File.fromUri(Uri.parse(photo.url)),
                       fit: BoxFit.cover,
                       errorBuilder: (ctx, _, _) => _brokenImagePlaceholder(ctx),
                     )
-                  : Image.network(
+                  : OfflinePhotoImage(
                       imageUrl,
                       fit: BoxFit.cover,
                       loadingBuilder: (ctx, child, loadingProgress) {

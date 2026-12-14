@@ -13,14 +13,19 @@
 /// 100% Web-совместим, 0 `dart:io`.
 library;
 
+import '../utils/error_message_mapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/telemetry_models.dart';
 import '../services/file_export_helper.dart';
+import '../providers/boiler_digital_twin_provider.dart';
+import '../services/equipment_service.dart';
 import '../services/telemetry_service.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/app_theme.dart';
+import '../widgets/boiler_house/digital_twin/twin_efficiency_tab.dart' show DailyEfficiencyChart;
 import '../widgets/ios_ui.dart';
 
 class DigitalTwinPilotKpiScreen extends ConsumerStatefulWidget {
@@ -40,7 +45,8 @@ class DigitalTwinPilotKpiScreen extends ConsumerStatefulWidget {
       _DigitalTwinPilotKpiScreenState();
 }
 
-class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiScreen> {
+class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiScreen>
+    with RealtimeScreenMixin<DigitalTwinPilotKpiScreen> {
   String _period = '30d';
   PilotKpiReportModel? _report;
   bool _loading = false;
@@ -62,13 +68,23 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
       _period = widget.initialReport!.period;
     } else {
       Future.microtask(_load);
+      subscribeRealtime(
+        const {...twinEvents, 'incident'},
+        where: (event) => widget.boilerHouseId == null || affectsBoilerHouse(event, widget.boilerHouseId!),
+        readsFromServer: true,
+        onEvents: (_) => _load(silent: true),
+      );
     }
   }
 
-  Future<void> _load() async {
-    if (widget.initialReport != null) return;
+  int _request = 0;
+
+  Future<void> _load({bool silent = false}) async {
+    if (!mounted || widget.initialReport != null) return;
+    final request = ++_request;
     setState(() {
-      _loading = true;
+      if (!silent) _report = null;
+      _loading = _report == null;
       _error = null;
     });
     try {
@@ -76,16 +92,16 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
             period: _period,
             boilerHouseId: widget.boilerHouseId,
           );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _report = rep;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
-          _error = e.toString();
+          if (!silent || _report == null) _error = ErrorMessageMapper.map(e);
           _loading = false;
         });
       }
@@ -269,6 +285,13 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
                         // 4 блока пилотных KPI (2×2 равной высоты на Desktop, 1 колонка на Mobile)
                         _buildFourKpiBlocks(context, rep, accent, green, orange, red),
 
+                        if (rep.efficiency.dailySeries.isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          DailyEfficiencyChart(
+                            key: const ValueKey('pilot_daily_series'),
+                            series: rep.efficiency.dailySeries,
+                          ),
+                        ],
                         if (rep.byBoilerHouse.isNotEmpty) ...[
                           const SizedBox(height: 14),
                           _buildBoilerHouseTableCard(
@@ -384,8 +407,12 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
     final coveragePct = rep.boilerHousesCount > 0
         ? (rep.connectedBoilerHousesCount / rep.boilerHousesCount) * 100.0
         : 0.0;
-    final finColor = rep.efficiency.totalOverrunRub > 0 ? red : green;
-    final finTitle = rep.efficiency.totalOverrunRub > 0 ? 'Перерасход к норме' : 'Экономия к норме';
+    final financial = rep.efficiency.hasFinancialData;
+    final overrun = rep.efficiency.totalOverrunRub;
+    final finColor = !financial || overrun == 0 ? accent : (overrun > 0 ? red : green);
+    final finTitle = !financial || overrun == 0
+        ? 'Эффект к норме'
+        : (overrun > 0 ? 'Перерасход к норме' : 'Экономия к норме');
 
     final tiles = [
       _PilotHeroTile(
@@ -413,7 +440,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
         icon: Icons.savings_rounded,
         color: finColor,
         label: finTitle,
-        value: _formatRub(rep.efficiency.totalOverrunRub, signed: true),
+        value: rep.efficiency.hasFinancialData ? _formatRub(rep.efficiency.totalOverrunRub, signed: true) : '—',
         sub: 'КПД ${rep.efficiency.weightedEfficiencyPct != null ? '${TelemetryFormat.numRu(rep.efficiency.weightedEfficiencyPct)}%' : '—'}',
       ),
     ];
@@ -479,8 +506,8 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
         title: '1. Мониторинг и скорость реакции',
         rows: [
           (
-            'Событий / ранних предупреждений',
-            '${rep.monitoring.totalEvents} / ${rep.monitoring.earlyWarningsCount}',
+            'События / предупреждения / ранние',
+            '${rep.monitoring.totalEvents} / ${rep.monitoring.warningsCount ?? '—'} / ${rep.monitoring.earlyWarningsCount}',
           ),
           (
             'Аварии / Критические / Эскалации',
@@ -519,7 +546,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
           ),
           (
             'Восстановление OK / Рецидивы',
-            '${rep.appeals.verifiedRecoveryCount} (${TelemetryFormat.numRu(rep.appeals.verifiedRecoveryPct)}%) / ${rep.appeals.relapseCount}',
+            '${rep.appeals.verifiedRecoveryCount} (${TelemetryFormat.numRu(rep.appeals.verifiedRecoveryPct)}%) / ${rep.appeals.relapseCount} ${rep.appeals.relapsePct != null ? '(${TelemetryFormat.numRu(rep.appeals.relapsePct)}%)' : ''}',
           ),
           (
             'Средний SLA реакции / устранения',
@@ -546,12 +573,12 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
       _KpiSectionCard(
         key: const ValueKey('pilot_block_efficiency'),
         icon: Icons.bolt_rounded,
-        color: rep.efficiency.totalOverrunRub > 0 ? red : green,
+        color: !rep.efficiency.hasFinancialData ? accent : (rep.efficiency.totalOverrunRub > 0 ? red : green),
         title: '4. Энергоэффективность на 1 Гкал',
         rows: [
           (
             'Отпущено тепла за период',
-            '${TelemetryFormat.numRu(rep.efficiency.totalHeatGcal, decimals: 2)} Гкал',
+            rep.efficiency.hasData ? '${TelemetryFormat.numRu(rep.efficiency.totalHeatGcal, decimals: 2)} Гкал' : '—',
           ),
           (
             'Взвешенный КПД котельных',
@@ -571,7 +598,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
           ),
           (
             'Финансовый итог к нормативам',
-            _formatRub(rep.efficiency.totalOverrunRub, signed: true),
+            rep.efficiency.hasFinancialData ? _formatRub(rep.efficiency.totalOverrunRub, signed: true) : '—',
           ),
         ],
       ),
@@ -704,7 +731,7 @@ class _DigitalTwinPilotKpiScreenState extends ConsumerState<DigitalTwinPilotKpiS
                   ),
                   Expanded(
                     child: Text(
-                      'КПД / ГАЗ',
+                      'КПД / ГАЗ\nЭЛ-ВО / ВОДА',
                       textAlign: TextAlign.right,
                       style: TextStyle(
                         fontSize: 10.5,
@@ -1025,7 +1052,7 @@ class _BoilerHouseKpiRow extends StatelessWidget {
                     color: dqColor,
                     showDot: true,
                   ),
-                  if (row.overrunRub != 0)
+                  if (row.hasFinancialData && row.overrunRub != 0)
                     IosStatusPill(
                       label: formatRub(row.overrunRub),
                       color: overColor,
@@ -1048,7 +1075,9 @@ class _BoilerHouseKpiRow extends StatelessWidget {
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: accent),
                   ),
                   Text(
-                    'Газ: ${row.specificGasM3Gcal != null ? '${TelemetryFormat.numRu(row.specificGasM3Gcal)} м³' : '—'}',
+                    'На 1 Гкал · Газ ${TelemetryFormat.numRu(row.specificGasM3Gcal)} м³ · '
+                    'Эл-во ${TelemetryFormat.numRu(row.specificElectricKwhGcal, decimals: 2)} кВт·ч · '
+                    'Вода ${TelemetryFormat.numRu(row.specificWaterM3Gcal, decimals: 2)} м³',
                     style: TextStyle(fontSize: 11.5, color: onSurface.withValues(alpha: 0.72)),
                   ),
                 ],
@@ -1116,7 +1145,8 @@ class _BoilerHouseKpiRow extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                '${row.efficiencyPct != null ? '${TelemetryFormat.numRu(row.efficiencyPct)}%' : '—'} · ${row.specificGasM3Gcal != null ? TelemetryFormat.numRu(row.specificGasM3Gcal) : '—'}',
+                '${row.efficiencyPct != null ? '${TelemetryFormat.numRu(row.efficiencyPct)}%' : '—'} · ${TelemetryFormat.numRu(row.specificGasM3Gcal)}\n'
+                '${TelemetryFormat.numRu(row.specificElectricKwhGcal, decimals: 2)} · ${TelemetryFormat.numRu(row.specificWaterM3Gcal, decimals: 2)}',
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 12.5,
@@ -1128,7 +1158,7 @@ class _BoilerHouseKpiRow extends StatelessWidget {
             ),
             Expanded(
               child: Text(
-                formatRub(row.overrunRub),
+                row.hasFinancialData ? formatRub(row.overrunRub) : '—',
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 13,

@@ -13,6 +13,7 @@
 /// 0 внешних чарт-библиотек, 0 `dart:io`, адаптивно для Desktop / Web / Mobile.
 library;
 
+import '../../../utils/error_message_mapper.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -144,8 +145,12 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
   String get _rangeSubtitle =>
       _ranges.firstWhere((e) => e.$1 == _range, orElse: () => _ranges[1]).$3;
 
+  int _request = 0;
+
   Future<void> _load() async {
+    final request = ++_request;
     setState(() {
+      _samples = const [];
       _loading = true;
       _error = null;
       _scrubIndex = null;
@@ -157,7 +162,7 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
             range: _range,
             nodeKey: isUnitNode ? widget.nodeKey : null,
           );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _samples = res.points;
           _resolution = res.resolution;
@@ -165,10 +170,10 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _loading = false;
-          _error = 'Не удалось загрузить тренд: $e';
+          _error = ErrorMessageMapper.map(e, fallback: 'Не удалось загрузить тренд');
         });
       }
     }
@@ -352,10 +357,20 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
         ? ref.watch(boilerDigitalTwinProvider(widget.boilerHouseId)).twin
         : null;
 
+    if (widget.initialSamples == null) {
+      ref.listen(
+        boilerDigitalTwinProvider(widget.boilerHouseId).select(
+          (state) => state.twin?.config.activeScenarioCode,
+        ),
+        (previous, next) {
+          if (previous != next) _load();
+        },
+      );
+    }
     final config = liveTwin?.config ??
         widget.initialConfig ??
         BoilerTelemetryConfigModel(boilerHouseId: widget.boilerHouseId);
-    final latest = liveTwin?.latest ?? widget.initialLatest;
+    final liveSnapshot = liveTwin == null ? widget.initialLatest : liveTwin.latest;
     final address = (liveTwin?.boilerHouseAddress.isNotEmpty ?? false)
         ? liveTwin!.boilerHouseAddress
         : (widget.boilerHouseAddress != null && widget.boilerHouseAddress!.isNotEmpty
@@ -366,73 +381,74 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
         ? _scrubIndex!
         : (_samples.isNotEmpty ? _samples.length - 1 : null);
     final bool isScrubbingHistory =
-        _scrubIndex != null && _samples.isNotEmpty && _scrubIndex! < _samples.length - 1;
+        activeIdx != null && (_scrubIndex != null || liveSnapshot == null);
+    final latest = isScrubbingHistory ? null : liveSnapshot;
     final BoilerTelemetrySampleModel? activeSample =
         activeIdx != null ? _samples[activeIdx] : null;
 
     // Текущий рабочий срез для карточек и математических строк:
-    // при скраббинге — точка истории, в live-режиме — latest с fallback на последний сэмпл.
+    // Не смешиваем показания из разных моментов времени.
     final double? curSupplyT =
-        isScrubbingHistory ? activeSample?.supplyTempC : (latest?.supplyTempC ?? activeSample?.supplyTempC);
+        isScrubbingHistory ? activeSample?.supplyTempC : latest?.supplyTempC;
     final double? curReturnT =
-        isScrubbingHistory ? activeSample?.returnTempC : (latest?.returnTempC ?? activeSample?.returnTempC);
+        isScrubbingHistory ? activeSample?.returnTempC : latest?.returnTempC;
     final double? curOutdoorT = isScrubbingHistory
         ? activeSample?.outdoorTempC
-        : (latest?.outdoorTempC ?? activeSample?.outdoorTempC);
+        : latest?.outdoorTempC;
     final double? curSupplyTargetT = isScrubbingHistory
         ? activeSample?.supplyTempTargetC
-        : (latest?.supplyTempTargetC ?? activeSample?.supplyTempTargetC);
+        : latest?.supplyTempTargetC;
     final double? curSupplyP = isScrubbingHistory
         ? activeSample?.supplyPressureKgf
-        : (latest?.supplyPressureKgf ?? activeSample?.supplyPressureKgf);
+        : latest?.supplyPressureKgf;
     final double? curReturnP = isScrubbingHistory
         ? activeSample?.returnPressureKgf
-        : (latest?.returnPressureKgf ?? activeSample?.returnPressureKgf);
+        : latest?.returnPressureKgf;
     final double? curSupplyG = isScrubbingHistory
         ? activeSample?.supplyFlowTH
-        : (latest?.supplyFlowTH ?? activeSample?.supplyFlowTH);
+        : latest?.supplyFlowTH;
     final double? curReturnG = isScrubbingHistory
         ? activeSample?.returnFlowTH
-        : (latest?.returnFlowTH ?? activeSample?.returnFlowTH);
+        : latest?.returnFlowTH;
     final double? curMakeupG = isScrubbingHistory
         ? activeSample?.makeupFlowTH
-        : (latest?.makeupFlowTH ?? activeSample?.makeupFlowTH);
+        : latest?.makeupFlowTH;
     final double? curGasP = isScrubbingHistory
         ? activeSample?.gasPressureKgf
-        : (latest?.gasPressureKgf ?? activeSample?.gasPressureKgf);
+        : latest?.gasPressureKgf;
     final double? curGasFlow = isScrubbingHistory
         ? activeSample?.gasFlowM3H
-        : (latest?.gasFlowM3H ?? activeSample?.gasFlowM3H);
+        : latest?.gasFlowM3H;
     final double? curGasTemp = isScrubbingHistory
         ? activeSample?.gasTempC
-        : (latest?.gasTempC ?? activeSample?.gasTempC);
+        : latest?.gasTempC;
     final double? curMakeupP = isScrubbingHistory
         ? activeSample?.makeupPressureKgf
-        : (latest?.makeupPressureKgf ?? activeSample?.makeupPressureKgf);
+        : latest?.makeupPressureKgf;
     final double? curMakeupTemp = isScrubbingHistory
         ? activeSample?.makeupTempC
-        : (latest?.makeupTempC ?? activeSample?.makeupTempC);
+        : latest?.makeupTempC;
     final double? curRawWaterFlow = isScrubbingHistory
         ? activeSample?.rawWaterFlowM3H
-        : (latest?.rawWaterFlowM3H ?? activeSample?.rawWaterFlowM3H);
+        : latest?.rawWaterFlowM3H;
     final double? curRawWaterP = isScrubbingHistory
         ? activeSample?.rawWaterPressureKgf
-        : (latest?.rawWaterPressureKgf ?? activeSample?.rawWaterPressureKgf);
+        : latest?.rawWaterPressureKgf;
     final double? curRawWaterTemp = isScrubbingHistory
         ? activeSample?.rawWaterTempC
-        : (latest?.rawWaterTempC ?? activeSample?.rawWaterTempC);
+        : latest?.rawWaterTempC;
     final double? curPanelTemp = isScrubbingHistory
         ? activeSample?.panelTempC
-        : (latest?.panelTempC ?? activeSample?.panelTempC);
+        : latest?.panelTempC;
     final double? curPowerGcal = isScrubbingHistory
         ? activeSample?.thermalPowerGcalH
-        : (latest?.thermalPowerGcalH ?? activeSample?.thermalPowerGcalH);
+        : latest?.thermalPowerGcalH;
     final double? curEffPct = isScrubbingHistory
         ? activeSample?.efficiencyPct
-        : (latest?.efficiencyPct ?? activeSample?.efficiencyPct);
+        : latest?.efficiencyPct;
     final double? curElectricKw = isScrubbingHistory
         ? activeSample?.electricPowerKw
-        : (latest?.electricPowerKw ?? activeSample?.electricPowerKw);
+        : latest?.electricPowerKw;
     final pUnit = config.pressureUnit;
 
     final boilers = latest?.boilers ?? const <UnitTelemetryModel>[];
@@ -473,28 +489,28 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
       gridVoltageV: latest?.gridVoltageV,
       avrOnReserve: latest?.avrOnReserve ?? false,
       electricalUnit: electricalUnit,
-      cosPhi: isScrubbingHistory ? activeSample?.cosPhi : (latest?.cosPhi ?? activeSample?.cosPhi),
+      cosPhi: isScrubbingHistory ? activeSample?.cosPhi : latest?.cosPhi,
       gridFrequencyHz: isScrubbingHistory
           ? activeSample?.gridFrequencyHz
-          : (latest?.gridFrequencyHz ?? activeSample?.gridFrequencyHz),
+          : latest?.gridFrequencyHz,
       input1VoltageV: isScrubbingHistory
           ? activeSample?.input1VoltageV
-          : (latest?.input1VoltageV ?? activeSample?.input1VoltageV),
+          : latest?.input1VoltageV,
       input1CurrentA: isScrubbingHistory
           ? activeSample?.input1CurrentA
-          : (latest?.input1CurrentA ?? activeSample?.input1CurrentA),
+          : latest?.input1CurrentA,
       input1PowerKw: isScrubbingHistory
           ? activeSample?.input1PowerKw
-          : (latest?.input1PowerKw ?? activeSample?.input1PowerKw),
+          : latest?.input1PowerKw,
       input2VoltageV: isScrubbingHistory
           ? activeSample?.input2VoltageV
-          : (latest?.input2VoltageV ?? activeSample?.input2VoltageV),
+          : latest?.input2VoltageV,
       input2CurrentA: isScrubbingHistory
           ? activeSample?.input2CurrentA
-          : (latest?.input2CurrentA ?? activeSample?.input2CurrentA),
+          : latest?.input2CurrentA,
       input2PowerKw: isScrubbingHistory
           ? activeSample?.input2PowerKw
-          : (latest?.input2PowerKw ?? activeSample?.input2PowerKw),
+          : latest?.input2PowerKw,
     );
 
     final detailSeries = _buildDetailSeries(context, config);
@@ -503,7 +519,7 @@ class _IosTelemetryTrendSheetState extends ConsumerState<IosTelemetryTrendSheet>
         ? double.parse((curSupplyP - curReturnP).toStringAsFixed(2))
         : latest?.deltaPKgf;
 
-    final headerTime = activeSample != null
+    final headerTime = isScrubbingHistory && activeSample != null
         ? _formatDateTime(activeSample.recordedAt)
         : (latest != null ? _formatDateTime(latest.measuredAt) : null);
 

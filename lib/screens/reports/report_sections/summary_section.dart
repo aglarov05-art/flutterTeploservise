@@ -25,9 +25,9 @@ class SummarySection extends StatelessWidget {
         (data['recalc'] as num?)?.toDouble() ?? 0;
     final totalPaid = (data['total_paid'] as num?)?.toDouble() ??
         (data['paid'] as num?)?.toDouble() ?? 0;
-    final totalDebt = (data['total_debt'] as num?)?.toDouble() ??
+    final totalDebt = ((data['interval_debt_end'] ?? data['total_debt']) as num?)?.toDouble() ??
         (data['debt_end'] as num?)?.toDouble() ?? 0;
-    final grossDebt = (data['gross_debt'] as num?)?.toDouble() ?? (totalDebt > 0 ? totalDebt : 0);
+    final grossDebt = ((data['period_end_gross_debt'] ?? data['gross_debt']) as num?)?.toDouble() ?? (totalDebt > 0 ? totalDebt : 0);
     final totalOverpay = (data['total_overpayment'] as num?)?.toDouble() ?? 0;
     final debtDelta = (data['debt_delta'] as num?)?.toDouble() ?? (totalDebt - debtStart);
     final balanceAdjustment = (data['balance_adjustment'] as num?)?.toDouble() ?? 0;

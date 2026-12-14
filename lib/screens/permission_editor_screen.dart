@@ -1,7 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
@@ -49,6 +52,8 @@ class PermissionEditorScreen extends ConsumerStatefulWidget {
 class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     with RealtimeScreenMixin<PermissionEditorScreen> {
   bool _isLoading = true;
+  int _request = 0;
+  List<_RegistryItem>? _registry;
   bool _isSaving = false;
   String? _error;
   String? _roleName;
@@ -75,16 +80,45 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     super.initState();
     _load();
     subscribeRealtime(
-      {'user_permission'},
-      onEvents: (_) => _load(silent: true, mergeDirty: true),
-      where: (e) =>
-          e.action == RealtimeAction.reload || e.affectsId(widget.userId),
+      {'user_permission', 'user'},
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'user' && e.action == RealtimeAction.delete &&
+            e.affectsId(widget.userId))) {
+          ++_request;
+          final route = ModalRoute.of(context);
+          if (route != null && !route.isFirst && route.isActive) {
+            Navigator.of(context).removeRoute(route);
+          } else {
+            setState(() {
+              _isLoading = false;
+              _error = 'Пользователь удалён';
+              _values = {};
+              _originalValues = {};
+            });
+          }
+          return;
+        }
+        if (events.any((e) => e.isSystemReload)) _registry = null;
+        _load(silent: true, mergeDirty: true);
+      },
+      where: (e) {
+        if (e.isBulkReload) return true;
+        if (e.entityType == 'user') {
+          return !const {'login', 'logout'}.contains(e.rawAction) && e.affectsId(widget.userId);
+        }
+        final user = e.entityData?['target_user_id'] ?? e.changes?['target_user_id'] ??
+            (e.parentType == 'user' ? e.parentId : null);
+        return user != null ? user.toString() == widget.userId.toString() : e.affectsId(widget.userId);
+      },
     );
   }
 
   // ─── Load ───
 
   Future<void> _load({bool silent = false, bool mergeDirty = false}) async {
+    if (ref.read(isOfflineProvider)) return;
+    final request = ++_request;
     if (!silent) {
       setState(() { _isLoading = true; _error = null; });
     }
@@ -93,8 +127,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       final dio = ref.read(dioProvider);
 
       // 1. Registry
-      final registryResp = await dio.get('/permissions/registry');
-      final registryItems = (registryResp.data['items'] as List? ?? [])
+      final registryItems = _registry ?? ((await dio.get('/permissions/registry')).data['items'] as List? ?? [])
           .map((e) => _RegistryItem(
                 key: e['key'] as String,
                 description: e['description'] as String,
@@ -103,6 +136,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
           .toList();
 
       // 2. User permissions
+      if (!mounted || request != _request) return;
+      _registry = registryItems;
       final permResp = await dio.get('/permissions/${widget.userId}');
       final permData = permResp.data as Map<String, dynamic>;
       final rawPerms = (permData['permissions'] as Map<String, dynamic>? ?? {})
@@ -137,12 +172,13 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       }).toList()
         ..sort((a, b) => a.title.compareTo(b.title));
 
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       bool preservedDirty = false;
       final nextValues = Map<String, bool>.from(rawPerms);
-      if (mergeDirty && _hasChanges) {
+      if (mergeDirty && _hasChanges && !isAdmin) {
         for (final entry in _values.entries) {
-          if (_originalValues[entry.key] != entry.value) {
+          if (rawPerms.containsKey(entry.key) && rawPerms[entry.key] != entry.value &&
+              _originalValues[entry.key] != entry.value) {
             // Сохраняем несохранённый пользовательский выбор для изменённых ключей,
             // одновременно тихо обновляя незатронутые (clean) тумблеры с сервера.
             nextValues[entry.key] = entry.value;
@@ -169,7 +205,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         );
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (!silent || _sections.isEmpty) {
         setState(() {
           _error = 'Не удалось загрузить: ${_serverError(e)}';
@@ -182,6 +218,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Save ───
 
   Future<void> _save() async {
+    if (ref.read(isOfflineProvider)) return;
     final delta = <String, bool>{};
     for (final entry in _values.entries) {
       if (_originalValues[entry.key] != entry.value) {
@@ -238,16 +275,18 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
     try {
       final dio = ref.read(dioProvider);
       await dio.post('/permissions/${widget.userId}/reset');
+      if (!mounted) return;
       await _load();
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isSaving = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('Ошибка сброса: ${_serverError(e)}'),
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
@@ -356,8 +395,59 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   // ─── Build ───
 
+  Widget _savedPermissions() {
+    final own = ref.watch(currentUserIdProvider) == widget.userId;
+    final snapshot = ref.watch(permissionStateProvider);
+    // Не подставляем права вошедшего сотрудника для чужой карточки.
+    // Для другого сотрудника можно показать лишь уже открытую матрицу.
+    final saved = own && snapshot.isLoaded
+        ? snapshot.permissions
+        : snapshot.hasPermission(PermissionKey.userManagePermissions)
+            ? _originalValues
+            : const <String, bool>{};
+    final keys = saved.keys.toList()..sort();
+    return Scaffold(
+      appBar: AppBar(title: Text('Права: ${widget.userName}')),
+      body: IosAdaptiveBody(
+        child: ListView.builder(
+          itemCount: keys.length + 1,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Padding(
+                padding: const EdgeInsets.all(16),
+                child: Text(keys.isEmpty
+                    ? 'Права сотрудника появятся после подключения к серверу.'
+                    : 'Сохранённые права доступны только для чтения. Изменить их можно после подключения.'),
+              );
+            }
+            final key = keys[index - 1];
+            final enabled = saved[key] == true;
+            return ListTile(
+              leading: Icon(_categoryIcon(key.split('.').first)),
+              title: Text(_localizedCategory(key.split('.').first)),
+              subtitle: Text(_localizedAction(key)),
+              trailing: Icon(
+                enabled ? Icons.check_circle_outline : Icons.remove_circle_outline,
+                semanticLabel: enabled ? 'Разрешено' : 'Запрещено',
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen(isOfflineProvider, (previous, offline) {
+      if (offline) {
+        ++_request;
+      } else if (previous == true) {
+        _registry = null;
+        _load(mergeDirty: true);
+      }
+    });
+    if (ref.watch(isOfflineProvider)) return _savedPermissions();
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -663,6 +753,7 @@ class _PermissionAuditSheet extends ConsumerStatefulWidget {
 class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
     with RealtimeScreenMixin<_PermissionAuditSheet> {
   bool _onlyThisUser = true;
+  int _request = 0;
   List<Map<String, dynamic>> _rows = const [];
   bool _loading = true;
   String? _error;
@@ -673,11 +764,13 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
     _load();
     subscribeRealtime(
       {'user_permission'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
 
   Future<void> _load({bool silent = false}) async {
+    final request = ++_request;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -692,14 +785,14 @@ class _PermissionAuditSheetState extends ConsumerState<_PermissionAuditSheet>
           'limit': 100,
         },
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _rows = (resp.data as List? ?? []).cast<Map<String, dynamic>>();
         _error = null;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (!silent || _rows.isEmpty) {
         setState(() {
           _error = _serverError(e);

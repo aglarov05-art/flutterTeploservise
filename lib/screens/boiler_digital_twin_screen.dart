@@ -29,6 +29,7 @@ import '../widgets/boiler_house/digital_twin/twin_events_journal_tab.dart';
 import '../widgets/boiler_house/digital_twin/twin_maintenance_tab.dart';
 import '../widgets/boiler_house/digital_twin/twin_object_detail_dialog.dart';
 import '../widgets/boiler_house/digital_twin/twin_shell_sections.dart';
+import '../widgets/boiler_house/digital_twin/twin_training_network.dart';
 import '../widgets/equipment/equipment_unit_detail_sheet.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_houses_comparison_screen.dart';
@@ -159,7 +160,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final isCompact = screenW < 640;
     final showDesktopSidebar = screenW >= 960;
     final sidebarWidth = screenW >= 1280 ? 240.0 : 212.0;
-    final useSingleWindowOverview = screenW >= 1160;
+    final useSingleWindowOverview = screenW >= 1120;
     final hPad = AppTheme.pageHorizontalPadding(screenW);
 
     final statusColor = TelemetryFormat.statusColor(
@@ -703,18 +704,20 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
         );
       case TwinSection.journal:
         return TwinEventsJournalTab(
+          key: ValueKey((boilerHouseId, twin.config.activeScenarioCode)),
           boilerHouseId: boilerHouseId,
           boilerHouseAddress: bhAddress,
           fallbackEvents: twin.recentEvents,
           canAck: canWrite || canCreateIncident,
           canCreateIncident: canCreateIncident,
-          onAck: (ev, comment) => notifier.acknowledgeEvent(ev.id, comment: comment),
-          onEscalate: (ev) => notifier.escalateEvent(ev.id),
+          onChanged: notifier.refresh,
+          visible: _activeSection == TwinSection.journal,
           onCreateOrOpenIncident: (ev) =>
               _handleEventIncidentAction(context, notifier, ev),
         );
       case TwinSection.efficiency:
         return TwinEfficiencyTab(
+          key: ValueKey((boilerHouseId, twin.config.activeScenarioCode)),
           boilerHouseId: boilerHouseId,
           boilerHouseAddress: bhAddress,
           canWrite: canWrite,
@@ -727,6 +730,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
         );
       case TwinSection.appeals:
         return TwinAppealsTab(
+          visible: _activeSection == TwinSection.appeals,
           boilerHouseId: boilerHouseId,
           canWrite: canWrite || canCreateIncident,
           onOpenIncidentById: _openIncident,
@@ -918,7 +922,11 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                   _StripMetric(
                     value: (latest.gasCh4Alarm || latest.gasCoAlarm)
                         ? 'ТРЕВОГА'
-                        : (latest.gasValveOpen == false ? 'Закрыт' : 'Норма'),
+                        : switch (latest.gasValveOpen) {
+                            true => 'Открыт',
+                            false => 'Закрыт',
+                            null => '—',
+                          },
                     caption: 'ГРУ · CH₄ / CO',
                     accentColor: (latest.gasCh4Alarm || latest.gasCoAlarm)
                         ? AppTheme.red(context)
@@ -962,7 +970,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                         ? 'АВР (резерв)'
                         : (latest.gridVoltageV != null
                             ? '${TelemetryFormat.numRu(latest.gridVoltageV, decimals: 0)} В'
-                            : 'Основной'),
+                            : '—'),
                     caption: 'ввод ГРЩ-0,4 кВ',
                     accentColor: latest.avrOnReserve
                         ? AppTheme.orange(context)
@@ -984,6 +992,10 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
               const SizedBox(height: 14),
             ],
 
+            if (twin.config.activeScenarioCode != null && latest.source == 'simulator') ...[
+              TwinTrainingNetwork(latest: latest),
+              const SizedBox(height: 14),
+            ],
             _RecentEventsCard(
               events: twin.recentEvents,
               activeCount: twin.activeEvents.length,
@@ -1021,7 +1033,33 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
       _openIncident(ev.linkedIncidentId!);
       return;
     }
-    final incId = await notifier.createIncidentFromEvent(ev.id);
+    if (ev.source == 'simulator') {
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Создать реальный инцидент?'),
+          content: Text(
+            'Событие «${ev.title}» создано тренажёром. '
+            'Инцидент попадёт в рабочий журнал и останется в нём после остановки тренажёра.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Создать инцидент'),
+            ),
+          ],
+        ),
+      );
+      if (!context.mounted || approved != true) return;
+    }
+    final incId = await notifier.createIncidentFromEvent(
+      ev.id,
+      eventBoilerHouseId: ev.boilerHouseId,
+    );
     if (!context.mounted) return;
     if (incId != null) {
       ScaffoldMessenger.of(context).showSnackBar(

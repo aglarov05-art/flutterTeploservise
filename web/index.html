@@ -194,6 +194,13 @@
       }, { passive: false });
     })();
   </script>
+  <script>
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register(new URL('offline_sw.js', document.baseURI), {
+        updateViaCache: 'none'
+      }).catch(error => console.warn('Не удалось сохранить PWA', error));
+    }
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -3,10 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/offline_write.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/live_billing_form.dart';
+import '../widgets/live_conflict_guard.dart';
 
 /// Экран управления тарифами — аналог cengz, cento, centbo, cenLIF и др. форм FoxPro.
 /// Позволяет просматривать, создавать, редактировать и удалять тарифы по услугам.
@@ -72,6 +75,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     _load();
     subscribeRealtime(
       const {'tariff', 'extra_service'},
+      readsFromServer: true,
       onEvents: (events) {
         final onlyTariffs = events.isNotEmpty &&
             events.every((e) => e.entityType == 'tariff' && !e.isBulkReload);
@@ -96,7 +100,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             }
             current = patched;
           }
-          if (ok) {
+          if (ok && !_isLoading) {
+            ++_loadVersion;
             setState(() => _tariffs = current);
             return;
           }
@@ -106,7 +111,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     );
   }
 
+  int _loadVersion = 0;
   Future<void> _load({bool silent = false}) async {
+    final version = ++_loadVersion;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -121,7 +128,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       if (_selectedService != null) params['service'] = _selectedService;
 
       final resp = await dio.get('/tariffs/', queryParameters: params);
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (resp.statusCode == 200) {
         setState(
             () => _tariffs = (resp.data as List).cast<Map<String, dynamic>>());
@@ -130,7 +137,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       try {
         final extra = await dio
             .get('/extra-services/', queryParameters: {'active_only': true});
-        if (!mounted) return;
+        if (!mounted || version != _loadVersion) return;
         final items = (extra.data['items'] as List?) ?? [];
         setState(() => _extraServices = {
               for (final item in items.cast<Map<String, dynamic>>())
@@ -141,12 +148,12 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         // Ошибка подгрузки названий доп. услуг не должна скрывать список тарифов
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       if (!silent || _tariffs.isEmpty) {
         setState(() => _error = ErrorMessageMapper.map(e));
       }
     }
-    if (mounted) setState(() => _isLoading = false);
+    if (mounted && version == _loadVersion) setState(() => _isLoading = false);
   }
 
   @override
@@ -501,10 +508,77 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     int? selectedLocationId = existing?['location_id'] as int?;
     String selectedLocationName = existing?['location_name'] ?? 'Все дома';
 
-    final result = await showDialog<bool>(
+    bool saving = false;
+    Future<void> save(BuildContext ctx, LiveConflictController guard) async {
+      final rate = double.tryParse(rateCtrl.text.replaceAll(',', '.'));
+      if (rate == null || rate <= 0) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: const Text('Укажите корректную ставку'),
+              backgroundColor: AppTheme.red(context),
+            ),
+          );
+        }
+        return;
+      }
+
+      final body = <String, dynamic>{
+        'rate': rate,
+        'unit': selectedUnit,
+        'effective_from': fromCtrl.text,
+        'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
+      };
+      if (!isNew || toCtrl.text.isNotEmpty) {
+        body['effective_to'] = toCtrl.text.isEmpty ? null : toCtrl.text;
+      }
+      if (isNew) {
+        body['service'] = selectedService;
+        body['location_id'] = selectedLocationId;
+      }
+
+      try {
+        final dio = ref.read(dioProvider);
+        if (isNew) {
+          await dio.post('/tariffs/', data: body);
+        } else {
+          await dio.put('/tariffs/${existing['id']}', data: body,
+            options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion));
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(isNew ? 'Тариф создан' : 'Тариф обновлён'),
+              backgroundColor: AppTheme.green(context),
+            ),
+          );
+        }
+        if (ctx.mounted) Navigator.pop(ctx, true);
+        if (mounted) _load();
+      } catch (e) {
+        if (ctx.mounted && guard.handleHttpConflict(e)) return;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text(ErrorMessageMapper.map(e)),
+                backgroundColor: AppTheme.red(context)),
+          );
+        }
+      }
+    }
+
+    await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
+      builder: (ctx) => LiveBillingForm(
+        entity: 'tariff',
+        path: 'tariffs',
+        record: existing,
+        fields: {'rate': rateCtrl, 'note': noteCtrl, 'effective_from': fromCtrl, 'effective_to': toCtrl},
+        selection: () => {'unit': selectedUnit},
+        applySelection: (values) {
+          if (values['unit'] != null) selectedUnit = values['unit'];
+        },
+        builder: (ctx, setDialogState, guard) => AlertDialog(
           title: Text(isNew ? 'Новый тариф' : 'Редактирование тарифа'),
           content: SizedBox(
             width: 420,
@@ -513,6 +587,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
                   if (isNew) ...[
                     DropdownButtonFormField<String>(
                       initialValue: selectedService,
@@ -667,66 +742,20 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
             TextButton(
                 onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: !guard.canSave || guard.hasConflict || saving ? null : () async {
+                setDialogState(() => saving = true);
+                try {
+                  await save(ctx, guard);
+                } finally {
+                  if (ctx.mounted) setDialogState(() => saving = false);
+                }
+              },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
             ),
           ],
         ),
       ),
     );
-
-    if (result != true) return;
-
-    final rate = double.tryParse(rateCtrl.text.replaceAll(',', '.'));
-    if (rate == null || rate <= 0) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Укажите корректную ставку'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-      }
-      return;
-    }
-
-    final body = <String, dynamic>{
-      'rate': rate,
-      'unit': selectedUnit,
-      'effective_from': fromCtrl.text,
-      'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
-    };
-    if (toCtrl.text.isNotEmpty) body['effective_to'] = toCtrl.text;
-    if (isNew) {
-      body['service'] = selectedService;
-      body['location_id'] = selectedLocationId;
-    }
-
-    try {
-      final dio = ref.read(dioProvider);
-      if (isNew) {
-        await dio.post('/tariffs/', data: body);
-      } else {
-        await dio.put('/tariffs/${existing['id']}', data: body);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(isNew ? 'Тариф создан' : 'Тариф обновлён'),
-            backgroundColor: AppTheme.green(context),
-          ),
-        );
-      }
-      _load();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-              content: Text(ErrorMessageMapper.map(e)),
-              backgroundColor: AppTheme.red(context)),
-        );
-      }
-    }
   }
 
   Future<void> _pickDate(BuildContext ctx, TextEditingController ctrl) async {

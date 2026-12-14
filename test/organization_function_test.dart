@@ -133,6 +133,30 @@ void main() {
   });
 
   group('OrganizationFunctionSelector widget', () {
+    testWidgets('explains the effect on charges before a mode change on mobile',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(24),
+              child: OrganizationFunctionSelector(
+                value: OrganizationFunction.uk,
+                onChanged: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('исключаются из начислений'), findsOneWidget);
+      expect(find.textContaining('снятые по этой причине'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('shows all 3 modes and invokes onChanged when tapped', (tester) async {
       OrganizationFunction selected = OrganizationFunction.both;
       await tester.pumpWidget(

@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +10,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/resident_dossier_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/dossier_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
@@ -84,10 +84,11 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       readCurrentValues: _readCurrentAndSyncDirty,
       onSilentPatchCleanField: _applySilentPatchField,
       onAcceptServerData: _applyFullServerData,
-    )..attach(ref.read(realtimeEventBusProvider));
+    )..attach(ref.read(realtimeEventBusProvider), ref: ref, initialValues: _baselineValues);
     _load();
     subscribeRealtime(
       {'resident_document', 'resident_profile'},
+      readsFromServer: true,
       onEvents: (_) => _refreshRemoteBundle(),
       where: (e) =>
           e.action == RealtimeAction.reload ||
@@ -300,15 +301,6 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     super.dispose();
   }
 
-  String _errMsg(Object e) {
-    if (e is DioException) {
-      final d = e.response?.data;
-      if (d is Map && d['detail'] != null) return '${d['detail']}';
-      return e.message ?? 'Ошибка сети';
-    }
-    return '$e';
-  }
-
   void _toast(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -345,6 +337,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
   }
 
   Future<void> _load() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
       _error = null;
@@ -364,7 +357,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _error = _errMsg(e);
+        _error = ErrorMessageMapper.map(e);
         _loading = false;
       });
     }
@@ -431,10 +424,11 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
           : 'Досье сохранено и синхронизировано с ЛС');
       await _load();
     } catch (e) {
+      if (!mounted) return;
       if (_conflictCtrl.handleHttpConflict(e)) {
         return;
       }
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -462,7 +456,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
           : 'Анкета отправлена жильцу на доработку');
       await _load();
     } catch (e) {
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -497,7 +491,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       _toast('Персональные данные досье очищены');
       await _load();
     } catch (e) {
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -582,7 +576,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       _toast('Документ загружен в приватное хранилище');
       await _load();
     } catch (e) {
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
@@ -608,7 +602,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       _toast(status == 'verified' ? 'Документ принят' : 'Документ отклонён');
       await _load();
     } catch (e) {
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 
@@ -641,7 +635,7 @@ class _ResidentDossierScreenState extends ConsumerState<ResidentDossierScreen>
       _toast('Документ удалён');
       await _load();
     } catch (e) {
-      _toast(_errMsg(e), error: true);
+      _toast(ErrorMessageMapper.map(e), error: true);
     }
   }
 

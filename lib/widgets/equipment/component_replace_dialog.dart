@@ -9,6 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/equipment_models.dart';
 import '../../services/equipment_service.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 
 /// Открывает диалог транзакционной замены / модернизации запчасти.
 Future<ComponentReplaceResponseModel?> showComponentReplaceDialog(
@@ -84,7 +86,16 @@ class _ComponentReplaceDialog extends ConsumerStatefulWidget {
 }
 
 class _ComponentReplaceDialogState
-    extends ConsumerState<_ComponentReplaceDialog> {
+    extends ConsumerState<_ComponentReplaceDialog>
+    with RealtimeScreenMixin<_ComponentReplaceDialog> {
+  late EquipmentComponentModel _current;
+  int _request = 0;
+  bool _checking = false;
+  bool _removed = false;
+  bool _review = false;
+  bool _failed = false;
+
+  bool get _canReplace => !_submitting && !_checking && !_removed && !_review && !_failed;
   late final TextEditingController _manufacturerCtrl;
   late final TextEditingController _modelCtrl;
   late final TextEditingController _skuCtrl;
@@ -107,6 +118,33 @@ class _ComponentReplaceDialogState
   void initState() {
     super.initState();
     final c = widget.component;
+    _current = c;
+    if (c.id != null && c.id! > 0) {
+      subscribeRealtime(
+        const {'equipment_component', 'boiler_equipment_unit', 'incident_equipment_defect'},
+        where: (event) {
+          if (event.isBulkReload) return affectsBoilerHouse(event, c.boilerHouseId);
+          if (event.entityType == 'equipment_component') return event.affectsId(c.id!);
+          if (event.entityType == 'incident_equipment_defect') {
+            return widget.incidentDefectId != null && event.affectsId(widget.incidentDefectId!);
+          }
+          return c.equipmentUnitId != null && event.affectsId(c.equipmentUnitId!);
+        },
+        onEvents: (events) {
+          if (events.any((event) => event.action == RealtimeAction.delete &&
+              const {'equipment_component', 'boiler_equipment_unit', 'incident_equipment_defect'}
+                  .contains(event.entityType))) {
+            ++_request;
+            setState(() {
+              _removed = true;
+              _checking = false;
+            });
+          } else {
+            _refreshSource();
+          }
+        },
+      );
+    }
     _reason = widget.initialReason;
     _manufacturerCtrl = TextEditingController(text: c.manufacturer ?? '');
     _modelCtrl = TextEditingController(text: c.model ?? '');
@@ -159,8 +197,42 @@ class _ComponentReplaceDialogState
     return int.tryParse(t);
   }
 
+  Future<void> _refreshSource() async {
+    if (_removed) return;
+    final request = ++_request;
+    final id = _current.equipmentUnitId;
+    if (id == null) {
+      setState(() => _removed = true);
+      return;
+    }
+    setState(() => _checking = true);
+    try {
+      final detail = await ref.read(equipmentServiceProvider)
+          .getUnitDetail(id, includeArchived: true, allowOfflineFallback: false);
+      if (!mounted || request != _request) return;
+      final fresh = detail.components.where((c) => c.id == _current.id).firstOrNull;
+      setState(() {
+        _checking = false;
+        _failed = false;
+        if (fresh == null || fresh.isArchived) {
+          _removed = true;
+        } else {
+          if (fresh.updatedAt == null || fresh.updatedAt != _current.updatedAt) _review = true;
+          _current = fresh;
+        }
+      });
+    } catch (_) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        _checking = false;
+        _failed = true;
+      });
+    }
+  }
+
   Future<void> _submit() async {
-    final compId = widget.component.id;
+    if (!_canReplace) return;
+    final compId = _current.id;
     if (compId == null || compId <= 0) {
       setState(() => _error = 'Деталь ещё не синхронизирована с сервером.');
       return;
@@ -210,7 +282,7 @@ class _ComponentReplaceDialogState
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.component;
+    final c = _current;
     final theme = Theme.of(context);
     final preview = computeReplacePreviewDelta(
       oldComp: c,
@@ -251,6 +323,16 @@ class _ComponentReplaceDialogState
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_checking) const LinearProgressIndicator(),
+              if (_removed)
+                const Text('Замена недоступна. Заново откройте карточку оборудования.')
+              else if (_failed)
+                TextButton(onPressed: _refreshSource, child: const Text('Повторить проверку детали'))
+              else if (_review) ...[
+                const Text('Деталь изменена на другом устройстве. Проверьте исходные параметры и свой ввод.'),
+                TextButton(onPressed: () => setState(() => _review = false),
+                    child: const Text('Параметры проверены')),
+              ],
               // Живое превью «Было → Стало»
               Container(
                 key: const ValueKey('replace_delta_preview_box'),
@@ -550,7 +632,7 @@ class _ComponentReplaceDialogState
         FilledButton.icon(
           key: const ValueKey('replace_confirm_btn'),
           style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0D9488)),
-          onPressed: _submitting ? null : _submit,
+          onPressed: _canReplace ? _submit : null,
           icon: _submitting
               ? const SizedBox(
                   width: 15,

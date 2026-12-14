@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
+import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 
 final managementCompanyServiceProvider = Provider<ManagementCompanyService>((ref) {
@@ -16,7 +17,7 @@ class ManagementCompanyService {
 
   Future<int> countManagementCompanies({bool useCache = true}) async {
     final response = await _dio.get('/management-companies/count', queryParameters: {'use_cache': useCache});
-    return response.data as int;
+    return parseApiCount(response.data);
   }
 
   Future<List<ManagementCompanyResponse>> getAllManagementCompanies() async {

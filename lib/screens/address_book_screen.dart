@@ -8,6 +8,7 @@ import '../services/base_api_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/tenant_service.dart';
 import '../utils/gis_dictionaries.dart';
 import '../widgets/bulk_fields_sheet.dart';
 import '../utils/app_theme.dart';
@@ -15,6 +16,7 @@ import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_form_dialog.dart';
 import '../widgets/ios_ui.dart';
+import 'off_balance_screen.dart';
 import 'package:latlong2/latlong.dart';
 
 class AddressBookScreen extends ConsumerStatefulWidget {
@@ -31,7 +33,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   String? _error;
   String _searchQuery = '';
   Timer? _debounce;
-  int _skip = 0;
+  int _loadRequest = 0;
+  bool _windowLoading = false;
   final int _limit = 100;
   bool _hasMore = true;
   bool _isLoadingMore = false;
@@ -44,7 +47,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   final TextEditingController _searchController = TextEditingController();
 
   bool _matchesLocationSearch(SavedLocationResponse loc) {
-    if (loc.isOffBalance == true) return false;
+    if (loc.isOffBalanceFor(hasRso: ref.read(currentOrganizationFunctionProvider).hasRso)) {
+      return false;
+    }
     final q = _searchQuery.trim().toLowerCase();
     if (q.isEmpty) return true;
     final hay =
@@ -54,12 +59,18 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   bool _tryPatchLocationsInPlace(List<RealtimeDomainEvent> events) {
-    if (events.isEmpty ||
+    if (_windowLoading || events.isEmpty ||
         events.any((e) => e.isBulkReload || e.entityType != 'saved_location')) {
       return false;
     }
     var current = _locations;
+    final loadedIds = current.map((item) => item.id).toSet();
     for (final ev in events) {
+      if (!RealtimeListPatcher.canPatchWindow(ev, loadedIds)) return false;
+      if (ev.action == RealtimeAction.update) {
+        final before = current.where((item) => item.id.toString() == ev.entityId).firstOrNull;
+        if (before == null || ev.entityData?['name'] != before.name) return false;
+      }
       final patched = RealtimeListPatcher.apply<SavedLocationResponse>(
         current,
         ev,
@@ -70,6 +81,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (patched == null) return false;
       current = patched;
     }
+    if (_hasMore && current.length != _locations.length) return false;
     setState(() {
       _locations = current;
       RealtimeListPatcher.pruneSelection<int, SavedLocationResponse>(
@@ -89,7 +101,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     _scrollController.addListener(_onScroll);
     subscribeRealtime(
       const {'saved_location', 'boiler_house', 'management_company', 'account'},
-      window: const Duration(milliseconds: 150),
+      readsFromServer: true,
       onEvents: (events) {
         if (_tryPatchLocationsInPlace(events)) return;
         _loadLocations(silent: true, preserveWindow: true);
@@ -125,40 +137,37 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final fetchLimit = (preserveWindow && !append)
         ? (_locations.length > _limit ? _locations.length : _limit)
         : _limit;
-    final fetchSkip = (preserveWindow && !append) ? 0 : _skip;
+    final request = ++_loadRequest;
+    _windowLoading = true;
+    final fetchSkip = append ? _locations.length : 0;
 
     if (!append) {
       if (!silent) {
         setState(() {
           _isLoading = true;
           _error = null;
-          _skip = 0;
           _hasMore = true;
         });
-      } else if (!preserveWindow) {
-        _skip = 0;
       }
     }
 
     try {
       final locationService = ref.read(locationServiceProvider);
       final results = await locationService.searchHouses(
-        skip: append ? _skip : fetchSkip,
+        skip: fetchSkip,
         limit: fetchLimit,
         q: _searchQuery.isNotEmpty ? _searchQuery : null,
       );
 
-      if (!mounted) return;
+      if (!mounted || request != _loadRequest) return;
       setState(() {
+        _error = null;
         if (append) {
           _locations.addAll(results);
           _hasMore = results.length >= _limit;
         } else {
           _locations = results;
           _hasMore = results.length >= fetchLimit;
-          if (preserveWindow) {
-            _skip = (_locations.length - _limit).clamp(0, 1 << 30);
-          }
         }
         RealtimeListPatcher.pruneSelection<int, SavedLocationResponse>(
           _selectedIds,
@@ -171,26 +180,27 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       });
       if (savedOffset != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scrollController.hasClients) {
+          if (mounted && request == _loadRequest && _scrollController.hasClients) {
             final maxExt = _scrollController.position.maxScrollExtent;
             _scrollController.jumpTo(savedOffset.clamp(0.0, maxExt));
           }
         });
       }
     } catch (e) {
-      if (!mounted) return;
-      if (silent && _locations.isNotEmpty) return;
+      if (!mounted || request != _loadRequest) return;
       setState(() {
-        _error = _dioMessage(e);
+        if (!silent || _locations.isEmpty) _error = _dioMessage(e);
         _isLoading = false;
         _isLoadingMore = false;
       });
+    } finally {
+      if (request == _loadRequest) _windowLoading = false;
     }
   }
 
   Future<void> _loadMore() async {
+    if (_windowLoading) return;
     setState(() => _isLoadingMore = true);
-    _skip += _limit;
     await _loadLocations(append: true);
   }
 
@@ -435,6 +445,13 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
   // ── Создание / Редактирование ──
 
+  Future<void> _openOffBalance() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => const OffBalanceScreen()),
+    );
+    if (mounted) await _loadLocations(silent: true, preserveWindow: true);
+  }
+
   Future<void> _openAddDialog() async {
     final result = await showDialog<SavedLocationResponse>(
       context: context,
@@ -444,7 +461,15 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         initialLocation: null,
       ),
     );
-    if (result != null) _loadLocations();
+    if (!mounted || result == null) return;
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (hasRso && result.isOffBalanceFor(hasRso: hasRso)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Дом «${result.name}» сохранён в разделе «Снятые с баланса».'),
+        action: SnackBarAction(label: 'Открыть', onPressed: _openOffBalance),
+      ));
+    }
+    await _loadLocations();
   }
 
   Future<void> _openEditDialog(SavedLocationResponse loc) async {
@@ -563,6 +588,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    ref.listen(currentOrganizationFunctionProvider, (_, _) => _loadLocations(silent: true));
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
@@ -605,14 +632,18 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             const SizedBox(width: 12),
           ],
           if (!_selectionMode) ...[
-            // Чистка справочника: адреса без котельной организация не
-            // обслуживает, а копятся они сотнями — импортом и поиском
-            // по карте.
-            IosCircleIconButton(
-              icon: Icons.cleaning_services_outlined,
-              tooltip: 'Удалить все адреса без котельной',
-              onPressed: _deleteUnlinked,
-            ),
+            if (hasRso)
+              IosCircleIconButton(
+                icon: Icons.domain_disabled_outlined,
+                tooltip: 'Снятые с баланса',
+                onPressed: _openOffBalance,
+              )
+            else
+              IosCircleIconButton(
+                icon: Icons.cleaning_services_outlined,
+                tooltip: 'Удалить все адреса без котельной',
+                onPressed: _deleteUnlinked,
+              ),
             const SizedBox(width: 6),
             IosCircleIconButton(
               icon: Icons.add_rounded,
@@ -672,7 +703,9 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         title: _searchQuery.isNotEmpty ? 'Ничего не найдено' : 'Адресов нет',
         subtitle: _searchQuery.isNotEmpty
             ? 'Попробуйте изменить запрос'
-            : 'Добавьте адрес нажав + в правом верхнем углу',
+            : ref.read(currentOrganizationFunctionProvider).hasRso
+                ? 'Дома без котельной доступны в разделе «Снятые с баланса».'
+                : 'Добавьте адрес нажав + в правом верхнем углу',
       );
     }
 

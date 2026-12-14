@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
@@ -15,6 +15,9 @@ import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
@@ -36,6 +39,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   late TabController _tabController;
   Map<String, dynamic> _data = {};
   bool _isLoading = true;
+  int _request = 0;
+  bool _loadingData = false;
+  bool _pending = false;
   String? _error;
   final _searchController = TextEditingController();
   Timer? _searchDebounce;
@@ -61,12 +67,16 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         'session_event',
         'action_log',
         'payment_document',
+        'saved_location',
+        'receipt_reconcile',
+        'cashier_shift',
         'cashier_operation',
         'account',
         'user',
         'presence',
         'legal_case',
       },
+      readsFromServer: true,
       onEvents: _handleRealtimeEvents,
     );
   }
@@ -80,7 +90,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           e.entityType != 'legal_case' ||
           e.entityData == null,
     );
-    if (hasNonLegalOrBulk || _data.isEmpty) {
+    if (hasNonLegalOrBulk || _data.isEmpty || _loadingData) {
       unawaited(_loadData(silent: true));
       return;
     }
@@ -285,6 +295,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   Future<void> _loadData({bool silent = false}) async {
+    if (silent && _loadingData) {
+      _pending = true;
+      return;
+    }
+    final request = ++_request;
+    _pending = false;
+    _loadingData = true;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -300,7 +317,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
       final response =
           await dio.get('/activity-monitor/', queryParameters: params);
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (response.statusCode == 200) {
         setState(() {
           _data = response.data as Map<String, dynamic>;
@@ -309,12 +326,19 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (!silent || _data.isEmpty) {
         setState(() {
-          _error = '$e';
+          _error = isNetworkError(e)
+              ? 'Данные об оплатах ещё не загружены. Завершите синхронизацию при подключении.'
+              : ErrorMessageMapper.map(e);
           _isLoading = false;
         });
+      }
+    } finally {
+      if (mounted && request == _request) {
+        _loadingData = false;
+        if (_pending) unawaited(_loadData(silent: true));
       }
     }
   }
@@ -701,35 +725,35 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceAround,
             children: [
-              _summaryItem(
+              Expanded(child: _summaryItem(
                 'Всего',
                 '${_summary['total_accounts'] ?? 0}',
                 cs.onSurface,
-              ),
-              _summaryItem(
+              )),
+              Expanded(child: _summaryItem(
                 'Стабильн.',
                 '${_summary['stable_count'] ?? 0}',
                 green,
                 onTap: () => _tabController.animateTo(2),
-              ),
-              _summaryItem(
+              )),
+              Expanded(child: _summaryItem(
                 'Нерегул.',
                 '${_summary['irregular_count'] ?? 0}',
                 orange,
                 onTap: () => _tabController.animateTo(1),
-              ),
-              _summaryItem(
+              )),
+              Expanded(child: _summaryItem(
                 'Злостные',
                 '${_summary['chronic_count'] ?? 0}',
                 red,
                 onTap: () => _tabController.animateTo(0),
-              ),
-              _summaryItem(
+              )),
+              Expanded(child: _summaryItem(
                 'Обещали',
                 '${_summary['promised_count'] ?? 0}',
                 accent,
                 onTap: () => _tabController.animateTo(3),
-              ),
+              )),
             ],
           ),
           Divider(height: 14, color: cs.onSurface.withAlpha(20)),
@@ -889,7 +913,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           ),
         ),
         const SizedBox(height: 1),
-        Text(label, style: TextStyle(fontSize: 10, color: color.withAlpha(200))),
+        Text(label, textAlign: TextAlign.center, style: TextStyle(fontSize: 10, color: color.withAlpha(200))),
       ],
     );
     if (onTap == null) return content;
@@ -1381,7 +1405,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                                       _addPromise(accountId!,
                                           existingPromise: p);
                                     } else {
-                                      _updatePromise(p['id'], v, ctx);
+                                      _updatePromise(p, v, ctx);
                                     }
                                   },
                                   itemBuilder: (_) => const [
@@ -1636,7 +1660,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
       },
     );
 
-    if (result == null) return;
+    if (result == null || !mounted) return;
 
     try {
       final date = result['date'] as DateTime;
@@ -1647,6 +1671,9 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
       if (existingPromise != null) {
         await dio.put('/activity-monitor/promises/${existingPromise['id']}',
+            options: offlineWriteOptions(
+              ifUnmodifiedSince: serverVersionOf(existingPromise),
+            ),
             data: {
               'promised_date': isoDate,
               if (result['amount'].toString().isNotEmpty)
@@ -1689,11 +1716,11 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           backgroundColor: AppTheme.green(context),
         ));
       }
-      _loadData();
+      if (mounted) _loadData();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Ошибка: $e'),
+          content: Text(ErrorMessageMapper.map(e)),
           backgroundColor: AppTheme.red(context),
         ));
       }
@@ -1701,13 +1728,15 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   Future<void> _updatePromise(
-      int promiseId, String action, BuildContext ctx) async {
+      Map<String, dynamic> promise, String action, BuildContext ctx) async {
     try {
+      final promiseId = promise['id'];
       final dio = ref.read(dioProvider);
       if (action == 'delete') {
         await dio.delete('/activity-monitor/promises/$promiseId');
       } else {
         await dio.put('/activity-monitor/promises/$promiseId',
+            options: offlineWriteOptions(ifUnmodifiedSince: serverVersionOf(promise)),
             data: {'status': action});
       }
       if (ctx.mounted) Navigator.pop(ctx);
@@ -1717,11 +1746,11 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           backgroundColor: AppTheme.green(context),
         ));
       }
-      _loadData();
+      if (mounted) _loadData();
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Ошибка: $e'),
+          content: Text(ErrorMessageMapper.map(e)),
           backgroundColor: AppTheme.red(context),
         ));
       }

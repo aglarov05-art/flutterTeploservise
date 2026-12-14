@@ -14,10 +14,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
-import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import '../../utils/realtime_screen_mixin.dart';
+import '../../services/realtime_event_bus.dart';
+import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
 
 /// Допустимые ЕИ ОКЕИ по коммунальным ресурсам (точное зеркало скрытого листа КР2ЕИ).
@@ -153,7 +155,15 @@ class _LinkDraft {
   void dispose() => gisMeterNumber.dispose();
 }
 
-class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
+class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
+    with RealtimeScreenMixin<MeterFormSheet> {
+  int _meterRequest = 0;
+  int _locationsRequest = 0;
+  int _accountsRequest = 0;
+  MeterModel? _existing;
+  LiveConflictController? _conflict;
+  bool _checking = false;
+  bool _failedRefresh = false;
   late String _meterKind;
   int? _locationId;
   final List<int> _accountIds = [];
@@ -195,14 +205,14 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
   bool _submitting = false;
   String? _error;
 
-  bool get _isEdit => widget.existing != null;
+  bool get _isEdit => _existing != null;
   bool get _isOdpu => _meterKind == 'collective';
   bool get _isRoom => _meterKind == 'room';
   bool get _hasElectricity =>
       _resources.any((r) => r.resource == 'electricity');
 
   bool get _gisKeyModified {
-    final ex = widget.existing;
+    final ex = _existing;
     if (ex == null || !ex.gisReadingsLocked) return false;
     final oldResources = ex.resources.map((r) => r.resource).toSet();
     final newResources = _resources.map((r) => r.resource).toSet();
@@ -216,7 +226,8 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
   @override
   void initState() {
     super.initState();
-    final ex = widget.existing;
+    _existing = widget.existing;
+    final ex = _existing;
     _meterKind = ex?.meterKind ?? widget.defaultMeterKind ?? 'individual';
     _locationId = ex?.locationId ?? widget.defaultLocationId;
     _tariffCount = ex?.tariffCount ?? 1;
@@ -305,7 +316,194 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
       c.addListener(_refreshState);
     }
 
+    if (ex != null) {
+      _conflict = LiveConflictController(
+        entityType: 'meter',
+        entityId: ex.id,
+        initialVersion: ex.updatedAt,
+        detectChanges: true,
+        readCurrentValues: _readDraft,
+        onCleanPatch: _patchDraft,
+      )..addListener(_refreshState);
+      _conflict!.resetDirty();
+      subscribeRealtime(
+        const {'meter'},
+        where: (e) => affectsMeter(e, ex.id),
+        readsFromServer: true,
+        onEvents: (events) {
+          final removed = events.where((e) => e.entityType == 'meter' &&
+              e.action == RealtimeAction.delete && e.affectsId(ex.id)).firstOrNull;
+          if (removed != null) {
+            ++_meterRequest;
+            _checking = false;
+            _conflict!.handleRemoteEvent(removed);
+          } else {
+            _refreshMeter();
+          }
+        },
+      );
+    }
+    subscribeRealtime(
+      const {'account', 'saved_location', 'gis_room'},
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((e) => e.matchesEntity('saved_location'))) {
+          _loadReferences();
+        } else if (_locationId != null) {
+          _loadAccountsForLocation(_locationId!);
+        }
+      },
+    );
     _loadReferences();
+  }
+
+  Map<String, TextEditingController> get _editors => {
+    'serial_number': _serialCtrl,
+    'brand': _brandCtrl,
+    'model': _modelCtrl,
+    'gis_meter_number': _gisNumCtrl,
+    'transformation_coeff': _coeffCtrl,
+    'digit_capacity': _digitsCtrl,
+    'verification_interval_years': _intervalCtrl,
+    'remote_system_info': _remoteInfoCtrl,
+    'temp_sensor_info': _tempInfoCtrl,
+    'pressure_sensor_info': _pressureInfoCtrl,
+    'notes': _notesCtrl,
+  };
+
+  String? _iso(DateTime? date) => date == null ? null : MeterUiHelper.toIsoDate(date);
+
+  Map<String, dynamic> _readDraft() => {
+    for (final entry in _editors.entries) entry.key: entry.value.text.trim(),
+    'meter_kind': _meterKind,
+    'location_id': _locationId,
+    'tariff_count': _tariffCount,
+    'auto_calc_volume': _autoCalcVolume,
+    'remote_reading': _remoteReading,
+    'multi_meter_volume': _multiMeterVolume,
+    'install_place': _installPlace,
+    'has_temp_sensor': _hasTempSensor,
+    'has_pressure_sensor': _hasPressureSensor,
+    'install_date': _iso(_installDate),
+    'commissioning_date': _iso(_commissioningDate),
+    'last_verification_date': _iso(_lastVerificationDate),
+    'factory_seal_date': _iso(_factorySealDate),
+    'resources': [for (final r in _resources) [
+      r.resource, r.unitCode, r.baseT1.text.trim(), r.baseT2.text.trim(),
+      r.baseT3.text.trim(), _iso(r.baseDate),
+    ]],
+    'accounts': List<int>.of(_accountIds),
+    'rooms': [for (final r in _rooms) [r.number.text.trim(), r.gisUniqueNumber.text.trim()]],
+    'links': [for (final l in _links) l.gisMeterNumber.text.trim()],
+  };
+
+  Map<String, dynamic> _readMeter(MeterModel m) => {
+    'serial_number': m.serialNumber,
+    'brand': m.brand,
+    'model': m.model,
+    'gis_meter_number': m.gisMeterNumber,
+    'transformation_coeff': m.transformationCoeff,
+    'digit_capacity': m.digitCapacity,
+    'remote_system_info': m.remoteSystemInfo,
+    'temp_sensor_info': m.tempSensorInfo,
+    'pressure_sensor_info': m.pressureSensorInfo,
+    'notes': m.notes,
+    'meter_kind': m.meterKind,
+    'location_id': m.locationId,
+    'tariff_count': m.tariffCount,
+    'auto_calc_volume': m.autoCalcVolume,
+    'remote_reading': m.remoteReading,
+    'multi_meter_volume': m.multiMeterVolume,
+    'has_temp_sensor': m.hasTempSensor,
+    'has_pressure_sensor': m.hasPressureSensor,
+    'install_date': m.installDate,
+    'commissioning_date': m.commissioningDate,
+    'last_verification_date': m.lastVerificationDate,
+    'factory_seal_date': m.factorySealDate,
+    'verification_interval_years': m.verificationIntervalYears ?? 6,
+    'install_place': switch (m.installPlace) {
+      'supply' => 'inlet', 'return' => 'outlet', _ => m.installPlace,
+    },
+    'resources': [for (final r in m.resources) [
+      r.resource, r.effectiveUnitCode ?? r.unitCode ?? _ResourceDraft._defaultUnitFor(r.resource),
+      r.baseValueT1, r.baseValueT2, r.baseValueT3, r.baseReadingDate,
+    ]],
+    'accounts': [for (final a in m.accounts) a.accountId],
+    'rooms': [for (final r in m.rooms) [r.roomNumber, r.gisRoomUniqueNumber]],
+    'links': [for (final l in m.links) l.linkedGisMeterNumber],
+  };
+
+  void _patchDraft(Map<String, dynamic> patch) {
+    for (final entry in _editors.entries) {
+      if (patch.containsKey(entry.key)) entry.value.text = patch[entry.key]?.toString() ?? '';
+    }
+    if (patch.containsKey('meter_kind')) _meterKind = patch['meter_kind'];
+    if (patch.containsKey('location_id')) _locationId = patch['location_id'];
+    if (patch.containsKey('tariff_count')) _tariffCount = patch['tariff_count'];
+    if (patch.containsKey('auto_calc_volume')) _autoCalcVolume = patch['auto_calc_volume'];
+    if (patch.containsKey('remote_reading')) _remoteReading = patch['remote_reading'];
+    if (patch.containsKey('multi_meter_volume')) _multiMeterVolume = patch['multi_meter_volume'];
+    if (patch.containsKey('install_place')) _installPlace = patch['install_place'];
+    if (patch.containsKey('has_temp_sensor')) _hasTempSensor = patch['has_temp_sensor'];
+    if (patch.containsKey('has_pressure_sensor')) _hasPressureSensor = patch['has_pressure_sensor'];
+    if (patch.containsKey('install_date')) _installDate = _parseIso(patch['install_date']);
+    if (patch.containsKey('commissioning_date')) _commissioningDate = _parseIso(patch['commissioning_date']);
+    if (patch.containsKey('last_verification_date')) _lastVerificationDate = _parseIso(patch['last_verification_date']);
+    if (patch.containsKey('factory_seal_date')) _factorySealDate = _parseIso(patch['factory_seal_date']);
+    if (patch.containsKey('accounts')) {
+      _accountIds..clear()..addAll((patch['accounts'] as List).cast<int>());
+    }
+    if (patch.containsKey('resources')) {
+      for (final draft in _resources) { draft.dispose(); }
+      _resources.clear();
+      for (final row in patch['resources'] as List) {
+        _resources.add(_ResourceDraft(resource: row[0], unitCode: row[1], baseT1: row[2],
+          baseT2: row[3], baseT3: row[4], baseDate: _parseIso(row[5])));
+      }
+    }
+    if (patch.containsKey('rooms')) {
+      for (final room in _rooms) { room.dispose(); }
+      _rooms.clear();
+      for (final row in patch['rooms'] as List) {
+        _rooms.add(_RoomDraft(number: row[0], gisUniqueNumber: row[1]));
+      }
+    }
+    if (patch.containsKey('links')) {
+      for (final link in _links) { link.dispose(); }
+      _links.clear();
+      for (final number in patch['links'] as List) {
+        _links.add(_LinkDraft(gisMeterNumber: number));
+      }
+    }
+    if ((patch.containsKey('location_id') || patch.containsKey('accounts')) && _locationId != null) {
+      _loadAccountsForLocation(_locationId!);
+    }
+  }
+
+  Future<void> _refreshMeter() async {
+    final request = ++_meterRequest;
+    final id = _existing!.id;
+    setState(() => _checking = true);
+    try {
+      final fresh = await ref.read(meterServiceProvider).getMeter(id);
+      if (!mounted || request != _meterRequest) return;
+      _existing = fresh;
+      _failedRefresh = false;
+      _conflict!.applySnapshot(_readMeter(fresh), version: fresh.updatedAt);
+    } catch (error) {
+      if (!mounted || request != _meterRequest) return;
+      final parsed = extractMeterError(error);
+      if (parsed.statusCode == 404) {
+        _conflict!.handleRemoteEvent(RealtimeDomainEvent.fromActionMap({
+          'entity_type': 'meter', 'entity_id': id, 'action_type': 'delete',
+        }));
+      } else {
+        _failedRefresh = true;
+        _error = parsed.message;
+      }
+    } finally {
+      if (mounted && request == _meterRequest) setState(() => _checking = false);
+    }
   }
 
   DateTime? _parseIso(String? iso) =>
@@ -317,6 +515,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
 
   @override
   void dispose() {
+    _conflict?.dispose();
     _serialCtrl.dispose();
     _brandCtrl.dispose();
     _modelCtrl.dispose();
@@ -355,16 +554,11 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
   }
 
   Future<void> _loadReferences() async {
+    final request = ++_locationsRequest;
     setState(() => _loadingRefs = true);
     try {
-      final dio = ref.read(dioProvider);
-      final locResp = await dio.get<dynamic>('/locations/');
-      final rawLocs = locResp.data;
-      final locs = (rawLocs is List ? rawLocs : const [])
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (!mounted) return;
+      final locs = await ref.read(meterServiceProvider).listLocations();
+      if (!mounted || request != _locationsRequest) return;
       setState(() {
         _locations = locs;
         if (_locationId == null && locs.length == 1) {
@@ -377,25 +571,15 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
     } catch (_) {
       // Справочники домов/ЛС опциональны (например в изолированных виджет-тестах).
     } finally {
-      if (mounted) setState(() => _loadingRefs = false);
+      if (mounted && request == _locationsRequest) setState(() => _loadingRefs = false);
     }
   }
 
   Future<void> _loadAccountsForLocation(int locationId) async {
+    final request = ++_accountsRequest;
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get<dynamic>(
-        '/accounts/',
-        queryParameters: {'location_id': locationId, 'limit': 500},
-      );
-      final raw = resp.data;
-      final list = (raw is List
-              ? raw
-              : (raw is Map ? (raw['items'] as List? ?? const []) : const []))
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (!mounted) return;
+      final list = await ref.read(meterServiceProvider).listLocationAccounts(locationId);
+      if (!mounted || request != _accountsRequest || locationId != _locationId) return;
       setState(() {
         _locationAccounts = list;
         for (final a in list) {
@@ -466,12 +650,12 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
   }
 
   Future<void> _pickAccountDialog() async {
-    if (_locationAccounts.isEmpty && _locationId != null) {
-      await _loadAccountsForLocation(_locationId!);
+    final locationId = _locationId;
+    if (_locationAccounts.isEmpty && locationId != null) {
+      await _loadAccountsForLocation(locationId);
     }
-    if (!mounted) return;
+    if (!mounted || locationId != _locationId) return;
 
-    final searchCtrl = TextEditingController();
     var filtered = List<Map<String, dynamic>>.from(_locationAccounts);
 
     await showDialog<void>(
@@ -485,7 +669,6 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
             child: Column(
               children: [
                 TextField(
-                  controller: searchCtrl,
                   decoration: const InputDecoration(
                     hintText: 'Поиск по кв., Л/С, ФИО…',
                     prefixIcon: Icon(Icons.search_rounded),
@@ -559,10 +742,10 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
         ),
       ),
     );
-    searchCtrl.dispose();
   }
 
   Future<void> _submit() async {
+    if (_checking || _failedRefresh || _conflict?.hasWarning == true) return;
     final serial = _serialCtrl.text.trim();
     final brand = _brandCtrl.text.trim();
     final model = _modelCtrl.text.trim();
@@ -704,7 +887,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
 
     final payload = <String, dynamic>{
       'meter_kind': _meterKind,
-      'location_id': ?_locationId,
+      if (_isEdit || _locationId != null) 'location_id': _locationId,
       'serial_number': serial,
       'brand': brand,
       'model': model,
@@ -756,9 +939,9 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
       final service = ref.read(meterServiceProvider);
       final saved = _isEdit
           ? await service.updateMeter(
-              widget.existing!.id,
+              _existing!.id,
               payload,
-              ifUnmodifiedSince: widget.existing!.updatedAt,
+              ifUnmodifiedSince: _conflict?.baseVersion,
             )
           : await service.createMeter(payload);
       if (mounted) Navigator.of(context).pop(saved);
@@ -768,6 +951,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
           _submitting = false;
           _error = extractMeterError(e).message;
         });
+        if (_isEdit && extractMeterError(e).statusCode == 409) _refreshMeter();
       }
     }
   }
@@ -790,7 +974,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
               Expanded(
                 child: Text(
                   _isEdit
-                      ? 'Редактирование ПУ № ${widget.existing!.serialNumber}'
+                      ? 'Редактирование ПУ № ${_existing!.serialNumber}'
                       : 'Новый прибор учёта',
                   style: const TextStyle(
                     fontSize: 17,
@@ -811,6 +995,16 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
         ),
         const Divider(height: 1),
 
+        if (_conflict != null)
+          LiveConflictBanner(
+            controller: _conflict!,
+            entityLabel: 'Прибор учёта',
+            onCloseDeleted: () => Navigator.of(context).pop(),
+          ),
+        if (_checking) const LinearProgressIndicator(),
+        if (_failedRefresh)
+          TextButton(onPressed: _checking ? null : _refreshMeter, child: const Text('Повторить обновление прибора')),
+
         // ── Тело формы ──
         Expanded(
           child: SingleChildScrollView(
@@ -824,7 +1018,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // ── Баннер GIS-lock ──
-                if (widget.existing?.gisReadingsLocked == true) ...[
+                if (_existing?.gisReadingsLocked == true) ...[
                   Container(
                     key: const Key('meter_form_gis_lock_banner'),
                     padding: const EdgeInsets.all(12),
@@ -943,7 +1137,13 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
                           ),
                     ],
                     onChanged: (v) {
-                      setState(() => _locationId = v);
+                      if (v == _locationId) return;
+                      setState(() {
+                        _locationId = v;
+                        _accountIds.clear();
+                        _accountLabels.clear();
+                        _locationAccounts = const [];
+                      });
                       if (v != null) _loadAccountsForLocation(v);
                     },
                   ),
@@ -1650,7 +1850,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet> {
             children: [
               FilledButton.icon(
                 key: const Key('meter_form_submit_btn'),
-                onPressed: _submitting ? null : _submit,
+                onPressed: _submitting || _checking || _failedRefresh || _conflict?.hasWarning == true ? null : _submit,
                 icon: _submitting
                     ? const SizedBox(
                         width: 16,

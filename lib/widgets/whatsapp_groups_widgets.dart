@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/whatsapp_broadcast_models.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 
 const Color _kGroupWaGreen = Color(0xFF25D366);
@@ -521,7 +522,9 @@ class WhatsappGroupActivitySheet extends ConsumerStatefulWidget {
 }
 
 class _WhatsappGroupActivitySheetState
-    extends ConsumerState<WhatsappGroupActivitySheet> {
+    extends ConsumerState<WhatsappGroupActivitySheet>
+    with RealtimeScreenMixin<WhatsappGroupActivitySheet> {
+  int _version = 0;
   WhatsappGroupActivity? _activity;
   bool _loading = true;
   String? _error;
@@ -531,6 +534,7 @@ class _WhatsappGroupActivitySheetState
   @override
   void initState() {
     super.initState();
+    subscribeRealtime(const {'whatsapp_group'}, readsFromServer: true, onEvents: (_) => _load());
     _load();
   }
 
@@ -541,21 +545,22 @@ class _WhatsappGroupActivitySheetState
   }
 
   Future<void> _load() async {
+    final version = ++_version;
     setState(() {
-      _loading = true;
+      _loading = _activity == null;
       _error = null;
     });
     try {
       final act = await ref
           .read(whatsappBroadcastServiceProvider)
           .getGroupActivity(widget.group.id);
-      if (!mounted) return;
+      if (!mounted || version != _version) return;
       setState(() {
         _activity = act;
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _version) return;
       setState(() {
         _loading = false;
         _error = 'Не удалось загрузить журнал группы: $e';

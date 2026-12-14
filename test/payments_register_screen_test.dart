@@ -42,38 +42,18 @@ void main() {
       'PaymentsRegisterScreen: месяц / период, котельная / конкретный дом, детали оплаты',
       (tester) async {
     final adapter = _StubAdapter((opts) {
-      if (opts.path.contains('/boiler-houses/')) {
-        return [
-          {
-            'id': 10,
-            'address': 'Котельная Центральная',
-            'site_number': 1,
-          },
-          {
-            'id': 20,
-            'address': 'Котельная Южная',
-            'site_number': 2,
-          },
-        ];
-      }
-      if (opts.path.contains('/locations/')) {
-        return [
-          {
-            'id': 101,
-            'name': 'ул. Ирчи Казака, д. 128В',
-            'boiler_house_id': 10,
-          },
-          {
-            'id': 102,
-            'name': 'ул. Красноярская, д. 35',
-            'boiler_house_id': 10,
-          },
-          {
-            'id': 201,
-            'name': 'ул. Южная, д. 9',
-            'boiler_house_id': 20,
-          },
-        ];
+      if (opts.path.contains('/reports/filters')) {
+        return {
+          'boiler_houses': [
+            {'id': 10, 'name': 'Котельная Центральная'},
+            {'id': 20, 'name': 'Котельная Южная'},
+          ],
+          'locations': [
+            {'id': 101, 'name': 'ул. Ирчи Казака, д. 128В', 'boiler_house_id': 10},
+            {'id': 102, 'name': 'ул. Красноярская, д. 35', 'boiler_house_id': 10},
+            {'id': 201, 'name': 'ул. Южная, д. 9', 'boiler_house_id': 20},
+          ],
+        };
       }
       if (opts.path.contains('/reports/payments-register')) {
         final bhId = opts.queryParameters['boiler_house_id'];

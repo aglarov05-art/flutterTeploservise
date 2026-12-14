@@ -7,9 +7,11 @@ import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import '../models/gis_details_models.dart';
 import '../models/location_models.dart';
+import '../models/permission_key.dart';
 import '../models/user_role.dart';
 import '../services/gis_details_service.dart';
 import '../services/location_service.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
@@ -39,6 +41,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
   final int boilerHouseId;
   final SavedLocationResponse? initialLocation;
   final Map<String, dynamic>? initialAdditionalData;
+  final int? initialFloors;
   final HouseBuildingKind? initialHouseKind;
 
   const HouseFormDialog({
@@ -47,6 +50,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
     required this.boilerHouseId,
     this.initialLocation,
     this.initialAdditionalData,
+    this.initialFloors,
     this.initialHouseKind,
   });
 
@@ -114,6 +118,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   // «Копировать из» → запоминаем источник для переноса ЛС после сохранения.
   int? _copySourceId;
+  String? _copySourceVersion;
 
   /// Сводка заполненности разделов «Сведения для ГИС ЖКХ».
   ///
@@ -138,7 +143,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     super.initState();
     final initial = widget.initialLocation;
     _nameController = TextEditingController(text: initial?.name ?? '');
-    _floorsController = TextEditingController(text: initial?.floors?.toString() ?? '');
+    _floorsController = TextEditingController(text: (initial?.floors ?? widget.initialFloors)?.toString() ?? '');
     _residentsController = TextEditingController(text: initial?.residentsCount?.toString() ?? '');
     _areaController = TextEditingController(text: initial?.totalArea?.toString() ?? '');
     _yearController = TextEditingController(text: initial?.yearBuilt?.toString() ?? '');
@@ -228,7 +233,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         readCurrentValues: _readCurrentAndSyncDirty,
         onSilentPatchCleanField: _applySilentPatchField,
         onAcceptServerData: _applyFullServerData,
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref, initialValues: _baselineValues);
       _loadDocuments(initial.id);
       _loadComputed(initial.id);
       // ref.read в initState допустим: провайдер здесь только читается.
@@ -659,12 +664,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         formMap['description'] = meta['description'];
       }
       final formData = FormData.fromMap(formMap);
-      await dio.post('/house-documents/upload', data: formData);
+      final saved = await dio.post('/house-documents/upload', data: formData);
       await _loadDocuments(locationId);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Документ загружен'),
+            content: Text(saved.extra['offline_queued'] == true
+                ? 'Документ сохранён и будет отправлен при появлении связи'
+                : 'Документ загружен'),
             backgroundColor: AppTheme.green(context),
           ),
         );
@@ -875,6 +882,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         // Обновляем target (дом справочника) данными из формы.
         await ref.read(locationServiceProvider).updateSavedLocation(
           _copySourceId!, update,
+          ifUnmodifiedSince: _copySourceVersion,
         );
         // Merge: переносим ЛС/тарифы из source в target, удаляем source.
         final mergeResult = await ref.read(locationServiceProvider).mergeLocations(
@@ -1004,6 +1012,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         );
         result = await ref.read(locationServiceProvider).updateSavedLocation(
           _copySourceId!, update,
+          ifUnmodifiedSince: _copySourceVersion,
         );
       } else {
         final location = SavedLocationCreate(
@@ -1125,11 +1134,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     if (result == null || !mounted) return;
 
     setState(() {
-      // ── Копируем ВСЕ данные, включая ФИАС и кадастровый ──
-      // Справочная запись остаётся в справочнике. В котельной создаётся
-      // НОВЫЙ объект с теми же данными. Дублей ФИАС в выгрузке не будет:
-      // экспорт отдаёт только привязанные дома, справочная запись туда
-      // не попадает.
+      // Привязываем существующий адрес, сохраняя его ID и лицевые счета.
+      _copySourceId = result.id;
+      _copySourceVersion = result.updatedAt;
       _nameController.text = result.name;
       _areaController.text = result.totalArea?.toString() ?? '';
       _floorsController.text = result.floors?.toString() ?? '';
@@ -1138,7 +1145,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _residentsController.text = result.residentsCount?.toString() ?? '';
       _providesHeating = result.providesHeating ?? false;
       _providesHotWater = result.providesHotWater ?? false;
-      _isOffBalance = result.isOffBalance ?? false;
+      // Только предварительный показ. При привязке сервер сам снимает
+      // автоматическое ограничение, остальные причины остаются.
+      final autoRestore = ref.read(currentOrganizationFunctionProvider).hasRso &&
+          widget.boilerHouseId != 0 &&
+          result.offBalanceReason == noBoilerBalanceReason &&
+          result.offBalanceManual != true;
+      _isOffBalance = result.isOffBalance == true && !autoRestore;
       _selectedManagementCompanyId = result.managementCompanyId;
       _selectedManagementCompanyName = result.managementCompanyName;
       _entrancesController.text = result.entrancesCount?.toString() ?? '';
@@ -1171,9 +1184,6 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       // координат нет), и копирование сложило бы их в одну точку.
       // Оставляем те, что уже стоят (из widget.position).
     });
-
-    // Запоминаем источник для переноса ЛС после сохранения.
-    _copySourceId = result.id;
 
     if (!mounted) return;
 
@@ -1254,6 +1264,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     final hasExplicitIncomingPoly =
         incoming != null && incoming.containsKey(kBoilerBuildingPolygonKey);
+    final floors = int.tryParse(_floorsController.text);
+    final initialFloors = initial?.floors ?? widget.initialFloors;
+    if (merged.containsKey(kBoilerBuildingPolygonKey) && floors != null &&
+        floors > 0 && floors <= 25 && floors != initialFloors) {
+      merged[kBoilerBuildingHeightMKey] = floors * 3.0;
+    }
     if (initial != null && !hasExplicitIncomingPoly) {
       final newLat = double.tryParse(_latController.text.trim().replaceAll(',', '.'));
       final newLon = double.tryParse(_lngController.text.trim().replaceAll(',', '.'));
@@ -1451,6 +1467,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       36,
     );
     final hasGisIssues = _computeHasGisIssues();
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final needsBoiler = requiresBoilerAssignment(widget.boilerHouseId, hasRso: hasRso);
+    final perms = ref.watch(permissionStateProvider);
+    final canChooseHouse = !hasRso || (!needsBoiler &&
+        perms.hasPermission(PermissionKey.savedLocationRead) &&
+        perms.hasPermission(PermissionKey.savedLocationUpdate));
+    final assigning = hasRso && _copySourceId != null;
 
     return IosDialogShell(
       maxWidth: 740,
@@ -1499,20 +1522,22 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                         const _SectionHeader('Основная информация'),
                         _buildSection([
                           _buildInputRow(Icons.apartment_rounded, accent, 'Название / адрес', _nameController, hint: 'ул. Ленина, д. 1'),
-                          _buildDivider(),
-                          _buildActionRow(
-                            Icons.copy_rounded,
-                            AppTheme.systemIndigo,
-                            'Копировать из базы',
-                            _copySourceId != null ? 'Выбран источник' : 'Выбрать дом',
-                            isEmpty: _copySourceId == null,
-                            onTap: _selectFromDatabase,
-                          ),
+                          if (canChooseHouse) ...[
+                            _buildDivider(),
+                            _buildActionRow(
+                              Icons.copy_rounded,
+                              AppTheme.systemIndigo,
+                              'Копировать из базы',
+                              _copySourceId != null ? 'Выбран источник' : 'Выбрать дом',
+                              isEmpty: _copySourceId == null,
+                              onTap: _selectFromDatabase,
+                            ),
+                          ],
                         ]),
 
                         const _SectionHeader('Услуги и управление'),
                         _buildSection([
-                          if (ref.watch(currentOrganizationFunctionProvider).hasRso) ...[
+                          if (hasRso) ...[
                             _buildSwitchRow(Icons.water_drop_rounded, accent, 'Поставляется ГВС', _providesHotWater, (v) => setState(() => _providesHotWater = v)),
                             _buildDivider(),
                             _buildSwitchRow(Icons.local_fire_department_rounded, orange, 'Поставляется отопление', _providesHeating, (v) => setState(() => _providesHeating = v)),
@@ -1540,9 +1565,15 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                             Icons.domain_disabled_rounded,
                             orange,
                             'Дом снят с баланса',
-                            _isOffBalance,
-                            (v) => setState(() => _isOffBalance = v),
-                            subtitle: 'Исключить из главного экрана, ПД, ЛС, отчётов и ГИС ЖКХ',
+                            needsBoiler || _isOffBalance,
+                            needsBoiler || assigning ? null : (v) => setState(() => _isOffBalance = v),
+                            subtitle: needsBoiler
+                                ? 'Без котельной дом попадёт в «Снятые с баланса». Там можно назначить котельную.'
+                                : assigning
+                                    ? _isOffBalance
+                                        ? 'Дом останется снятым с баланса после привязки.'
+                                        : 'После привязки дом будет на балансе.'
+                                    : 'Исключить из главного экрана, ПД, ЛС, отчётов и ГИС ЖКХ',
                           ),
                           _buildDivider(),
                           _buildActionRow(
@@ -2960,7 +2991,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     Color iconColor,
     String label,
     bool value,
-    ValueChanged<bool> onChanged, {
+    ValueChanged<bool>? onChanged, {
     String? subtitle,
   }) {
     final cs = Theme.of(context).colorScheme;

@@ -15,6 +15,9 @@ import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
 import '../cashier_detail/cashier_detail_screen.dart';
+import 'report_pages.dart';
+import 'report_pdf_tables.dart';
+import 'report_scope.dart';
 import 'report_utils.dart';
 
 /// Экран «Реестр оплат» в стиле iOS 26 (Liquid Glass):
@@ -33,6 +36,7 @@ class PaymentsRegisterScreen extends ConsumerStatefulWidget {
   final String? initialLocationName;
   final int? initialBoilerHouseId;
   final String? initialBoilerHouseName;
+  final String initialOffBalance;
   final List<String> availablePeriods;
 
   const PaymentsRegisterScreen({
@@ -45,6 +49,7 @@ class PaymentsRegisterScreen extends ConsumerStatefulWidget {
     this.initialLocationName,
     this.initialBoilerHouseId,
     this.initialBoilerHouseName,
+    this.initialOffBalance = 'exclude',
     this.availablePeriods = const [],
   });
 
@@ -102,10 +107,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   late DateTime _periodFromMonth;
   late DateTime _periodToMonth;
 
-  int? _selectedBoilerHouseId;
-  String? _selectedBoilerHouseName;
-  int? _selectedLocationId;
-  String? _selectedLocationName;
+  late ReportScope _scope;
 
   String _paymentMethod = 'all'; // all | cashier | bank
   String _sortBy = 'date'; // date | amount | fio | account_number
@@ -129,10 +131,8 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   bool _isExporting = false;
   String? _error;
   int _reqSeq = 0;
-
-  // Кэш котельных и домов для шторки выбора объекта
-  List<Map<String, dynamic>>? _cachedBoilerHouses;
-  List<Map<String, dynamic>>? _cachedLocations;
+  bool _refreshing = false;
+  bool _pendingRefresh = false;
 
   @override
   void initState() {
@@ -150,35 +150,34 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
     if (widget.initialRangeMode &&
         widget.initialPeriodFrom != null &&
-        widget.initialPeriodTo != null &&
-        widget.initialPeriodFrom != widget.initialPeriodTo) {
+        widget.initialPeriodTo != null) {
       _timeMode = _TimeFilterMode.range;
       _dateFrom = DateTime(_periodFromMonth.year, _periodFromMonth.month, 1);
       _dateTo = _lastDayOfMonth(_periodToMonth.year, _periodToMonth.month);
     }
 
-    _selectedLocationId = widget.initialLocationId;
-    _selectedLocationName = widget.initialLocationId != null
-        ? (widget.initialLocationName ?? 'Дом #${widget.initialLocationId}')
-        : null;
-    _selectedBoilerHouseId = widget.initialBoilerHouseId;
-    _selectedBoilerHouseName = widget.initialBoilerHouseName;
+    _scope = ReportScope(
+      locationId: widget.initialLocationId,
+      locationName: widget.initialLocationName,
+      boilerHouseId: widget.initialBoilerHouseId,
+      boilerHouseName: widget.initialBoilerHouseName,
+      offBalance: widget.initialOffBalance,
+    );
 
     _loadPayments();
 
     subscribeRealtime(
       const {
         'cashier_operation',
+        'cashier_shift',
+        'account',
+        'receipt_reconcile',
         'payment_document',
         'saved_location',
         'boiler_house',
       },
-      window: const Duration(milliseconds: 500),
-      onEvents: (_) {
-        if (!_isLoading && !_isLoadingMore && !_isExporting) {
-          _loadPayments(silent: true);
-        }
-      },
+      readsFromServer: true,
+      onEvents: (_) => _refreshPayments(),
     );
   }
 
@@ -223,16 +222,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     return '${d.day} ${_monthsGen[d.month]} ${d.year}';
   }
 
-  String _activeScopeLabel() {
-    if (_selectedLocationId != null) {
-      return _selectedLocationName ?? 'Дом #$_selectedLocationId';
-    }
-    if (_selectedBoilerHouseId != null) {
-      return 'Котельная: ${_selectedBoilerHouseName ?? '#$_selectedBoilerHouseId'}';
-    }
-    return 'Все дома';
-  }
-
   String _activeTimeSummary() {
     if (_timeMode == _TimeFilterMode.month) {
       return _fmtMonthTitle(_selectedMonth);
@@ -247,14 +236,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     return '${_fmtShortDate(_dateFrom)} — ${_fmtShortDate(_dateTo)}';
   }
 
-  Map<String, dynamic> _buildQueryParams({int skip = 0, int limit = _pageSize}) {
+  Map<String, dynamic> _buildQueryParams() {
     final qp = <String, dynamic>{
       'payment_method': _paymentMethod,
       'group_by_tx': true,
       'sort_by': _sortBy,
       'sort_order': _sortOrder,
-      'skip': skip,
-      'limit': limit,
+      ..._scope.query,
     };
 
     if (_dateBasis == _DateBasis.paymentDate) {
@@ -278,12 +266,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       }
     }
 
-    if (_selectedBoilerHouseId != null) {
-      qp['boiler_house_id'] = _selectedBoilerHouseId;
-    }
-    if (_selectedLocationId != null) {
-      qp['location_id'] = _selectedLocationId;
-    }
     final q = _searchCtrl.text.trim();
     if (q.isNotEmpty) {
       qp['search'] = q;
@@ -291,10 +273,22 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     return qp;
   }
 
+  void _refreshPayments() {
+    if (_isLoading || _isLoadingMore || _refreshing) {
+      _pendingRefresh = true;
+      return;
+    }
+    unawaited(_loadPayments(silent: true));
+  }
+
   Future<void> _loadPayments({bool silent = false, bool append = false}) async {
+    if (append && (_isLoading || _isLoadingMore || _refreshing || !_hasMore)) {
+      return;
+    }
+    _pendingRefresh = false;
+    _refreshing = silent;
     final seq = ++_reqSeq;
     if (append) {
-      if (_isLoadingMore || !_hasMore) return;
       setState(() => _isLoadingMore = true);
     } else if (!silent) {
       setState(() {
@@ -306,18 +300,29 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     try {
       final dio = ref.read(dioProvider);
       final skip = append ? _rows.length : 0;
-      final resp = await dio.get(
-        '/payment-documents/reports/payments-register',
-        queryParameters: _buildQueryParams(skip: skip, limit: _pageSize),
-      );
+      final pages = ReportPages(dio, 'payments-register', _buildQueryParams());
+      // Сохраняем ранее загруженные страницы при изменении реестра.
+      final depth = silent && _rows.length > _pageSize ? _rows.length : _pageSize;
+      final data = await pages.fetch(offset: skip, limit: depth.clamp(1, 1000));
       if (!mounted || seq != _reqSeq) return;
-      final data = resp.data is Map
-          ? Map<String, dynamic>.from(resp.data as Map)
-          : <String, dynamic>{};
-      final incoming = ((data['rows'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      if (append && (_count != data['count'] || _total != data['total'])) {
+        await _loadPayments();
+        return;
+      }
+      final incoming = List<ReportRow>.of(data['docs'] as List<ReportRow>);
+      var hasMore = data['has_more'] == true;
+      while (silent && hasMore && incoming.length < depth) {
+        final next = await pages.fetch(
+          offset: incoming.length,
+          limit: (depth - incoming.length).clamp(1, 1000),
+        );
+        if (!mounted || seq != _reqSeq) return;
+        ReportPages.checkPage(data, next);
+        final extra = next['docs'] as List<ReportRow>;
+        if (extra.isEmpty) break;
+        incoming.addAll(extra);
+        hasMore = next['has_more'] == true;
+      }
       final byPm = (data['by_payment_method'] as Map?)?.cast<String, dynamic>();
       final byCh = (data['by_channel'] as Map?)?.cast<String, dynamic>() ?? {};
       final pmCash = (byPm?['cashier'] as Map?)?.cast<String, dynamic>() ??
@@ -331,7 +336,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         _rows = append ? [..._rows, ...incoming] : incoming;
         _total = (data['total'] as num?)?.toDouble() ?? 0.0;
         _count = (data['count'] as num?)?.toInt() ?? _rows.length;
-        _hasMore = data['has_more'] == true;
+        _hasMore = hasMore;
         _cashierAmount = (pmCash['amount'] as num?)?.toDouble() ?? 0.0;
         _cashierCount = (pmCash['count'] as num?)?.toInt() ?? 0;
         _bankAmount = (pmBank['amount'] as num?)?.toDouble() ?? 0.0;
@@ -342,11 +347,21 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       });
     } catch (e) {
       if (!mounted || seq != _reqSeq) return;
+      if (append) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось загрузить страницу. $e')),
+        );
+      }
       setState(() {
         if (!append && !silent) _error = '$e';
         _isLoading = false;
         _isLoadingMore = false;
       });
+    } finally {
+      if (mounted && seq == _reqSeq) {
+        _refreshing = false;
+        if (_pendingRefresh) _refreshPayments();
+      }
     }
   }
 
@@ -538,575 +553,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     _loadPayments();
   }
 
-  Future<void> _showObjectScopeSheet() async {
-    final dio = ref.read(dioProvider);
-    List<Map<String, dynamic>> boilerHouses = _cachedBoilerHouses ?? [];
-    List<Map<String, dynamic>> locations = _cachedLocations ?? [];
-
-    if (_cachedLocations == null) {
-      try {
-        final results = await Future.wait([
-          dio.get('/locations/', queryParameters: {'limit': 1000}),
-          dio
-              .get('/boiler-houses/', queryParameters: {'limit': 1000})
-              .catchError((_) => Response(
-                    requestOptions: RequestOptions(path: '/boiler-houses/'),
-                    statusCode: 200,
-                    data: const [],
-                  )),
-        ]);
-
-        final locData = results[0].data;
-        final rawLocs = locData is List
-            ? locData
-            : (locData is Map && locData['items'] is List
-                ? locData['items'] as List
-                : const []);
-        locations = rawLocs
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-          ..sort((a, b) => (a['name'] ?? '')
-              .toString()
-              .toLowerCase()
-              .compareTo((b['name'] ?? '').toString().toLowerCase()));
-
-        final bhData = results[1].data;
-        final rawBhs = bhData is List
-            ? bhData
-            : (bhData is Map && bhData['items'] is List
-                ? bhData['items'] as List
-                : const []);
-        boilerHouses = rawBhs
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList()
-          ..sort((a, b) => (a['address'] ?? '')
-              .toString()
-              .toLowerCase()
-              .compareTo((b['address'] ?? '').toString().toLowerCase()));
-
-        _cachedLocations = locations;
-        _cachedBoilerHouses = boilerHouses;
-      } catch (e) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Не удалось загрузить дома и котельные: $e'),
-            backgroundColor: AppTheme.red(context),
-          ),
-        );
-        return;
-      }
-    }
-
-    if (!mounted) return;
-    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
-    if (!hasRso) {
-      boilerHouses = const [];
-    }
-
-    final bhById = <int, Map<String, dynamic>>{};
-    for (final bh in boilerHouses) {
-      final id = (bh['id'] as num?)?.toInt();
-      if (id != null) bhById[id] = bh;
-    }
-
-    String bhDisplayName(Map<String, dynamic> bh) {
-      final addr = (bh['address'] ?? '').toString().trim();
-      final site = bh['site_number']?.toString().trim() ?? '';
-      if (site.isNotEmpty && addr.isNotEmpty) return 'Уч. $site · $addr';
-      return addr.isNotEmpty ? addr : 'Котельная #${bh['id']}';
-    }
-
-    final housesByBh = <int, List<Map<String, dynamic>>>{};
-    final unassignedHouses = <Map<String, dynamic>>[];
-    for (final loc in locations) {
-      final bhId = (loc['boiler_house_id'] as num?)?.toInt();
-      if (bhId != null && bhById.containsKey(bhId)) {
-        housesByBh.putIfAbsent(bhId, () => []).add(loc);
-      } else {
-        unassignedHouses.add(loc);
-      }
-    }
-
-    final result = await showModalBottomSheet<Map<String, dynamic>>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        final searchCtrl = TextEditingController();
-        int viewTab = boilerHouses.isNotEmpty ? 0 : 1; // 0 = По котельным, 1 = Все дома
-        final expandedBhIds = <int>{
-          ?_selectedBoilerHouseId,
-          if (boilerHouses.length <= 5)
-            ...boilerHouses
-                .map((b) => (b['id'] as num?)?.toInt())
-                .whereType<int>(),
-        };
-
-        return StatefulBuilder(
-          builder: (c, setSheetState) {
-            final isDark = Theme.of(c).brightness == Brightness.dark;
-            final onSurface = Theme.of(c).colorScheme.onSurface;
-            final bg = isDark
-                ? AppTheme.effectiveDarkSurface
-                : AppTheme.lightBackground;
-            final q = searchCtrl.text.trim().toLowerCase();
-
-            bool matchesLoc(Map<String, dynamic> loc) {
-              if (q.isEmpty) return true;
-              final name = (loc['name'] ?? '').toString().toLowerCase();
-              final bhId = (loc['boiler_house_id'] as num?)?.toInt();
-              final bh = bhId != null ? bhById[bhId] : null;
-              final bhStr = bh != null ? bhDisplayName(bh).toLowerCase() : '';
-              return name.contains(q) || bhStr.contains(q);
-            }
-
-            final filteredBhs = boilerHouses.where((bh) {
-              if (q.isEmpty) return true;
-              final bhId = (bh['id'] as num?)?.toInt();
-              if (bhDisplayName(bh).toLowerCase().contains(q)) return true;
-              final bhHouses = bhId != null
-                  ? (housesByBh[bhId] ?? const <Map<String, dynamic>>[])
-                  : const <Map<String, dynamic>>[];
-              return bhHouses.any(matchesLoc);
-            }).toList();
-
-            final filteredAllHouses = locations.where(matchesLoc).toList();
-            final filteredUnassigned = unassignedHouses.where(matchesLoc).toList();
-
-            return Container(
-              height: MediaQuery.sizeOf(c).height * 0.82,
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(AppTheme.sheetCornerRadius),
-                ),
-              ),
-              child: Column(
-                children: [
-                  IosSheetHeader(
-                    title: 'Объект отчёта',
-                    subtitle: 'Все дома, котельная или конкретный дом котельной',
-                    icon: Icons.apartment_rounded,
-                    iconColor: AppTheme.accent(c),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                    child: Column(
-                      children: [
-                        IosSearchBar(
-                          controller: searchCtrl,
-                          hintText: 'Поиск дома или котельной...',
-                          height: 40,
-                          onChanged: (_) => setSheetState(() {}),
-                          onClear: () {
-                            searchCtrl.clear();
-                            setSheetState(() {});
-                          },
-                        ),
-                        if (boilerHouses.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          IosSegmentedControl<int>(
-                            segments: const {
-                              0: 'Котельные и дома',
-                              1: 'Список домов',
-                            },
-                            selected: viewTab,
-                            onChanged: (v) => setSheetState(() => viewTab = v),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                      children: [
-                        // Все дома (сброс фильтра)
-                        IosGlassCard(
-                          tintColor: (_selectedLocationId == null &&
-                                  _selectedBoilerHouseId == null)
-                              ? AppTheme.accent(c)
-                              : null,
-                          onTap: () => Navigator.pop(c, <String, dynamic>{
-                            'boiler_house_id': null,
-                            'boiler_house_name': null,
-                            'location_id': null,
-                            'location_name': null,
-                          }),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 12,
-                          ),
-                          child: Row(
-                            children: [
-                              IosSquircleIcon(
-                                icon: Icons.public_rounded,
-                                color: AppTheme.accent(c),
-                                size: 36,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Text(
-                                      'Все дома',
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                    Text(
-                                      'Все объекты организации · ${locations.length} д.',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: onSurface.withAlpha(140),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              if (_selectedLocationId == null &&
-                                  _selectedBoilerHouseId == null)
-                                Icon(
-                                  Icons.check_circle_rounded,
-                                  color: AppTheme.accent(c),
-                                  size: 22,
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-
-                        if (viewTab == 0 && boilerHouses.isNotEmpty) ...[
-                          IosSectionHeader(
-                            'Котельные (${filteredBhs.length})',
-                            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
-                          ),
-                          for (final bh in filteredBhs) ...[
-                            Builder(
-                              builder: (ctxBh) {
-                                final bhId = (bh['id'] as num).toInt();
-                                final bhName = bhDisplayName(bh);
-                                final bhHousesAll = housesByBh[bhId] ?? const [];
-                                final bhHouses = q.isEmpty ||
-                                        bhName.toLowerCase().contains(q)
-                                    ? bhHousesAll
-                                    : bhHousesAll.where(matchesLoc).toList();
-                                final isBhSelected =
-                                    _selectedBoilerHouseId == bhId &&
-                                        _selectedLocationId == null;
-                                final isExpanded =
-                                    q.isNotEmpty || expandedBhIds.contains(bhId);
-
-                                return IosGlassCard(
-                                  margin: const EdgeInsets.only(bottom: 10),
-                                  tintColor:
-                                      isBhSelected ? AppTheme.orange(c) : null,
-                                  child: Column(
-                                    children: [
-                                      InkWell(
-                                        onTap: () {
-                                          setSheetState(() {
-                                            if (expandedBhIds.contains(bhId)) {
-                                              expandedBhIds.remove(bhId);
-                                            } else {
-                                              expandedBhIds.add(bhId);
-                                            }
-                                          });
-                                        },
-                                        child: Padding(
-                                          padding: const EdgeInsets.fromLTRB(
-                                              12, 12, 10, 12),
-                                          child: Row(
-                                            children: [
-                                              IosSquircleIcon(
-                                                icon: Icons
-                                                    .local_fire_department_rounded,
-                                                color: AppTheme.orange(c),
-                                                size: 36,
-                                              ),
-                                              const SizedBox(width: 10),
-                                              Expanded(
-                                                child: Column(
-                                                  crossAxisAlignment:
-                                                      CrossAxisAlignment.start,
-                                                  children: [
-                                                    Text(
-                                                      bhName,
-                                                      style: const TextStyle(
-                                                        fontSize: 14.5,
-                                                        fontWeight:
-                                                            FontWeight.w700,
-                                                      ),
-                                                    ),
-                                                    const SizedBox(height: 2),
-                                                    Text(
-                                                      'Домов: ${bhHousesAll.length}',
-                                                      style: TextStyle(
-                                                        fontSize: 12,
-                                                        color: onSurface
-                                                            .withAlpha(140),
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ),
-                                              TextButton(
-                                                style: TextButton.styleFrom(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      horizontal: 10,
-                                                      vertical: 6),
-                                                  backgroundColor: isBhSelected
-                                                      ? AppTheme.orange(c)
-                                                          .withAlpha(40)
-                                                      : AppTheme.subtleFill(c),
-                                                  shape: RoundedRectangleBorder(
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                            14),
-                                                  ),
-                                                ),
-                                                onPressed: () => Navigator.pop(
-                                                  c,
-                                                  <String, dynamic>{
-                                                    'boiler_house_id': bhId,
-                                                    'boiler_house_name': bhName,
-                                                    'location_id': null,
-                                                    'location_name': null,
-                                                  },
-                                                ),
-                                                child: Text(
-                                                  isBhSelected
-                                                      ? 'Выбрана ✓'
-                                                      : 'Все дома',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w600,
-                                                    color: isBhSelected
-                                                        ? AppTheme.orange(c)
-                                                        : AppTheme.accent(c),
-                                                  ),
-                                                ),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              Icon(
-                                                isExpanded
-                                                    ? Icons.expand_less_rounded
-                                                    : Icons.expand_more_rounded,
-                                                color: onSurface.withAlpha(130),
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                      if (isExpanded && bhHouses.isNotEmpty) ...[
-                                        Divider(
-                                          height: 1,
-                                          color: onSurface.withAlpha(18),
-                                        ),
-                                        for (var i = 0;
-                                            i < bhHouses.length;
-                                            i++) ...[
-                                          Builder(
-                                            builder: (_) {
-                                              final loc = bhHouses[i];
-                                              final lid =
-                                                  (loc['id'] as num).toInt();
-                                              final lname = (loc['name'] ??
-                                                      'Дом #$lid')
-                                                  .toString();
-                                              final sel =
-                                                  _selectedLocationId == lid;
-                                              return InkWell(
-                                                onTap: () => Navigator.pop(
-                                                  c,
-                                                  <String, dynamic>{
-                                                    'boiler_house_id': bhId,
-                                                    'boiler_house_name': bhName,
-                                                    'location_id': lid,
-                                                    'location_name': lname,
-                                                  },
-                                                ),
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.fromLTRB(
-                                                          22, 10, 14, 10),
-                                                  child: Row(
-                                                    children: [
-                                                      Icon(
-                                                        Icons.home_work_outlined,
-                                                        size: 18,
-                                                        color: sel
-                                                            ? AppTheme.accent(c)
-                                                            : onSurface
-                                                                .withAlpha(135),
-                                                      ),
-                                                      const SizedBox(width: 10),
-                                                      Expanded(
-                                                        child: Text(
-                                                          lname,
-                                                          style: TextStyle(
-                                                            fontSize: 13.5,
-                                                            fontWeight: sel
-                                                                ? FontWeight
-                                                                    .w700
-                                                                : FontWeight
-                                                                    .w500,
-                                                            color: sel
-                                                                ? AppTheme
-                                                                    .accent(c)
-                                                                : onSurface,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                      if (sel)
-                                                        Icon(
-                                                          Icons
-                                                              .check_circle_rounded,
-                                                          size: 18,
-                                                          color:
-                                                              AppTheme.accent(c),
-                                                        ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              );
-                                            },
-                                          ),
-                                          if (i < bhHouses.length - 1)
-                                            Divider(
-                                              height: 0.75,
-                                              indent: 50,
-                                              endIndent: 14,
-                                              color: onSurface.withAlpha(15),
-                                            ),
-                                        ],
-                                      ],
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
-                          if (filteredUnassigned.isNotEmpty) ...[
-                            const SizedBox(height: 6),
-                            IosGroupedSection(
-                              header: 'Дома без котельной (${filteredUnassigned.length})',
-                              children: filteredUnassigned.map((loc) {
-                                final lid = (loc['id'] as num).toInt();
-                                final lname =
-                                    (loc['name'] ?? 'Дом #$lid').toString();
-                                final sel = _selectedLocationId == lid;
-                                return ListTile(
-                                  dense: true,
-                                  leading: Icon(
-                                    Icons.home_outlined,
-                                    size: 20,
-                                    color: sel
-                                        ? AppTheme.accent(c)
-                                        : onSurface.withAlpha(140),
-                                  ),
-                                  title: Text(
-                                    lname,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: sel
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                    ),
-                                  ),
-                                  trailing: sel
-                                      ? Icon(Icons.check_circle_rounded,
-                                          size: 20, color: AppTheme.accent(c))
-                                      : null,
-                                  onTap: () => Navigator.pop(c, <String, dynamic>{
-                                    'boiler_house_id': null,
-                                    'boiler_house_name': null,
-                                    'location_id': lid,
-                                    'location_name': lname,
-                                  }),
-                                );
-                              }).toList(),
-                            ),
-                          ],
-                        ] else ...[
-                          IosGroupedSection(
-                            header: 'Дома (${filteredAllHouses.length})',
-                            children: filteredAllHouses.map((loc) {
-                              final lid = (loc['id'] as num).toInt();
-                              final lname =
-                                  (loc['name'] ?? 'Дом #$lid').toString();
-                              final bhId =
-                                  (loc['boiler_house_id'] as num?)?.toInt();
-                              final bh = bhId != null ? bhById[bhId] : null;
-                              final bhName =
-                                  bh != null ? bhDisplayName(bh) : null;
-                              final sel = _selectedLocationId == lid;
-                              return ListTile(
-                                dense: true,
-                                leading: Icon(
-                                  Icons.home_work_outlined,
-                                  size: 20,
-                                  color: sel
-                                      ? AppTheme.accent(c)
-                                      : onSurface.withAlpha(140),
-                                ),
-                                title: Text(
-                                  lname,
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: sel
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                  ),
-                                ),
-                                subtitle: bhName != null
-                                    ? Text(
-                                        'Котельная: $bhName',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: onSurface.withAlpha(130),
-                                        ),
-                                      )
-                                    : null,
-                                trailing: sel
-                                    ? Icon(Icons.check_circle_rounded,
-                                        size: 20, color: AppTheme.accent(c))
-                                    : null,
-                                onTap: () => Navigator.pop(c, <String, dynamic>{
-                                  'boiler_house_id': bhId,
-                                  'boiler_house_name': bhName,
-                                  'location_id': lid,
-                                  'location_name': lname,
-                                }),
-                              );
-                            }).toList(),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-
-    if (result == null || !mounted) return;
-    setState(() {
-      _selectedBoilerHouseId = result['boiler_house_id'] as int?;
-      _selectedBoilerHouseName = result['boiler_house_name'] as String?;
-      _selectedLocationId = result['location_id'] as int?;
-      _selectedLocationName = result['location_name'] as String?;
-    });
-    _loadPayments();
+  String _exportLabel() {
+    final basis = _dateBasis == _DateBasis.paymentDate ? 'По дате оплаты' : 'По расчётному периоду ПД';
+    final method = switch (_paymentMethod) {
+      'bank' => 'Банк',
+      'cashier' => 'Касса',
+      _ => 'Все способы',
+    };
+    return '$basis · ${_activeTimeSummary()} · ${_scope.label} · '
+        'Снятые с баланса — ${_scope.balanceLabel.toLowerCase()} · $method'
+        '${_searchCtrl.text.trim().isEmpty ? '' : ' · Поиск «${_searchCtrl.text.trim()}»'}';
   }
 
   Future<void> _exportExcel() async {
@@ -1114,9 +570,9 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     setState(() => _isExporting = true);
     try {
       final dio = ref.read(dioProvider);
-      final qp = _buildQueryParams(skip: 0, limit: 10000)
-        ..remove('skip')
-        ..remove('limit');
+      final qp = _buildQueryParams();
+      final suffix = reportDateSuffix(qp);
+      final label = _exportLabel();
       final resp = await dio.get(
         '/payment-documents/reports/payments-register/export',
         queryParameters: qp,
@@ -1124,15 +580,12 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       );
       if (resp.statusCode == 200 && mounted) {
         final bytes = Uint8List.fromList(resp.data as List<int>);
-        final suffix = _timeMode == _TimeFilterMode.month
-            ? _isoDate(_selectedMonth)
-            : '${_isoDate(_dateFrom)}_to_${_isoDate(_dateTo)}';
         final saved = await FileExportHelper.exportBytes(
           bytes: bytes,
           fileName: 'payments_register_$suffix.xlsx',
           mimeType:
               'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          subject: 'Реестр оплат — ${_activeTimeSummary()} (${_activeScopeLabel()})',
+          subject: 'Реестр оплат — $label',
         );
         if (saved != null && mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1159,24 +612,31 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   Future<void> _exportPdf() async {
     if (_isExporting) return;
-    if (_rows.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text('Нет оплат для экспорта в PDF'),
-          backgroundColor: AppTheme.orange(context),
-        ),
-      );
-      return;
-    }
     setState(() => _isExporting = true);
     try {
+      final qp = _buildQueryParams();
+      final label = _exportLabel();
+      final suffix = reportDateSuffix(qp);
+      final data = await ReportPages(ref.read(dioProvider), 'payments-register', qp).forPdf();
+      if (!mounted) return;
+      final rows = data['docs'] as List<ReportRow>;
+      if (rows.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Нет оплат для экспорта в PDF')),
+        );
+        return;
+      }
+      final count = data['total_matched'] as int;
+      final total = fmtRub((data['total'] as num).toDouble());
+      final printed = fmtRub((data['printed_total'] as num).toDouble());
+      final limited = rows.length < count;
       final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
       final ttf = pw.Font.ttf(fontData);
       final pdf = pw.Document(
         theme: pw.ThemeData.withFont(base: ttf, bold: ttf),
       );
 
-      final tableData = _rows.take(1500).map((r) {
+      final tableData = rows.map((r) {
         final dt = _fmtIsoShortDate(r['date']?.toString());
         final tm = r['time']?.toString();
         final when = tm != null && tm.isNotEmpty ? '$dt $tm' : dt;
@@ -1192,6 +652,11 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
       pdf.addPage(
         pw.MultiPage(
+          maxPages: rows.length + 2,
+          footer: (context) => pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: pw.Text('Стр. ${context.pageNumber} из ${context.pagesCount}', style: pw.TextStyle(font: ttf, fontSize: 8)),
+          ),
           pageFormat: PdfPageFormat.a4.landscape,
           margin: const pw.EdgeInsets.all(24),
           build: (ctx) => [
@@ -1201,12 +666,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
             ),
             pw.SizedBox(height: 4),
             pw.Text(
-              '${_activeTimeSummary()} • ${_activeScopeLabel()} • '
-              'Платежей: $_count • Итого: ${fmtRub(_total)}',
+              '$label • В реестре $count платежей на $total',
               style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.grey700),
             ),
+            if (limited)
+              pw.Text(
+                'Достигнут лимит PDF. Напечатано ${rows.length} из $count платежей на $printed.',
+                style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.red800),
+              ),
             pw.SizedBox(height: 12),
-            pw.TableHelper.fromTextArray(
+            ...reportPdfTables(tableData, (part, _) => pw.TableHelper.fromTextArray(
               headers: const [
                 'Дата',
                 'Плательщик / ЛС',
@@ -1215,7 +684,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                 'Канал / Принял',
                 'Сумма',
               ],
-              data: tableData,
+              data: part,
               headerStyle: pw.TextStyle(
                 font: ttf,
                 fontSize: 8.5,
@@ -1233,12 +702,14 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                 4: const pw.FlexColumnWidth(1.9),
                 5: const pw.FlexColumnWidth(1.2),
               },
-            ),
+            )),
             pw.SizedBox(height: 10),
             pw.Align(
               alignment: pw.Alignment.centerRight,
               child: pw.Text(
-                'ИТОГО ($_count опл.): ${fmtRub(_total)}',
+                limited
+                    ? 'ИТОГО ПО СТРОКАМ PDF (${rows.length}) $printed · ВЕСЬ РЕЕСТР ($count) $total'
+                    : 'ИТОГО ($count опл.) $printed',
                 style: pw.TextStyle(font: ttf, fontSize: 11, fontWeight: pw.FontWeight.bold),
               ),
             ),
@@ -1248,14 +719,11 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
       final bytes = await pdf.save();
       if (!mounted) return;
-      final suffix = _timeMode == _TimeFilterMode.month
-          ? _isoDate(_selectedMonth)
-          : '${_isoDate(_dateFrom)}_to_${_isoDate(_dateTo)}';
       final saved = await FileExportHelper.exportBytes(
         bytes: bytes,
         fileName: 'payments_register_$suffix.pdf',
         mimeType: 'application/pdf',
-        subject: 'Реестр оплат — ${_activeTimeSummary()}',
+        subject: 'Реестр оплат — $label',
       );
       if (saved != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1558,7 +1026,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
             Text(
-              '${_activeTimeSummary()} · ${_activeScopeLabel()}',
+              '${_activeTimeSummary()} · ${_scope.label}',
               style: TextStyle(
                 fontSize: 12,
                 color: onSurface.withAlpha(140),
@@ -1647,18 +1115,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                     iconColor: AppTheme.accent(context),
                     title: 'Оплат не найдено',
                     subtitle:
-                        'За ${_activeTimeSummary()} (${_activeScopeLabel()}) поступлений по выбранным фильтрам нет.',
-                    action: (_selectedLocationId != null ||
-                            _selectedBoilerHouseId != null ||
+                        'За ${_activeTimeSummary()} (${_scope.label}) поступлений по выбранным фильтрам нет.',
+                    action: (_scope.locationId != null ||
+                            _scope.boilerHouseId != null ||
+                            _scope.offBalance != 'exclude' ||
                             _paymentMethod != 'all' ||
                             _searchCtrl.text.trim().isNotEmpty)
                         ? OutlinedButton(
                             onPressed: () {
                               setState(() {
-                                _selectedLocationId = null;
-                                _selectedLocationName = null;
-                                _selectedBoilerHouseId = null;
-                                _selectedBoilerHouseName = null;
+                                _scope = const ReportScope();
                                 _paymentMethod = 'all';
                                 _searchCtrl.clear();
                               });
@@ -1712,14 +1178,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
 
   Widget _buildFilterDock(BuildContext context, bool isDark) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final hasObjectFilter =
-        _selectedLocationId != null || _selectedBoilerHouseId != null;
-    final scopeColor = _selectedLocationId != null
-        ? AppTheme.accent(context)
-        : (_selectedBoilerHouseId != null
-            ? AppTheme.orange(context)
-            : onSurface.withAlpha(160));
-
     return IosGlassCard(
       padding: const EdgeInsets.all(12),
       child: Column(
@@ -1860,136 +1318,32 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
           ],
           const SizedBox(height: 10),
 
-          // Строка 3: Выбор объекта (Все дома / Котельная / Конкретный дом котельной) + Основа фильтра дат
+          ReportScopePicker(
+            value: _scope,
+            onChanged: (scope) {
+              setState(() => _scope = scope);
+              _loadPayments();
+            },
+          ),
+          const SizedBox(height: 10),
           Row(
             children: [
               Expanded(
-                flex: 3,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: _showObjectScopeSheet,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 9,
-                    ),
-                    decoration: BoxDecoration(
-                      color: hasObjectFilter
-                          ? scopeColor.withAlpha(isDark ? 34 : 20)
-                          : AppTheme.subtleFill(context),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: hasObjectFilter
-                            ? scopeColor.withAlpha(90)
-                            : AppTheme.glassBorder(context),
-                        width: 0.75,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          _selectedLocationId != null
-                              ? Icons.home_work_rounded
-                              : (_selectedBoilerHouseId != null
-                                  ? Icons.local_fire_department_rounded
-                                  : Icons.public_rounded),
-                          size: 17,
-                          color: scopeColor,
-                        ),
-                        const SizedBox(width: 7),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _activeScopeLabel(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
-                                  color: hasObjectFilter ? scopeColor : onSurface,
-                                ),
-                              ),
-                              if (_selectedLocationId != null &&
-                                  _selectedBoilerHouseName != null)
-                                Text(
-                                  'Котельная: $_selectedBoilerHouseName',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 10.5,
-                                    color: onSurface.withAlpha(135),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        Icon(
-                          Icons.unfold_more_rounded,
-                          size: 16,
-                          color: onSurface.withAlpha(120),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              // Переключатель: По дате оплаты ↔ По расч. месяцу
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () {
-                  setState(() {
-                    _dateBasis = _dateBasis == _DateBasis.paymentDate
-                        ? _DateBasis.billingPeriod
-                        : _DateBasis.paymentDate;
-                  });
-                  _loadPayments();
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppTheme.subtleFill(context),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: AppTheme.glassBorder(context),
-                      width: 0.75,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        _dateBasis == _DateBasis.paymentDate
-                            ? Icons.event_available_rounded
-                            : Icons.receipt_long_rounded,
-                        size: 16,
-                        color: AppTheme.systemIndigo,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        _dateBasis == _DateBasis.paymentDate
-                            ? 'Дата оплаты'
-                            : 'Расч. месяц',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
+                child: IosSegmentedControl<_DateBasis>(
+                  segments: const {
+                    _DateBasis.paymentDate: 'Дата оплаты',
+                    _DateBasis.billingPeriod: 'Расч. месяц',
+                  },
+                  selected: _dateBasis,
+                  onChanged: (basis) {
+                    setState(() => _dateBasis = basis);
+                    _loadPayments();
+                  },
                 ),
               ),
             ],
           ),
           const SizedBox(height: 10),
-
-          // Строка 4: Способ оплаты (Все / Касса / Банк)
           IosSegmentedControl<String>(
             segments: const {
               'all': 'Все способы',

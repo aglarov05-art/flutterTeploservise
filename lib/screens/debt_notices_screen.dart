@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
@@ -51,6 +51,9 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   // ── Режим множественного выбора ──
   bool _selectionMode = false;
   final Set<int> _selectedIds = {};
+  int _request = 0;
+  int _accountsRequest = 0;
+  bool _refreshing = false;
 
   static const Map<String, String> typeLabels = {
     'warning': 'Предупреждение',
@@ -112,12 +115,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         'legal_case',
         'resident_announcement',
       },
-      window: const Duration(milliseconds: 150),
+      readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.entityType == 'account')) {
+        if (events.any((e) => e.matchesEntity('account'))) {
           _preloadAccounts();
         }
-        final onlyPatchable = events.isNotEmpty &&
+        final onlyPatchable = !_refreshing && _notices.length < 500 && events.isNotEmpty &&
             events.every(
               (e) =>
                   (e.entityType == 'debt_notice' || e.entityType == 'legal_case') &&
@@ -248,16 +251,19 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 
   /// Предзагрузка аккаунтов в фоне — чтобы пикер открывался мгновенно
   Future<void> _preloadAccounts() async {
+    final request = ++_accountsRequest;
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/accounts/', queryParameters: {'limit': 10000});
-      if (resp.statusCode == 200 && mounted) {
+      if (resp.statusCode == 200 && mounted && request == _accountsRequest) {
         _cachedAccounts = (resp.data as List).cast<Map<String, dynamic>>();
       }
     } catch (_) {}
   }
 
   Future<void> _load({bool silent = false}) async {
+    final request = ++_request;
+    _refreshing = true;
     if (!silent) {
       setState(() { _isLoading = true; _error = null; });
     }
@@ -267,9 +273,10 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       if (_filterType != null) params['notice_type'] = _filterType;
       if (_filterStatus != null) params['status'] = _filterStatus;
       final resp = await dio.get('/debt-notices/', queryParameters: params);
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (resp.statusCode == 200) {
         setState(() {
+          _error = null;
           _notices = (resp.data as List).cast<Map<String, dynamic>>();
           RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
             _selectedIds,
@@ -280,9 +287,10 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (!silent || _notices.isEmpty) setState(() => _error = '$e');
     }
+    _refreshing = false;
     if (mounted) setState(() => _isLoading = false);
   }
 

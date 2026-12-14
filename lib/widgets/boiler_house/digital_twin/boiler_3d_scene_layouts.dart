@@ -99,6 +99,64 @@ class Boiler3DSceneLayout {
     Offset(0.690, 0.652),
   ];
 
+  /// На одном кадре не больше четырёх физических барабанов. Разбивка
+  /// сохраняет паспортные номера и привязку датчиков к конкретному котлу.
+  static List<List<UnitTelemetryModel>> boilerGroups(List<UnitTelemetryModel> boilers) {
+    const capacity = 4;
+    return [
+      for (var i = 0; i < boilers.length; i += capacity)
+        boilers.sublist(i, math.min(i + capacity, boilers.length)),
+    ];
+  }
+
+  /// В перехлёсте зон выбираем ближайший барабан или горелку.
+  int? boilerAt(Offset point) {
+    int? hit;
+    var best = 1.0;
+    for (final (index, slot) in boilerSlots.indexed) {
+      final d = point - slot.drumCenter;
+      final drum = Offset(d.dx / (slot.glowSize.width * .56),
+          d.dy / (slot.glowSize.height * .58)).distanceSquared;
+      final burner = (point - slot.burnerCenter).distanceSquared / (.044 * .044);
+      final score = math.min(drum, burner);
+      if (score <= best) {
+        best = score;
+        hit = index;
+      }
+    }
+    return hit;
+  }
+
+  /// Коллектор и отводы разделены для анимации. Поток идёт к работающим
+  /// горелкам и от работающих котлов, не заходит в отключённый агрегат.
+  Map<TwinPipeKind, List<List<Offset>>> activePaths(
+      List<UnitTelemetryModel> boilers, {required bool online}) {
+    if (!online || boilers.isEmpty || boilers.length != boilerSlots.length) return const {};
+    final running = [for (final (i, b) in boilers.indexed) if (b.isRunning) boilerSlots[i]];
+    final lit = [for (final (i, b) in boilers.indexed)
+      if (b.isRunning && b.flameOn == true) boilerSlots[i]];
+    final line = pipePaths[TwinPipeKind.returnPipe]![1];
+    return {
+      if (running.isNotEmpty) ...{
+        TwinPipeKind.supply: [
+          [running.last.supplyDrop.first, pipePaths[TwinPipeKind.supply]!.first.first],
+          for (final slot in running) slot.supplyDrop.reversed.toList(),
+        ],
+        TwinPipeKind.returnPipe: [
+          _topBlueCollector,
+          [line[2], line[1]],
+          for (final slot in running) slot.returnBranch.reversed.toList(),
+          _pumpLoopLeft, _pumpLoopRight,
+        ],
+      },
+      if (lit.isNotEmpty) TwinPipeKind.gas: [
+        [pipePaths[TwinPipeKind.gas]!.first.first, lit.last.gasDrop.first],
+        for (final slot in lit) slot.gasDrop,
+      ],
+      TwinPipeKind.makeup: [_makeupLine],
+    };
+  }
+
   /// Подбирает оптимальный 3D-разрез под реальное число котлов в паспорте котельной.
   static Boiler3DSceneLayout forBoilerCount(int boilersCount) {
     if (boilersCount <= 1) return _layout1;

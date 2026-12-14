@@ -66,7 +66,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
 
     subscribeRealtime(
       const {'meter', 'meter_value'},
-      window: const Duration(milliseconds: 120),
+      readsFromServer: true,
       where: _matchesAccount,
       onEvents: (_) => _load(silent: true),
     );
@@ -97,42 +97,9 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
   }
 
   bool _matchesAccount(RealtimeDomainEvent e) {
-    if (e.isBulkReload) return true;
-    if (e.parentId == widget.accountId) return true;
-
-    final accFromData = e.entityData?['account_id'];
-    if (accFromData == widget.accountId ||
-        accFromData?.toString() == '${widget.accountId}') {
-      return true;
-    }
-
-    final affectedAccounts = e.changes?['affected_account_ids'];
-    if (affectedAccounts is List &&
-        affectedAccounts.any((x) => x == widget.accountId || '$x' == '${widget.accountId}')) {
-      return true;
-    }
-
-    final accountsRaw = e.entityData?['accounts'];
-    if (accountsRaw is List) {
-      for (final item in accountsRaw) {
-        if (item is Map &&
-            (item['account_id'] == widget.accountId ||
-                item['account_id']?.toString() == '${widget.accountId}')) {
-          return true;
-        }
-      }
-    }
-
-    final knownMeterIds = _summary?.items.map((m) => m.id).toSet();
-    if (knownMeterIds != null && knownMeterIds.isNotEmpty) {
-      final meterIdRaw = e.entityData?['meter_id'] ?? e.entityIdInt;
-      final meterId =
-          meterIdRaw is int ? meterIdRaw : int.tryParse('$meterIdRaw');
-      if (meterId != null && knownMeterIds.contains(meterId)) {
-        return true;
-      }
-    }
-
+    if (affectsMeterAccount(e, widget.accountId)) return true;
+    final known = _summary?.items;
+    if (known != null && known.any((m) => affectsMeter(e, m.id))) return true;
     return false;
   }
 

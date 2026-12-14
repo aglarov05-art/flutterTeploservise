@@ -1,11 +1,13 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/gis_details_models.dart';
+import '../models/permission_key.dart';
+import '../providers/offline_edit_permission.dart';
+import '../services/permission_service.dart';
 import '../services/gis_details_service.dart';
-import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -37,6 +39,8 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
 
   bool _loading = true;
   bool _saving = false;
+  int _loadRequest = 0;
+  bool _refreshPending = false;
   String? _error;
   String _search = '';
   bool _onlyFilled = false;
@@ -59,36 +63,45 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
     _conflictCtrl = LiveConflictController(
       entityType: 'gis_parameter',
       entityId: widget.ownerId,
-      readCurrentValues: () => Map<String, dynamic>.from(_values),
+      detectChanges: true,
+      readCurrentValues: () => {
+        for (final key in {..._values.keys, ..._initial.keys}) key: _values[key],
+      },
+      onCleanPatch: (patch) {
+        if (!mounted) return;
+        setState(() {
+          for (final entry in patch.entries) {
+            if (entry.value == null || entry.value == '') {
+              _values.remove(entry.key);
+            } else {
+              _values[entry.key] = entry.value.toString();
+            }
+          }
+        });
+      },
       onAcceptServerData: (_) => _load(silent: false),
     );
     _load();
     subscribeRealtime(
       {'gis_parameter'},
-      onEvents: (events) {
-        final latest = events.last;
-        if (!_dirty) {
-          _load(silent: true);
+      readsFromServer: true,
+      onEvents: (_) {
+        if (_saving) {
+          _refreshPending = true;
         } else {
-          _conflictCtrl.markDirty('params');
-          _conflictCtrl.handleRemoteEvent(
-            RealtimeDomainEvent(
-              entityType: 'gis_parameter',
-              action: RealtimeAction.update,
-              rawAction: 'update',
-              entityId: '${widget.ownerId}',
-              updatedAt: latest.updatedAt,
-              actorName: latest.actorName,
-              entityData: {'params': latest.updatedAt ?? DateTime.now().toIso8601String()},
-              receivedAt: latest.receivedAt,
-            ),
-          );
+          _load(silent: !_loading);
         }
       },
-      where: (e) =>
-          e.action == RealtimeAction.reload ||
-          e.parentId == widget.ownerId ||
-          e.locationId == widget.ownerId,
+      where: (e) {
+        if (e.isBulkReload) return true;
+        final group = e.changes?['group_key'];
+        final owner = e.changes?['owner_type'];
+        if (group != null && group != widget.groupKey) return false;
+        if (owner != null && owner != widget.ownerType) return false;
+        return e.affectsId(widget.ownerId) ||
+            e.parentId == widget.ownerId ||
+            (widget.ownerType == 'house' && e.locationId == widget.ownerId);
+      },
     );
   }
 
@@ -118,6 +131,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
+    final request = ++_loadRequest;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -131,34 +145,39 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
         ownerId: widget.ownerId,
         groupKey: widget.groupKey,
       );
+      if (!mounted || request != _loadRequest) return;
       final loaded = <String, String>{
         for (final e in saved)
           if ((e.value ?? '').isNotEmpty) e.paramName: e.value!,
       };
-      _values
-        ..clear()
-        ..addAll(loaded);
-      _initial = Map.of(loaded);
-      _conflictCtrl.resetDirty(newBaseVersion: _latestServerTimestamp(saved));
-    } on DioException catch (e) {
-      _error = _message(e);
+      final version = _latestServerTimestamp(saved);
+      if (silent && (_dirty || _conflictCtrl.hasConflict)) {
+        _conflictCtrl.applySnapshot({
+          for (final name in {..._initial.keys, ...loaded.keys, ..._values.keys})
+            name: loaded[name],
+        }, version: version);
+        _initial = Map.of(loaded);
+      } else {
+        _values
+          ..clear()
+          ..addAll(loaded);
+        _initial = Map.of(loaded);
+        _conflictCtrl.resetDirty(newBaseVersion: version);
+      }
     } catch (e) {
-      _error = '$e';
+      if (!mounted || request != _loadRequest || silent) return;
+      _error = ErrorMessageMapper.map(e);
     }
     if (mounted) setState(() => _loading = false);
   }
 
-  String _message(Object error) {
-    if (error is DioException) {
-      final data = error.response?.data;
-      if (data is Map && data['detail'] != null) return '${data['detail']}';
-      return error.message ?? 'Ошибка сети';
-    }
-    return '$error';
-  }
-
   Future<void> _save() async {
-    if (!_conflictCtrl.canSave) return;
+    if (_saving || !_dirty || _conflictCtrl.hasWarning ||
+        !ref.read(writeAccessProvider) ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate)) {
+      return;
+    }
+    ++_loadRequest;
     setState(() => _saving = true);
     try {
       final result = await ref.read(gisDetailsServiceProvider).saveParams(
@@ -175,9 +194,6 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
         for (final e in result.params)
           if ((e.value ?? '').isNotEmpty) e.paramName: e.value!,
       };
-      _conflictCtrl.resetDirty(
-        newBaseVersion: result.updatedAt ?? _latestServerTimestamp(result.params),
-      );
       setState(() {
         _values
           ..clear()
@@ -185,30 +201,30 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
         _initial = Map.of(applied);
         _saving = false;
       });
-      _showSaved(result.warnings);
-    } on DioException catch (e) {
-      if (_conflictCtrl.handleHttpConflict(e)) {
-        if (mounted) setState(() => _saving = false);
-        return;
-      }
-      if (mounted) {
-        setState(() => _saving = false);
-        _showError(_message(e));
-      }
+      _conflictCtrl.resetDirty(
+        newBaseVersion: result.updatedAt ?? _latestServerTimestamp(result.params),
+      );
+      _showSaved(result.warnings, queued: result.queued);
     } catch (e) {
-      if (mounted) {
-        setState(() => _saving = false);
-        _showError('$e');
+      if (!mounted) return;
+      setState(() => _saving = false);
+      if (!_conflictCtrl.handleHttpConflict(e)) {
+        _showError(ErrorMessageMapper.map(e));
+      }
+    } finally {
+      if (mounted && _refreshPending) {
+        _refreshPending = false;
+        _load(silent: true);
       }
     }
   }
 
-  void _showSaved(List<String> warnings) {
+  void _showSaved(List<String> warnings, {required bool queued}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger.hideCurrentSnackBar();
     if (warnings.isEmpty) {
       messenger.showSnackBar(SnackBar(
-        content: const Text('Сведения сохранены'),
+        content: Text(queued ? 'Сведения сохранены на устройстве и ожидают отправки' : 'Сведения сохранены'),
         backgroundColor: AppTheme.green(context),
         duration: const Duration(seconds: 2),
       ));
@@ -290,6 +306,8 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final writable = ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate) &&
+        ref.watch(writeAccessProvider);
     final catalog = ref.watch(gisCatalogProvider);
 
     return PopScope(
@@ -334,7 +352,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
           child: IosAdaptiveBody(
             child: catalog.when(
               loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => _buildError('Не удалось получить каталог: $e'),
+              error: (e, _) => _buildError(ErrorMessageMapper.map(e)),
               data: (groups) {
                 final group =
                     groups.where((g) => g.key == widget.groupKey).firstOrNull;
@@ -363,10 +381,10 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
           ),
         ),
         floatingActionButton: catalog.maybeWhen(
-          data: (_) => _loading || _error != null
+          data: (_) => !writable || _loading || _error != null
               ? null
               : FloatingActionButton.extended(
-                  onPressed: _saving ? null : _save,
+                  onPressed: _saving || !_dirty ? null : _save,
                   backgroundColor:
                       _dirty ? AppTheme.accent(context) : Colors.blueGrey,
                   icon: _saving
@@ -621,6 +639,13 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
 
   Widget _buildParamField(GisParamDef param) {
     final value = _values[param.name];
+    if (!ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate) ||
+        !ref.watch(writeAccessProvider)) {
+      return ListTile(
+        title: Text(_fieldLabel(param)),
+        subtitle: Text(value == null || value.isEmpty ? 'Не заполнено' : value),
+      );
+    }
 
     if (param.values.isNotEmpty) {
       return SelectWithCustomInput(

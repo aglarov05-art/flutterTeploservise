@@ -6,6 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'base_api_service.dart';
 import 'offline_auth_vault_service.dart';
+import '../models/permission_key.dart';
+import 'user_cache_service.dart';
+import 'tenant_service.dart';
+import '../database/offline_identity.dart';
 import '../utils/app_logger.dart';
 
 /// Riverpod provider for [PermissionService].
@@ -51,6 +55,11 @@ class PermissionSnapshot {
   /// операций вроде полной очистки данных), но доступ к функциям не даёт.
   bool hasPermission(String key) => permissions[key] ?? false;
 
+  bool get hasReportAccess =>
+      hasPermission(PermissionKey.reportRead) ||
+      hasPermission(PermissionKey.analyticsRead) ||
+      hasPermission(PermissionKey.accountRead);
+
   PermissionSnapshot copyWith({
     Map<String, bool>? permissions,
     int? version,
@@ -73,6 +82,7 @@ class PermissionSnapshot {
 class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   Future<void>? _inFlightLoad;
   Future<void>? _cacheLoadFuture;
+  int _generation = 0;
 
   @override
   PermissionSnapshot build() {
@@ -82,10 +92,11 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   }
 
   Future<void> _loadCached() async {
+    final generation = _generation;
     try {
       final service = ref.read(permissionServiceProvider);
       final cached = await service.loadCachedPermissions();
-      if (cached == null) return;
+      if (!ref.mounted || generation != _generation || cached == null) return;
       // Кэш читается асинхронно и может прийти ПОСЛЕ ответа сервера. Тогда
       // применять его нельзя: вернули бы старые права поверх свежих.
       if (state.isLoaded) return;
@@ -94,6 +105,11 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
       // В изолированных unit-тестах или при недоступном хранилище кэш прав
       // может быть недоступен — не роняем необработанным Future.
     }
+  }
+
+  /// Wait for local disk only. A network check must never block startup.
+  Future<void> restoreCached() async {
+    await _cacheLoadFuture;
   }
 
   /// Гарантирует, что права загружены (либо с сервера, либо из кэша),
@@ -123,18 +139,21 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   /// теряет — причина уходит в `lastPermissionLoadError`, и экран профиля
   /// отличает «не загрузилось» от «запрещено».
   Future<void> loadFromServer() {
-    return _inFlightLoad ??= _doLoadFromServer().whenComplete(() {
-      _inFlightLoad = null;
+    final generation = _generation;
+    return _inFlightLoad ??= _doLoadFromServer(generation).whenComplete(() {
+      if (generation == _generation) _inFlightLoad = null;
     });
   }
 
-  Future<void> _doLoadFromServer() async {
+  Future<void> _doLoadFromServer(int generation) async {
     try {
       final service = ref.read(permissionServiceProvider);
       final snapshot = await service.loadFromServer();
+      if (!ref.mounted || generation != _generation) return;
       if (snapshot != null) {
         state = snapshot;
         unawaited(ref.read(offlineAuthVaultProvider).updatePermissions(snapshot));
+        await service.saveToCache(snapshot);
       }
     } catch (e) {
       lastPermissionLoadError = 'Непредвиденная ошибка: $e';
@@ -178,10 +197,14 @@ class PermissionStateNotifier extends Notifier<PermissionSnapshot> {
   }
 
   /// Сброс при логауте.
-  void clear() {
+  Future<void> clear() {
+    // Запоздалые ответы прежней сессии не должны восстановить её снимок.
+    _generation++;
+    _inFlightLoad = null;
+    _cacheLoadFuture = null;
     final service = ref.read(permissionServiceProvider);
     state = const PermissionSnapshot();
-    service.clearCache();
+    return service.clearCache();
   }
 }
 
@@ -233,8 +256,6 @@ class PermissionService {
           isAdmin: isAdmin,
         );
 
-        await saveToCache(snapshot);
-
         lastPermissionLoadError = null;
         _permLog('OK: ${permissions.length} perms, v$version, admin=$isAdmin');
         if (!permissions.containsKey('heating_network.read') &&
@@ -267,6 +288,9 @@ class PermissionService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final json = jsonEncode({
+        'server': OfflineIdentityNotifier.serverKey(_dio.options.baseUrl),
+        'org': TenantService.currentOrganizationId,
+        'user': UserCacheService.current?.id,
         'permissions': snapshot.permissions,
         'version': snapshot.version,
         'isAdmin': snapshot.isAdmin,
@@ -284,6 +308,12 @@ class PermissionService {
       if (raw == null) return null;
 
       final data = jsonDecode(raw) as Map<String, dynamic>;
+      if (data.containsKey('server') &&
+          (data['server'] != OfflineIdentityNotifier.serverKey(_dio.options.baseUrl) ||
+           data['org'] != TenantService.currentOrganizationId ||
+           (data['user'] != null && data['user'] != UserCacheService.current?.id))) {
+        return null;
+      }
       final rawPerms = data['permissions'] as Map<String, dynamic>? ?? {};
       final permissions = rawPerms.map((k, v) => MapEntry(k, v == true));
 

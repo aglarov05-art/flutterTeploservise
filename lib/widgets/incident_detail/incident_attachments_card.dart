@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -131,10 +131,14 @@ class _IncidentAttachmentsCardState
             ? MultipartFile.fromBytes(pickedFile.bytes!, filename: pickedFile.name)
             : await MultipartFile.fromFile(pickedFile.path!, filename: pickedFile.name),
       });
-      await dio.post('/incidents/${widget.incidentId}/attachments',
+      final saved = await dio.post('/incidents/${widget.incidentId}/attachments',
           data: form);
       await _load();
-      if (mounted) _toast('Документ приложен', AppTheme.green(context));
+      if (mounted) {
+        _toast(saved.extra['offline_queued'] == true
+          ? 'Документ сохранён и будет отправлен при появлении связи'
+          : 'Документ приложен', AppTheme.green(context));
+      }
     } on DioException catch (e) {
       final detail = e.response?.data;
       if (mounted) {
@@ -185,9 +189,8 @@ class _IncidentAttachmentsCardState
           Directory('${dir.path}/incident_attachments/${widget.incidentId}');
       await target.create(recursive: true);
       final file = File('${target.path}/${id}_$name');
-      // Вложение после загрузки не меняется (правка = удалить и загрузить
-      // заново, с новым id), поэтому скачанный ранее файл переиспользуем.
-      if (await file.exists() && await file.length() > 0) return file;
+      // Читаем через кэш текущего сотрудника. Временный файл от другого
+      // сервера или сотрудника не может подтверждать доступ к документу.
 
       final resp = await ref.read(dioProvider).get<List<int>>(
             '/incidents/${widget.incidentId}/attachments/$id/file',

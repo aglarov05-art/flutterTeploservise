@@ -14,6 +14,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../models/telemetry_models.dart';
 import '../../../providers/boiler_digital_twin_provider.dart';
 import '../../../services/telemetry_service.dart';
+import '../../../services/equipment_service.dart';
+import '../../../utils/realtime_screen_mixin.dart';
+import '../../live_conflict_guard.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
 
@@ -54,7 +57,11 @@ class TelemetrySettingsSheet extends ConsumerStatefulWidget {
 }
 
 class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, RealtimeScreenMixin<TelemetrySettingsSheet> {
+  late final LiveConflictController _settings;
+  int _devicesRequest = 0;
+  int _qualityRequest = 0;
+  int _commissioningRequest = 0;
   late final TabController _tabs;
 
   // Вкладка 1: Замер смены
@@ -137,8 +144,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     _autoIncidentMinCtrl = TextEditingController(
         text: (c.autoCreateIncidentDelaySec / 60.0).round().clamp(1, 120).toString());
     _escalationRoles = c.escalationRoleIds.isNotEmpty
-        ? c.escalationRoleIds.toSet()
-        : <String>{'ADMIN', 'MANAGER'};
+        ? c.escalationRoleIds.map((r) => r == 'MANAGER' ? 'SITE_MANAGER' : r).toSet()
+        : <String>{'ADMIN', 'SITE_MANAGER'};
     _autoIncident = c.autoCreateIncident;
     _pushOnAlarm = c.pushOnAlarm;
     _pushOnCritical = c.pushOnCritical;
@@ -146,13 +153,110 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     _visualMode = c.twinVisualMode;
     _customUrlCtrl = TextEditingController(text: c.customSchematicUrl ?? '');
 
+    _settings = LiveConflictController(
+      entityType: 'telemetry_config',
+      entityId: widget.boilerHouseId,
+      detectChanges: true,
+      readCurrentValues: _readDraft,
+      onCleanPatch: _applyPatch,
+    )..addListener(() { if (mounted) setState(() {}); });
+    _settings.resetDirty();
+    ref.listenManual(boilerDigitalTwinProvider(widget.boilerHouseId).select(
+      (state) => state.twin?.config,
+    ), (previous, next) {
+      if (mounted && next != null) _settings.applySnapshot(_readConfig(next));
+    });
+    subscribeRealtime(
+      const {'telemetry_device', 'telemetry_commissioning', 'telemetry_config'},
+      where: (event) => affectsBoilerHouse(event, widget.boilerHouseId),
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((e) => e.matchesEntity('telemetry_device'))) _loadDevices();
+        if (events.any((e) => e.matchesEntity('telemetry_commissioning'))) _loadCommissioning();
+        _loadDataQuality();
+      },
+    );
     _loadDevices();
     _loadCommissioning();
     _loadDataQuality();
   }
 
+  Map<String, TextEditingController> get _settingsEditors => {
+    'min_gas_pressure_kgf': _minGasCtrl,
+    'max_makeup_flow_t_h': _maxMakeupCtrl,
+    'target_efficiency_pct': _targetEffCtrl,
+    'temp_deviation_warn_c': _tempDevCtrl,
+    'offline_timeout_seconds': _offlineSecCtrl,
+    'escalation_minutes': _escalationMinCtrl,
+    'auto_incident_minutes': _autoIncidentMinCtrl,
+    'custom_schematic_url': _customUrlCtrl,
+    'hardware_spec_notes': _commNotesCtrl,
+  };
+
+  Map<String, dynamic> _readDraft() => {
+    for (final e in _settingsEditors.entries) e.key: e.value.text.trim(),
+    'temp_curve_code': _curveCode,
+    'pressure_unit': _pressureUnit,
+    'escalation_role_ids': _escalationRoles.toList()..sort(),
+    'auto_create_incident': _autoIncident,
+    'push_on_alarm': _pushOnAlarm,
+    'push_on_critical': _pushOnCritical,
+    'twin_visual_mode': _visualMode,
+    'current_stage': _commStage,
+    'points': [for (final p in _commPoints) p.toJson()],
+  };
+
+  Map<String, dynamic> _readConfig(BoilerTelemetryConfigModel config) => {
+    'temp_curve_code': config.tempCurveCode,
+    'pressure_unit': config.pressureUnit,
+    'min_gas_pressure_kgf': config.minGasPressureKgf.toStringAsFixed(2),
+    'max_makeup_flow_t_h': config.maxMakeupFlowTH.toStringAsFixed(1),
+    'target_efficiency_pct': config.targetEfficiencyPct.toStringAsFixed(0),
+    'temp_deviation_warn_c': config.tempDeviationWarnC.toStringAsFixed(1),
+    'offline_timeout_seconds': config.offlineTimeoutSeconds.toString(),
+    'escalation_minutes': (config.escalationDelaySec / 60).round().clamp(1, 120).toString(),
+    'auto_incident_minutes': (config.autoCreateIncidentDelaySec / 60).round().clamp(1, 120).toString(),
+    'escalation_role_ids': config.escalationRoleIds.isEmpty ? ['ADMIN', 'SITE_MANAGER']
+        : (config.escalationRoleIds.map((r) => r == 'MANAGER' ? 'SITE_MANAGER' : r).toSet().toList()..sort()),
+    'auto_create_incident': config.autoCreateIncident,
+    'push_on_alarm': config.pushOnAlarm,
+    'push_on_critical': config.pushOnCritical,
+    'twin_visual_mode': config.twinVisualMode,
+    'custom_schematic_url': config.customSchematicUrl ?? '',
+  };
+
+  void _applyPatch(Map<String, dynamic> fields) {
+    for (final e in _settingsEditors.entries) {
+      if (fields.containsKey(e.key)) e.value.text = fields[e.key].toString();
+    }
+    _curveCode = fields['temp_curve_code'] ?? _curveCode;
+    _pressureUnit = fields['pressure_unit'] ?? _pressureUnit;
+    _autoIncident = fields['auto_create_incident'] ?? _autoIncident;
+    _pushOnAlarm = fields['push_on_alarm'] ?? _pushOnAlarm;
+    _pushOnCritical = fields['push_on_critical'] ?? _pushOnCritical;
+    _visualMode = fields['twin_visual_mode'] ?? _visualMode;
+    _commStage = fields['current_stage'] ?? _commStage;
+    if (fields.containsKey('escalation_role_ids')) {
+      _escalationRoles = (fields['escalation_role_ids'] as List).cast<String>().toSet();
+    }
+    if (fields.containsKey('points')) {
+      _commPoints = (fields['points'] as List).cast<Map<String, dynamic>>()
+          .map(CommissioningPointModel.fromJson).toList();
+    }
+  }
+
+  void _applyCommissioning(BoilerTelemetryCommissioningModel model) {
+    _commissioning = model;
+    _settings.applySnapshot({
+      'current_stage': model.currentStage,
+      'points': [for (final point in model.points) point.toJson()],
+      'hardware_spec_notes': model.hardwareSpecNotes ?? '',
+    });
+  }
+
   @override
   void dispose() {
+    _settings.dispose();
     _tabs.dispose();
     for (final ctrl in [
       _tSupCtrl,
@@ -184,18 +288,19 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       double.tryParse(c.text.trim().replaceAll(',', '.'));
 
   Future<void> _loadDevices() async {
+    final request = ++_devicesRequest;
     try {
       final list = await ref
           .read(telemetryServiceProvider)
           .fetchDevices(widget.boilerHouseId);
-      if (mounted) {
+      if (mounted && request == _devicesRequest) {
         setState(() {
           _devices = list;
           _loadingDevices = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingDevices = false);
+      if (mounted && request == _devicesRequest) setState(() => _loadingDevices = false);
     }
   }
 
@@ -330,6 +435,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               icon: Icons.tune_rounded,
               iconColor: accent,
             ),
+            LiveConflictBanner(controller: _settings, entityLabel: 'Настройки телеметрии'),
             TabBar(
               controller: _tabs,
               isScrollable: true,
@@ -554,10 +660,9 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
                 runSpacing: 6,
                 children: [
                   for (final r in const [
-                    ('MANAGER', 'Руководитель'),
+                    ('SITE_MANAGER', 'Начальник участка'),
                     ('ADMIN', 'Администратор'),
                     ('DISPATCHER', 'Диспетчер'),
-                    ('ENGINEER', 'Инженер'),
                   ])
                     GestureDetector(
                       key: ValueKey('settings_esc_role_${r.$1}'),
@@ -651,7 +756,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               backgroundColor: accent,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            onPressed: _saving ? null : _saveThresholds,
+            onPressed: _saving || _settings.hasWarning ? null : _saveThresholds,
             icon: const Icon(Icons.save_rounded),
             label: const Text('Сохранить уставки', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
@@ -845,7 +950,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               backgroundColor: accent,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            onPressed: _saving ? null : _saveVisualMode,
+            onPressed: _saving || _settings.hasWarning ? null : _saveVisualMode,
             icon: const Icon(Icons.check_rounded),
             label: const Text('Применить режим схемы', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
@@ -855,19 +960,17 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _loadCommissioning() async {
+    final request = ++_commissioningRequest;
     try {
       final c = await ref.read(telemetryServiceProvider).fetchCommissioning(widget.boilerHouseId);
-      if (mounted) {
+      if (mounted && request == _commissioningRequest) {
         setState(() {
-          _commissioning = c;
-          _commStage = c.currentStage;
-          _commPoints = c.points;
-          _commNotesCtrl.text = c.hardwareSpecNotes ?? '';
+          _applyCommissioning(c);
           _loadingComm = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingComm = false);
+      if (mounted && request == _commissioningRequest) setState(() => _loadingComm = false);
     }
   }
 
@@ -882,9 +985,8 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
           );
       if (mounted) {
         setState(() {
-          _commissioning = updated;
-          _commStage = updated.currentStage;
-          _commPoints = updated.points;
+          ++_commissioningRequest;
+          _applyCommissioning(updated);
           _saving = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
@@ -902,16 +1004,17 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
   }
 
   Future<void> _loadDataQuality() async {
+    final request = ++_qualityRequest;
     try {
       final dq = await ref.read(telemetryServiceProvider).fetchDataQuality(widget.boilerHouseId);
-      if (mounted) {
+      if (mounted && request == _qualityRequest) {
         setState(() {
           _dataQuality = dq;
           _loadingDq = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingDq = false);
+      if (mounted && request == _qualityRequest) setState(() => _loadingDq = false);
     }
   }
 
@@ -924,7 +1027,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       await _loadDataQuality();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Тестовый пакет успешно принят и обработан')),
+          const SnackBar(content: Text('Тестовый пакет проверен без записи в историю и изменения показаний')),
         );
       }
     } catch (e) {
@@ -1192,7 +1295,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
               backgroundColor: accent,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
             ),
-            onPressed: _saving ? null : _saveCommissioning,
+            onPressed: _saving || _settings.hasWarning ? null : _saveCommissioning,
             icon: const Icon(Icons.save_rounded),
             label: const Text('Сохранить паспорт дооснащения', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
@@ -1220,6 +1323,9 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     final owenJson = dq != null && dq.gatewayConfigs['owen_plc210'] != null
         ? const JsonEncoder.withIndent('  ').convert(dq.gatewayConfigs['owen_plc210'])
         : '';
+    final peJson = dq?.gatewayConfigs['owen_pe210'] == null
+        ? ''
+        : const JsonEncoder.withIndent('  ').convert(dq!.gatewayConfigs['owen_pe210']);
     final lersJson = dq != null && dq.gatewayConfigs['lers_uchet'] != null
         ? const JsonEncoder.withIndent('  ').convert(dq.gatewayConfigs['lers_uchet'])
         : '';
@@ -1227,6 +1333,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     final pyCmd = dq?.gatewayConfigs['python_example']?.toString() ?? '';
 
     final activeSnippet = switch (_gatewayPreviewTab) {
+      'pe' => peJson,
       'lers' => lersJson,
       'curl' => curlCmd,
       'python' => pyCmd,
@@ -1393,17 +1500,18 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
             ),
           ),
         ],
-        if (owenJson.isNotEmpty || curlCmd.isNotEmpty || pyCmd.isNotEmpty) ...[
+        if (owenJson.isNotEmpty || peJson.isNotEmpty || lersJson.isNotEmpty || curlCmd.isNotEmpty || pyCmd.isNotEmpty) ...[
           const SizedBox(height: 12),
-          const IosSectionHeader('Готовый шаблон интеграции ОВЕН ПЛК210 / ЛЭРС'),
+          const IosSectionHeader('Шаблоны интеграции ОВЕН и ЛЭРС'),
           IosGlassCard(
             padding: const EdgeInsets.all(12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 IosSegmentedControl<String>(
-                  segments: const {
-                    'owen': 'ОВЕН',
+                  segments: {
+                    'owen': 'ПЛК210',
+                    if (peJson.isNotEmpty) 'pe': 'ПЭ210',
                     'lers': 'ЛЭРС',
                     'curl': 'curl',
                     'python': 'Python',

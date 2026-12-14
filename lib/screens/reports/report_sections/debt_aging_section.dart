@@ -210,17 +210,18 @@ class DebtAgingSection extends StatelessWidget {
                 ],
 
                 // 3. Корзины старения по сроку неоплаты
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Text(
+                    Text(
                         'По давности неоплаты',
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w700,
                           color: cs.onSurface.withAlpha(185),
                         ),
-                      ),
                     ),
                     if (onBucketTap != null)
                       Container(
@@ -234,12 +235,14 @@ class DebtAgingSection extends StatelessWidget {
                           children: [
                             Icon(Icons.touch_app_rounded, size: 12, color: AppTheme.accent(context)),
                             const SizedBox(width: 4),
-                            Text(
-                              'Нажмите для просмотра платежей',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.accent(context),
+                            Flexible(
+                              child: Text(
+                                'Нажмите для просмотра платежей',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppTheme.accent(context),
+                                ),
                               ),
                             ),
                           ],

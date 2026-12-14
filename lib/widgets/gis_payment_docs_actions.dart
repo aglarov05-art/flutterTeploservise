@@ -363,7 +363,7 @@ Future<void> runGisPaymentDocsExport(
       period: options.period,
       accountIds: accountIds,
     );
-    final mime = result.fileName.toLowerCase().endsWith('.zip')
+    final mime = result.isArchive
         ? 'application/zip'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -375,25 +375,14 @@ Future<void> runGisPaymentDocsExport(
     );
     if (!context.mounted) return;
 
-    if (!result.hasStats && result.problems == 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-            'Файл готов. Загрузите его в ГИС ЖКХ, а затем верните '
-            '«…_Результат.xlsx» в раздел «ГИС ЖКХ» (шаг 2 для квитирования).',
-          ),
-          backgroundColor: AppTheme.green(context),
-        ),
-      );
-      return;
-    }
-
-    if (result.skipped == 0 && result.problems == 0) {
+    const archiveHint = 'Распакуйте ZIP и загрузите каждый файл в ГИС ЖКХ.';
+    if (!result.hasIssues) {
+      final total = result.hasStats ? 'Записей в выгрузке ${result.exported}. ' : '';
+      final next = result.isArchive ? archiveHint : 'Загрузите файл в ГИС ЖКХ.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Файл готов: ${result.exported} записей. Загрузите его в ГИС ЖКХ, '
-            'затем верните «…_Результат.xlsx» в раздел «ГИС ЖКХ» (шаг 2 для квитирования).',
+            '$total$next Затем верните «…_Результат.xlsx» в раздел «ГИС ЖКХ» для квитирования.',
           ),
           backgroundColor: AppTheme.green(context),
         ),
@@ -466,18 +455,22 @@ Future<void> runGisPaymentDocsExport(
                               ),
                           ],
                         ),
-                        const SizedBox(height: 12),
-                        IosGlassCard(
-                          padding: const EdgeInsets.all(12),
-                          child: const Text(
-                            'Портал сопоставляет записи по идентификаторам (ЖКУ, тариф, услуги). '
-                            'Документы без них не попали в файл — заполните данные и выгрузите снова.\n'
-                            'После загрузки ПД на портал обязательно загрузите файл '
-                            '«…_Результат.xlsx» обратно в приложение (раздел «ГИС ЖКХ») — '
-                            'без этого шага при квитировании возможна ошибка SRV012008.',
-                            style: TextStyle(fontSize: 12.5, height: 1.4),
+                        if (result.problems > 0 || result.skipped > 0) ...[
+                          const SizedBox(height: 12),
+                          IosGlassCard(
+                            padding: const EdgeInsets.all(12),
+                            child: const Text(
+                              'Проверьте список проблем и исправьте данные перед повторной выгрузкой.\n'
+                              'После загрузки ПД на портал верните файл «…_Результат.xlsx» '
+                              'в раздел «ГИС ЖКХ» для квитирования.',
+                              style: TextStyle(fontSize: 12.5, height: 1.4),
+                            ),
                           ),
-                        ),
+                        ],
+                        if (result.isArchive) ...[
+                          const SizedBox(height: 12),
+                          const Text(archiveHint),
+                        ],
                         if (result.warnings.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(

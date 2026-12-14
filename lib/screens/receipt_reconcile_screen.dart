@@ -65,7 +65,11 @@ class _ReceiptReconcileScreenState
   String? _historyError;
   final Set<int> _undoingIds = {};
 
-  StreamSubscription<RealtimeDomainEvent>? _wsSub;
+  StreamSubscription<List<RealtimeDomainEvent>>? _wsSub;
+  int _historyRequest = 0;
+  int _batchRequest = 0;
+  bool _refreshingHistory = false;
+  bool _refreshingBatches = false;
 
   @override
   void initState() {
@@ -101,60 +105,96 @@ class _ReceiptReconcileScreenState
 
   void _attachRealtime() {
     final bus = ref.read(realtimeEventBusProvider);
-    _wsSub = bus.onEntity('receipt_reconcile').listen((event) {
+    _wsSub = bus.onEntitiesCoalesced(const {'receipt_reconcile'}, readsFromServer: true).listen((events) {
       if (!mounted) return;
-
-      ReceiptReconcileItemModel? parseWithMerge(
-        List<ReceiptReconcileItemModel> list,
-        Map<String, dynamic> json,
-      ) {
-        final incoming = ReceiptReconcileItemModel.fromJson(json);
-        if (incoming.id == 0) return null;
-        final existingIdx = list.indexWhere((e) => e.id == incoming.id);
-        if (existingIdx >= 0) {
-          return list[existingIdx].mergeWsSummary(incoming);
-        }
-        return incoming;
-      }
-
-      // 1) In-place патч истории сверок (не сбрасываем скролл и фильтры!)
-      final patchedHistory = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
-        _historyItems,
-        event,
-        idOf: (it) => it.id,
-        fromJson: (json) => parseWithMerge(_historyItems, json),
-      );
-
-      // 2) In-place патч текущего открытого пакета (элементы всех активных пакетов сессии)
-      List<ReceiptReconcileItemModel>? patchedBatch;
-      if (_activeBatches.isNotEmpty) {
-        final activeIds = _activeBatches.map((b) => b.id).toSet();
-        patchedBatch = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
-          _batchItems,
-          event,
-          idOf: (it) => it.id,
-          fromJson: (json) => parseWithMerge(_batchItems, json),
-          matchesFilter: (it) => activeIds.contains(it.batchId),
-          prependOnCreate: false,
-        );
-      }
-
-      if (patchedHistory == null) {
+      if (_refreshingHistory || _refreshingBatches ||
+          !events.every((event) => event.entityType == 'receipt_reconcile' &&
+              !event.isBulkReload && _patchItem(event))) {
         _loadHistory(silent: true);
-      } else {
-        setState(() {
-          _historyItems = patchedHistory;
-          if (patchedBatch != null) {
-            _batchItems = patchedBatch;
-          }
-        });
+        _refreshBatches();
       }
     });
+  }
+
+  Future<void> _refreshBatches() async {
+    if (_activeBatches.isEmpty ||
+        !ref.read(permissionStateProvider).hasPermission(PermissionKey.receiptReconcileRead)) {
+      return;
+    }
+    final request = ++_batchRequest;
+    _refreshingBatches = true;
+    try {
+      final service = ref.read(receiptReconcileServiceProvider);
+      final items = <ReceiptReconcileItemModel>[];
+      for (final batch in _activeBatches.toList()) {
+        final response = await service.getItems(batchId: batch.id, limit: 200);
+        if (!mounted || request != _batchRequest) return;
+        items.addAll(response.items);
+      }
+      setState(() {
+        _batchItems = items;
+        _batchError = null;
+      });
+    } catch (error) {
+      if (mounted && request == _batchRequest) {
+        setState(() => _batchError = ReceiptReconcileService.extractErrorMessage(error));
+      }
+    } finally {
+      if (request == _batchRequest) _refreshingBatches = false;
+    }
+  }
+
+  bool _patchItem(RealtimeDomainEvent event) {
+    ReceiptReconcileItemModel? parseWithMerge(
+      List<ReceiptReconcileItemModel> list,
+      Map<String, dynamic> json,
+    ) {
+      final incoming = ReceiptReconcileItemModel.fromJson(json);
+      if (incoming.id == 0) return null;
+      final existingIdx = list.indexWhere((e) => e.id == incoming.id);
+      if (existingIdx >= 0) {
+        return list[existingIdx].mergeWsSummary(incoming);
+      }
+      return incoming;
+    }
+
+    // 1) In-place патч истории сверок (не сбрасываем скролл и фильтры!)
+    final patchedHistory = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
+      _historyItems,
+      event,
+      idOf: (it) => it.id,
+      fromJson: (json) => parseWithMerge(_historyItems, json),
+    );
+
+    // 2) In-place патч текущего открытого пакета (элементы всех активных пакетов сессии)
+    List<ReceiptReconcileItemModel>? patchedBatch;
+    if (_activeBatches.isNotEmpty) {
+      final activeIds = _activeBatches.map((b) => b.id).toSet();
+      patchedBatch = RealtimeListPatcher.apply<ReceiptReconcileItemModel>(
+        _batchItems,
+        event,
+        idOf: (it) => it.id,
+        fromJson: (json) => parseWithMerge(_batchItems, json),
+        matchesFilter: (it) => activeIds.contains(it.batchId),
+        prependOnCreate: false,
+      );
+    }
+
+    if (patchedHistory == null || (_activeBatches.isNotEmpty && patchedBatch == null)) {
+      return false;
+    }
+    setState(() {
+      _historyItems = patchedHistory;
+      if (patchedBatch != null) _batchItems = patchedBatch;
+    });
+    return true;
   }
 
   Future<void> _loadHistory({bool silent = false}) async {
     final perms = ref.read(permissionStateProvider);
     if (!perms.hasPermission(PermissionKey.receiptReconcileRead)) return;
+    final request = ++_historyRequest;
+    _refreshingHistory = true;
 
     if (!silent) {
       setState(() {
@@ -165,19 +205,22 @@ class _ReceiptReconcileScreenState
     try {
       final service = ref.read(receiptReconcileServiceProvider);
       final resp = await service.getItems(limit: 100, offset: 0);
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
       setState(() {
         _historyItems = resp.items;
+        _historyError = null;
         _loadingHistory = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
       setState(() {
         _loadingHistory = false;
         if (!silent) {
           _historyError = ReceiptReconcileService.extractErrorMessage(e);
         }
       });
+    } finally {
+      if (request == _historyRequest) _refreshingHistory = false;
     }
   }
 
@@ -328,6 +371,8 @@ class _ReceiptReconcileScreenState
 
       if (!mounted) return;
       setState(() {
+        ++_batchRequest;
+        _refreshingBatches = false;
         _activeBatches
           ..clear()
           ..addAll(newBatches);
@@ -386,6 +431,8 @@ class _ReceiptReconcileScreenState
 
       if (!mounted) return;
       setState(() {
+        ++_batchRequest;
+        _refreshingBatches = false;
         _activeBatches
           ..clear()
           ..addAll(updatedBatches);

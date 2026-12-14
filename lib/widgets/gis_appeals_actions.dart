@@ -20,8 +20,14 @@ class GisAppealsExportRange {
   final DateTime from;
   final DateTime to;
   final bool onlyUnsent;
+  final bool markSent;
 
-  const GisAppealsExportRange(this.from, this.to, this.onlyUnsent);
+  const GisAppealsExportRange(
+    this.from,
+    this.to,
+    this.onlyUnsent, {
+    this.markSent = true,
+  });
 }
 
 String _dmy(DateTime d) =>
@@ -65,6 +71,7 @@ Future<GisAppealsExportRange?> pickGisAppealsExportRange(
   var from = DateTime(now.year, now.month, 1);
   var to = DateTime(now.year, now.month + 1, 0);
   var onlyUnsent = false;
+  var markSent = true;
 
   void applyPreset(int next) {
     preset = next;
@@ -216,7 +223,8 @@ Future<GisAppealsExportRange?> pickGisAppealsExportRange(
                                 ),
                               ),
                               subtitle: Text(
-                                'Не отправлять в портал повторно',
+                                'Для повторной выгрузки отключите этот фильтр '
+                                'и выберите тот же период.',
                                 style: TextStyle(
                                   fontSize: 12,
                                   color: cs.onSurface.withAlpha(135),
@@ -226,6 +234,35 @@ Future<GisAppealsExportRange?> pickGisAppealsExportRange(
                               onChanged: (v) =>
                                   setSheet(() => onlyUnsent = v),
                             ),
+                            SwitchListTile.adaptive(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 4,
+                              ),
+                              secondary: IosSquircleIcon(
+                                icon: Icons.download_done_rounded,
+                                color: green,
+                                size: 30,
+                              ),
+                              title: const Text(
+                                'Отметить ответы как выгруженные',
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Отметка появится при создании файла. '
+                                'Для проверки без отметки отключите опцию. '
+                                'Загрузите готовый файл на портал вручную.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: cs.onSurface.withAlpha(155),
+                                ),
+                              ),
+                              value: markSent,
+                              onChanged: (v) => setSheet(() => markSent = v),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 18),
@@ -234,7 +271,9 @@ Future<GisAppealsExportRange?> pickGisAppealsExportRange(
                           child: FilledButton.icon(
                             key: const ValueKey('gis_export_confirm_btn'),
                             onPressed: () => Navigator.of(ctx).pop(
-                              GisAppealsExportRange(from, to, onlyUnsent),
+                              GisAppealsExportRange(
+                                from, to, onlyUnsent, markSent: markSent,
+                              ),
                             ),
                             style: FilledButton.styleFrom(
                               backgroundColor: green,
@@ -393,6 +432,7 @@ Future<void> runGisAppealsExport(
           from: range.from,
           to: range.to,
           onlyUnsent: range.onlyUnsent,
+          markSent: range.markSent,
         );
     final mime = result.fileName.toLowerCase().endsWith('.zip')
         ? 'application/zip'
@@ -418,7 +458,7 @@ Future<void> runGisAppealsExport(
       return;
     }
 
-    if (result.skipped == 0 && result.notInWork == 0) {
+    if (!result.hasIssues) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(

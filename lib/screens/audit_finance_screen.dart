@@ -146,7 +146,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         'account',
         'system',
       },
-      window: const Duration(milliseconds: 180),
+      readsFromServer: true,
       onEvents: (_) {
         ref.invalidate(actionLogUsersProvider);
         _loadLogs(silent: true);

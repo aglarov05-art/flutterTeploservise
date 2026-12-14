@@ -59,7 +59,7 @@ class BoilerLiveTelemetryBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final overview =
-        overrideOverview ?? ref.watch(telemetryOverviewProvider)[boilerHouseId];
+        overrideOverview ?? ref.watch(telemetryOverviewProvider.select((items) => items[boilerHouseId]));
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accent = AppTheme.accent(context);
@@ -67,8 +67,8 @@ class BoilerLiveTelemetryBanner extends ConsumerWidget {
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
 
-    final bool hasLive = overview != null && overview.isOnline;
-    final status = overview?.overallStatus ?? 'offline';
+    final bool hasLive = overview?.isLive ?? false;
+    final status = hasLive ? overview!.overallStatus : 'offline';
     final Color statusColor = switch (status) {
       'critical' || 'alarm' => red,
       'warning' => orange,
@@ -78,8 +78,8 @@ class BoilerLiveTelemetryBanner extends ConsumerWidget {
 
     final String statusLabel = overview == null
         ? 'Телеметрия не подключена'
-        : (!overview.isOnline
-            ? 'Нет связи с ПЛК'
+        : (!hasLive
+            ? overview.sourceLabel
             : switch (status) {
                 'critical' || 'alarm' => 'LIVE · Авария',
                 'warning' => 'LIVE · Внимание',
@@ -115,12 +115,12 @@ class BoilerLiveTelemetryBanner extends ConsumerWidget {
         ),
     ];
 
-    final bgColor = overview != null && overview.isOnline
+    final bgColor = hasLive
         ? statusColor.withAlpha(isDark ? 24 : 14)
         : (isDark
             ? Colors.white.withValues(alpha: 0.04)
             : Colors.black.withValues(alpha: 0.03));
-    final borderColor = overview != null && overview.isOnline
+    final borderColor = hasLive
         ? statusColor.withAlpha(isDark ? 80 : 58)
         : AppTheme.glassBorder(context);
 

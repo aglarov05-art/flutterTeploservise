@@ -4,12 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/background_process_gate.dart';
-import '../services/offline_auth_vault_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/realtime_service.dart';
 import '../services/tenant_service.dart';
-import '../services/user_cache_service.dart';
 import '../services/user_service.dart';
-import '../utils/constants.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
 import 'connectivity_provider.dart';
 
 /// ─────────────────────────────────────────────────
@@ -141,12 +141,18 @@ final usersWithPresenceProvider = NotifierProvider<UsersNotifier, UsersState>(
 class UsersNotifier extends Notifier<UsersState> {
   StreamSubscription<Map<String, dynamic>>? _wsSubscription;
   StreamSubscription<void>? _reconnectSubscription;
+  int _generation = 0;
+  int _request = 0;
+  bool _refreshing = false;
 
   @override
   UsersState build() {
     // КРИТИЧНО: следим за сменой организации и userService (смена сервера).
     // Без этого при перелогине в другую организацию таблица пользователей
     // продолжала показывать старых сотрудников до ручного pull-to-refresh.
+    final generation = ++_generation;
+    ++_request;
+    _refreshing = false;
     final orgId = ref.watch(currentOrganizationProvider);
     ref.watch(userServiceProvider);
 
@@ -167,7 +173,7 @@ class UsersNotifier extends Notifier<UsersState> {
     // IMPORTANT: Defer async work to after build() completes.
     // Setting state during synchronous build() execution causes silent failures.
     Future.microtask(() {
-      if (!ref.mounted) return;
+      if (!ref.mounted || generation != _generation) return;
       _init();
     });
 
@@ -176,28 +182,30 @@ class UsersNotifier extends Notifier<UsersState> {
 
   Future<void> _init() async {
     try {
-      await loadUsers();
-      if (!ref.mounted) return;
       _subscribeToWebSocket();
+      await loadUsers();
     } catch (e, st) {
       if (!ref.mounted) return;
       dev.log('UsersNotifier: _init() FAILED: $e\n$st', name: 'PRESENCE');
       state = state.copyWith(
         isLoading: false,
-        error: 'Ошибка инициализации: $e',
+        error: ErrorMessageMapper.map(e),
       );
     }
   }
 
   /// Load all users from API
-  Future<void> loadUsers() async {
+  Future<void> loadUsers({bool silent = false}) async {
     if (!ref.mounted) return;
+    final request = ++_request;
+    _refreshing = true;
     final requestedOrg = TenantService.currentOrganizationId;
-    state = state.copyWith(isLoading: true, error: null);
+    final before = state.presence;
+    if (!silent) state = state.copyWith(isLoading: true, error: null);
     try {
       final userService = ref.read(userServiceProvider);
       final users = await userService.getAllUsers();
-      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+      if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
         return;
       }
 
@@ -218,6 +226,21 @@ class UsersNotifier extends Notifier<UsersState> {
         );
       }
 
+      final liveIds = <int>{};
+      // Список и роли нужны сразу, второй запрос нужен только для карты.
+      // До его завершения подписчики видят уже актуальный состав сотрудников.
+      for (final user in users) {
+        final current = state.presence[user.id];
+        if (current != null && !identical(before[user.id], current)) {
+          liveIds.add(user.id);
+          presenceMap[user.id] = current;
+        }
+      }
+      state = state.copyWith(users: users, presence: Map.of(presenceMap), isLoading: false);
+      _refreshing = false;
+      final published = state.presence;
+      final knownLocations = <int>{};
+
       // Подгружаем свежие координаты активных сотрудников за 12 ч (GET /users/active)
       // только при живой связи и открытом BackgroundProcessGate.
       try {
@@ -225,14 +248,15 @@ class UsersNotifier extends Notifier<UsersState> {
         final allowed = ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed;
         if (!isOffline && allowed) {
           final activeLocs = await userService.getActiveUserLocations();
-          if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+          if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
             return;
           }
+          if (activeLocs.isEmpty) return;
           for (final loc in activeLocs) {
             final uid = int.tryParse(loc['user_id']?.toString() ?? '');
             final lat = (loc['latitude'] as num?)?.toDouble();
             final lng = (loc['longitude'] as num?)?.toDouble();
-            if (uid == null || lat == null || lng == null) continue;
+            if (uid == null || lat == null || lng == null || !presenceMap.containsKey(uid)) continue;
             DateTime? ts;
             final tsRaw = loc['timestamp']?.toString();
             if (tsRaw != null) {
@@ -241,6 +265,7 @@ class UsersNotifier extends Notifier<UsersState> {
               } catch (_) {}
             }
             final prev = presenceMap[uid];
+            knownLocations.add(uid);
             presenceMap[uid] = UserPresence(
               isOnline: prev?.isOnline ?? false,
               lastSeen: ts ?? prev?.lastSeen,
@@ -251,25 +276,34 @@ class UsersNotifier extends Notifier<UsersState> {
         }
       } catch (_) {}
 
-      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+      if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
         return;
       }
 
-      state = state.copyWith(
-        users: users,
-        presence: presenceMap,
-        isLoading: false,
-      );
+      // Не возвращаем удалённых, не затираем входящие изменения ролей
+      // и координаты, пришедшие с начала запроса активных сотрудников.
+      if (knownLocations.isEmpty) return;
+      final merged = Map<int, UserPresence>.of(state.presence);
+      for (final id in knownLocations) {
+        if (!liveIds.contains(id) && merged.containsKey(id) && identical(merged[id], published[id])) {
+          merged[id] = presenceMap[id]!;
+        }
+      }
+      state = state.copyWith(presence: merged);
       dev.log('UsersNotifier: Loaded ${users.length} users', name: 'PRESENCE');
     } catch (e) {
-      if (!ref.mounted || TenantService.currentOrganizationId != requestedOrg) {
+      if (!ref.mounted || request != _request || TenantService.currentOrganizationId != requestedOrg) {
         return;
       }
       state = state.copyWith(
         isLoading: false,
-        error: 'Ошибка загрузки пользователей: $e',
+        error: isNetworkError(e)
+            ? 'На устройстве ещё нет списка сотрудников. Обновите его при подключении.'
+            : ErrorMessageMapper.map(e),
       );
       dev.log('UsersNotifier: Error loading users: $e', name: 'PRESENCE');
+    } finally {
+      if (request == _request) _refreshing = false;
     }
   }
 
@@ -277,6 +311,40 @@ class UsersNotifier extends Notifier<UsersState> {
   void _subscribeToWebSocket() {
     final realtimeService = ref.read(realtimeServiceProvider);
     _wsSubscription = realtimeService.messages.listen(_handleWsMessage);
+    final sub = ref.read(realtimeEventBusProvider).onEntitiesCoalesced(
+      const {'user'},
+      readsFromServer: true,
+      where: (event) => !const {'login', 'logout'}.contains(event.rawAction),
+    ).listen((events) {
+      if (!ref.mounted) return;
+      bool refresh = _refreshing;
+      for (final event in events) {
+        if (event.entityType != 'user' || event.isBulkReload ||
+            event.action == RealtimeAction.batchUpsert) {
+          refresh = true;
+          continue;
+        }
+        if (event.action == RealtimeAction.delete && event.affectedIds != null) {
+          for (final id in event.affectedIds!) {
+            _handleUserUpdate({'action_type': 'delete', 'entity_id': id});
+          }
+        }
+        if (event.action != RealtimeAction.delete && event.entityData == null) {
+          refresh = true;
+          continue;
+        }
+        if (!_handleUserUpdate({
+          'action_type': event.rawAction,
+          'entity_id': event.entityId,
+          'entity_data': event.entityData,
+          'changes': event.changes,
+        })) {
+          refresh = true;
+        }
+      }
+      if (refresh) loadUsers(silent: true);
+    });
+    ref.onDispose(sub.cancel);
     _reconnectSubscription = realtimeService.onReconnect.listen((_) {
       if (!ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed) return;
       dev.log('UsersNotifier: WebSocket reconnected, reloading users', name: 'PRESENCE');
@@ -325,16 +393,17 @@ class UsersNotifier extends Notifier<UsersState> {
       return;
     }
 
-    // Handle user entity updates (action_sync with entity_type=user)
-    if (type == 'action_sync') {
-      final data = message['data'] as Map<String, dynamic>?;
-      if (data != null && data['entity_type'] == 'user') {
-        _handleUserUpdate(data);
-      }
+    // Старые серверы присылают профиль без позиции в журнале.
+    // Версионные кадры поступают через шину после применения в DataSync.
+    if (type == 'action_sync' && data?['entity_type'] == 'user' &&
+        data?['action_log_id'] == null && message['action_log_id'] == null &&
+        (data?['entity_data'] != null || data?['action_type'] == 'delete' ||
+            data?['action_type'] == 'self_delete')) {
+      _handleUserUpdate(data!);
     }
   }
 
-  /// Handle real-time presence event
+  /// Статус подключения устройства.
   void _handlePresenceEvent(Map<String, dynamic> message) {
     final data = message['data'] as Map<String, dynamic>?;
     if (data == null) return;
@@ -421,7 +490,7 @@ class UsersNotifier extends Notifier<UsersState> {
   }
 
   /// Handle user entity update (is_active, is_blocked, delete changes)
-  void _handleUserUpdate(Map<String, dynamic> data) {
+  bool _handleUserUpdate(Map<String, dynamic> data) {
     final actionType = data['action_type']?.toString().toLowerCase();
     final entityData = data['entity_data'] as Map<String, dynamic>?;
 
@@ -429,14 +498,14 @@ class UsersNotifier extends Notifier<UsersState> {
     if (actionType == 'delete' || actionType == 'self_delete') {
       final rawId = entityData?['id'] ?? data['entity_id'];
       final userId = rawId is int ? rawId : int.tryParse(rawId?.toString() ?? '');
-      if (userId == null) return;
+      if (userId == null) return false;
       final newUsers = state.users.where((u) => u.id != userId).toList();
       final newPresence = Map<int, UserPresence>.from(state.presence)..remove(userId);
       state = state.copyWith(users: newUsers, presence: newPresence);
-      return;
+      return true;
     }
 
-    if (entityData == null) return;
+    if (entityData == null) return false;
 
     try {
       final updatedUser = APIUserResponse.fromJson(entityData);
@@ -473,21 +542,6 @@ class UsersNotifier extends Notifier<UsersState> {
         }
       }
 
-      // Если обновился текущий пользователь — синхронизируем UserCacheService,
-      // OfflineAuthVault и currentUserProvider (а значит и canEditOfflineProvider).
-      final myId = ref.read(currentUserIdProvider);
-      if (myId != null && myId == userId) {
-        UserCacheService.saveUser(updatedUser).ignore();
-        ref
-            .read(offlineAuthVaultProvider)
-            .updateUserProfile(
-              serverBaseUrl: AppConstants.baseUrl,
-              user: updatedUser,
-            )
-            .ignore();
-        ref.invalidate(currentUserProvider);
-      }
-
       // Also update presence from entity_data (сохраняем накопленные GPS-координаты)
       final changes = data['changes'] as Map<String, dynamic>?;
       final newPresence = Map<int, UserPresence>.from(state.presence);
@@ -515,8 +569,10 @@ class UsersNotifier extends Notifier<UsersState> {
       }
 
       state = state.copyWith(users: newUsers, presence: newPresence);
+      return true;
     } catch (e) {
       dev.log('UsersNotifier: Error parsing user update: $e', name: 'PRESENCE');
+      return false;
     }
   }
 

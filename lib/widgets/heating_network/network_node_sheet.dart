@@ -18,6 +18,7 @@ import '../../providers/connectivity_provider.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/heating_network_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
 
@@ -53,7 +54,10 @@ class NetworkNodeSheet extends ConsumerStatefulWidget {
   ConsumerState<NetworkNodeSheet> createState() => _NetworkNodeSheetState();
 }
 
-class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
+class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
+    with RealtimeScreenMixin<NetworkNodeSheet> {
+  late NetworkNodeModel _source;
+  int _photosRequest = 0;
   static const _uuid = Uuid();
 
   late TextEditingController _nameCtrl;
@@ -77,6 +81,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
   @override
   void initState() {
     super.initState();
+    _source = widget.node;
     _nameCtrl = TextEditingController(text: widget.node.name ?? '');
     _notesCtrl = TextEditingController(text: widget.node.notes ?? '');
     _abrisNotesCtrl = TextEditingController(text: widget.node.abrisNotes ?? '');
@@ -84,34 +89,91 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     _lastServiceDateCtrl = TextEditingController(text: widget.node.equipment.lastServiceDate ?? '');
     _applyModelFields(widget.node);
 
-    if (widget.canWrite && widget.node.backendId != null && widget.node.backendId! > 0) {
+    if (widget.node.backendId != null && widget.node.backendId! > 0) {
       _conflictCtrl = LiveConflictController(
         entityType: 'network_node',
         entityId: widget.node.backendId!,
         initialVersion: widget.node.updatedAt,
-        onAcceptServerData: (data) {
-          if (!mounted) return;
-          setState(() => _applyModelFields(NetworkNodeModel.fromJson(data)));
+        detectChanges: true,
+        readCurrentValues: _currentValues,
+        onCleanPatch: _applyPatch,
+        reloadSnapshot: () async {
+          final records = await ref.read(syncRepositoryProvider).getActiveNetworkNodes();
+          final item = records.where((record) => record.backendId == _source.backendId).firstOrNull;
+          return item == null ? null : _snapshot(item);
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     }
 
     if (widget.node.backendId != null && widget.node.backendId! > 0) {
+      subscribeRealtime(
+        const {'heating_network_photo'},
+        where: (e) {
+          final id = e.entityData?['network_node_id'] ?? e.changes?['network_node_id'] ??
+              (e.parentType == 'network_node' ? e.parentId : null);
+          return id == null ? e.parentType != 'pipe_segment' : id.toString() == _source.backendId.toString();
+        },
+        onEvents: (_) => _loadPhotos(),
+      );
       _loadPhotos();
     }
   }
 
-  void _applyModelFields(NetworkNodeModel n) {
-    _nameCtrl.text = n.name ?? '';
-    _notesCtrl.text = n.notes ?? '';
-    _abrisNotesCtrl.text = n.abrisNotes ?? '';
-    _balanceBoundaryCtrl.text = n.balanceBoundaryPoint ?? '';
-    _lastServiceDateCtrl.text = n.equipment.lastServiceDate ?? '';
-    _nodeType = n.nodeType;
-    _condition = n.condition;
-    _valves = List<ValveItem>.from(n.valves);
-    _equipment = n.equipment;
-    _abris = List<AbrisItem>.from(n.abris);
+  Map<String, dynamic> _snapshot(NetworkNodeModel value) => {
+      ...value.toBatchJson(),
+      'id': value.backendId,
+      'updated_at': value.updatedAt,
+      'photos_count': value.photosCount,
+      'balance_acts_count': value.balanceActsCount,
+  };
+
+  Map<String, dynamic> _currentValues() => {
+    ..._buildResultModel().toBatchJson(),
+    'name': _nameCtrl.text.trim(),
+    'notes': _notesCtrl.text.trim(),
+    'abris_notes': _abrisNotesCtrl.text.trim(),
+    'balance_boundary_point': _balanceBoundaryCtrl.text.trim(),
+  };
+
+  void _applyPatch(Map<String, dynamic> fields) {
+    if (!mounted || fields.isEmpty) return;
+    setState(() {
+      _source = NetworkNodeModel.fromJson({..._snapshot(_source), ...fields});
+      _applyModelFields(_source, changed: fields.keys.toSet());
+    });
+  }
+
+  void _applyModelFields(NetworkNodeModel n, {Set<String>? changed}) {
+    if (changed == null || changed.contains('name')) {
+      _nameCtrl.text = n.name ?? '';
+    }
+    if (changed == null || changed.contains('notes')) {
+      _notesCtrl.text = n.notes ?? '';
+    }
+    if (changed == null || changed.contains('abris_notes')) {
+      _abrisNotesCtrl.text = n.abrisNotes ?? '';
+    }
+    if (changed == null || changed.contains('balance_boundary_point')) {
+      _balanceBoundaryCtrl.text = n.balanceBoundaryPoint ?? '';
+    }
+    if (changed == null || changed.contains('equipment_data')) {
+      _lastServiceDateCtrl.text = n.equipment.lastServiceDate ?? '';
+    }
+    if (changed == null || changed.contains('node_type')) {
+      _nodeType = n.nodeType;
+    }
+    if (changed == null || changed.contains('condition')) {
+      _condition = n.condition;
+    }
+    if (changed == null || changed.contains('valves_data')) {
+      _valves = List<ValveItem>.from(n.valves);
+    }
+    if (changed == null || changed.contains('equipment_data')) {
+      _equipment = n.equipment;
+    }
+    if (changed == null || changed.contains('abris_data')) {
+      _abris = List<AbrisItem>.from(n.abris);
+    }
   }
 
   @override
@@ -126,12 +188,13 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
   }
 
   Future<void> _loadPhotos() async {
+    final request = ++_photosRequest;
     final nid = widget.node.backendId;
     if (nid == null || nid <= 0) return;
     setState(() => _loadingPhotos = true);
     try {
       final list = await ref.read(heatingNetworkServiceProvider).listNodePhotos(nid);
-      if (mounted) {
+      if (mounted && request == _photosRequest) {
         setState(() {
           _photos = list.where((p) => p.documentType != NetworkDocumentType.balanceAct).toList();
           _balanceActs = list.where((p) => p.documentType == NetworkDocumentType.balanceAct).toList();
@@ -139,7 +202,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
       }
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _loadingPhotos = false);
+      if (mounted && request == _photosRequest) setState(() => _loadingPhotos = false);
     }
   }
 
@@ -618,9 +681,10 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
     final abrisNotes = _abrisNotesCtrl.text.trim();
     final balanceBoundary = _balanceBoundaryCtrl.text.trim();
 
-    return widget.node.copyWith(
+    return _source.copyWith(
+      updatedAt: _conflictCtrl?.baseVersion,
       nodeType: _nodeType,
-      name: _nameCtrl.text.trim().isEmpty ? widget.node.name : _nameCtrl.text.trim(),
+      name: _nameCtrl.text.trim().isEmpty ? _source.name : _nameCtrl.text.trim(),
       condition: _condition,
       valves: _valves,
       equipment: equip,
@@ -634,7 +698,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
   }
 
   void _submit({required bool continueFromHere}) {
-    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
+    if (_conflictCtrl?.hasWarning == true) return;
     HapticFeedback.selectionClick();
     Navigator.pop(
       context,
@@ -688,11 +752,11 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            widget.node.displayName,
+                            _source.displayName,
                             style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                           ),
                           Text(
-                            '${_nodeType.title} • ${widget.node.latitude.toStringAsFixed(5)}, ${widget.node.longitude.toStringAsFixed(5)}',
+                            '${_nodeType.title} • ${_source.latitude.toStringAsFixed(5)}, ${_source.longitude.toStringAsFixed(5)}',
                             style: theme.textTheme.bodySmall,
                           ),
                         ],

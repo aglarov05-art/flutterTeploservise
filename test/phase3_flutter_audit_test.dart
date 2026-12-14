@@ -2,20 +2,32 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/providers/auth_providers.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/screens/permission_editor_screen.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/outbox_sync_service.dart';
+import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
+import 'package:teploservice_flutter/services/server_manager.dart';
 import 'package:teploservice_flutter/services/sync_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/user_service.dart';
+
+import 'offline/fake_adapter.dart';
 
 class _InMemorySecureStorage extends SecureStorageService {
   String? accessToken;
@@ -102,7 +114,183 @@ String _makeJwt({required String sub, required int expUnix}) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('FLUT-03: сброс сессии', () {
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await TenantService.setOrganization(7);
+    });
+    tearDown(TenantService.clear);
+
+    test('отказ в обновлении при старте сбрасывает организацию и фильтры карты', () async {
+      final storage = _InMemorySecureStorage(
+        accessToken: _makeJwt(sub: 'test', expUnix: 1),
+        refreshToken: 'expired',
+      );
+      final adapter = FakeAdapter()
+        ..on('POST', '/api/v1/auth/refresh', (_) => const FakeReply(401, {}));
+      final dio = fakeDio(adapter);
+      final container = ProviderContainer(overrides: [
+        secureStorageServiceProvider.overrideWithValue(storage),
+        dioProvider.overrideWithValue(dio),
+        tokenRefreshCoordinatorProvider.overrideWithValue(
+          TokenRefreshCoordinator(storage, refreshDio: dio),
+        ),
+      ]);
+      addTearDown(container.dispose);
+      container.read(mapSearchQueryProvider.notifier).update('дом');
+      expect(container.read(currentOrganizationProvider), 7);
+      final loggedOut = Completer<void>();
+      container.listen(authProvider, (_, next) {
+        if (next.status == AuthStatus.unauthenticated && !loggedOut.isCompleted) {
+          loggedOut.complete();
+        }
+      });
+      await loggedOut.future.timeout(const Duration(seconds: 5));
+      expect(storage.cleared, isTrue);
+      expect(container.read(currentOrganizationProvider), isNull);
+      expect(container.read(mapSearchQueryProvider), isEmpty);
+      expect(container.read(backgroundProcessGateProvider).mode, BackgroundProcessMode.login);
+    });
+
+    test('запоздалый снимок не восстанавливается после изменения адреса сервера', () async {
+      final storage = _InMemorySecureStorage();
+      final requestStarted = Completer<void>();
+      final release = Completer<void>();
+      final adapter = _SequenceAdapter([
+        (_, _) async {
+          requestStarted.complete();
+          await release.future;
+          return _jsonReply(200, {'permissions': {'account.read': true}});
+        },
+      ]);
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+      final container = ProviderContainer(overrides: [
+        secureStorageServiceProvider.overrideWithValue(storage),
+        dioProvider.overrideWithValue(dio),
+      ]);
+      addTearDown(container.dispose);
+      container.listen(authProvider, (_, _) {});
+      await container.pump();
+      final auth = container.read(authProvider.notifier);
+      final manager = ServerManagerNotifier(
+        read: (_) async => null,
+        write: (_, _) async {},
+        onServerSwitch: auth.resetForServerSwitch,
+      );
+      addTearDown(manager.dispose);
+      await manager.init();
+      final id = manager.state.activeServer!.id;
+      final loading = container.read(permissionStateProvider.notifier).loadFromServer();
+      await requestStarted.future.timeout(const Duration(seconds: 2));
+      await manager.updateServer(id, name: 'Новое имя');
+      expect(storage.cleared, isFalse);
+      await manager.updateServer(id, url: 'https://other.local');
+      expect(storage.cleared, isTrue);
+      expect(container.read(currentOrganizationProvider), isNull);
+      release.complete();
+      await loading;
+      expect(container.read(permissionStateProvider).isLoaded, isFalse);
+      expect(await container.read(permissionServiceProvider).loadCachedPermissions(), isNull);
+    });
+  });
+
+  testWidgets('FLUT-07: после сброса пресета можно повторно редактировать права', (tester) async {
+    final adapter = FakeAdapter()
+      ..on('GET', '/api/v1/permissions/registry', (_) => const FakeReply(200, {'items': []}))
+      ..on('GET', '/api/v1/permissions/7', (_) => const FakeReply(200, {'role': 'OPERATOR'}))
+      ..on('POST', '/api/v1/permissions/7/reset', (_) => const FakeReply(200, {}));
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        dioProvider.overrideWithValue(fakeDio(adapter)),
+        currentUserIdProvider.overrideWithValue(1),
+      ],
+      child: const MaterialApp(home: PermissionEditorScreen(userId: 7, userName: 'Тест')),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Сбросить'));
+    await tester.pumpAndSettle();
+    expect(adapter.calls, contains('POST /api/v1/permissions/7/reset'));
+    final reset = find.widgetWithText(OutlinedButton, 'Сбросить');
+    expect(tester.widget<OutlinedButton>(reset).onPressed, isNotNull);
+  });
+
   group('FLUT-01: TokenRefreshCoordinator single-flight & JTI rotation safety', () {
+    test('одновременные вызовы ждут единый refresh и запись в офлайн-хранилище', () async {
+      final storage = _InMemorySecureStorage(
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+      );
+      final adapter = _SequenceAdapter([
+        (_, _) async => _jsonReply(200, {
+              'access_token': 'new-access',
+              'refresh_token': 'new-refresh',
+            }),
+      ]);
+      final vaultStarted = Completer<void>();
+      final vaultGate = Completer<void>();
+      var writes = 0;
+      const url = 'http://test.local/api/v1';
+      final coordinator = TokenRefreshCoordinator(
+        storage,
+        refreshDio: Dio(BaseOptions(baseUrl: url))..httpClientAdapter = adapter,
+        onTokensRefreshed: (_, _) async {
+          writes++;
+          if (!vaultStarted.isCompleted) vaultStarted.complete();
+          await vaultGate.future;
+        },
+      );
+
+      var finished = 0;
+      void markFinished() => finished++;
+
+      final refreshes = Future.wait([
+        for (var i = 0; i < 3; i++)
+          coordinator
+              .refreshToken(baseUrl: url, failedAccessToken: 'old-access')
+              .whenComplete(markFinished),
+      ]);
+      await vaultStarted.future.timeout(const Duration(seconds: 2));
+      // Дать всем уже готовым продолжениям выполниться, пока запись заблокирована.
+      await Future<void>.delayed(Duration.zero);
+      final finishedBeforeVault = finished;
+      vaultGate.complete();
+      expect(await refreshes, everyElement(TokenRefreshResult.success));
+      expect(adapter.requests, hasLength(1));
+      expect(writes, 1);
+      expect(finishedBeforeVault, 0);
+      expect(finished, 3);
+    });
+
+    test('некорректный ответ refresh не меняет сохранённую пару и не блокирует повтор', () async {
+      final storage = _InMemorySecureStorage(
+        accessToken: 'old-access',
+        refreshToken: 'old-refresh',
+      );
+      final adapter = _SequenceAdapter([
+        (_, _) async => _jsonReply(200, {'refresh_token': 'partial'}),
+        (_, _) async => _jsonReply(200, {
+              'access_token': 'new-access',
+              'refresh_token': 'new-refresh',
+            }),
+      ]);
+      const url = 'http://test.local/api/v1';
+      final coordinator = TokenRefreshCoordinator(
+        storage,
+        refreshDio: Dio(BaseOptions(baseUrl: url))..httpClientAdapter = adapter,
+      );
+      expect(await coordinator.refreshToken(baseUrl: url), TokenRefreshResult.networkError);
+      expect(adapter.requests, hasLength(1));
+      expect(storage.accessToken, 'old-access');
+      expect(storage.refreshToken, 'old-refresh');
+      expect(await coordinator.refreshToken(baseUrl: url), TokenRefreshResult.success);
+      expect(adapter.requests, hasLength(2));
+      expect(storage.accessToken, 'new-access');
+      expect(storage.refreshToken, 'new-refresh');
+    });
+
     test('параллельные HTTP 401 и WS refresh делают строго 1 POST /auth/refresh без ложного logout', () async {
       final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
       final expiredJwt = _makeJwt(sub: 'оператор_1', expUnix: nowSec - 120);
@@ -304,18 +492,22 @@ void main() {
       addTearDown(db.close);
 
       final repo = OfflineOutboxRepository(db);
-      await repo.enqueue(
-        organizationId: 1,
-        userId: 7,
-        operationType: OutboxOperationType.cashierPayAuto,
-        title: 'Оплата 500 ₽',
-        endpoint: '/payment-documents/1/pay-auto',
-        payload: {'total_amount': 500.0},
-      );
+      for (final id in [1, 2]) {
+        await repo.enqueue(
+          organizationId: 1,
+          userId: 7,
+          operationType: OutboxOperationType.cashierPayAuto,
+          title: 'Оплата 500 ₽',
+          endpoint: '/payment-documents/$id/pay-auto',
+          payload: {'total_amount': 500.0},
+        );
+      }
 
+      final requestStarted = Completer<void>();
       final gate = Completer<void>();
       final adapter = _SequenceAdapter([
         (_, _) async {
+          if (!requestStarted.isCompleted) requestStarted.complete();
           await gate.future;
           return _jsonReply(200, {'ok': true});
         },
@@ -336,7 +528,8 @@ void main() {
       });
 
       final syncFuture = svc.syncNow();
-      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await requestStarted.future.timeout(const Duration(seconds: 2));
+      await svc.syncNow(); // Запрошенный повтор тоже должен отмениться.
 
       // Уничтожаем сервис во время активного сетевого запроса (смена тенанта/выход)
       svc.dispose();
@@ -345,6 +538,11 @@ void main() {
       gate.complete();
       final count = await syncFuture;
       expect(count, 1);
+      expect(await svc.syncNow(), 0);
+      expect(adapter.requests.single.path, '/payment-documents/1/pay-auto');
+      final pending = await repo.getDuePending(organizationId: 1, userId: 7);
+      expect(pending.single.endpoint, '/payment-documents/2/pay-auto');
+      expect(pending.single.retryCount, 0);
     });
 
     test('SyncService.incrementalSync выставляет offlineBypass и прерывает цикл при залипшем next_sync_id', () async {

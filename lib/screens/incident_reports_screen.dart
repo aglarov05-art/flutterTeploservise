@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/api_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/file_export_helper.dart';
 import '../services/heating_network_service.dart';
 import '../services/incident_report_service.dart';
@@ -25,7 +26,7 @@ final emergencySegmentsAnalyticsProvider =
   final sub = bus
       .onEntitiesCoalesced(
         {'incident', 'pipe_segment'},
-        window: const Duration(milliseconds: 250),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
@@ -41,7 +42,7 @@ final activeTemporaryRepairsProvider =
   final sub = bus
       .onEntitiesCoalesced(
         {'incident', 'pipe_segment'},
-        window: const Duration(milliseconds: 250),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
@@ -56,7 +57,7 @@ final summary1TepProvider = FutureProvider<Summary1TepModel>((ref) async {
   final sub = bus
       .onEntitiesCoalesced(
         {'pipe_segment', 'network_node', 'incident', 'saved_location'},
-        window: const Duration(milliseconds: 300),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
@@ -69,7 +70,7 @@ final networkHeatLoadsProvider = FutureProvider<NetworkLoadsAnalyticsModel>((ref
   final sub = bus
       .onEntitiesCoalesced(
         {'pipe_segment', 'network_node', 'saved_location'},
-        window: const Duration(milliseconds: 300),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
@@ -82,7 +83,7 @@ final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
   final sub = bus
       .onEntitiesCoalesced(
         {'incident', 'user'},
-        window: const Duration(milliseconds: 250),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
@@ -93,7 +94,17 @@ final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
 /// Читает из единого реактивного `usersProvider` (`usersWithPresenceProvider`)
 /// без дублирующего HTTP `GET /users/`.
 final reportStaffProvider = Provider<AsyncValue<List<APIUserResponse>>>((ref) {
-  return ref.watch(usersProvider);
+  final rights = ref.watch(permissionStateProvider);
+  // Список всех сотрудников требует user.read. Диспетчер без этого права
+  // может подписать отчёт собой, в том числе из сохранённого профиля.
+  if (rights.isLoaded && !rights.hasPermission(PermissionKey.userRead)) {
+    return ref.watch(currentUserProvider).whenData((me) => [me]);
+  }
+  final staff = ref.watch(usersProvider);
+  if (staff.hasError && ref.watch(isOfflineProvider)) {
+    return ref.watch(currentUserProvider).whenData((me) => [me]);
+  }
+  return staff;
 });
 
 /// Отчёты по инцидентам.
@@ -323,7 +334,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                         (i['services']?.toString().trim().isNotEmpty ?? false))
                       '${i['services']}',
                     if ((i['duration']?.toString().trim().isNotEmpty ?? false))
-                      '${i['duration']}',
+                      '${i['duration_label'] ?? i['duration']}',
                     if (inherited) 'принят с прошлой смены',
                   ].join(' · '),
                   style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(150)),

@@ -67,6 +67,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
     _load();
     subscribeRealtime(
       {'gis_entrance', 'gis_lift', 'saved_location'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
       where: (e) =>
           e.action == RealtimeAction.reload ||

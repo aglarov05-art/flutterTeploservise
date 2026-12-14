@@ -35,10 +35,10 @@ final connectionStatusProvider = Provider<ConnectionStatus>((ref) {
   switch (reachability) {
     case ServerReachability.unreachable:
       return ConnectionStatus.offline;
+    case ServerReachability.unknown:
     case ServerReachability.reconnecting:
       return ConnectionStatus.reconnecting;
     case ServerReachability.reachable:
-    case ServerReachability.unknown:
       return ConnectionStatus.online;
   }
 });
@@ -225,10 +225,10 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     switch (state) {
       case ServerReachability.unreachable:
         return ConnectionStatus.offline;
+      case ServerReachability.unknown:
       case ServerReachability.reconnecting:
         return ConnectionStatus.reconnecting;
       case ServerReachability.reachable:
-      case ServerReachability.unknown:
         return ConnectionStatus.online;
     }
   }
@@ -314,10 +314,41 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
     return _inFlightProbe ??= _probe().whenComplete(() => _inFlightProbe = null);
   }
 
-  Future<bool> _probe() async {
+  /// At startup there is no confirmed connection to protect from flapping.
+  /// Bound even a hung browser fetch, then keep checking in the background.
+  Future<bool> probeStartupFast({Duration timeout = const Duration(seconds: 2)}) {
+    if (state == ServerReachability.reachable) return Future.value(true);
+    if (!_hasNetworkInterface) return Future.value(false);
+    final running = _inFlightProbe;
+    if (running != null) {
+      return running.timeout(timeout, onTimeout: () {
+        if (_disposed || state == ServerReachability.reachable) return !_disposed;
+        _resetProbeDio();
+        _set(ServerReachability.unreachable);
+        _ensureProbeTimer();
+        return false;
+      });
+    }
+    return _inFlightProbe ??= _probe(startupTimeout: timeout)
+        .whenComplete(() => _inFlightProbe = null);
+  }
+
+  Future<bool> _probe({Duration? startupTimeout}) async {
     _lastProbeAt = _clock();
-    final ok = await (_pingOverride != null ? _pingOverride() : _ping());
-    if (_disposed) return ok;
+    final previousSuccess = _lastSuccessAt;
+    final ping = _pingOverride != null ? _pingOverride() : _ping();
+    final ok = startupTimeout == null ? await ping : await ping.timeout(startupTimeout, onTimeout: () {
+      _resetProbeDio();
+      return false;
+    });
+    if (_disposed || !_hasNetworkInterface) return false;
+    if (!ok && previousSuccess != _lastSuccessAt) return true;
+    if (!ok && startupTimeout != null) {
+      _consecutiveFailures = _failureThreshold;
+      _set(ServerReachability.unreachable);
+      _ensureProbeTimer();
+      return false;
+    }
     if (ok) {
       _consecutiveFailures = 0;
       _lastSuccessAt = _clock();
@@ -382,14 +413,15 @@ class ServerReachabilityNotifier extends Notifier<ServerReachability> {
   Future<bool> _pingOnce(Dio dio, String baseUrl) async {
     final pingResp = await dio.get('$baseUrl/health/ping');
     final pingStatus = pingResp.statusCode ?? 599;
-    if (pingStatus == 200) return true;
-    if (pingStatus != 404) return pingStatus < 500;
+    // Public Wi-Fi may return a sign-in page with HTTP 200.
+    if (pingStatus == 200) return pingResp.data is Map && pingResp.data['ok'] == true;
+    if (pingStatus != 404) return false;
 
     // Fallback для старого бэкенда без /api/v1/health/ping
     final root = baseUrl.split('/api/v1').first;
     final healthResp = await dio.get('$root/health');
     final status = healthResp.statusCode ?? 599;
-    return status < 500;
+    return status == 200 && healthResp.data is Map && healthResp.data['status'] == 'ok';
   }
 
   /// Лёгкий `GET /api/v1/health/ping` (таймаут 6 сек).

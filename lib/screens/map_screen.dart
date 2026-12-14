@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import '../services/incident_schedule_manager.dart';
@@ -128,8 +129,39 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// Tracks which item is tapped (to invalidate cache for selection highlight)
   dynamic _cachedTappedItem;
   /// Tracks marker-relevant data to avoid rebuilding on unrelated state changes
-  int _cachedBhCount = -1;
-  int _cachedLocCount = -1;
+  List<BoilerHouseResponse> _routeBoilers = const [];
+  List<SavedLocationResponse> _routeHouses = const [];
+  bool _hadRealPipes = false;
+
+  // Перенос дома или его перепривязка не меняет число объектов и статусы.
+  // При кадре телеметрии списки Drift обычно остаются теми же.
+  bool _routesChanged(MapDataState data) {
+    final boilers = data.boilerHouses;
+    final houses = data.locations;
+    if (_routeBoilers.length != boilers.length || _routeHouses.length != houses.length ||
+        _hadRealPipes != data.pipeSegments.isNotEmpty) {
+      return true;
+    }
+    if (!identical(_routeBoilers, boilers)) {
+      for (var i = 0; i < boilers.length; i++) {
+        final a = _routeBoilers[i], b = boilers[i];
+        if (a.id != b.id || a.latitude != b.latitude || a.longitude != b.longitude) {
+          return true;
+        }
+      }
+    }
+    if (!identical(_routeHouses, houses)) {
+      for (var i = 0; i < houses.length; i++) {
+        final a = _routeHouses[i], b = houses[i];
+        if (a.id != b.id || a.boilerHouseId != b.boilerHouseId ||
+            a.latitude != b.latitude || a.longitude != b.longitude) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   Set<int> _cachedBhIncidentIds = {};
   Set<int> _cachedLocIncidentIds = {};
   /// Отслеживаем цветовые статусы котельных (включаем в условие needsRebuild)
@@ -154,21 +186,58 @@ class _MapScreenState extends ConsumerState<MapScreen>
   final Map<int, List<LatLng>> _autoDetectedBuildingPolygons = {};
   final Map<int, double> _autoDetectedBuildingHeightsM = {};
   final Map<int, LatLng> _buildingFootprintAttemptedCoords = {};
-  final Set<int> _buildingFootprintAttemptedIds = {};
   bool _isFootprintAutoQueueRunning = false;
   final Map<int, List<LatLng>> _autoDetectedHousePolygons = {};
   final Map<int, double> _autoDetectedHouseHeightsM = {};
   final Map<int, LatLng> _houseFootprintAttemptedCoords = {};
-  final Set<int> _houseFootprintAttemptedIds = {};
-  bool _isHouseFootprintAutoQueueRunning = false;
+  final _buildingLayerKey = GlobalKey<Boiler3DBuildingLayerState>();
+  final _footprintRetry = <(bool, int)>{};
+  Timer? _footprintTimer;
+  bool _footprintsRescheduled = false;
   bool _isAutoDetectingDraftBuilding = false;
   double _currentMapZoom = 13.0;
+  bool _initialAreaChosen = false;
+
+  /// На первом запуске без сети исходная точка карты может оказаться
+  /// в другом городе, далеко от сохранённых подложек и объектов.
+  void _chooseInitialArea(MapDataState data, bool offline) {
+    if (_initialAreaChosen) return;
+    if (!offline) {
+      _initialAreaChosen = true;
+      return;
+    }
+    Iterable<LatLng> coordinates() sync* {
+      for (final b in data.boilerHouses) {
+        yield LatLng(b.latitude, b.longitude);
+      }
+      for (final h in data.locations) {
+        yield LatLng(h.latitude, h.longitude);
+      }
+      for (final n in data.networkNodes) {
+        yield n.latLng;
+      }
+    }
+
+    final target = coordinates().where((p) =>
+        p.latitude != 0 && p.longitude != 0 && p.latitude.abs() < 85 && p.longitude.abs() < 180).firstOrNull;
+    if (target == null) return;
+    _initialAreaChosen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !ref.read(isOfflineProvider) || _isDraggingMap) return;
+      final camera = _mapController.camera;
+      if (camera.center == const LatLng(42.9849, 47.5047) &&
+          !camera.visibleBounds.contains(target)) {
+        _mapController.move(target, camera.zoom);
+      }
+    });
+  }
   int _zoomBucket = 1;
   int _zoomHalfStep = 26;
   int _cachedZoomHalfStep = -1;
   List<Polyline> _cachedNetworkPolylines = [];
   List<Marker> _cachedNetworkNodeMarkers = [];
   int _cachedNetworkHash = 0;
+  Map<String, bool> _flowDirections = const {};
   NetworkColorMode _cachedNetworkColorMode = NetworkColorMode.supplyReturn;
   String? _cachedSelectedSegmentUuid;
   String? _cachedSelectedNodeUuid;
@@ -198,8 +267,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     return Object.hash(
       data.networkNodes.length,
       data.pipeSegments.length,
-      Object.hashAll(data.networkNodes.map((n) => Object.hash(n.localUuid, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus))),
-      Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.manualLengthM, s.isDraft, s.syncStatus, s.coordinates.length))),
+      Object.hashAll(data.networkNodes.map((n) => Object.hash(n.localUuid, n.latLng, n.nodeType, n.updatedAt, n.valves.length, n.hasClosedValves, n.syncStatus))),
+      Object.hashAll(data.pipeSegments.map((s) => Object.hash(s.localUuid, s.updatedAt, s.contour, s.dnSupplyMm, s.material, s.insulationType, s.layingMethod, s.manualLengthM, s.isDraft, s.syncStatus, s.coordinates.length, s.startNodeLocalUuid, s.endNodeLocalUuid, s.calculatedLengthM, s.coordinates.firstOrNull, s.coordinates.lastOrNull))),
       Object.hashAll(data.emergencySegmentIds),
       Object.hashAll(data.emergencyNodeIds),
       data.incidents.where((i) => i.hasActiveTemporaryRepair).length,
@@ -344,6 +413,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
       _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
       _tappedItem = bh;
@@ -352,228 +422,94 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Шаг 1: выделяем котельную на карте и показываем компактную мини-карточку.
   }
 
-  /// Ищет видимую 3D-котельную под точкой экрана (полигон кровли/стен + запасной радиус).
-  BoilerHouseResponse? _findBoilerHouseAtScreenPoint(
-    Offset tapPt,
-    MapCamera camera,
-    List<BoilerHouseResponse> boilerHouses, {
-    double radiusPt = 24.0,
-  }) {
-    return findBoiler3DAtScreenPoint(
-      screenPoint: tapPt,
-      camera: camera,
-      boilerHouses: boilerHouses,
-      autoDetectedPolygons: _autoDetectedBuildingPolygons,
-      autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
-      filterBoilerHouseId: _selectedBoilerHouse?.id,
-      fallbackRadiusPt: radiusPt,
-    );
-  }
+  // Одна выборка для рендера, выбора, привязок и подбора OSM.
+  late MapDataState _visibleMapData;
+  BoilerHoverScope? _selectedScope;
 
-  /// Ищет видимый 3D-дом (МКД или частный дом) под точкой экрана — 1-в-1 как у котельных.
-  SavedLocationResponse? _findHouseAtScreenPoint(
-    Offset tapPt,
-    MapCamera camera,
-    List<SavedLocationResponse> houses, {
-    double radiusPt = 22.0,
-  }) {
-    return findHouse3DAtScreenPoint(
-      screenPoint: tapPt,
-      camera: camera,
-      houses: houses,
-      autoDetectedPolygons: _autoDetectedHousePolygons,
-      autoDetectedHeightsM: _autoDetectedHouseHeightsM,
-      filterBoilerHouseId: _selectedBoilerHouse?.id,
-      fallbackRadiusPt: radiusPt,
-    );
-  }
-
-  /// Фоново подбирает реальные 3D-контуры зданий (OSM) для видимых домов без сохранённого полигона.
-  void _scheduleAutoDetectMissingHouseFootprints(List<SavedLocationResponse> locations) {
-    if (_isHouseFootprintAutoQueueRunning || ref.read(isOfflineProvider)) return;
-    final candidates = <SavedLocationResponse>[];
-    bool evictedStaleCache = false;
-    for (final loc in locations) {
-      if (loc.id <= 0 ||
-          loc.boilerHouseId == null ||
-          loc.boilerHouseId == 0 ||
-          (loc.latitude == 0 && loc.longitude == 0)) {
-        continue;
-      }
-      final locPos = LatLng(loc.latitude, loc.longitude);
-      final prevCoord = _houseFootprintAttemptedCoords[loc.id];
-      if (prevCoord != null && haversineDistanceM(prevCoord, locPos) >= 1.5) {
-        _houseFootprintAttemptedIds.remove(loc.id);
-        _houseFootprintAttemptedCoords.remove(loc.id);
-        if (_autoDetectedHousePolygons.remove(loc.id) != null) {
-          evictedStaleCache = true;
-        }
-        _autoDetectedHouseHeightsM.remove(loc.id);
-      }
-      if (_houseFootprintAttemptedIds.contains(loc.id)) continue;
-      final savedPoly = parseBoilerBuildingPolygon(loc.additionalData);
-      final savedSource = (loc.additionalData?['building_footprint_source'] ?? '').toString();
-      final isDetachedOsmPoly = savedPoly != null &&
-          (savedSource == 'osm_map_api' || savedSource == 'osm_nominatim') &&
-          minDistanceToGeoRingM(locPos, savedPoly) > 20.0;
-      if (savedPoly != null && !isDetachedOsmPoly) continue;
-      if (!isDetachedOsmPoly && loc.additionalData?['building_footprint_checked'] == true) {
-        continue;
-      }
-      candidates.add(loc);
+  void _scheduleFootprints({bool cameraChanged = false}) {
+    if (cameraChanged) {
+      _footprintTimer?.cancel();
+      _footprintRetry.clear();
+    } else if (_footprintTimer?.isActive == true || _isFootprintAutoQueueRunning) {
+      return;
     }
-    if (evictedStaleCache && mounted) {
-      setState(() {});
+    _footprintTimer = Timer(const Duration(milliseconds: 400), _loadVisibleFootprints);
+  }
+
+  Future<void> _loadVisibleFootprints() async {
+    if (!mounted || ref.read(isOfflineProvider)) return;
+    if (_isFootprintAutoQueueRunning) {
+      _footprintsRescheduled = true;
+      return;
+    }
+    final camera = _mapController.camera;
+    final bounds = camera.visibleBounds;
+    final data = _visibleMapData;
+    final candidates = <FootprintRequest>[];
+    final editor = ref.read(networkEditorProvider);
+    void consider(bool house, int id, LatLng point, String address, Map<String, dynamic>? extra) {
+      if (id <= 0 || (point.latitude == 0 && point.longitude == 0)) return;
+      if (id == (house ? editor.editingBuildingHouseId : editor.editingBuildingBoilerHouseId)) return;
+      final attempted = house ? _houseFootprintAttemptedCoords : _buildingFootprintAttemptedCoords;
+      final old = attempted[id];
+      if (old != null) {
+        if (haversineDistanceM(old, point) < 1.5) return;
+        attempted.remove(id);
+        (house ? _autoDetectedHousePolygons : _autoDetectedBuildingPolygons).remove(id);
+        (house ? _autoDetectedHouseHeightsM : _autoDetectedBuildingHeightsM).remove(id);
+      }
+      if (!bounds.contains(point) || _footprintRetry.contains((house, id))) return;
+      final saved = cachedBuildingPolygon(extra);
+      final detached = saved != null &&
+          const {'osm_map_api', 'osm_nominatim'}.contains(extra?['building_footprint_source']) &&
+          minDistanceToGeoRingM(point, saved) > 20;
+      if (!detached && (saved != null || extra?['building_footprint_checked'] == true)) return;
+      candidates.add(FootprintRequest(isHouse: house, id: id, point: point, address: address));
+    }
+    for (final bh in data.boilerHouses) {
+      consider(false, bh.id, LatLng(bh.latitude, bh.longitude), bh.address, bh.additionalData);
+    }
+    for (final house in data.locations) {
+      consider(true, house.id, LatLng(house.latitude, house.longitude), house.name, house.additionalData);
     }
     if (candidates.isEmpty) return;
-
-    try {
-      final camCenter = _mapController.camera.center;
-      candidates.sort((a, b) {
-        final da = haversineDistanceM(camCenter, LatLng(a.latitude, a.longitude));
-        final db = haversineDistanceM(camCenter, LatLng(b.latitude, b.longitude));
-        return da.compareTo(db);
-      });
-    } catch (_) {}
-    final batch = candidates.take(20).toList();
-
-    _isHouseFootprintAutoQueueRunning = true;
-    Future.microtask(() async {
-      try {
-        final locService = ref.read(locationServiceProvider);
-        final bhService = ref.read(boilerHouseServiceProvider);
-        final canPersist = ref
-            .read(permissionStateProvider)
-            .hasPermission(PermissionKey.savedLocationUpdate);
-        for (final loc in batch) {
-          if (!mounted || ref.read(isOfflineProvider)) break;
-          _houseFootprintAttemptedIds.add(loc.id);
-          _houseFootprintAttemptedCoords[loc.id] = LatLng(loc.latitude, loc.longitude);
-          try {
-            bool resolvedOnServer = false;
-            if (canPersist) {
-              try {
-                final updated = await locService.detectLocationBuildingFootprint(loc.id);
-                if (parseBoilerBuildingPolygon(updated.additionalData) != null) {
-                  resolvedOnServer = true;
-                }
-              } catch (_) {}
-            }
-            if (!resolvedOnServer && mounted) {
-              final res = await bhService.detectBuildingFootprintAt(
-                loc.latitude,
-                loc.longitude,
-                addressHint: loc.name,
-              );
-              if (mounted && res.found && res.polygon != null) {
-                setState(() {
-                  _autoDetectedHousePolygons[loc.id] = res.polygon!;
-                  if (res.heightM != null) {
-                    _autoDetectedHouseHeightsM[loc.id] = res.heightM!;
-                  }
-                });
-              }
-            }
-          } catch (_) {}
-        }
-      } finally {
-        _isHouseFootprintAutoQueueRunning = false;
-      }
-    });
-  }
-
-  /// Фоново подбирает реальные 3D-контуры зданий (OSM) для котельных без сохранённого полигона,
-  /// чтобы 3D-подсветка ложилась стена-в-стену прямо на дом на подложке карты.
-  void _scheduleAutoDetectMissingBoilerFootprints(List<BoilerHouseResponse> boilerHouses) {
-    if (_isFootprintAutoQueueRunning || ref.read(isOfflineProvider)) return;
-    final candidates = <BoilerHouseResponse>[];
-    bool evictedStaleCache = false;
-    for (final bh in boilerHouses) {
-      if (bh.id <= 0 || (bh.latitude == 0 && bh.longitude == 0)) continue;
-      final bhPos = LatLng(bh.latitude, bh.longitude);
-      final prevCoord = _buildingFootprintAttemptedCoords[bh.id];
-      if (prevCoord != null && haversineDistanceM(prevCoord, bhPos) >= 1.5) {
-        // Котельная переехала на новые координаты — сбрасываем старый локальный кэш контура.
-        _buildingFootprintAttemptedIds.remove(bh.id);
-        _buildingFootprintAttemptedCoords.remove(bh.id);
-        if (_autoDetectedBuildingPolygons.remove(bh.id) != null) {
-          evictedStaleCache = true;
-        }
-        _autoDetectedBuildingHeightsM.remove(bh.id);
-      }
-      if (_buildingFootprintAttemptedIds.contains(bh.id)) continue;
-      final savedPoly = parseBoilerBuildingPolygon(bh.additionalData);
-      final savedSource = (bh.additionalData?['building_footprint_source'] ?? '').toString();
-      final isDetachedOsmPoly = savedPoly != null &&
-          (savedSource == 'osm_map_api' || savedSource == 'osm_nominatim') &&
-          minDistanceToGeoRingM(bhPos, savedPoly) > 20.0;
-      if (savedPoly != null && !isDetachedOsmPoly) continue;
-      if (!isDetachedOsmPoly && bh.additionalData?['building_footprint_checked'] == true) {
-        continue;
-      }
-      candidates.add(bh);
-    }
-    if (evictedStaleCache && mounted) {
-      setState(() {});
-    }
-    if (candidates.isEmpty) return;
-
-    // Сначала обрабатываем котельные, которые ближе всего к текущему центру экрана карты,
-    // чтобы видимый дом пользователя мгновенно получил свой точный повёрнутый 3D-контур.
-    try {
-      final camCenter = _mapController.camera.center;
-      candidates.sort((a, b) {
-        final da = haversineDistanceM(camCenter, LatLng(a.latitude, a.longitude));
-        final db = haversineDistanceM(camCenter, LatLng(b.latitude, b.longitude));
-        return da.compareTo(db);
-      });
-    } catch (_) {}
-    final batch = candidates.take(25).toList();
-
+    candidates.sort((a,b) => haversineDistanceM(camera.center, a.point)
+        .compareTo(haversineDistanceM(camera.center, b.point)));
+    final batch = candidates.take(45).toList();
     _isFootprintAutoQueueRunning = true;
-    Future.microtask(() async {
-      try {
-        final service = ref.read(boilerHouseServiceProvider);
-        final canPersist = ref
-            .read(permissionStateProvider)
-            .hasPermission(PermissionKey.boilerHouseUpdate);
-        for (final bh in batch) {
-          if (!mounted || ref.read(isOfflineProvider)) break;
-          _buildingFootprintAttemptedIds.add(bh.id);
-          _buildingFootprintAttemptedCoords[bh.id] = LatLng(bh.latitude, bh.longitude);
-          try {
-            bool resolvedOnServer = false;
-            if (canPersist) {
-              try {
-                final updated = await service.detectBoilerHouseBuildingFootprint(bh.id);
-                if (parseBoilerBuildingPolygon(updated.additionalData) != null) {
-                  resolvedOnServer = true;
-                }
-              } catch (_) {}
-            }
-            if (!resolvedOnServer && mounted) {
-              final res = await service.detectBuildingFootprintAt(
-                bh.latitude,
-                bh.longitude,
-                addressHint: bh.address,
-              );
-              if (mounted && res.found && res.polygon != null) {
-                setState(() {
-                  _autoDetectedBuildingPolygons[bh.id] = res.polygon!;
-                  if (res.heightM != null) {
-                    _autoDetectedBuildingHeightsM[bh.id] = res.heightM!;
-                  }
-                });
-              }
-            }
-          } catch (_) {
-            // Тихий фолбэк: если сеть или OSM недоступны, остаётся компактный 3D-маркер
+    try {
+      final results = await ref.read(boilerHouseServiceProvider).detectBuildingFootprintsBatch(batch);
+      if (!mounted) return;
+      setState(() {
+        for (final item in batch) {
+          final key = (item.isHouse, item.id);
+          final result = results[key];
+          if (result == null) {
+            _footprintRetry.add(key);
+            continue;
+          }
+          (item.isHouse ? _houseFootprintAttemptedCoords : _buildingFootprintAttemptedCoords)[item.id] = item.point;
+          if (!result.found) continue;
+          (item.isHouse ? _autoDetectedHousePolygons : _autoDetectedBuildingPolygons)[item.id] = result.polygon!;
+          if (result.heightM != null) {
+            (item.isHouse ? _autoDetectedHouseHeightsM : _autoDetectedBuildingHeightsM)[item.id] = result.heightM!;
           }
         }
-      } finally {
-        _isFootprintAutoQueueRunning = false;
+      });
+      _footprintsRescheduled |= candidates.length > batch.length && results.isNotEmpty;
+    } on DioException {
+      // Повтор только после следующего движения камеры, без цикла при отказе OSM.
+      _footprintRetry.addAll(batch.map((item) => (item.isHouse, item.id)));
+    } catch (error) {
+      _footprintRetry.addAll(batch.map((item) => (item.isHouse, item.id)));
+      debugPrint('Ошибка пакетного подбора контуров: $error');
+    } finally {
+      _isFootprintAutoQueueRunning = false;
+      if (mounted && _footprintsRescheduled) {
+        _footprintsRescheduled = false;
+        _scheduleFootprints();
       }
-    });
+    }
   }
 
   Future<void> _onAutoDetectDraftBuilding() async {
@@ -621,16 +557,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
             addressHint: targetAddressHint,
           );
       if (!mounted) return;
+      final current = ref.read(networkEditorProvider);
+      if (!current.isActive || current.tool != edState.tool ||
+          current.editingBuildingHouseId != edState.editingBuildingHouseId ||
+          current.editingBuildingBoilerHouseId != edState.editingBuildingBoilerHouseId ||
+          current.draftBuildingPoints != edState.draftBuildingPoints) {
+        return;
+      }
       if (res.found && res.polygon != null && res.polygon!.length >= 3) {
         HapticFeedback.mediumImpact();
         ref.read(networkEditorProvider.notifier).setDraftBuildingPolygon(
               res.polygon!,
               heightM: res.heightM,
             );
-        _animateCameraTo(
-          polygonCentroid(res.polygon!),
-          math.max(_currentMapZoom, 17.5),
-        );
+        _focusBuilding(polygonCentroid(res.polygon!), res.polygon);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -710,26 +650,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (event is MapEventMoveStart ||
           event is MapEventMove ||
           event is MapEventFlingAnimationStart) {
-        _isDraggingMap = true;
-        if ((_hoveredSegmentUuid != null || _hoveredBoilerHouseId != null) && mounted) {
+        // Программный move() не гарантирует последующий MoveEnd.
+        if (event is! MapEventMove) _isDraggingMap = true;
+        if ((_hoveredSegmentUuid != null || _hoveredBoilerHouseId != null || _hoveredHouseId != null) && mounted) {
           setState(() {
             _hoveredSegmentUuid = null;
             _hoveredBoilerHouseId = null;
+            _hoveredHouseId = null;
           });
         }
       } else if (event is MapEventMoveEnd ||
           event is MapEventFlingAnimationEnd ||
           event is MapEventFlingAnimationNotStarted) {
         _isDraggingMap = false;
-        if (mounted) {
-          final rawData = ref.read(mapDataProvider);
-          if (rawData.boilerHouses.isNotEmpty) {
-            _scheduleAutoDetectMissingBoilerFootprints(rawData.boilerHouses);
-          }
-          if (rawData.locations.isNotEmpty) {
-            _scheduleAutoDetectMissingHouseFootprints(rawData.locations);
-          }
-        }
+      }
+      if (event is MapEventWithMove || event is MapEventMoveEnd ||
+          event is MapEventFlingAnimationEnd || event is MapEventRotateEnd) {
+        _scheduleFootprints(cameraChanged: true);
       }
 
       final nextZoom = event.camera.zoom;
@@ -750,7 +687,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (mounted) {
         final edState = ref.read(networkEditorProvider);
         if (edState.isActive && edState.aimMode == AimInputMode.centerCrosshair) {
-          _updateEditorCrosshairSnap(event.camera);
+          // Геометрия слоя соответствует новой камере после построения кадра.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted || _mapController.camera != event.camera) return;
+            final state = ref.read(networkEditorProvider);
+            if (state.isActive && state.aimMode == AimInputMode.centerCrosshair) {
+              _updateEditorCrosshairSnap(event.camera);
+            }
+          });
         }
       }
       _preloadGeneration++;
@@ -767,6 +711,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _preloadGeneration++;
     _preloadTimer?.cancel();
+    _footprintTimer?.cancel();
     _mapEventSubscription?.cancel();
     _zoomAnimation?.dispose();
     _searchController.dispose();
@@ -1048,6 +993,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedSegmentUuid = null;
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
+      _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
       _tappedItem = loc;
@@ -1105,8 +1052,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _showHousesForBoilerHouseOnMap(BoilerHouseResponse bh) {
     HapticFeedback.selectionClick();
     final rawData = ref.read(mapDataProvider);
+    final linked = _computeHoverScopeForBoilerHouse(rawData, bh.id);
     final linkedHouses = rawData.locations
-        .where((loc) => loc.boilerHouseId == bh.id)
+        .where((loc) => linked.houseIds.contains(loc.id))
         .toList();
 
     _enterBoilerHouse(bh, animateCamera: false, expandSheet: false);
@@ -1196,6 +1144,41 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   LatLng _unprojectOffset(MapCamera camera, Offset o) => camera.offsetToCrs(o);
 
+  Iterable<List<LatLng>> _visibleBuildingRings() sync* {
+    final data = _visibleMapData;
+    for (final bh in data.boilerHouses) {
+      final poly = cachedBuildingPolygon(bh.additionalData) ?? _autoDetectedBuildingPolygons[bh.id];
+      if (poly != null) yield poly;
+    }
+    for (final loc in data.locations) {
+      final poly = cachedBuildingPolygon(loc.additionalData) ?? _autoDetectedHousePolygons[loc.id];
+      if (poly != null) yield poly;
+    }
+  }
+
+  SnapTarget? _networkSnap(Offset cursor, MapCamera camera, MapDataState data,
+      List<PipeSegmentModel> segments) {
+    final hit = _buildingLayerKey.currentState?.hitTestBuilding(cursor);
+    final id = _selectedBoilerHouse?.id;
+    return findSnapTargetAtScreenPoint(
+      cursorScreenPoint: cursor,
+      project: (p) => _projectLatLng(camera, p),
+      unproject: (o) => _unprojectOffset(camera, o),
+      nodes: id == null ? data.networkNodes :
+          data.networkNodes.where((n) => n.boilerHouseId == null || n.boilerHouseId == id).toList(),
+      boilerHouses: data.boilerHouses,
+      locations: data.locations,
+      boilerPolygons: _autoDetectedBuildingPolygons,
+      housePolygons: _autoDetectedHousePolygons,
+      hitBoilerId: hit?.boilerHouse?.id,
+      hitHouseId: hit?.house?.id,
+      roofLiftPx: hit != null && hit.onRoof ? hit.extrudePx : 0,
+      segments: segments.where((s) => s.contour.matchesFilter(_networkContourFilter) &&
+          (id == null || s.boilerHouseId == null || s.boilerHouseId == id)).toList(),
+      allowSnapToSegmentEdge: true,
+    );
+  }
+
   bool _isOrthoSnapActive(NetworkEditorState edState) =>
       edState.orthoSnapEnabled || HardwareKeyboard.instance.isShiftPressed;
 
@@ -1217,6 +1200,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return (point: rawGeoPt, angleDeg: null);
     }
     final anchorPt = _projectLatLng(camera, activePoints.last);
+    if (edState.tool == NetworkEditorTool.drawSegment) {
+      final guide = snapToParallelWallOrSegment(
+        anchor: activePoints.last,
+        previous: activePoints.length > 1 ? activePoints[activePoints.length - 2] : null,
+        cursor: rawScreenPt,
+        cursorPoint: rawGeoPt,
+        project: (p) => _projectLatLng(camera, p),
+        rings: _visibleBuildingRings(),
+      );
+      if (guide != null) {
+        return (point: _unprojectOffset(camera, guide.snappedScreenPoint),
+            angleDeg: guide.snappedAngleDeg);
+      }
+    }
     double refAngleRad = 0.0;
     if (edState.isDrawingAny3DBuilding && activePoints.length >= 2) {
       // Привязываем 90°/45° к углу первой стены здания (удобно для повёрнутых домов на карте).
@@ -1247,9 +1244,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   bool _onHardwareKey(KeyEvent event) {
     if (!mounted || event is! KeyDownEvent) return false;
-    if (event.logicalKey != LogicalKeyboardKey.escape) return false;
     // Не перехватываем Esc, если поверх карты открыт диалог или шторка
     if (ModalRoute.of(context)?.isCurrent != true) return false;
+    if (ref.read(networkEditorProvider.notifier).handleShortcut(event)) return true;
+    if (event.logicalKey != LogicalKeyboardKey.escape) return false;
 
     final edState = ref.read(networkEditorProvider);
     if (edState.isActive) {
@@ -1333,9 +1331,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final data = _selectedBoilerHouse != null
-        ? ref.read(mapDataProvider)
-        : ref.read(filteredMapDataProvider);
+    final data = _visibleMapData;
     final visibleSegs = _selectedBoilerHouse == null
         ? data.pipeSegments
         : data.pipeSegments
@@ -1381,16 +1377,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
             .where((s) => !s.isDeleted && segmentIntersectsBounds(s.coordinates, bounds))
             .toList();
 
-        final snap = findSnapTargetAtScreenPoint(
-          cursorScreenPoint: cursorPt,
-          project: (p) => _projectLatLng(camera, p),
-          unproject: (o) => _unprojectOffset(camera, o),
-          nodes: data.networkNodes,
-          boilerHouses: data.boilerHouses,
-          locations: data.locations,
-          segments: culledSegs,
-          allowSnapToSegmentEdge: true,
-        );
+        final snap = _networkSnap(cursorPt, camera, data, culledSegs);
         final effectiveSnap = (snap != null &&
                 (editorState.draftPoints.isEmpty || _canSnapCloseDraft(editorState, snap)))
             ? snap
@@ -1428,7 +1415,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // 2. В обычном режиме просмотра: сначала проверяем наведение на 3D-котельную
     // (при наведении подсвечивается само 3D-здание, вся её теплосеть и подключённые дома),
     // затем — hover-подсветку участка трассы.
-    final canReadNetwork = ref
+    final canReadNetwork = ref.read(currentOrganizationFunctionProvider).hasRso && ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.heatingNetworkRead);
     final allowHover = shouldComputeSegmentHover(
@@ -1455,12 +1442,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final hoveredBh = _findBoilerHouseAtScreenPoint(
-      event.localPosition,
-      camera,
-      data.boilerHouses,
-      radiusPt: 22.0,
-    );
+    final hit = _buildingLayerKey.currentState?.hitTestBuilding(event.localPosition);
+    final hoveredBh = hit?.boilerHouse;
     if (hoveredBh != null) {
       if (_hoveredBoilerHouseId != hoveredBh.id ||
           _hoveredSegmentUuid != null ||
@@ -1474,12 +1457,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       return;
     }
 
-    final hoveredHouse = _findHouseAtScreenPoint(
-      event.localPosition,
-      camera,
-      data.locations,
-      radiusPt: 20.0,
-    );
+    final hoveredHouse = hit?.house;
     if (hoveredHouse != null) {
       if (_hoveredHouseId != hoveredHouse.id ||
           _hoveredBoilerHouseId != null ||
@@ -1566,9 +1544,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
       camera.nonRotatedSize.x / 2,
       camera.nonRotatedSize.y / 2,
     );
-    final data = ref.read(mapDataProvider);
+    final data = _visibleMapData;
     final edState = ref.read(networkEditorProvider);
-    if (edState.tool == NetworkEditorTool.drawBoilerBuilding) {
+    if (edState.isDrawingAny3DBuilding) {
+      if (edState.isBuildingContourClosed) return;
       final resolved = _resolveDrawGeoPoint(
         rawScreenPt: centerPt,
         rawGeoPt: camera.center,
@@ -1587,16 +1566,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final culledSegs = data.pipeSegments
         .where((s) => !s.isDeleted && segmentIntersectsBounds(s.coordinates, bounds))
         .toList();
-    final snap = findSnapTargetAtScreenPoint(
-      cursorScreenPoint: centerPt,
-      project: (p) => _projectLatLng(camera, p),
-      unproject: (o) => _unprojectOffset(camera, o),
-      nodes: data.networkNodes,
-      boilerHouses: data.boilerHouses,
-      locations: data.locations,
-      segments: culledSegs,
-      allowSnapToSegmentEdge: true,
-    );
+    final snap = _networkSnap(centerPt, camera, data, culledSegs);
     final effectiveSnap = (snap != null &&
             (edState.draftPoints.isEmpty || _canSnapCloseDraft(edState, snap)))
         ? snap
@@ -1632,7 +1602,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   void _enterNetworkEditor({NetworkEditorTool? initialTool}) {
     final mode = _defaultAimMode();
     final perms = ref.read(permissionStateProvider);
-    final canWriteNet = perms.hasPermission(PermissionKey.heatingNetworkWrite);
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    final canWriteNet = hasRso && perms.hasPermission(PermissionKey.heatingNetworkWrite);
+    if (initialTool == NetworkEditorTool.drawHouseBuilding || !hasRso ||
+        (!canWriteNet && !perms.hasPermission(PermissionKey.boilerHouseCreate) &&
+            !perms.hasPermission(PermissionKey.boilerHouseUpdate))) {
+      _startDraw3DHouseBuilding();
+      return;
+    }
     setState(() {
       _isMenuOpen = false;
       _tappedItem = null;
@@ -1641,6 +1618,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
       _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
     });
@@ -1658,7 +1636,45 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  // Версия фиксируется при открытии черновика. Нельзя отправлять чужую
+  // более свежую версию как основание для своей старой геометрии.
+  String? _buildingBaseVersion;
+  String? _initialBuildingGeometry;
+
+  String _geometrySignature(double latitude, double longitude, Map<String, dynamic>? extra) =>
+      jsonEncode([latitude, longitude, extra?[kBoilerBuildingPolygonKey],
+        extra?[kBoilerBuildingHeightMKey], extra?[kHouseBuildingKindKey]]);
+
+  bool _draftIsCurrent(String? version, String geometry, VoidCallback reload) {
+    if (version == _buildingBaseVersion && geometry == _initialBuildingGeometry) return true;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text('Карточка изменилась во время правки. Черновик сохранён в редакторе.'),
+      action: SnackBarAction(label: 'Загрузить заново', onPressed: reload),
+    ));
+    return false;
+  }
+
+  void _focusBuilding(LatLng center, List<LatLng>? ring) {
+    if (ring == null || ring.length < 3) {
+      _animateCameraTo(center, math.max(_currentMapZoom, 18));
+      return;
+    }
+    final camera = _mapController.camera;
+    final height = camera.nonRotatedSize.y;
+    final side = math.min(60.0, camera.nonRotatedSize.x * .16);
+    final fitted = CameraFit.coordinates(
+      coordinates: ring,
+      padding: EdgeInsets.fromLTRB(side, math.min(152, height * .22),
+          side, math.min(280, height * .36)),
+      maxZoom: 20,
+    ).fit(camera);
+    _animateCameraTo(fitted.center, fitted.zoom);
+  }
+
   void _startDraw3DBoilerBuilding({BoilerHouseResponse? existingBoilerHouse}) {
+    _buildingBaseVersion = existingBoilerHouse?.updatedAt;
+    _initialBuildingGeometry = existingBoilerHouse == null ? null : _geometrySignature(
+        existingBoilerHouse.latitude, existingBoilerHouse.longitude, existingBoilerHouse.additionalData);
     final mode = _defaultAimMode();
     setState(() {
       _isMenuOpen = false;
@@ -1668,6 +1684,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
       _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
     });
@@ -1678,20 +1695,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
             : existingBoilerHouse.address)
         : null;
     final rawPreloadedPoly = existingBoilerHouse != null
-        ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) ??
+        ? (cachedBuildingPolygon(existingBoilerHouse.additionalData) ??
             _autoDetectedBuildingPolygons[existingBoilerHouse.id])
         : null;
-    final preloadedPoly = (rawPreloadedPoly != null &&
-            existingBoilerHouse != null &&
-            minDistanceToGeoRingM(
-                  LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude),
-                  rawPreloadedPoly,
-                ) <=
-                20.0)
+    final center = existingBoilerHouse == null ? null :
+        LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude);
+    final preloadedPoly = rawPreloadedPoly != null && center != null &&
+            (minDistanceToGeoRingM(center, rawPreloadedPoly) <= 20 ||
+             haversineDistanceM(center, polygonCentroid(rawPreloadedPoly)) < 1)
         ? rawPreloadedPoly
         : null;
     final preloadedHeight = existingBoilerHouse != null
-        ? (parseBoilerBuildingPolygon(existingBoilerHouse.additionalData) != null
+        ? (cachedBuildingPolygon(existingBoilerHouse.additionalData) != null
             ? parseBoilerBuildingHeightM(existingBoilerHouse.additionalData)
             : (_autoDetectedBuildingHeightsM[existingBoilerHouse.id] ??
                 parseBoilerBuildingHeightM(existingBoilerHouse.additionalData)))
@@ -1703,16 +1718,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
           initialHeightM: preloadedHeight,
           initialAimMode: mode,
         );
-    if (existingBoilerHouse != null) {
-      final focusPt = preloadedPoly != null
-          ? polygonCentroid(preloadedPoly)
-          : LatLng(existingBoilerHouse.latitude, existingBoilerHouse.longitude);
-      _animateCameraTo(focusPt, math.max(_currentMapZoom, 18.0));
-    }
+    if (center != null) _focusBuilding(center, preloadedPoly);
   }
 
   /// Запуск рисования/подгонки 3D-здания дома (МКД или частный дом) — 1-в-1 как у котельных.
   void _startDraw3DHouseBuilding({SavedLocationResponse? existingHouse}) {
+    _buildingBaseVersion = existingHouse?.updatedAt;
+    _initialBuildingGeometry = existingHouse == null ? null : _geometrySignature(
+        existingHouse.latitude, existingHouse.longitude, existingHouse.additionalData);
     final mode = _defaultAimMode();
     setState(() {
       _isMenuOpen = false;
@@ -1728,16 +1741,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
     });
     _collapseSheet();
     final rawPreloadedPoly = existingHouse != null
-        ? (parseBoilerBuildingPolygon(existingHouse.additionalData) ??
+        ? (cachedBuildingPolygon(existingHouse.additionalData) ??
             _autoDetectedHousePolygons[existingHouse.id])
         : null;
-    final preloadedPoly = (rawPreloadedPoly != null &&
-            existingHouse != null &&
-            minDistanceToGeoRingM(
-                  LatLng(existingHouse.latitude, existingHouse.longitude),
-                  rawPreloadedPoly,
-                ) <=
-                20.0)
+    final center = existingHouse == null ? null :
+        LatLng(existingHouse.latitude, existingHouse.longitude);
+    final preloadedPoly = rawPreloadedPoly != null && center != null &&
+            (minDistanceToGeoRingM(center, rawPreloadedPoly) <= 20 ||
+             haversineDistanceM(center, polygonCentroid(rawPreloadedPoly)) < 1)
         ? rawPreloadedPoly
         : null;
     final resolvedKind = existingHouse != null
@@ -1745,7 +1756,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         : HouseBuildingKind.mkd;
     final preloadedHeight = existingHouse != null
         ? (existingHouse.additionalData?[kBoilerBuildingHeightMKey] != null
-            ? parseBoilerBuildingHeightM(existingHouse.additionalData)
+            ? parseBoilerBuildingHeightM(existingHouse.additionalData, maxHeightM: 75)
             : (_autoDetectedHouseHeightsM[existingHouse.id] ??
                 resolveHouseDefaultHeightM(existingHouse)))
         : null;
@@ -1753,23 +1764,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
           forHouseId: existingHouse?.id,
           houseTitle: existingHouse?.name,
           initialKind: resolvedKind,
+          initialFloors: existingHouse?.floors,
           initialPoints: preloadedPoly,
           initialHeightM: preloadedHeight,
           initialAimMode: mode,
         );
-    if (existingHouse != null) {
-      final focusPt = preloadedPoly != null
-          ? polygonCentroid(preloadedPoly)
-          : LatLng(existingHouse.latitude, existingHouse.longitude);
-      _animateCameraTo(focusPt, math.max(_currentMapZoom, 18.0));
-    }
+    if (center != null) _focusBuilding(center, preloadedPoly);
   }
 
   Future<void> _onFinishHouseBuilding() async {
     final edState = ref.read(networkEditorProvider);
     final edCtrl = ref.read(networkEditorProvider.notifier);
-    final pts = edState.draftBuildingPoints;
-    if (pts.length < 3) return;
+    if (!edState.canSaveBuilding) return;
+    final pts = normalizePolygonWinding(edState.draftBuildingPoints);
 
     final centroid = polygonCentroid(pts);
     final serializedPoly = serializeBoilerBuildingPolygon(pts);
@@ -1792,6 +1799,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return;
       }
 
+      if (!_draftIsCurrent(existing.updatedAt,
+          _geometrySignature(existing.latitude, existing.longitude, existing.additionalData),
+          () => _startDraw3DHouseBuilding(existingHouse: existing))) {
+        return;
+      }
+
       final mergedAdditional = <String, dynamic>{
         if (existing.additionalData != null) ...existing.additionalData!,
         kBoilerBuildingPolygonKey: serializedPoly,
@@ -1807,7 +1820,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         longitude: centroid.longitude,
         boilerHouseId: existing.boilerHouseId,
         managementCompanyId: existing.managementCompanyId,
-        floors: existing.floors,
+        floors: edState.draftHouseFloors,
         residentsCount: existing.residentsCount,
         rooms: existing.rooms,
         totalArea: existing.totalArea,
@@ -1829,30 +1842,34 @@ class _MapScreenState extends ConsumerState<MapScreen>
         additionalData: mergedAdditional,
       );
 
-      final isOffline = ref.read(isOfflineProvider);
       try {
-        if (!isOffline) {
-          await ref.read(locationServiceProvider).updateSavedLocation(
-                existing.id,
-                update,
-                ifUnmodifiedSince: existing.updatedAt,
-              );
-        } else {
-          final syncRepo = ref.read(syncRepositoryProvider);
-          await syncRepo.enqueueChange(
-            entityType: 'saved_location',
-            entityId: existing.id,
-            actionType: 'update',
-            payload: update.toJson(),
-            baseVersion: existing.updatedAt,
-          );
-          final localJson = {...existing.toJson(), ...update.toJson()};
-          localJson['updated_at'] = DateTime.now().toIso8601String();
-          await syncRepo.upsertSavedLocations([SavedLocationResponse.fromJson(localJson)]);
-        }
+        final buildingId = existing.id;
+        final baseVersion = _buildingBaseVersion;
+        final repo = ref.read(syncRepositoryProvider);
+        final service = ref.read(locationServiceProvider);
+        final outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () async {
+            await service.updateSavedLocation(
+              buildingId,
+              update,
+              ifUnmodifiedSince: baseVersion,
+            );
+          },
+          offline: () => repo.applyBuildingFootprint(
+            isHouse: true,
+            id: buildingId,
+            center: centroid,
+            additionalData: mergedAdditional,
+            offlineUpdate: update.toJson(),
+            floors: edState.draftHouseFloors,
+            houseKind: houseKind.gisCode,
+            baseVersion: baseVersion,
+          ),
+        );
         _autoDetectedHousePolygons.remove(existing.id);
         _autoDetectedHouseHeightsM.remove(existing.id);
-        _houseFootprintAttemptedIds.remove(existing.id);
         _houseFootprintAttemptedCoords.remove(existing.id);
         edCtrl.clearBuildingDraft();
         edCtrl.exitEditor();
@@ -1860,7 +1877,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                isOffline
+                outcome == WriteOutcome.queued
                     ? '3D-контур дома сохранён локально (офлайн)'
                     : '3D-контур дома (${houseKind.label}) сохранён',
               ),
@@ -1896,7 +1913,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     int targetBoilerHouseId = _selectedBoilerHouse?.id ?? 0;
-    if (targetBoilerHouseId == 0) {
+    if (targetBoilerHouseId == 0 && ref.read(currentOrganizationFunctionProvider).hasRso) {
       final bhs = ref.read(mapDataProvider).boilerHouses;
       if (bhs.length == 1) {
         targetBoilerHouseId = bhs.first.id;
@@ -1928,6 +1945,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         boilerHouseId: targetBoilerHouseId,
         initialAdditionalData: initialAdditional,
         initialHouseKind: houseKind,
+        initialFloors: edState.draftHouseFloors,
       ),
     );
     if (result != null) {
@@ -1936,7 +1954,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('3D-дом (${houseKind.label}) добавлен на карту'),
+            content: Text(result.isOffBalanceFor(hasRso: ref.read(currentOrganizationFunctionProvider).hasRso)
+                ? '3D-дом добавлен в «Снятые с баланса»'
+                : '3D-дом (${houseKind.label}) добавлен на карту'),
             backgroundColor: AppTheme.green(context),
           ),
         );
@@ -1944,15 +1964,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
   }
 
+  bool _savingBuilding = false;
+
   Future<void> _onFinishBoilerBuilding() async {
+    if (_savingBuilding) return;
+    _savingBuilding = true;
+    try {
+      await _saveBuilding();
+    } finally {
+      _savingBuilding = false;
+    }
+  }
+
+  Future<void> _saveBuilding() async {
     final edState = ref.read(networkEditorProvider);
     if (edState.tool == NetworkEditorTool.drawHouseBuilding) {
       await _onFinishHouseBuilding();
       return;
     }
     final edCtrl = ref.read(networkEditorProvider.notifier);
-    final pts = edState.draftBuildingPoints;
-    if (pts.length < 3) return;
+    if (!edState.canSaveBuilding) return;
+    final pts = normalizePolygonWinding(edState.draftBuildingPoints);
 
     final centroid = polygonCentroid(pts);
     final serializedPoly = serializeBoilerBuildingPolygon(pts);
@@ -1974,6 +2006,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return;
       }
 
+      if (!_draftIsCurrent(existing.updatedAt,
+          _geometrySignature(existing.latitude, existing.longitude, existing.additionalData),
+          () => _startDraw3DBoilerBuilding(existingBoilerHouse: existing))) {
+        return;
+      }
+
       final mergedAdditional = <String, dynamic>{
         if (existing.additionalData != null) ...existing.additionalData!,
         kBoilerBuildingPolygonKey: serializedPoly,
@@ -1982,61 +2020,43 @@ class _MapScreenState extends ConsumerState<MapScreen>
         'building_footprint_checked': true,
       };
 
-      final isOffline = ref.read(isOfflineProvider);
+      final update = BoilerHouseUpdate(
+        address: existing.address,
+        managementCompanyId: existing.managementCompanyId,
+        latitude: centroid.latitude,
+        longitude: centroid.longitude,
+        siteNumber: existing.siteNumber,
+        siteManager: existing.siteManager,
+        siteManagerId: existing.siteManagerId,
+        totalBoilersCount: existing.totalBoilersCount,
+        additionalData: mergedAdditional,
+      );
       try {
-        if (!isOffline) {
-          await ref.read(boilerHouseServiceProvider).updateBoilerHouse(
-                existing.id,
-                BoilerHouseUpdate(
-                  address: existing.address,
-                  latitude: centroid.latitude,
-                  longitude: centroid.longitude,
-                  siteNumber: existing.siteNumber,
-                  siteManager: existing.siteManager,
-                  siteManagerId: existing.siteManagerId,
-                  totalBoilersCount: existing.totalBoilersCount,
-                  additionalData: mergedAdditional,
-                ),
-                ifUnmodifiedSince: existing.updatedAt,
-              );
-        } else {
-          final syncRepo = ref.read(syncRepositoryProvider);
-          await syncRepo.enqueueChange(
-            entityType: 'boiler_house',
-            entityId: existing.id,
-            actionType: 'update',
-            payload: {
-              'name': existing.address,
-              'latitude': centroid.latitude,
-              'longitude': centroid.longitude,
-              'site_number': existing.siteNumber,
-              'site_manager': existing.siteManager,
-              'site_manager_id': existing.siteManagerId,
-              'total_boilers_count': existing.totalBoilersCount,
-              'additional_data': mergedAdditional,
-            },
-            baseVersion: existing.updatedAt,
-          );
-          await syncRepo.upsertBoilerHouses([
-            BoilerHouseResponse(
-              id: existing.id,
-              address: existing.address,
-              latitude: centroid.latitude,
-              longitude: centroid.longitude,
-              siteNumber: existing.siteNumber,
-              siteManager: existing.siteManager,
-              siteManagerId: existing.siteManagerId,
-              boilerHouseUUID: existing.boilerHouseUUID,
-              additionalData: mergedAdditional,
-              createdAt: existing.createdAt,
-              updatedAt: DateTime.now().toIso8601String(),
-              totalBoilersCount: existing.totalBoilersCount,
-            ),
-          ]);
-        }
+        final buildingId = existing.id;
+        final baseVersion = _buildingBaseVersion;
+        final repo = ref.read(syncRepositoryProvider);
+        final service = ref.read(boilerHouseServiceProvider);
+        final outcome = await offlineAwareWrite(
+          isOffline: ref.read(isOfflineProvider),
+          canEditOffline: ref.read(canEditOfflineProvider),
+          online: () async {
+            await service.updateBoilerHouse(
+              buildingId,
+              update,
+              ifUnmodifiedSince: baseVersion,
+            );
+          },
+          offline: () => repo.applyBuildingFootprint(
+            isHouse: false,
+            id: buildingId,
+            center: centroid,
+            additionalData: mergedAdditional,
+            offlineUpdate: update.toJson(),
+            baseVersion: baseVersion,
+          ),
+        );
         _autoDetectedBuildingPolygons.remove(existing.id);
         _autoDetectedBuildingHeightsM.remove(existing.id);
-        _buildingFootprintAttemptedIds.remove(existing.id);
         _buildingFootprintAttemptedCoords.remove(existing.id);
         edCtrl.clearBuildingDraft();
         edCtrl.exitEditor();
@@ -2044,7 +2064,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                isOffline
+                outcome == WriteOutcome.queued
                     ? '3D-контур котельной сохранён локально (офлайн)'
                     : '3D-контур котельной сохранён',
               ),
@@ -2116,12 +2136,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedSegmentUuid = null;
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
+      _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _selectedSchematicHit = null;
       _selectedTemporaryRepairIncident = null;
     });
     _collapseSheet();
+    final ring = cachedBuildingPolygon(hit.boilerHouse.additionalData) ??
+        _autoDetectedBuildingPolygons[hit.boilerHouse.id];
     ref.read(networkEditorProvider.notifier).startFromBoilerHouse(
           hit.boilerHouse,
+          exitPoint: ring == null ? null : projectPointOntoPolyline(
+            LatLng(hit.location.latitude, hit.location.longitude), [...ring, ring.first]).point,
           existingNodes: data.networkNodes,
           initialAimMode: mode,
         );
@@ -2247,6 +2273,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _selectedSegmentUuid = null;
       _selectedNodeUuid = null;
       _hoveredSegmentUuid = null;
+      _hoveredBoilerHouseId = null;
+      _hoveredHouseId = null;
       _tappedItem = null;
       _tappedPosition = null;
     });
@@ -2268,12 +2296,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final editorState = ref.read(networkEditorProvider);
     final editorCtrl = ref.read(networkEditorProvider.notifier);
-    final canReadNetwork = ref
+    final canReadNetwork = ref.read(currentOrganizationFunctionProvider).hasRso && ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.heatingNetworkRead);
-    final data = _selectedBoilerHouse != null
-        ? ref.read(mapDataProvider)
-        : ref.read(filteredMapDataProvider);
+    final data = _visibleMapData;
     final camera = _mapController.camera;
     final tapPt = tapPosition.relative ??
         (() {
@@ -2303,16 +2329,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
             : data.pipeSegments
                 .where((s) => s.boilerHouseId == null || s.boilerHouseId == _selectedBoilerHouse!.id)
                 .toList();
-        final snap = findSnapTargetAtScreenPoint(
-          cursorScreenPoint: tapPt,
-          project: (p) => _projectLatLng(camera, p),
-          unproject: (o) => _unprojectOffset(camera, o),
-          nodes: data.networkNodes,
-          boilerHouses: data.boilerHouses,
-          locations: data.locations,
-          segments: visibleSegs,
-          allowSnapToSegmentEdge: true,
-        );
+        final snap = _networkSnap(tapPt, camera, data, visibleSegs);
         final effectiveSnap = (snap != null &&
                 (editorState.draftPoints.isEmpty || _canSnapCloseDraft(editorState, snap)))
             ? snap
@@ -2374,36 +2391,27 @@ class _MapScreenState extends ConsumerState<MapScreen>
         // Если черновик пуст и пользователь кликнул по существующему 3D-объекту —
         // сразу открываем его для живой подгонки углов, положения и высоты 1-в-1!
         if (editorState.draftBuildingPoints.isEmpty) {
+          final existing = _buildingLayerKey.currentState?.hitTestBuilding(tapPt);
+          final perms = ref.read(permissionStateProvider);
           if (editorState.tool == NetworkEditorTool.drawBoilerBuilding &&
-              editorState.editingBuildingBoilerHouseId == null) {
-            final hitExisting = _findBoilerHouseAtScreenPoint(
-              tapPt,
-              camera,
-              data.boilerHouses,
-            );
-            if (hitExisting != null) {
-              HapticFeedback.selectionClick();
-              _startDraw3DBoilerBuilding(existingBoilerHouse: hitExisting);
-              return;
-            }
-          } else if (editorState.tool == NetworkEditorTool.drawHouseBuilding &&
-              editorState.editingBuildingHouseId == null) {
-            final hitExistingHouse = _findHouseAtScreenPoint(
-              tapPt,
-              camera,
-              data.locations,
-            );
-            if (hitExistingHouse != null) {
-              HapticFeedback.selectionClick();
-              _startDraw3DHouseBuilding(existingHouse: hitExistingHouse);
-              return;
-            }
+              editorState.editingBuildingBoilerHouseId == null &&
+              existing?.boilerHouse != null && perms.hasPermission(PermissionKey.boilerHouseUpdate)) {
+            HapticFeedback.selectionClick();
+            _startDraw3DBoilerBuilding(existingBoilerHouse: existing!.boilerHouse);
+            return;
+          }
+          if (editorState.tool == NetworkEditorTool.drawHouseBuilding &&
+              editorState.editingBuildingHouseId == null &&
+              existing?.house != null && perms.hasPermission(PermissionKey.savedLocationUpdate)) {
+            HapticFeedback.selectionClick();
+            _startDraw3DHouseBuilding(existingHouse: existing!.house);
+            return;
           }
         }
 
         if (isDoubleTap && editorState.draftBuildingPoints.length >= 3) {
           _lastEditorTapScreenPt = null;
-          _onFinishBoilerBuilding();
+          editorCtrl.closeBuildingContour();
           return;
         }
 
@@ -2415,12 +2423,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
           return;
         }
 
-        // Клик по первому углу при >= 3 точках замыкает полигон и открывает сохранение 3D-котельной.
+        // Клик по первому углу при >= 3 точках замыкает полигон для точной подгонки.
         if (editorState.draftBuildingPoints.length >= 3) {
           final firstPt = _projectLatLng(camera, editorState.draftBuildingPoints.first);
           if ((tapPt - firstPt).distance <= 16.0) {
             HapticFeedback.mediumImpact();
-            _onFinishBoilerBuilding();
+            editorCtrl.closeBuildingContour();
             return;
           }
         }
@@ -2468,20 +2476,17 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return;
       }
 
-      if (editorState.tool == NetworkEditorTool.editVertices) {
+      if (editorState.tool == NetworkEditorTool.editVertices ||
+          editorState.aimMode == AimInputMode.centerCrosshair) {
         return;
       }
     }
 
     // Приоритет котельной / 3D-дома + Hit-testing ГИС тепловых сетей (буфер 26 pt по линиям, 22 pt по узлам)
-    final hitBoiler = _findBoilerHouseAtScreenPoint(
-      tapPt,
-      camera,
-      data.boilerHouses,
-    );
-    final hitHouse = hitBoiler == null
-        ? _findHouseAtScreenPoint(tapPt, camera, data.locations)
-        : null;
+    final hit = _buildingLayerKey.currentState?.hitTestBuilding(tapPt,
+        fallbackRadiusPt: camera.zoom < 14 ? 9 : 0);
+    final hitBoiler = hit?.boilerHouse;
+    final hitHouse = hit?.house;
 
     if (canReadNetwork && (data.pipeSegments.isNotEmpty || data.networkNodes.isNotEmpty)) {
       final visibleNodes = _selectedBoilerHouse == null
@@ -2511,7 +2516,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         final overlappingHits = rawHits.where((h) {
           if (h.kind == NetworkHitKind.node &&
               h.node?.nodeType == NetworkNodeType.boilerHouse &&
-              (h.node?.boilerHouseId == hitBoiler.id || h.distancePx <= 18.0)) {
+              h.node?.boilerHouseId == hitBoiler.id) {
             return false;
           }
           return true;
@@ -2523,6 +2528,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
             overlappingHits,
             priorityBoilerHouse: hitBoiler,
           );
+        }
+        return;
+      }
+
+      if (hitHouse != null) {
+        final overlapping = rawHits.where((h) =>
+            h.node?.nodeType != NetworkNodeType.buildingEntry ||
+            h.node?.locationId != hitHouse.id).toList();
+        if (overlapping.isEmpty) {
+          _onLocationMarkerTap(hitHouse);
+        } else {
+          _showNetworkHitDisambiguationMenu(overlapping, priorityHouse: hitHouse);
         }
         return;
       }
@@ -2657,6 +2674,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   Future<void> _showNetworkHitDisambiguationMenu(
     List<NetworkHitCandidate> hits, {
     BoilerHouseResponse? priorityBoilerHouse,
+    SavedLocationResponse? priorityHouse,
   }) async {
     HapticFeedback.selectionClick();
     final chosen = await showModalBottomSheet<Object>(
@@ -2672,12 +2690,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
           child: SafeArea(
             top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: ListView(
+              shrinkWrap: true,
               children: [
                 Text(
-                  priorityBoilerHouse != null
+                  priorityBoilerHouse != null || priorityHouse != null
                       ? 'Выберите объект на карте'
                       : 'Выберите объект теплосети',
                   style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
@@ -2701,7 +2718,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     ),
                     onTap: () => Navigator.pop(ctx, priorityBoilerHouse),
                   ),
-                ...hits.take(6).map((h) {
+                if (priorityHouse != null)
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.apartment_rounded),
+                    title: Text(priorityHouse.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: const Text('Карточка дома'),
+                    onTap: () => Navigator.pop(ctx, priorityHouse),
+                  ),
+                ...hits.map((h) {
                   if (h.kind == NetworkHitKind.node && h.node != null) {
                     final n = h.node!;
                     return ListTile(
@@ -2740,6 +2765,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (chosen == null || !mounted) return;
     if (chosen is BoilerHouseResponse) {
       _onBoilerHouseMarkerTap(chosen);
+    } else if (chosen is SavedLocationResponse) {
+      _onLocationMarkerTap(chosen);
     } else if (chosen is NetworkHitCandidate) {
       _selectNetworkHit(chosen);
     }
@@ -2753,6 +2780,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final targetPt = edState.aimCoordinate ?? camera.center;
 
     if (edState.isDrawingAny3DBuilding) {
+      if (edState.isBuildingContourClosed) return;
       HapticFeedback.selectionClick();
       edCtrl.addBuildingVertex(targetPt);
       return;
@@ -3136,46 +3164,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// сами: переводим координаты объектов в точки экрана и берём
   /// ближайший в радиусе.
   Object? _objectUnderPoint(Offset screenPoint) {
-    final camera = _mapController.camera;
-    final data = _selectedBoilerHouse != null
-        ? ref.read(mapDataProvider)
-        : ref.read(filteredMapDataProvider);
-
-    Object? best;
-    double bestDistance = _longPressHitRadius;
-
-    void consider(Object item, double lat, double lng) {
-      if (lat == 0 && lng == 0) return;
-      final p = camera.latLngToScreenPoint(LatLng(lat, lng));
-      final d = (Offset(p.x, p.y) - screenPoint).distance;
-      if (d <= bestDistance) {
-        bestDistance = d;
-        best = item;
-      }
-    }
-
-    // Дома проверяем первыми: они мельче котельных, и при наложении
-    // выбрать нужно именно дом, иначе до него не добраться.
-    for (final loc in data.locations) {
-      if (loc.boilerHouseId == null || loc.boilerHouseId == 0) continue;
-      if (_selectedBoilerHouse != null &&
-          loc.boilerHouseId != _selectedBoilerHouse!.id) {
-        continue;
-      }
-      consider(loc, loc.latitude, loc.longitude);
-    }
-    if (best != null) return best;
-
-    final hit3d = findBoiler3DAtScreenPoint(
-      screenPoint: screenPoint,
-      camera: camera,
-      boilerHouses: data.boilerHouses,
-      autoDetectedPolygons: _autoDetectedBuildingPolygons,
-      autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
-      filterBoilerHouseId: _selectedBoilerHouse?.id,
-      fallbackRadiusPt: _longPressHitRadius,
-    );
-    return hit3d;
+    final hit = _buildingLayerKey.currentState?.hitTestBuilding(
+        screenPoint, fallbackRadiusPt: _longPressHitRadius);
+    return hit?.house ?? hit?.boilerHouse;
   }
 
   Future<void> _onMapLongPress(TapPosition tapPosition, LatLng point) async {
@@ -3237,13 +3228,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
         ),
       );
       
-      if (result != null) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Дом успешно добавлен')),
-          );
-          _showHouseDetailSheet(result);
-        }
+      if (result != null && mounted) {
+        final offBalance = result.isOffBalanceFor(hasRso: hasRso);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(offBalance
+              ? 'Дом добавлен в «Снятые с баланса»'
+              : 'Дом успешно добавлен')),
+        );
+        if (!offBalance) _showHouseDetailSheet(result);
       }
     }
   }
@@ -3328,10 +3320,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canReadNetwork =
         hasRso && permState.hasPermission(PermissionKey.heatingNetworkRead);
+    final canReadTwin = hasRso && (permState.hasPermission(PermissionKey.boilerHouseRead) ||
+        permState.hasPermission(PermissionKey.equipmentRead));
+    final showLiveNetwork = canReadTwin && _liveNetworkTelemetryOverlay;
+    if (showLiveNetwork) ref.watch(mapTelemetryRefreshProvider);
     final canWriteNetwork =
         hasRso && permState.hasPermission(PermissionKey.heatingNetworkWrite);
-    final canCreateBoilerHouse =
-        hasRso && permState.hasPermission(PermissionKey.boilerHouseCreate);
+    final canEditBoilers = hasRso && (permState.hasPermission(PermissionKey.boilerHouseCreate) ||
+        permState.hasPermission(PermissionKey.boilerHouseUpdate));
     final canEditHouses = permState.hasPermission(PermissionKey.savedLocationCreate) ||
         permState.hasPermission(PermissionKey.savedLocationUpdate);
     if (!hasRso && _selectedBoilerHouse != null) {
@@ -3364,7 +3360,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // Внутри выбранной котельной карта/трубы строятся по полному набору домов
     // этой котельной из rawMapData (с учётом тумблера «С инцидентами»), чтобы
     // ввод поискового запроса по домам не стирал котельную и трубы с карты.
-    final MapDataState mapVisualData = _selectedBoilerHouse == null
+    _selectedScope = !hasRso || _selectedBoilerHouse == null ? null
+        : _computeHoverScopeForBoilerHouse(rawMapData, _selectedBoilerHouse!.id);
+    final MapDataState mapVisualData = _selectedScope == null
         ? mapData
         : rawMapData.copyWith(
             boilerHouses: rawMapData.boilerHouses
@@ -3373,12 +3371,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
             locations: rawMapData.locations
                 .where(
                   (loc) =>
-                      loc.boilerHouseId == _selectedBoilerHouse!.id &&
+                      _selectedScope!.houseIds.contains(loc.id) &&
                       (!mapFilter.showOnlyIncidents ||
                           rawMapData.locationIdsWithIncidents.contains(loc.id)),
                 )
                 .toList(),
           );
+
+    _visibleMapData = mapVisualData;
 
     // Синхронизируем выбранную котельную с живыми данными Drift (обновление/удаление).
     if (_selectedBoilerHouse != null) {
@@ -3403,18 +3403,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final tileConfig = ref.watch(resolvedMapTileSourceProvider);
 
-    if (!rawMapData.isLoading &&
-        (rawMapData.boilerHouses.isNotEmpty || rawMapData.locations.isNotEmpty)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          if (rawMapData.boilerHouses.isNotEmpty) {
-            _scheduleAutoDetectMissingBoilerFootprints(rawMapData.boilerHouses);
-          }
-          if (rawMapData.locations.isNotEmpty) {
-            _scheduleAutoDetectMissingHouseFootprints(rawMapData.locations);
-          }
-        }
-      });
+    final offlineTiles = ref.watch(isOfflineProvider);
+    _chooseInitialArea(rawMapData, offlineTiles);
+    if (!rawMapData.isLoading && !offlineTiles) {
+      _scheduleFootprints();
     }
 
     return Scaffold(
@@ -3430,7 +3422,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
               // rapid rebuilds from multiple WebSocket updates.
               final selectedBhId = _selectedBoilerHouse?.id;
               final brightness = Theme.of(context).brightness;
-              final networkHash = _computeNetworkHash(mapVisualData);
+              final networkHash = Object.hash(_computeNetworkHash(mapVisualData), canReadNetwork, selectedBhId);
+              final hoveredBoilerChanged = _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId;
               final hoveredBoilerScope = _hoveredBoilerHouseId != null
                   ? _computeHoverScopeForBoilerHouse(mapVisualData, _hoveredBoilerHouseId!)
                   : null;
@@ -3440,12 +3433,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   hoveredBoilerScope?.nodeUuids ?? const <String>{};
               final hoveredConnectedHouseIds =
                   hoveredBoilerScope?.houseIds ?? const <int>{};
-              final needsRebuild = _cachedLocCount < 0 ||
+              final needsRebuild = _routesChanged(mapVisualData) ||
                   _cachedSelectedBhId != selectedBhId ||
                   _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId ||
                   !identical(_cachedTappedItem, _tappedItem) ||
-                  _cachedBhCount != mapVisualData.boilerHouses.length ||
-                  _cachedLocCount != mapVisualData.locations.length ||
                   !_setsEqual(_cachedBhIncidentIds, mapVisualData.boilerHouseIdsWithIncidents) ||
                   !_setsEqual(_cachedLocIncidentIds, mapVisualData.locationIdsWithIncidents) ||
                   !_setsEqual(_cachedConnectedLocIds, mapVisualData.connectedLocationIds) ||
@@ -3459,14 +3450,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 );
                 _cachedSelectedBhId = selectedBhId;
                 _cachedTappedItem = _tappedItem;
-                _cachedBhCount = mapVisualData.boilerHouses.length;
-                _cachedLocCount = mapVisualData.locations.length;
                 _cachedBhIncidentIds = Set.of(mapVisualData.boilerHouseIdsWithIncidents);
                 _cachedLocIncidentIds = Set.of(mapVisualData.locationIdsWithIncidents);
                 _cachedConnectedLocIds = Set.of(mapVisualData.connectedLocationIds);
                 _cachedBhColorStatuses = Map.of(mapVisualData.boilerHouseColorStatuses);
                 _cachedLocColorStatuses = Map.of(mapVisualData.locationColorStatuses);
               }
+
+              _routeBoilers = mapVisualData.boilerHouses;
+              _routeHouses = mapVisualData.locations;
+              _hadRealPipes = mapVisualData.pipeSegments.isNotEmpty;
 
               final supplyReturnZoomChanged =
                   _networkColorMode == NetworkColorMode.supplyReturn &&
@@ -3480,8 +3473,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   _cachedZoomBucket != _zoomBucket ||
                   supplyReturnZoomChanged ||
                   _cachedBrightness != brightness;
-              final hoveredBoilerChanged =
-                  _cachedHoveredBoilerHouseId != _hoveredBoilerHouseId;
               final needsHoverPolylineRebuild = !needsNetworkRebuild &&
                   (_cachedHoveredSegmentUuid != _hoveredSegmentUuid ||
                       hoveredBoilerChanged);
@@ -3503,11 +3494,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 return highlightedEndpoints;
               }
               if (needsNetworkRebuild) {
-                final canReadNet = ref
-                    .read(permissionStateProvider)
-                    .hasPermission(PermissionKey.heatingNetworkRead);
-                if (canReadNet) {
+                if (_cachedNetworkHash != networkHash || _cachedNetworkColorMode != _networkColorMode) {
+                  _flowDirections = canReadNetwork && _networkColorMode == NetworkColorMode.supplyReturn
+                      ? segmentReversedByFlow(nodes: mapVisualData.networkNodes, segments: mapVisualData.pipeSegments)
+                      : const {};
+                }
+                if (canReadNetwork) {
                   _cachedNetworkPolylines = buildHeatingNetworkPolylines(
+                    flowDirections: _flowDirections,
                     segments: mapVisualData.pipeSegments,
                     colorMode: _networkColorMode,
                     brightness: brightness,
@@ -3553,11 +3547,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 _cachedZoomHalfStep = _zoomHalfStep;
                 _cachedBrightness = brightness;
               } else if (needsHoverPolylineRebuild) {
-                final canReadNet = ref
-                    .read(permissionStateProvider)
-                    .hasPermission(PermissionKey.heatingNetworkRead);
-                if (canReadNet) {
+                if (canReadNetwork) {
                   _cachedNetworkPolylines = buildHeatingNetworkPolylines(
+                    flowDirections: _flowDirections,
                     segments: mapVisualData.pipeSegments,
                     colorMode: _networkColorMode,
                     brightness: brightness,
@@ -3606,6 +3598,37 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   : (isDirectTapDrawing
                       ? SystemMouseCursors.precise
                       : MouseCursor.defer);
+              final editorLayers = buildNetworkEditorMapLayers(
+                editorController: ref.read(networkEditorProvider.notifier),
+                editorState: editorState,
+                mapController: _mapController,
+                onMoveVertex: (idx, pos) => ref
+                    .read(networkEditorProvider.notifier)
+                    .moveIntermediateVertex(idx, pos),
+                onInsertVertex: (afterIdx, pos) => ref
+                    .read(networkEditorProvider.notifier)
+                    .insertIntermediateVertex(afterIdx, pos),
+                onRemoveVertex: (idx) => ref
+                    .read(networkEditorProvider.notifier)
+                    .removeIntermediateVertex(idx),
+                onMoveBuildingVertex: (idx, pos) => ref
+                    .read(networkEditorProvider.notifier)
+                    .moveBuildingVertex(idx, pos),
+                onInsertBuildingVertex: (afterIdx, pos) => ref
+                    .read(networkEditorProvider.notifier)
+                    .insertBuildingVertex(afterIdx, pos),
+                onRemoveBuildingVertex: (idx) => ref
+                    .read(networkEditorProvider.notifier)
+                    .removeBuildingVertex(idx),
+                onTranslateBuilding: (dLat, dLon) => ref
+                    .read(networkEditorProvider.notifier)
+                    .translateBuilding(dLat, dLon),
+                onHandleInteractionChanged: (active) {
+                  if (_isInteractingWithEditorHandle != active && mounted) {
+                    setState(() => _isInteractingWithEditorHandle = active);
+                  }
+                },
+              );
               return RepaintBoundary(
                 child: MapTrackpadZoomWrapper(
                   mapController: _mapController,
@@ -3662,13 +3685,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           urlTemplate: tileConfig.urlTemplate,
                           subdomains: tileConfig.subdomains,
                           userAgentPackageName: 'com.example.teploservice',
-                          tileProvider: CachedTileProviderManager.instance.tileProvider,
+                          // При восстановлении сети заменяем пропуски в локальном наборе.
+                          key: ValueKey(offlineTiles),
+                          tileProvider: offlineTiles
+                              ? CachedTileProviderManager.instance.offlineTileProvider
+                              : CachedTileProviderManager.instance.tileProvider,
                           // Оптимальный буфер тайлов: ~6x меньше GPU-памяти и
                           // сетевой нагрузки при плавном панорамировании на любых устройствах.
                           keepBuffer: 4,
                           panBuffer: 2,
                           maxZoom: 20,
-                          maxNativeZoom: tileConfig.maxNativeZoom,
+                          maxNativeZoom: offlineTiles
+                              ? math.min(tileConfig.maxNativeZoom, 16)
+                              : tileConfig.maxNativeZoom,
                           evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
                           tileDisplay: const TileDisplay.instantaneous(),
                           tileBuilder: tileConfig.needsDarkFilter
@@ -3686,7 +3715,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             filterBoilerHouseId: selectedBhId,
                             contourFilter: _networkContourFilter,
                           ),
-                        if (mapVisualData.emergencySegmentIds.isNotEmpty)
+                        if (canReadNetwork && mapVisualData.emergencySegmentIds.isNotEmpty)
                           EmergencyPipePulseLayer(
                             segments: mapVisualData.pipeSegments,
                             emergencySegmentIds: mapVisualData.emergencySegmentIds,
@@ -3699,25 +3728,36 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if (_cachedNetworkPolylines.isNotEmpty)
                           PolylineLayer(polylines: _cachedNetworkPolylines),
-                        if (_liveNetworkTelemetryOverlay && mapVisualData.pipeSegments.isNotEmpty)
+                        if (showLiveNetwork && canReadNetwork && mapVisualData.pipeSegments.isNotEmpty)
                           Consumer(
                             builder: (ctx, ref, _) {
                               final telMap = ref.watch(telemetryOverviewProvider);
                               final liveLines = <Polyline>[];
+                              // Ветка может быть привязана к источнику через узлы,
+                              // без прямого boilerHouseId на каждом отрезке.
+                              final severityBySegment = <String, String>{};
+                              for (final status in ['warning', 'alarm', 'critical']) {
+                                for (final house in mapVisualData.boilerHouses) {
+                                  final reading = telMap[house.id];
+                                  if (reading == null || !reading.isLive ||
+                                      reading.overallStatus != status ||
+                                      (_hoveredBoilerHouseId != null && _hoveredBoilerHouseId != house.id)) {
+                                    continue;
+                                  }
+                                  final scope = _computeHoverScopeForBoilerHouse(mapVisualData, house.id);
+                                  for (final uuid in scope.segmentUuids) {
+                                    severityBySegment[uuid] = status;
+                                  }
+                                }
+                              }
                               for (final seg in mapVisualData.pipeSegments) {
-                                final bhId = seg.boilerHouseId;
-                                if (bhId == null || seg.coordinates.length < 2) continue;
-                                if (_hoveredBoilerHouseId != null &&
-                                    bhId != _hoveredBoilerHouseId &&
-                                    !hoveredBoilerSegUuids.contains(seg.localUuid)) {
+                                final status = severityBySegment[seg.localUuid];
+                                if (status == null || seg.isDeleted || seg.coordinates.length < 2 ||
+                                    !seg.contour.matchesFilter(_networkContourFilter)) {
                                   continue;
                                 }
-                                final ov = telMap[bhId];
-                                if (ov == null) continue;
-                                final isCrit = ov.overallStatus == 'critical';
-                                final isAlarm = ov.overallStatus == 'alarm';
-                                final isWarn = ov.overallStatus == 'warning';
-                                if (!isCrit && !isAlarm && !isWarn) continue;
+                                final isCrit = status == 'critical';
+                                final isAlarm = status == 'alarm';
                                 final lineColor = isCrit
                                     ? AppTheme.red(ctx)
                                     : (isAlarm
@@ -3735,11 +3775,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               return PolylineLayer(polylines: liveLines);
                             },
                           ),
-                        if (mapVisualData.pipeSegments.isNotEmpty &&
+                        if (canReadNetwork && mapVisualData.pipeSegments.isNotEmpty &&
                             (_zoomBucket >= 3 ||
                                 _selectedSegmentUuid != null ||
                                 _hoveredSegmentUuid != null))
                           PipeSegmentLabelsLayer(
+                            coversLabel: (box) => _buildingLayerKey.currentState?.coversPipeLabel(box) ?? false,
+                            flowDirections: _flowDirections,
                             segments: mapVisualData.pipeSegments,
                             filterBoilerHouseId: selectedBhId,
                             contourFilter: _networkContourFilter,
@@ -3752,7 +3794,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           ),
                         if (_cachedNetworkNodeMarkers.isNotEmpty)
                           IgnorePointer(
-                            ignoring: isNetworkEditorBlockingBoilerTap(editorState),
+                            // Выбор узла проходит через общий hit-test карты:
+                            // жест скрытого маркера не должен перехватывать фасад.
+                            ignoring: true,
                             child: MarkerLayer(
                               markers: _cachedNetworkNodeMarkers,
                               rotate: true,
@@ -3829,8 +3873,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       ignoring: isNetworkEditorBlockingBoilerTap(editorState),
                       child: MarkerLayer(markers: _cachedMarkers, rotate: true),
                     ),
-                    // 3D-здания котельных и домов (МКД / частные дома, полупрозрачные) + живой 3D-предпросмотр
+                    // Труба в режиме прокладки, правки или вырезки лежит
+                    // в той же плоскости, что и сохранённая сеть.
+                    ...editorLayers.whereType<PolylineLayer>(),
                     Boiler3DBuildingLayer(
+                      key: _buildingLayerKey,
+                      telemetry: showLiveNetwork && !editorState.isActive
+                          ? ref.watch(telemetryOverviewProvider) : const {},
+                      isDraftRectangle: editorState.isDraftRectangle,
                       boilerHouses: mapVisualData.boilerHouses,
                       colorStatuses: mapVisualData.boilerHouseColorStatuses,
                       autoDetectedPolygons: _autoDetectedBuildingPolygons,
@@ -3842,7 +3892,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       },
                       autoDetectedHousePolygons: _autoDetectedHousePolygons,
                       autoDetectedHouseHeightsM: _autoDetectedHouseHeightsM,
-                      filterBoilerHouseId: selectedBhId,
                       selectedBoilerHouseId: _tappedItem is BoilerHouseResponse
                           ? (_tappedItem as BoilerHouseResponse).id
                           : selectedBhId,
@@ -3866,37 +3915,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       draftHouseKind: editorState.draftHouseKind,
                       isDraftBuildingClosed: editorState.isBuildingContourClosed,
                     ),
-                    // Ручки и слои редактора (поверх 3D-зданий, чтобы углы и центр-сдвиг всегда ловили касания)
-                    ...buildNetworkEditorMapLayers(
-                      editorState: editorState,
-                      mapController: _mapController,
-                      onMoveVertex: (idx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .moveIntermediateVertex(idx, pos),
-                      onInsertVertex: (afterIdx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .insertIntermediateVertex(afterIdx, pos),
-                      onRemoveVertex: (idx) => ref
-                          .read(networkEditorProvider.notifier)
-                          .removeIntermediateVertex(idx),
-                      onMoveBuildingVertex: (idx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .moveBuildingVertex(idx, pos),
-                      onInsertBuildingVertex: (afterIdx, pos) => ref
-                          .read(networkEditorProvider.notifier)
-                          .insertBuildingVertex(afterIdx, pos),
-                      onRemoveBuildingVertex: (idx) => ref
-                          .read(networkEditorProvider.notifier)
-                          .removeBuildingVertex(idx),
-                      onTranslateBuilding: (dLat, dLon) => ref
-                          .read(networkEditorProvider.notifier)
-                          .translateBuilding(dLat, dLon),
-                      onHandleInteractionChanged: (active) {
-                        if (_isInteractingWithEditorHandle != active && mounted) {
-                          setState(() => _isInteractingWithEditorHandle = active);
-                        }
-                      },
-                    ),
+                    // Подписи, прицел и ручки остаются доступны поверх здания.
+                    ...editorLayers.where((layer) => layer is! PolylineLayer),
                     if (_myLocation != null)
                       MarkerLayer(
                         rotate: true,
@@ -4015,13 +4035,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         return button;
                       },
                     ),
-                    if (hasRso &&
-                        (ref
-                                .watch(permissionStateProvider)
-                                .hasPermission(PermissionKey.boilerHouseRead) ||
-                            ref
-                                .watch(permissionStateProvider)
-                                .hasPermission(PermissionKey.equipmentRead))) ...[
+                    if (canReadTwin) ...[
                       const SizedBox(height: 8),
                       _buildTopButton(
                         label: 'Двойник',
@@ -4088,6 +4102,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
           // 3d. Оверлей «Режима конструктора тепловых сетей» (подсказки, прицел, кисть, стык, счётчик L)
           if (editorState.isActive)
             NetworkEditorOverlay(
+              editorController: ref.read(networkEditorProvider.notifier),
+              canEditNetwork: canWriteNetwork,
+              canEditHouses: canEditHouses,
+              canEditBoilers: canEditBoilers,
               state: editorState,
               onExit: () => ref.read(networkEditorProvider.notifier).exitEditor(),
               onSelectTool: (tool) {
@@ -4144,7 +4162,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
           // 3d-empty. Если на карте ещё нет ни одной котельной — быстрая кнопка «Нарисовать 3D-котельную»
           if (!editorState.isActive &&
-              canCreateBoilerHouse &&
+              hasRso && permState.hasPermission(PermissionKey.boilerHouseCreate) &&
               !rawMapData.isLoading &&
               rawMapData.boilerHouses.isEmpty)
             Positioned(
@@ -4199,8 +4217,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   child: RepaintBoundary(
                     child: _buildBottomRightMapControls(
                       isCompact: isCompact,
-                      showNetworkEditor: hasRso &&
-                          (canWriteNetwork || canCreateBoilerHouse || canEditHouses),
+                      showNetworkEditor: canWriteNetwork || canEditBoilers || canEditHouses,
                     ),
                   ),
                 );
@@ -4403,6 +4420,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
     final btnSize = isCompact ? 42.0 : 44.0;
+    final editorLabel = ref.watch(currentOrganizationFunctionProvider).hasRso
+        ? 'Редактор сетей' : 'Редактор 3D-домов';
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -4444,7 +4463,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           IosMapLiquidGlass(
             borderRadius: BorderRadius.circular(isCompact ? btnSize / 2 : 21),
             child: Tooltip(
-              message: 'Редактор сетей',
+              message: editorLabel,
               child: InkWell(
                 key: const ValueKey('map_network_editor_btn'),
                 borderRadius: BorderRadius.circular(isCompact ? btnSize / 2 : 21),
@@ -4479,7 +4498,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             ),
                             const SizedBox(width: 7),
                             Text(
-                              'Редактор сетей',
+                              editorLabel,
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w600,
@@ -4625,64 +4644,65 @@ class _MapScreenState extends ConsumerState<MapScreen>
           },
         ),
       // Подменю отчётов: отчёты по инцидентам/сменам + реестры и конструктор из настроек.
-      MapMenuEntry(
-        icon: Icons.assignment_outlined,
-        label: 'Отчёты',
-        accentColor: const Color(0xFFFDAA1D),
-        children: [
-          if (perms.hasPermission(PermissionKey.reportRead))
+      if (perms.hasReportAccess)
+        MapMenuEntry(
+          icon: Icons.assignment_outlined,
+          label: 'Отчёты',
+          accentColor: const Color(0xFFFDAA1D),
+          children: [
+            if (perms.hasPermission(PermissionKey.reportRead))
+              MapMenuEntry(
+                icon: Icons.event_note_outlined,
+                label: 'По инцидентам',
+                accentColor: const Color(0xFFFDAA1D),
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => OfflineGuard(
+                        feature: 'Отчёты по инцидентам',
+                        child: IncidentReportsScreen(
+                          onFocusSegment: _focusNetworkSegmentById,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
             MapMenuEntry(
-              icon: Icons.event_note_outlined,
-              label: 'По инцидентам',
-              accentColor: const Color(0xFFFDAA1D),
+              icon: Icons.assessment_outlined,
+              label: 'Реестры и отчёты',
+              accentColor: const Color(0xFF78909C),
               onTap: () {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
                     builder: (_) => OfflineGuard(
-                      feature: 'Отчёты по инцидентам',
-                      child: IncidentReportsScreen(
-                        onFocusSegment: _focusNetworkSegmentById,
-                      ),
+                      feature: 'Отчёты',
+                      child: const ReportsScreen(),
                     ),
                   ),
                 );
               },
             ),
-          MapMenuEntry(
-            icon: Icons.assessment_outlined,
-            label: 'Реестры и отчёты',
-            accentColor: const Color(0xFF78909C),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => OfflineGuard(
-                    feature: 'Отчёты',
-                    child: const ReportsScreen(),
+            MapMenuEntry(
+              icon: Icons.auto_graph,
+              label: 'Конструктор отчётов',
+              accentColor: const Color(0xFF7C4DFF),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => OfflineGuard(
+                      feature: 'Конструктор отчётов',
+                      child: const CustomReportScreen(),
+                    ),
                   ),
-                ),
-              );
-            },
-          ),
-          MapMenuEntry(
-            icon: Icons.auto_graph,
-            label: 'Конструктор отчётов',
-            accentColor: const Color(0xFF7C4DFF),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => OfflineGuard(
-                    feature: 'Конструктор отчётов',
-                    child: const CustomReportScreen(),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
-      ),
+                );
+              },
+            ),
+          ],
+        ),
       MapMenuEntry(
         icon: Icons.settings_rounded,
         label: 'Настройки',
@@ -4711,6 +4731,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   Widget _buildDraggableSheet(MapDataState mapData, List<String> sections) {
     return DraggableScrollableSheet(
+      // При первой загрузке меняются слои карты над и под панелью.
+      // Сохраняем её State, чтобы прежняя панель не отсоединила общий
+      // контроллер после создания новой и не заблокировала меню.
+      key: const ValueKey('map_objects_sheet'),
       controller: _sheetController,
       initialChildSize: 0.5,
       minChildSize: _sheetCollapsedSize,
@@ -5434,7 +5458,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   // --------------------------------------------------------------------------
-  // Markers (котельные и жилые дома рендерятся единым полупрозрачным 3D-слоем Boiler3DBuildingLayer)
+  // Markers (котельные и жилые дома рендерятся единым 3D-слоем Boiler3DBuildingLayer)
   // --------------------------------------------------------------------------
   List<Marker> _buildMarkers(MapDataState data) => const [];
 
@@ -5572,7 +5596,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final isFilteredHere = _selectedBoilerHouse?.id == bh.id;
     final eqSummary =
         ref.watch(boilerHouseEquipmentSummaryProvider(bh.id)).asData?.value;
-    final liveOverview = ref.watch(telemetryOverviewProvider)[bh.id];
+    final permissions = ref.watch(permissionStateProvider);
+    final liveOverview = permissions.hasPermission(PermissionKey.boilerHouseRead) ||
+            permissions.hasPermission(PermissionKey.equipmentRead)
+        ? ref.watch(telemetryOverviewProvider.select((items) => items[bh.id]))
+        : null;
 
     return _positionMiniCardSlot(
       BoilerHouseMiniCard(
@@ -5582,6 +5610,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
         telemetryOverview: liveOverview,
         isFilteredToThisBoiler: isFilteredHere,
         onOpenFullCard: () => _showBoilerHouseDetailSheet(bh),
+        onDraw3DBuilding: permissions.hasPermission(PermissionKey.boilerHouseUpdate)
+            ? () => _startDraw3DBoilerBuilding(existingBoilerHouse: bh) : null,
         onClose: _dismissPopup,
         onShowHouses: () => _showHousesForBoilerHouseOnMap(bh),
         onOpenDigitalTwin: () => _openBoilerDigitalTwin(bh),
@@ -6367,7 +6397,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
       final queryFiltered = rawData.locations
           .where((loc) =>
-              !hasRso || loc.boilerHouseId == _selectedBoilerHouse!.id)
+              !hasRso || _selectedScope?.houseIds.contains(loc.id) == true)
           .where(
             (loc) =>
                 !mapFilter.showOnlyIncidents ||
@@ -7674,6 +7704,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       context,
       initialLocation: initialLoc,
       onEditLocation: _editLocation,
+      onDraw3DBuilding: (loc) => _startDraw3DHouseBuilding(existingHouse: loc),
       onDeleteLocation: _deleteLocation,
       onOpenBoilerIncidents: _showBoilerHouseIncidents,
       onOpenLocationIncidents: _showLocationIncidents,
@@ -7691,23 +7722,24 @@ class _MapScreenState extends ConsumerState<MapScreen>
       }
       return;
     }
-    // OFFLINE: удаление котельной каскадно удаляет на сервере её дома и
-    // инциденты. Решать это по локальной копии, которая могла устареть,
-    // нельзя — только при связи с сервером.
+    // Сервер снимает привязки домов и удаляет инциденты котельной.
     if (ref.read(isOfflineProvider)) {
       _showOnlineOnly('Удаление котельной');
       return;
     }
+    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удалить котельную?',
-      message: 'Вы уверены, что хотите удалить котельную ${bh.address}?',
+      message: 'Котельная «${bh.address}» и её инциденты будут удалены.\n\n'
+          'Дома и лицевые счета сохранятся. '
+          '${hasRso ? 'Дома перейдут в раздел «Снятые с баланса» и перестанут участвовать в расчётах и отчётах.' : 'У домов больше не будет привязки к этой котельной.'}',
       confirmLabel: 'Удалить',
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
     
-    if (confirm) {
+    if (confirm && mounted) {
       try {
         await ref.read(boilerHouseServiceProvider).deleteBoilerHouse(bh.id);
         if (mounted) {
@@ -7742,10 +7774,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
       setState(() {
         _autoDetectedBuildingPolygons.remove(result.id);
         _autoDetectedBuildingHeightsM.remove(result.id);
-        _buildingFootprintAttemptedIds.remove(result.id);
         _buildingFootprintAttemptedCoords.remove(result.id);
       });
-      _scheduleAutoDetectMissingBoilerFootprints([result]);
+      _scheduleFootprints();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Котельная успешно обновлена')),
       );
@@ -7941,10 +7972,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
       setState(() {
         _autoDetectedHousePolygons.remove(result.id);
         _autoDetectedHouseHeightsM.remove(result.id);
-        _houseFootprintAttemptedIds.remove(result.id);
         _houseFootprintAttemptedCoords.remove(result.id);
       });
-      _scheduleAutoDetectMissingHouseFootprints([result]);
+      _scheduleFootprints();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Дом успешно обновлен')),
       );
@@ -8013,7 +8043,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     const batchSize = 3;
     for (var i = 0; i < urls.length; i += batchSize) {
-      if (!mounted || generation != _preloadGeneration) return;
+      if (!mounted || generation != _preloadGeneration || ref.read(isOfflineProvider)) return;
       final end = math.min(i + batchSize, urls.length);
       final batch = urls.sublist(i, end);
       await Future.wait(

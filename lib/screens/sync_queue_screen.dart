@@ -12,8 +12,10 @@ import '../services/offline_cache_store.dart';
 import '../services/offline_tile_warmer.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
+import '../services/reconnect_sync.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/pending_conflict_dialog.dart';
 
 final _unsyncedChangesProvider = StreamProvider.autoDispose<List<PendingChangeDb>>((ref) {
   return ref.watch(syncRepositoryProvider).watchUnsyncedChanges();
@@ -47,10 +49,16 @@ class SyncQueueScreen extends ConsumerWidget {
     );
 
     Future<void> syncAllNow() async {
-      await Future.wait([
-        ref.read(syncWorkerProvider).syncPending(),
-        ref.read(outboxSyncServiceProvider).syncNow(),
-      ]);
+      final actor = ref.read(outboxActorScopeProvider);
+      await syncAfterReconnect(
+        worker: ref.read(syncWorkerProvider),
+        sender: ref.read(outboxSyncServiceProvider),
+        isCurrent: () {
+          if (!context.mounted || ref.read(isOfflineProvider)) return false;
+          final current = ref.read(outboxActorScopeProvider);
+          return current.userId == actor.userId && current.organizationId == actor.organizationId;
+        },
+      );
     }
 
     return Scaffold(
@@ -85,7 +93,7 @@ class SyncQueueScreen extends ConsumerWidget {
                 onSyncNow: syncAllNow,
               ),
               const SizedBox(height: 18),
-              if (ref.watch(canEditOfflineProvider)) ...[
+              if (ref.watch(canReadOfflineProvider)) ...[
                 const IosSectionHeader('Данные для работы без сети'),
                 const _OfflineDataCard(),
                 const SizedBox(height: 22),
@@ -149,14 +157,11 @@ class SyncQueueScreen extends ConsumerWidget {
                           ),
                           if (item.status == OutboxStatus.failedNeedsReview)
                             IconButton(
-                              tooltip: 'Повторить',
-                              icon: const Icon(Icons.refresh_rounded, size: 20),
-                              onPressed: () async {
-                                await ref
-                                    .read(offlineOutboxRepositoryProvider)
-                                    .retryItem(item.id);
-                                await ref.read(outboxSyncServiceProvider).syncNow();
-                              },
+                              tooltip: OfflineOutboxRepository.decodePayload(item)['_server_conflict'] != null
+                                  ? 'Сравнить' : 'Повторить',
+                              icon: Icon(OfflineOutboxRepository.decodePayload(item)['_server_conflict'] != null
+                                  ? Icons.compare_arrows : Icons.refresh_rounded, size: 20),
+                              onPressed: () => retryOutboxWithReview(context, ref, item),
                             ),
                           IconButton(
                             tooltip: 'Удалить из очереди',
@@ -418,8 +423,13 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
               ),
               const SizedBox(height: 10),
               Text(
-                'Котельные, дома, инциденты, лицевые счета, последние ПД, УК и сотрудники. '
-                'При появлении связи локальные правки уходят на сервер, а чужие подтягиваются автоматически.',
+                busy
+                    ? 'Разделы ${warmProgress.doneSections} из ${warmProgress.totalSections} · '
+                      'Лицевые счета ${warmProgress.downloadedAccounts} · Документы ${warmProgress.downloadedDocs}'
+                    : warmProgress.lastError != null
+                        ? 'Не все разделы обновились. Доступны ранее сохранённые данные. Повторите загрузку при устойчивой связи.'
+                        : 'Загружаются доступные вам разделы, включая всю историю платёжных документов и кассовых операций. '
+                          'Перед работой без сети дождитесь завершения загрузки.',
                 style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
               ),
               const SizedBox(height: 14),
@@ -570,13 +580,13 @@ class _ChangeTile extends ConsumerWidget {
           if (change.syncStatus != 'syncing')
             PopupMenuButton<String>(
               icon: Icon(Icons.more_horiz_rounded, color: onSurface.withAlpha(150)),
-              onSelected: (v) => v == 'retry' ? _retry(ref) : _delete(context, ref),
+              onSelected: (v) => v == 'retry' ? _retry(context, ref) : _delete(context, ref),
               itemBuilder: (_) => [
                 if (problem)
                   PopupMenuItem(
                     value: 'retry',
                     child: Text(change.syncStatus == 'conflict'
-                        ? 'Применить мою правку'
+                        ? 'Сравнить правки'
                         : 'Повторить'),
                   ),
                 const PopupMenuItem(value: 'delete', child: Text('Удалить из очереди')),
@@ -598,9 +608,11 @@ class _ChangeTile extends ConsumerWidget {
     return '${two(l.day)}.${two(l.month)} ${two(l.hour)}:${two(l.minute)}';
   }
 
-  Future<void> _retry(WidgetRef ref) async {
-    await ref.read(syncRepositoryProvider).retryPendingChange(change.id);
-    await ref.read(syncWorkerProvider).syncPending();
+  Future<void> _retry(BuildContext context, WidgetRef ref) async {
+    final worker = ref.read(syncWorkerProvider);
+    if (await retryWithConflictReview(context, ref, change)) {
+      await worker.syncPending();
+    }
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {

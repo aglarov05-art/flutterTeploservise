@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
+import '../database/offline_identity.dart';
 import '../utils/app_logger.dart';
 import 'permission_service.dart';
 import 'secure_storage_service.dart';
@@ -166,8 +167,8 @@ class OfflineAuthVaultEntry {
 ///
 /// Пароль в открытом виде НИКОГДА не сохраняется — хранится только
 /// итеративный солёный SHA-256 хэш + профиль и права, подтверждённые сервером.
-/// Вход без интернета разрешается ТОЛЬКО если у пользователя включён
-/// `can_edit_offline` (или роль `admin`), аккаунт активен и не заблокирован.
+/// Активному сотруднику доступно чтение по сохранённым правам.
+/// Право на автономную запись проверяется отдельно.
 class OfflineAuthVaultService {
   static const _vaultKey = 'offline_auth_vault_v1';
   static const _activeKeyStorageKey = 'offline_auth_vault_active_key_v1';
@@ -246,6 +247,14 @@ class OfflineAuthVaultService {
     }
   }
 
+  Future<void> _changes = Future.value();
+
+  Future<void> _serialize(Future<void> Function() action) {
+    final next = _changes.then((_) => action());
+    _changes = next.catchError((Object _) {});
+    return next;
+  }
+
   /// Сохраняет (или обновляет) запись после успешного онлайн-входа.
   Future<void> saveOnlineLogin({
     required String serverBaseUrl,
@@ -257,10 +266,14 @@ class OfflineAuthVaultService {
     String? organizationName,
     String? organizationFunction,
     bool isSuperadmin = false,
-  }) async {
+  }) => _serialize(() async {
     final key = entryKey(serverBaseUrl, username);
     final entries = await _loadAll();
-    final existing = entries[key];
+    final previous = entries[key];
+    final subject = OfflineIdentityNotifier.subject(accessToken);
+    final existing = previous != null && previous.organizationId == organizationId &&
+        (previous.accessToken == accessToken || (subject != null &&
+            OfflineIdentityNotifier.subject(previous.accessToken) == subject)) ? previous : null;
     final salt = _generateSalt();
     final pwdHash = hashPassword(password, salt);
 
@@ -282,14 +295,14 @@ class OfflineAuthVaultService {
     );
     await _saveAll(entries);
     await _write(_activeKeyStorageKey, key);
-  }
+  });
 
   /// Обновляет профиль пользователя (включая `can_edit_offline`, `is_active`,
   /// `is_blocked`, роль) в активной записи vault после свежего `GET /users/me`.
   Future<void> updateUserProfile({
     required String serverBaseUrl,
     required APIUserResponse user,
-  }) async {
+  }) => _serialize(() async {
     final key = entryKey(serverBaseUrl, user.username);
     final entries = await _loadAll();
     final existing = entries[key];
@@ -303,10 +316,10 @@ class OfflineAuthVaultService {
     );
     await _saveAll(entries);
     await _write(_activeKeyStorageKey, key);
-  }
+  });
 
   /// Обновляет снимок прав активного пользователя в vault.
-  Future<void> updatePermissions(PermissionSnapshot snapshot) async {
+  Future<void> updatePermissions(PermissionSnapshot snapshot) => _serialize(() async {
     if (!snapshot.isLoaded) return;
     final activeKey = await _read(_activeKeyStorageKey);
     if (activeKey == null || activeKey.isEmpty) return;
@@ -322,13 +335,13 @@ class OfflineAuthVaultService {
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
     await _saveAll(entries);
-  }
+  });
 
   /// Обновляет токены в активной записи vault (после silent refresh).
   Future<void> updateTokens({
     required String accessToken,
     String? refreshToken,
-  }) async {
+  }) => _serialize(() async {
     final activeKey = await _read(_activeKeyStorageKey);
     if (activeKey == null || activeKey.isEmpty) return;
     final entries = await _loadAll();
@@ -340,10 +353,10 @@ class OfflineAuthVaultService {
       updatedAt: DateTime.now().toUtc().toIso8601String(),
     );
     await _saveAll(entries);
-  }
+  });
 
   /// Удаляет запись активного пользователя (например, при force_logout / блокировке).
-  Future<void> removeActiveEntry() async {
+  Future<void> removeActiveEntry() => _serialize(() async {
     final activeKey = await _read(_activeKeyStorageKey);
     if (activeKey == null || activeKey.isEmpty) return;
     final entries = await _loadAll();
@@ -351,7 +364,7 @@ class OfflineAuthVaultService {
       await _saveAll(entries);
     }
     await _delete(_activeKeyStorageKey);
-  }
+  });
 
   /// Проверяет логин и пароль без интернета по сохранённому vault.
   Future<OfflineLoginResult> verifyOfflineLogin({
@@ -379,7 +392,7 @@ class OfflineAuthVaultService {
         logDebug('⚠️ [OfflineAuthVault] invalid userJson: $e');
       }
     }
-    user ??= await UserCacheService.getCachedUser();
+
     if (user != null &&
         user.username.trim().toLowerCase() != username.trim().toLowerCase()) {
       user = null;
@@ -389,7 +402,7 @@ class OfflineAuthVaultService {
       return const OfflineLoginResult.noCachedProfile();
     }
 
-    if (!UserCacheService.hasOfflineAccess(user)) {
+    if (!UserCacheService.canUseOfflineRead(user) || (user.organizationId != null && user.organizationId != entry.organizationId)) {
       return const OfflineLoginResult.offlineNotPermitted();
     }
 

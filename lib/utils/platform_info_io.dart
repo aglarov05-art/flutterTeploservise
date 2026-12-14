@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'package:window_manager/window_manager.dart';
 import 'secure_http.dart';
 

@@ -128,7 +128,9 @@ void main() {
       );
 
       expect(scope.boilerHouseId, 1);
-      expect(scope.houseIds, equals({101, 102, 103}));
+      // Ввод и труба остаются в сети. Дом без котельной остаётся в архиве.
+      expect(scope.houseIds, equals({101, 102}));
+      expect(scope.containsHouse(103, null), isFalse);
       expect(scope.houseIds, isNot(contains(201)));
       expect(scope.houseIds, isNot(contains(202)));
 

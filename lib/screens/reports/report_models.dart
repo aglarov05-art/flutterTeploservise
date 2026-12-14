@@ -104,7 +104,7 @@ final sectionDefinitions = <SectionDef>[
     Icons.point_of_sale,
     Colors.green,
     'Кассовая смена',
-    'Принято за день: по услугам и кассирам',
+    'Поступления по дням, услугам и кассирам',
   ),
   SectionDef(
     'payments_register',
@@ -176,8 +176,7 @@ const reportPresets = <String, Map<String, List<String>>>{
   ]},
 };
 
-/// Секции-потомки — не делают сетевых запросов, вычисляются из данных других секций.
-/// `debt_aging` теперь серверная (по всей базе), а не производная от топ-N!
+/// Разделы, рассчитанные из загруженных данных.
 const derivedSections = {'payment_trend', 'recalc_analysis', 'location_comparison'};
 
 /// Дефолтные значения секций (без дублирования summary + collection_summary).

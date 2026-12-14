@@ -18,10 +18,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
-import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/meter_number.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
@@ -58,6 +58,35 @@ class _BulkRowEditors {
   bool isRollover = false;
   String? serverError;
   bool justSaved = false;
+  final conflicts = <int>{};
+
+  void merge(MeterBulkSheetRow row) {
+    final base = [initialT1, initialT2, initialT3];
+    final next = [row.current?.valueT1 ?? '', row.current?.valueT2 ?? '', row.current?.valueT3 ?? ''];
+    final editors = [t1, t2, t3];
+    for (var i = 0; i < editors.length; i++) {
+      final local = normalize(editors[i].text);
+      final incoming = normalize(next[i]);
+      final previous = normalize(base[i]);
+      if (local == incoming || local == previous) {
+        conflicts.remove(i);
+        if (local != incoming) editors[i].text = next[i];
+      } else if (incoming != previous) {
+        conflicts.add(i);
+      }
+    }
+    initialT1 = next[0];
+    initialT2 = next[1];
+    initialT3 = next[2];
+  }
+
+  void acceptRemote() {
+    final values = [initialT1, initialT2, initialT3];
+    for (final idx in conflicts.toList()) {
+      [t1, t2, t3][idx].text = values[idx];
+    }
+    conflicts.clear();
+  }
 
   _BulkRowEditors({
     String? curT1,
@@ -73,10 +102,13 @@ class _BulkRowEditors {
         focusT2 = FocusNode(),
         focusT3 = FocusNode();
 
+  static String normalize(String text) =>
+      MeterNumber.tryParse(text)?.toApiString() ?? text.trim();
+
   bool get isDirty =>
-      t1.text.trim() != initialT1.trim() ||
-      t2.text.trim() != initialT2.trim() ||
-      t3.text.trim() != initialT3.trim();
+      normalize(t1.text) != normalize(initialT1) ||
+      normalize(t2.text) != normalize(initialT2) ||
+      normalize(t3.text) != normalize(initialT3);
 
   void dispose() {
     t1.dispose();
@@ -89,7 +121,8 @@ class _BulkRowEditors {
 }
 
 class _MeterBulkReadingsScreenState
-    extends ConsumerState<MeterBulkReadingsScreen> {
+    extends ConsumerState<MeterBulkReadingsScreen>
+    with RealtimeScreenMixin<MeterBulkReadingsScreen> {
   List<Map<String, dynamic>> _locations = const [];
   int? _locationId;
   late DateTime _period;
@@ -100,9 +133,47 @@ class _MeterBulkReadingsScreenState
   MeterBulkSheet? _sheet;
   final Map<int, _BulkRowEditors> _editors = {};
   bool _loadingLocations = true;
+  bool _houseRemoved = false;
+  int _locationsSeq = 0;
   bool _loadingSheet = false;
   bool _saving = false;
   String? _error;
+  int _loadSeq = 0;
+  bool _refreshQueued = false;
+  bool _refreshing = false;
+  bool _refreshFailed = false;
+  bool _merging = false;
+  final _locationField = GlobalKey<FormFieldState<int?>>();
+
+  bool get _canSave =>
+      !_saving && !_loadingLocations && !_loadingSheet && !_houseRemoved &&
+      !_refreshFailed && !_refreshing && _error == null && _sheet != null &&
+      !_editors.values.any((ed) => ed.conflicts.isNotEmpty);
+
+  Future<void> _switchSheet({int? location, DateTime? period, String? scope}) async {
+    if (_saving) return;
+    if (_editors.values.any((e) => e.isDirty)) {
+      final discard = await showIosConfirmDialog(
+        context,
+        title: 'Перейти к другой ведомости?',
+        message: 'Несохранённые показания в этой ведомости будут потеряны.',
+        confirmLabel: 'Перейти без сохранения',
+        isDestructive: true,
+      );
+      if (!mounted) return;
+      if (!discard) {
+        if (location != null) _locationField.currentState?.reset();
+        return;
+      }
+    }
+    if (location != null) {
+      _houseRemoved = false;
+      _locationId = location;
+    }
+    _period = period ?? _period;
+    _scope = scope ?? _scope;
+    await _loadSheet();
+  }
 
   @override
   void initState() {
@@ -112,6 +183,49 @@ class _MeterBulkReadingsScreenState
     _period = DateTime(initP.year, initP.month, 1);
     _scope = widget.initialScope;
     _loadLocations();
+    subscribeRealtime(
+      const {'meter', 'meter_value', 'meter_settings', 'account', 'saved_location'},
+      where: (event) {
+        if (event.matchesEntity('saved_location')) return true;
+        final ids = event.changes?['affected_location_ids'];
+        if (ids is List && ids.isNotEmpty) {
+          return ids.any((id) => '$id' == '$_locationId');
+        }
+        if (event.isBulkReload || event.locationId == null ||
+            event.locationId == _locationId) {
+          return true;
+        }
+        return _sheet?.rows.any((r) =>
+            (event.entityType == 'meter' && event.affectsId(r.meterId)) ||
+            (event.entityType == 'account' && r.accountId == event.entityIdInt)) ?? false;
+      },
+      readsFromServer: true,
+      onEvents: (events) async {
+        if (events.any((e) => e.matchesEntity('saved_location'))) {
+          await _loadLocations(silent: true);
+          if (!mounted || _houseRemoved) return;
+          if (events.every((e) => e.entityType == 'saved_location' &&
+              (_locationId == null || !e.affectsId(_locationId!)))) {
+            return;
+          }
+        }
+        _requestRefresh();
+      },
+    );
+  }
+
+  void _requestRefresh() {
+    if (_saving || _loadingSheet || _loadingLocations || _refreshing) {
+      _refreshQueued = true;
+      return;
+    }
+    if (_sheet != null && !_houseRemoved) _loadSheet(merge: true);
+  }
+
+  void _flushRefresh() {
+    if (!mounted || !_refreshQueued) return;
+    _refreshQueued = false;
+    _requestRefresh();
   }
 
   @override
@@ -127,33 +241,33 @@ class _MeterBulkReadingsScreenState
     _editors.clear();
   }
 
-  Future<void> _loadLocations() async {
-    setState(() {
-      _loadingLocations = true;
-      _error = null;
-    });
+  Future<void> _loadLocations({bool silent = false}) async {
+    final request = ++_locationsSeq;
+    final keepSheet = silent && !_loadingLocations && _locationId != null;
+    if (!keepSheet) {
+      setState(() {
+        _loadingLocations = true;
+        _error = null;
+      });
+    }
     try {
-      final resp = await ref.read(dioProvider).get<dynamic>('/locations/');
-      final raw = resp.data;
-      final list = (raw is List ? raw : const [])
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (!mounted) return;
+      final list = await ref.read(meterServiceProvider).listLocations();
+      if (!mounted || request != _locationsSeq) return;
       int? targetLoc = _locationId;
       if (targetLoc == null && list.isNotEmpty) {
         targetLoc = (list.first['id'] as num?)?.toInt();
       }
       setState(() {
         _locations = list;
+        _houseRemoved = keepSheet && !list.any((row) => row['id'] == targetLoc);
         _locationId = targetLoc;
         _loadingLocations = false;
       });
-      if (targetLoc != null) {
+      if (!keepSheet && targetLoc != null) {
         await _loadSheet();
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _locationsSeq || keepSheet) return;
       setState(() {
         _loadingLocations = false;
         _error = extractMeterError(e).message;
@@ -161,22 +275,51 @@ class _MeterBulkReadingsScreenState
     }
   }
 
-  Future<void> _loadSheet() async {
+  Future<void> _loadSheet({bool merge = false}) async {
     final locId = _locationId;
     if (locId == null) return;
+    final seq = ++_loadSeq;
     setState(() {
-      _loadingSheet = true;
+      if (!merge) _sheet = null;
+      _loadingSheet = !merge;
+      _refreshing = merge;
+      _refreshFailed = false;
       _error = null;
     });
+    if (!merge) _clearEditors();
     try {
       final sheet = await ref.read(meterServiceProvider).getBulkSheet(
             locationId: locId,
             period: _period,
             scope: _scope,
           );
-      if (!mounted) return;
-      _clearEditors();
+      if (!mounted || seq != _loadSeq) return;
+      // Сохраняем фокус и исходный ввод оператора на неизменённых ресурсах.
+      final active = sheet.rows.map((r) => r.meterResourceId).toSet();
+      final removed = _editors.keys.where((id) => !active.contains(id)).toList();
+      for (final id in removed) {
+        final editor = _editors.remove(id)!;
+        if (editor.isDirty) {
+          final draft = ['Ресурс №$id', editor.t1.text, editor.t2.text, editor.t3.text].join('\t');
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Ресурс №$id больше недоступен. Показания не отправлены.'),
+              action: SnackBarAction(
+                label: 'Копировать',
+                onPressed: () => Clipboard.setData(ClipboardData(text: draft)),
+              ),
+            ),
+          );
+        }
+        WidgetsBinding.instance.addPostFrameCallback((_) => editor.dispose());
+      }
+      _merging = true;
       for (final row in sheet.rows) {
+        final previous = _editors[row.meterResourceId];
+        if (previous != null) {
+          previous.merge(row);
+          continue;
+        }
         final ed = _BulkRowEditors(
           curT1: row.current?.valueT1,
           curT2: row.current?.valueT2,
@@ -189,18 +332,25 @@ class _MeterBulkReadingsScreenState
       }
       setState(() {
         _sheet = sheet;
+        _refreshing = false;
         _loadingSheet = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loadingSheet = false;
-        _error = extractMeterError(e).message;
+        _refreshing = false;
+        _refreshFailed = merge;
+        if (!merge) _error = extractMeterError(e).message;
       });
+    } finally {
+      _merging = false;
+      if (seq == _loadSeq) _flushRefresh();
     }
   }
 
   void _onRowEdited(int resId) {
+    if (_merging) return;
     final ed = _editors[resId];
     if (ed != null) {
       ed.serverError = null;
@@ -297,10 +447,11 @@ class _MeterBulkReadingsScreenState
 
   Future<void> _saveBulk() async {
     final sheet = _sheet;
-    if (sheet == null || _saving) return;
+    if (sheet == null || !_canSave) return;
 
     final items = <Map<String, dynamic>>[];
     final resIdsSent = <int>[];
+    final sent = <int, (String, String, String)>{};
 
     for (final row in sheet.rows) {
       final ed = _editors[row.meterResourceId];
@@ -324,6 +475,7 @@ class _MeterBulkReadingsScreenState
           'digit_capacity': row.digitCapacity,
       });
       resIdsSent.add(row.meterResourceId);
+      sent[row.meterResourceId] = (ed.t1.text, ed.t2.text, ed.t3.text);
     }
 
     if (items.isEmpty) {
@@ -348,14 +500,17 @@ class _MeterBulkReadingsScreenState
                 ? resIdsSent[itemRes.index]
                 : null);
         final ed = targetResId != null ? _editors[targetResId] : null;
-        if (ed == null) continue;
+        final values = sent[targetResId];
+        if (ed == null || values == null) continue;
         if (itemRes.isSaved) {
-          ed.initialT1 = ed.t1.text;
-          ed.initialT2 = ed.t2.text;
-          ed.initialT3 = ed.t3.text;
+          // Подтверждены отправленные значения. За время запроса оператор
+          // мог уже изменить один из тарифов.
+          ed.initialT1 = values.$1;
+          ed.initialT2 = values.$2;
+          ed.initialT3 = values.$3;
           ed.serverError = null;
-          ed.justSaved = true;
-        } else {
+          ed.justSaved = !ed.isDirty;
+        } else if ((ed.t1.text, ed.t2.text, ed.t3.text) == values) {
           ed.serverError = itemRes.message ?? itemRes.code ?? 'Ошибка сохранения';
           ed.justSaved = false;
         }
@@ -384,6 +539,7 @@ class _MeterBulkReadingsScreenState
 
       if (!mounted) return;
       setState(() => _saving = false);
+      _flushRefresh();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -398,6 +554,7 @@ class _MeterBulkReadingsScreenState
     } catch (e) {
       if (!mounted) return;
       setState(() => _saving = false);
+      _flushRefresh();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(extractMeterError(e).message),
@@ -428,7 +585,7 @@ class _MeterBulkReadingsScreenState
               padding: EdgeInsets.only(right: compactBar ? 8 : 12),
               child: FilledButton.icon(
                 key: const Key('bulk_save_btn'),
-                onPressed: (!_saving && dirty > 0) ? _saveBulk : null,
+                onPressed: (_canSave && dirty > 0) ? _saveBulk : null,
                 icon: _saving
                     ? const SizedBox(
                         width: 15,
@@ -453,6 +610,16 @@ class _MeterBulkReadingsScreenState
           child: Column(
             children: [
               _buildToolbar(),
+              if (_refreshing) const LinearProgressIndicator(),
+              if (_houseRemoved)
+                Text('Дом больше недоступен. Черновик показаний не отправлен.',
+                    style: TextStyle(color: AppTheme.red(context))),
+              if (_refreshFailed)
+                TextButton.icon(
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Ведомость изменилась. Повторить загрузку'),
+                  onPressed: _requestRefresh,
+                ),
               const Padding(
                 padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
                 child: Align(
@@ -473,7 +640,7 @@ class _MeterBulkReadingsScreenState
                             title: 'Не удалось загрузить ведомость',
                             subtitle: _error!,
                             action: FilledButton(
-                              onPressed: _loadSheet,
+                              onPressed: _locations.isEmpty ? _loadLocations : _loadSheet,
                               child: const Text('Повторить'),
                             ),
                           )
@@ -515,9 +682,10 @@ class _MeterBulkReadingsScreenState
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             SizedBox(
+              key: const Key('bulk_location_dropdown'),
               width: 240,
               child: DropdownButtonFormField<int?>(
-                key: const Key('bulk_location_dropdown'),
+                key: _locationField,
                 isExpanded: true,
                 initialValue: _locations.any(
                   (l) => (l['id'] as num?)?.toInt() == _locationId,
@@ -541,23 +709,21 @@ class _MeterBulkReadingsScreenState
                         ),
                       ),
                 ],
-                onChanged: (v) {
-                  setState(() => _locationId = v);
-                  _loadSheet();
+                onChanged: _saving ? null : (v) {
+                  if (v != null && v != _locationId) _switchSheet(location: v);
                 },
               ),
             ),
             OutlinedButton.icon(
               key: const Key('bulk_period_btn'),
-              onPressed: () async {
+              onPressed: _saving ? null : () async {
                 final picked = await showMonthYearPickerDialog(
                   context: context,
                   initialDate: _period,
                   title: 'Месяц ведомости',
                 );
-                if (picked != null) {
-                  setState(() => _period = picked);
-                  _loadSheet();
+                if (mounted && picked != null && picked != _period) {
+                  await _switchSheet(period: picked);
                 }
               },
               icon: const Icon(Icons.calendar_month_rounded, size: 16),
@@ -571,20 +737,19 @@ class _MeterBulkReadingsScreenState
                 ButtonSegment(value: 'all', label: Text('Все')),
               ],
               selected: {_scope},
-              onSelectionChanged: (s) {
-                setState(() => _scope = s.first);
-                _loadSheet();
+              onSelectionChanged: _saving ? null : (s) {
+                if (s.first != _scope) _switchSheet(scope: s.first);
               },
             ),
             OutlinedButton.icon(
-              onPressed: () async {
+              onPressed: _saving ? null : () async {
                 final d = await showDatePicker(
                   context: context,
                   initialDate: _readingDate,
                   firstDate: DateTime(2015),
                   lastDate: DateTime.now().add(const Duration(days: 31)),
                 );
-                if (d != null) setState(() => _readingDate = d);
+                if (mounted && d != null) setState(() => _readingDate = d);
               },
               icon: const Icon(Icons.today_rounded, size: 16),
               label: Text(
@@ -598,7 +763,7 @@ class _MeterBulkReadingsScreenState
                 DropdownMenuItem(value: 'current', child: Text('Текущие')),
                 DropdownMenuItem(value: 'control', child: Text('Контрольные')),
               ],
-              onChanged: (v) {
+              onChanged: _saving ? null : (v) {
                 if (v != null) setState(() => _readingType = v);
               },
             ),
@@ -711,7 +876,7 @@ class _MeterBulkReadingsScreenState
               final ed = _editors[row.meterResourceId]!;
               final eval = _evalRow(row, ed);
               final errText = ed.serverError ?? eval.error;
-              final unit = MeterUiHelper.defaultUnitLabel(row.resource);
+              final unit = MeterUiHelper.unitLabel(row.resource, row.unitCode);
 
               return Focus(
                 onKeyEvent: (_, ev) => _handleKeyEvent(i, ev),
@@ -900,6 +1065,22 @@ class _MeterBulkReadingsScreenState
                           ),
                         ],
                       ),
+                      if (ed.conflicts.isNotEmpty)
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text('Новые показания: ${ed.conflicts.map((i) => 'Т${i + 1} = ${[ed.initialT1, ed.initialT2, ed.initialT3][i]}').join(', ')}',
+                                style: TextStyle(color: orange)),
+                            TextButton(
+                              onPressed: () => setState(ed.acceptRemote),
+                              child: const Text('Принять с сервера'),
+                            ),
+                            TextButton(
+                              onPressed: () => setState(ed.conflicts.clear),
+                              child: const Text('Оставить мой ввод'),
+                            ),
+                          ],
+                        ),
                       if (errText != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),

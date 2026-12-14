@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/import_policy_models.dart';
+import '../repositories/offline_bulk_accounts.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
@@ -17,7 +18,7 @@ import 'base_api_service.dart';
 /// экрана (настройки и карточка дома), а Dio-запросы внутри виджета
 /// пришлось бы дублировать.
 final accountsBulkServiceProvider = Provider<AccountsBulkService>((ref) {
-  return AccountsBulkService(ref.watch(dioProvider));
+  return AccountsBulkService(ref.watch(dioProvider), offline: () => ref.read(offlineBulkAccountsProvider));
 });
 
 /// Дом-кандидат на создание счетов.
@@ -79,6 +80,7 @@ class BulkHouse {
 /// Итог создания — общий для всех режимов.
 class BulkResult {
   final bool dryRun;
+  final bool offlineQueued;
   final int created;
 
   /// Сколько будет создано в пробном прогоне.
@@ -111,6 +113,7 @@ class BulkResult {
 
   const BulkResult({
     required this.dryRun,
+    this.offlineQueued = false,
     required this.created,
     required this.wouldCreate,
     required this.skipped,
@@ -128,6 +131,7 @@ class BulkResult {
 
   factory BulkResult.fromJson(Map<String, dynamic> json) => BulkResult(
         dryRun: json['dry_run'] as bool? ?? false,
+        offlineQueued: json['offline_queued'] == true,
         created: (json['created'] as num?)?.toInt() ?? 0,
         wouldCreate: (json['would_create'] as num?)?.toInt() ?? 0,
         skipped: (json['skipped'] as num?)?.toInt() ?? 0,
@@ -356,7 +360,9 @@ class BulkReplaceUnsupported implements Exception {
 class AccountsBulkService {
   final Dio _dio;
 
-  AccountsBulkService(this._dio);
+  final OfflineBulkAccounts Function()? offline;
+
+  AccountsBulkService(this._dio, {this.offline});
 
   /// Разбор больших таблиц и создание тысяч счетов идут дольше обычного
   /// запроса, поэтому таймаут поднят.
@@ -435,20 +441,28 @@ class AccountsBulkService {
     required String accountType,
     bool dryRun = false,
   }) async {
-    final response = await _dio.post(
-      '/accounts/bulk-generate/multi',
-      data: {
-        'location_ids': locationIds,
-        'number_template': numberTemplate,
-        if (jkuTemplate != null && jkuTemplate.isNotEmpty)
-          'jku_template': jkuTemplate,
-        'premises_type': premisesType,
-        'account_type': accountType,
-        'dry_run': dryRun,
-      },
-      options: Options(receiveTimeout: _long),
-    );
-    return BulkResult.fromJson((response.data as Map).cast());
+    final body = <String, dynamic>{
+      'location_ids': locationIds,
+      'number_template': numberTemplate,
+      if (jkuTemplate != null && jkuTemplate.isNotEmpty) 'jku_template': jkuTemplate,
+      'premises_type': premisesType,
+      'account_type': accountType,
+      'dry_run': dryRun,
+    };
+    return BulkResult.fromJson(await generate(body, multi: true));
+  }
+
+  Future<Map<String, dynamic>> generate(Map<String, dynamic> body, {bool multi = false}) {
+    Future<Map<String, dynamic>> online() async {
+      final response = await _dio.post(
+        multi ? '/accounts/bulk-generate/multi' : '/accounts/bulk-generate',
+        data: body,
+        options: Options(receiveTimeout: _long),
+      );
+      return (response.data as Map).cast<String, dynamic>();
+    }
+
+    return offline?.call().generate(body, online) ?? online();
   }
 
   /// Создание счетов по ВСЕМУ файлу: дом у каждой строки свой.

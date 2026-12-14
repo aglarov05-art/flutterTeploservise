@@ -9,7 +9,9 @@ library;
 import 'dart:collection';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
@@ -20,6 +22,7 @@ import '../models/location_models.dart';
 import '../providers/connectivity_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../services/heating_network_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/sync_worker.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
@@ -175,11 +178,11 @@ String computeSnapActionHint({
   }
 
   String? resolvedStartUuid = startNode?.localUuid;
-  if (resolvedStartUuid == null && startSnap?.boilerHouse != null) {
+  if (resolvedStartUuid == null && startSnap?.boilerHouse != null && !startSnap!.isWallEntry) {
     for (final n in existingNodes) {
       if (!n.isDeleted &&
           n.nodeType == NetworkNodeType.boilerHouse &&
-          n.boilerHouseId == startSnap!.boilerHouse!.id) {
+          n.boilerHouseId == startSnap.boilerHouse!.id) {
         resolvedStartUuid = n.localUuid;
         break;
       }
@@ -232,7 +235,23 @@ enum AimInputMode {
   const AimInputMode(this.title);
 }
 
+enum BuildingDrawingMode { rectangle, polygon }
+
+typedef BuildingSnapshot = ({
+  List<LatLng> points,
+  bool closed,
+  double height,
+  int floors,
+  HouseBuildingKind kind,
+  BuildingDrawingMode mode,
+});
+
+/// Для начальной точки трассы сохраняем также привязку к узлу или
+/// отложенную врезку. Redo первого шага должен восстановить её целиком.
+typedef VertexSnapshot = ({List<LatLng> points, NetworkNodeModel? node, SnapTarget? snap});
+
 class NetworkEditorState {
+  static const maxBuildingWalls = 512;
   final bool isActive;
   final NetworkEditorTool tool;
   final AimInputMode aimMode;
@@ -243,7 +262,15 @@ class NetworkEditorState {
   final SnapTarget? currentSnap;
   final PipeSegmentModel? editingSegment;
   final List<LatLng> editingVertices;
-  final List<List<LatLng>> vertexUndoStack;
+  final List<VertexSnapshot> vertexUndoStack;
+  final List<VertexSnapshot> vertexRedoStack;
+  final List<BuildingSnapshot> buildingUndoStack;
+  final List<BuildingSnapshot> buildingRedoStack;
+  final BuildingDrawingMode buildingMode;
+  final int? _houseFloors;
+  int get draftHouseFloors => _houseFloors ?? (draftBuildingHeightM / 3).round().clamp(1, 25);
+  bool get isDraftRectangle => buildingMode == BuildingDrawingMode.rectangle;
+  double get maxBuildingHeightM => tool == NetworkEditorTool.drawHouseBuilding ? 75 : 35;
   final List<LatLng> scissorsCuts;
   final PipeSegmentModel? lastSavedTemplate;
   final PipeBrushPreset activeBrush;
@@ -275,6 +302,11 @@ class NetworkEditorState {
     this.editingSegment,
     this.editingVertices = const [],
     this.vertexUndoStack = const [],
+    this.vertexRedoStack = const [],
+    this.buildingUndoStack = const [],
+    this.buildingRedoStack = const [],
+    this.buildingMode = BuildingDrawingMode.rectangle,
+    int? draftHouseFloors,
     this.scissorsCuts = const [],
     this.lastSavedTemplate,
     this.activeBrush = const PipeBrushPreset(),
@@ -293,7 +325,7 @@ class NetworkEditorState {
     this.editingBuildingHouseTitle,
     this.isSaving = false,
     this.errorMessage,
-  });
+  }) : _houseFloors = draftHouseFloors;
 
   /// Живая длина рисуемого участка (включая резиновый хвост к курсору/прицелу).
   double get liveDraftLengthM {
@@ -308,9 +340,7 @@ class NetworkEditorState {
 
   /// Длина последнего «резинового» отрезка от последней точки до курсора/прицела (для бейджа `42 м`).
   double get trailingRubberSegmentLengthM {
-    if (tool != NetworkEditorTool.drawSegment ||
-        draftPoints.isEmpty ||
-        aimCoordinate == null) {
+    if (tool != NetworkEditorTool.drawSegment || draftPoints.isEmpty || aimCoordinate == null) {
       return 0.0;
     }
     return haversineDistanceM(draftPoints.last, aimCoordinate!);
@@ -321,28 +351,67 @@ class NetworkEditorState {
       draftPoints.length < 2 ? 0.0 : calculatePolylineLengthM(draftPoints);
 
   bool get isDrawingAny3DBuilding =>
-      tool == NetworkEditorTool.drawBoilerBuilding ||
-      tool == NetworkEditorTool.drawHouseBuilding;
+      tool == NetworkEditorTool.drawBoilerBuilding || tool == NetworkEditorTool.drawHouseBuilding;
 
   bool get canUndo {
+    if (isDrawingAny3DBuilding) return buildingUndoStack.isNotEmpty;
     if (tool == NetworkEditorTool.drawSegment) return draftPoints.isNotEmpty;
-    if (isDrawingAny3DBuilding) return draftBuildingPoints.isNotEmpty;
     if (tool == NetworkEditorTool.splitScissors) return scissorsCuts.isNotEmpty;
-    if (tool == NetworkEditorTool.editVertices) return vertexUndoStack.isNotEmpty;
-    return false;
+    return tool == NetworkEditorTool.editVertices && vertexUndoStack.isNotEmpty;
   }
 
-  /// Живая площадь рисуемого 3D-контура здания в м² (с учётом курсора при обводке).
-  double get liveDraftBuildingAreaM2 {
-    if (!isDrawingAny3DBuilding) return 0.0;
-    final pts = <LatLng>[...draftBuildingPoints];
-    if (!isBuildingContourClosed &&
-        aimCoordinate != null &&
-        (pts.isEmpty || haversineDistanceM(pts.last, aimCoordinate!) >= 0.3)) {
-      pts.add(aimCoordinate!);
+  bool get canRedo =>
+      isDrawingAny3DBuilding ? buildingRedoStack.isNotEmpty : vertexRedoStack.isNotEmpty;
+
+  BuildingSnapshot get buildingSnapshot => (
+    points: draftBuildingPoints,
+    closed: isBuildingContourClosed,
+    height: draftBuildingHeightM,
+    floors: draftHouseFloors,
+    kind: draftHouseKind,
+    mode: buildingMode,
+  );
+
+  VertexSnapshot get vertexSnapshot => (
+    points: switch (tool) {
+      NetworkEditorTool.editVertices => editingVertices,
+      NetworkEditorTool.splitScissors => scissorsCuts,
+      _ => draftPoints,
+    },
+    node: startNode,
+    snap: startSnap,
+  );
+
+  BuildingRectangle? get previewRectangle {
+    final pts = draftBuildingPoints;
+    if (!isDraftRectangle || isBuildingContourClosed || pts.length != 2 || aimCoordinate == null) {
+      return null;
     }
-    return pts.length >= 3 ? polygonAreaM2(pts) : 0.0;
+    return buildRotatedRectangleFrom3Points(pts.first, pts.last, aimCoordinate!);
   }
+
+  List<LatLng> get previewBuildingPoints {
+    final pts = draftBuildingPoints;
+    if (isBuildingContourClosed || aimCoordinate == null || pts.isEmpty) return pts;
+    return previewRectangle?.points ??
+        (haversineDistanceM(pts.last, aimCoordinate!) >= 0.2 ? [...pts, aimCoordinate!] : pts);
+  }
+
+  double get liveDraftBuildingAreaM2 =>
+      isDrawingAny3DBuilding ? polygonAreaM2(previewBuildingPoints) : 0;
+
+  bool get hasInvalidBuildingEdges =>
+      draftBuildingPoints.length >= 3 &&
+      detectPolygonSelfIntersections(draftBuildingPoints).isNotEmpty;
+
+  bool get canSaveBuilding =>
+      isDrawingAny3DBuilding &&
+      !isSaving &&
+      draftBuildingPoints.length >= 3 &&
+      draftBuildingPoints.length <= maxBuildingWalls &&
+      draftBuildingPoints.every((p) => p.latitude.abs() <= 90 && p.longitude.abs() <= 180) &&
+      !hasInvalidBuildingEdges &&
+      polygonAreaM2(draftBuildingPoints) > 0.01;
 
   /// Предпросмотр разреза «Ножницами» (показывает длину вырезаемого среднего куска при 2 точках).
   SplitPolylineResult? get scissorsPreview {
@@ -374,7 +443,13 @@ class NetworkEditorState {
     PipeSegmentModel? editingSegment,
     bool clearEditingSegment = false,
     List<LatLng>? editingVertices,
-    List<List<LatLng>>? vertexUndoStack,
+    List<VertexSnapshot>? vertexUndoStack,
+    List<VertexSnapshot>? vertexRedoStack,
+    List<BuildingSnapshot>? buildingUndoStack,
+    List<BuildingSnapshot>? buildingRedoStack,
+    BuildingDrawingMode? buildingMode,
+    int? draftHouseFloors,
+    bool clearHistory = false,
     List<LatLng>? scissorsCuts,
     PipeSegmentModel? lastSavedTemplate,
     PipeBrushPreset? activeBrush,
@@ -410,7 +485,12 @@ class NetworkEditorState {
       currentSnap: clearCurrentSnap ? null : (currentSnap ?? this.currentSnap),
       editingSegment: clearEditingSegment ? null : (editingSegment ?? this.editingSegment),
       editingVertices: editingVertices ?? this.editingVertices,
-      vertexUndoStack: vertexUndoStack ?? this.vertexUndoStack,
+      vertexUndoStack: clearHistory ? const [] : vertexUndoStack ?? this.vertexUndoStack,
+      vertexRedoStack: clearHistory ? const [] : vertexRedoStack ?? this.vertexRedoStack,
+      buildingUndoStack: clearHistory ? const [] : buildingUndoStack ?? this.buildingUndoStack,
+      buildingRedoStack: clearHistory ? const [] : buildingRedoStack ?? this.buildingRedoStack,
+      buildingMode: buildingMode ?? this.buildingMode,
+      draftHouseFloors: draftHouseFloors ?? (draftBuildingHeightM == null ? _houseFloors : null),
       scissorsCuts: scissorsCuts ?? this.scissorsCuts,
       lastSavedTemplate: lastSavedTemplate ?? this.lastSavedTemplate,
       activeBrush: activeBrush ?? this.activeBrush,
@@ -476,9 +556,118 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   static const _uuid = Uuid();
 
   @override
-  NetworkEditorState build() => const NetworkEditorState();
+  NetworkEditorState build() {
+    final events = ref.read(realtimeEventBusProvider).onEntitiesCoalesced(
+      const {'network_node', 'pipe_segment', 'heating_network', 'system'},
+    ).listen((_) async {
+      final original = state.editingSegment;
+      if (original == null || state.isSaving) return;
+      try {
+        final current = await _currentGeometry(original);
+        if (!ref.mounted || state.isSaving || !identical(state.editingSegment, original)) return;
+        // Обновляем свойства, не заменяя вершины и точки разреза из черновика.
+        state = state.copyWith(editingSegment: current);
+      } catch (e) {
+        if (!ref.mounted || state.isSaving || !identical(state.editingSegment, original)) return;
+        state = state.copyWith(errorMessage: _editError(e));
+      }
+    });
+    ref.onDispose(events.cancel);
+    return const NetworkEditorState();
+  }
+
+  static String _editError(Object error) =>
+      error is StateError ? error.message : 'Не удалось проверить участок. Повторите попытку.';
+
+  // Повторяем проверку непосредственно перед записью. Событие может ещё
+  // ждать обработки, а после Undo в редакторе остаётся прежний снимок.
+  Future<PipeSegmentModel> _currentGeometry(PipeSegmentModel original) async {
+    final current = await ref.read(syncRepositoryProvider).activeSegment(original.localUuid);
+    if (current == null || current.isDeleted ||
+        (original.backendId != null && original.backendId != current.backendId)) {
+      throw StateError('Участок удалён или недоступен. Обновите карту.');
+    }
+    if (original.startNodeLocalUuid != current.startNodeLocalUuid ||
+        original.endNodeLocalUuid != current.endNodeLocalUuid ||
+        !listEquals(original.coordinates, current.coordinates)) {
+      throw StateError('Трасса изменилась на другом устройстве. Откройте участок заново.');
+    }
+    return current;
+  }
+
+  NetworkEditorState? _dragStart;
+  bool _dragRecorded = false;
+
+  /// Снимок делается при захвате. В историю попадает при первом движении,
+  /// чтобы простой клик не создавал пустой шаг и не стирал Redo.
+  void beginInteractiveDrag() {
+    _dragStart = state;
+    _dragRecorded = false;
+  }
+
+  void endInteractiveDrag() {
+    _dragStart = null;
+    _dragRecorded = false;
+  }
+
+  List<T> _push<T>(List<T> stack, T value) => [
+    if (stack.length < 100) ...stack else ...stack.skip(1),
+    value,
+  ];
+
+  void _change(NetworkEditorState next) {
+    if (_dragStart != null && _dragStart!.tool != state.tool) endInteractiveDrag();
+    final before = _dragStart ?? state;
+    if (_dragRecorded) {
+      state = next;
+      return;
+    }
+    _dragRecorded = _dragStart != null;
+    state = next.isDrawingAny3DBuilding
+        ? next.copyWith(
+            buildingUndoStack: _push(state.buildingUndoStack, before.buildingSnapshot),
+            buildingRedoStack: const [],
+          )
+        : next.copyWith(
+            vertexUndoStack: _push(state.vertexUndoStack, before.vertexSnapshot),
+            vertexRedoStack: const [],
+          );
+  }
+
+  /// Горячие клавиши карты не должны перехватывать ввод текста.
+  bool handleShortcut(KeyEvent event) {
+    if (event is! KeyDownEvent || !state.isActive || state.isSaving) return false;
+    final focus = FocusManager.instance.primaryFocus?.context;
+    if (focus?.widget is EditableText ||
+        focus?.findAncestorWidgetOfExactType<EditableText>() != null) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed) return false;
+    if (keyboard.isMetaPressed || keyboard.isControlPressed) {
+      if (event.logicalKey != LogicalKeyboardKey.keyZ &&
+          event.physicalKey != PhysicalKeyboardKey.keyZ) {
+        return false;
+      }
+      if (keyboard.isShiftPressed) {
+        redoLastStep();
+      } else {
+        undoLastStep();
+      }
+      return true;
+    }
+    if ((event.logicalKey == LogicalKeyboardKey.keyQ ||
+            event.physicalKey == PhysicalKeyboardKey.keyQ) &&
+        state.isDrawingAny3DBuilding &&
+        state.isBuildingContourClosed) {
+      orthogonalizeBuilding();
+      return true;
+    }
+    return false;
+  }
 
   void enterEditor({AimInputMode? initialAimMode}) {
+    endInteractiveDrag();
     state = NetworkEditorState(
       isActive: true,
       tool: NetworkEditorTool.drawSegment,
@@ -492,6 +681,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   }
 
   void exitEditor() {
+    endInteractiveDrag();
     state = NetworkEditorState(
       isActive: false,
       tool: NetworkEditorTool.idle,
@@ -517,17 +707,20 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   void startFromBoilerHouse(
     BoilerHouseResponse boilerHouse, {
     required List<NetworkNodeModel> existingNodes,
+    LatLng? exitPoint,
     AimInputMode? initialAimMode,
   }) {
-    final bhPt = LatLng(boilerHouse.latitude, boilerHouse.longitude);
-    final existingBhNode = _findExistingBoilerNode(existingNodes, boilerHouse.id);
+    final bhPt = exitPoint ?? LatLng(boilerHouse.latitude, boilerHouse.longitude);
     final bhSnap = SnapTarget(
       kind: SnapTargetKind.boilerHouse,
       point: bhPt,
       distancePx: 0,
       label: boilerHouse.address,
       boilerHouse: boilerHouse,
+      isWallEntry: exitPoint != null,
     );
+    final existingBhNode = _existingSnapNode(existingNodes, bhSnap);
+    endInteractiveDrag();
     state = NetworkEditorState(
       isActive: true,
       tool: NetworkEditorTool.drawSegment,
@@ -559,8 +752,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
 
   /// Отменяет текущую незавершённую цепочку (`Esc` / кнопка сброса) без выхода из конструктора.
   void cancelCurrentChain() {
+    endInteractiveDrag();
     if (state.draftBuildingPoints.isNotEmpty) {
       state = state.copyWith(
+        clearHistory: true,
         draftBuildingPoints: const [],
         isBuildingContourClosed: false,
         clearAimCoordinate: true,
@@ -571,6 +766,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     }
     if (state.draftPoints.isNotEmpty || state.scissorsCuts.isNotEmpty) {
       state = state.copyWith(
+        clearHistory: true,
         draftPoints: const [],
         clearStartNode: true,
         clearStartSnap: true,
@@ -585,7 +781,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         tool: NetworkEditorTool.drawSegment,
         clearEditingSegment: true,
         editingVertices: const [],
-        vertexUndoStack: const [],
+        clearHistory: true,
         showBrushPicker: false,
         clearError: true,
       );
@@ -607,7 +803,11 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   }
 
   void setTool(NetworkEditorTool tool) {
+    if (state.tool == tool) return;
+    endInteractiveDrag();
     state = state.copyWith(
+      buildingMode: BuildingDrawingMode.rectangle,
+      clearAimCoordinate: true,
       tool: tool,
       clearStartNode: true,
       clearStartSnap: true,
@@ -622,7 +822,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearEditingSegment: tool != NetworkEditorTool.editVertices &&
           tool != NetworkEditorTool.splitScissors,
       editingVertices: const [],
-      vertexUndoStack: const [],
+      clearHistory: true,
       scissorsCuts: const [],
       clearCurrentSnap: true,
       clearSnapActionHint: true,
@@ -640,6 +840,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     double? initialHeightM,
     AimInputMode? initialAimMode,
   }) {
+    endInteractiveDrag();
     state = NetworkEditorState(
       isActive: true,
       tool: NetworkEditorTool.drawBoilerBuilding,
@@ -649,6 +850,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       hideSchematicLines: state.hideSchematicLines,
       // Свободные углы по умолчанию, чтобы можно было обводить здания под любым поворотом улицы.
       orthoSnapEnabled: false,
+      buildingMode: initialPoints != null && initialPoints.isNotEmpty
+          ? BuildingDrawingMode.polygon
+          : BuildingDrawingMode.rectangle,
       draftBuildingPoints: initialPoints != null ? List<LatLng>.from(initialPoints) : const [],
       draftBuildingHeightM: (initialHeightM ?? kDefaultBoilerBuildingHeightM).clamp(3.0, 35.0),
       isBuildingContourClosed: initialPoints != null && initialPoints.length >= 3,
@@ -661,12 +865,19 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   void startDrawHouseBuilding({
     int? forHouseId,
     String? houseTitle,
+    int? initialFloors,
     HouseBuildingKind initialKind = HouseBuildingKind.mkd,
     List<LatLng>? initialPoints,
     double? initialHeightM,
     AimInputMode? initialAimMode,
   }) {
-    final defaultH = initialKind == HouseBuildingKind.privateHouse ? 5.5 : 12.0;
+    final floors = initialFloors != null && initialFloors > 0 ? initialFloors.clamp(1, 25) : null;
+    final defaultH = floors != null
+        ? floors * 3.0
+        : initialKind == HouseBuildingKind.privateHouse
+        ? 5.5
+        : 12.0;
+    endInteractiveDrag();
     state = NetworkEditorState(
       isActive: true,
       tool: NetworkEditorTool.drawHouseBuilding,
@@ -675,8 +886,12 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       activeBrush: state.activeBrush,
       hideSchematicLines: state.hideSchematicLines,
       orthoSnapEnabled: false,
+      buildingMode: initialPoints != null && initialPoints.isNotEmpty
+          ? BuildingDrawingMode.polygon
+          : BuildingDrawingMode.rectangle,
       draftBuildingPoints: initialPoints != null ? List<LatLng>.from(initialPoints) : const [],
-      draftBuildingHeightM: (initialHeightM ?? defaultH).clamp(3.0, 35.0),
+      draftBuildingHeightM: (initialHeightM ?? defaultH).clamp(3.0, 75.0),
+      draftHouseFloors: floors,
       isBuildingContourClosed: initialPoints != null && initialPoints.length >= 3,
       draftHouseKind: initialKind,
       editingBuildingHouseId: forHouseId,
@@ -684,97 +899,184 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     );
   }
 
-  /// Переключает тип рисуемого 3D-дома (МКД / Частный дом) с адаптивной высотой по умолчанию.
   void setDraftHouseKind(HouseBuildingKind kind) {
-    final curH = state.draftBuildingHeightM;
-    double nextH = curH;
-    if (kind == HouseBuildingKind.privateHouse && curH >= 9.0) {
-      nextH = 5.5;
-    } else if (kind == HouseBuildingKind.mkd && curH <= 7.0) {
-      nextH = 12.0;
-    }
-    state = state.copyWith(
-      draftHouseKind: kind,
-      draftBuildingHeightM: nextH,
+    if (state.draftHouseKind == kind) return;
+    final height = state.draftBuildingHeightM;
+    _change(
+      state.copyWith(
+        draftHouseKind: kind,
+        draftBuildingHeightM: kind == HouseBuildingKind.privateHouse && height >= 9.0
+            ? 5.5
+            : kind == HouseBuildingKind.mkd && height <= 7.0
+            ? 12.0
+            : height,
+      ),
     );
   }
 
-  /// Подставляет готовый полигон здания (например, автоподобранный с карты OSM) в черновик 3D-здания.
+  void setBuildingMode(BuildingDrawingMode mode) {
+    if (mode == state.buildingMode || state.isBuildingContourClosed) return;
+    // Старая произвольная ломаная остаётся доступна через Undo.
+    final restart = mode == BuildingDrawingMode.rectangle && state.draftBuildingPoints.length > 2;
+    _change(
+      state.copyWith(
+        buildingMode: mode,
+        draftBuildingPoints: restart ? const [] : null,
+        clearError: true,
+      ),
+    );
+  }
+
   void setDraftBuildingPolygon(List<LatLng> points, {double? heightM}) {
-    final targetTool = state.tool == NetworkEditorTool.drawHouseBuilding
-        ? NetworkEditorTool.drawHouseBuilding
-        : NetworkEditorTool.drawBoilerBuilding;
-    state = state.copyWith(
-      tool: targetTool,
-      draftBuildingPoints: List<LatLng>.from(points),
-      draftBuildingHeightM: heightM?.clamp(3.0, 35.0),
-      isBuildingContourClosed: points.length >= 3,
-      clearAimCoordinate: true,
-      clearActiveOrthoAngle: true,
-      clearError: true,
+    if (!state.isDrawingAny3DBuilding) return;
+    _change(
+      state.copyWith(
+        buildingMode: BuildingDrawingMode.polygon,
+        draftBuildingPoints: List.of(points),
+        draftBuildingHeightM: heightM?.clamp(3.0, state.maxBuildingHeightM),
+        isBuildingContourClosed: points.length >= 3,
+        clearAimCoordinate: true,
+        clearActiveOrthoAngle: true,
+        clearError: true,
+      ),
     );
   }
 
-  /// Перетаскивает конкретный угол 3D-контура котельной (для точной подгонки 1-в-1 по стенам дома).
+  void _updateContour(List<LatLng> next) {
+    if (identical(next, state.draftBuildingPoints)) return;
+    _change(state.copyWith(draftBuildingPoints: next, clearError: true));
+  }
+
   void moveBuildingVertex(int index, LatLng newPos) {
     if (index < 0 || index >= state.draftBuildingPoints.length) return;
-    final next = List<LatLng>.from(state.draftBuildingPoints);
-    next[index] = newPos;
-    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+    if (state.draftBuildingPoints[index] == newPos) return;
+    _updateContour(List.of(state.draftBuildingPoints)..[index] = newPos);
   }
 
-  /// Вставляет дополнительный угол на стене после вершины `afterIndex` (для Г- и П-образных зданий).
+  bool _canAppendWall() {
+    if (state.draftBuildingPoints.length < NetworkEditorState.maxBuildingWalls) return true;
+    state = state.copyWith(
+      errorMessage: 'В контуре допускается до ${NetworkEditorState.maxBuildingWalls} стен',
+    );
+    return false;
+  }
+
   void insertBuildingVertex(int afterIndex, LatLng pos) {
     if (afterIndex < 0 || afterIndex >= state.draftBuildingPoints.length) return;
-    final next = List<LatLng>.from(state.draftBuildingPoints);
-    next.insert(afterIndex + 1, pos);
-    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+    if (!_canAppendWall()) return;
+    _updateContour(List.of(state.draftBuildingPoints)..insert(afterIndex + 1, pos));
   }
 
-  /// Удаляет лишний угол 3D-контура (оставляет не меньше 3 углов).
   void removeBuildingVertex(int index) {
     if (state.draftBuildingPoints.length <= 3) return;
     if (index < 0 || index >= state.draftBuildingPoints.length) return;
-    final next = List<LatLng>.from(state.draftBuildingPoints)..removeAt(index);
-    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+    _updateContour(List.of(state.draftBuildingPoints)..removeAt(index));
   }
 
-  /// Плавно сдвигает весь 3D-контур целиком (сохраняя точный угол поворота и пропорции здания).
   void translateBuilding(double dLat, double dLon) {
-    if (state.draftBuildingPoints.isEmpty) return;
-    final next = [
-      for (final p in state.draftBuildingPoints)
-        LatLng(p.latitude + dLat, p.longitude + dLon),
-    ];
-    state = state.copyWith(draftBuildingPoints: next, clearError: true);
+    if (state.draftBuildingPoints.isEmpty || (dLat == 0 && dLon == 0)) return;
+    _updateContour([
+      for (final p in state.draftBuildingPoints) LatLng(p.latitude + dLat, p.longitude + dLon),
+    ]);
   }
 
-  /// Добавляет угол основания рисуемой 3D-котельной или 3D-дома (игнорирует дубликаты < 0.2 м).
+  void rotateBuilding(double radians) {
+    if (!state.isBuildingContourClosed) return;
+    _updateContour(
+      rotateBuildingPolygon(_dragStart?.draftBuildingPoints ?? state.draftBuildingPoints, radians),
+    );
+  }
+
+  void slideWall(int index, double dLat, double dLon) {
+    if (!state.isBuildingContourClosed) return;
+    _updateContour(
+      slideBuildingWall(
+        _dragStart?.draftBuildingPoints ?? state.draftBuildingPoints,
+        index,
+        dLat,
+        dLon,
+      ),
+    );
+  }
+
+  void orthogonalizeBuilding() {
+    if (!state.isBuildingContourClosed) return;
+    _updateContour(orthogonalizeBuildingPolygon(state.draftBuildingPoints));
+  }
+
+  void repairCrossedQuadrilateral() {
+    if (state.draftBuildingPoints.length != 4 || !state.hasInvalidBuildingEdges) return;
+    final ring = normalizePolygonWinding(state.draftBuildingPoints);
+    if (ring.length != 4 || detectPolygonSelfIntersections(ring).isNotEmpty) return;
+    _change(
+      state.copyWith(
+        draftBuildingPoints: ring,
+        isBuildingContourClosed: true,
+        clearAimCoordinate: true,
+        clearError: true,
+      ),
+    );
+  }
+
+  void closeBuildingContour() {
+    if (state.draftBuildingPoints.length < 3 || state.isBuildingContourClosed) return;
+    _change(
+      state.copyWith(
+        isBuildingContourClosed: true,
+        clearAimCoordinate: true,
+        clearActiveOrthoAngle: true,
+        clearError: true,
+      ),
+    );
+  }
+
   void addBuildingVertex(LatLng point) {
-    if (state.draftBuildingPoints.isNotEmpty &&
-        haversineDistanceM(state.draftBuildingPoints.last, point) < 0.2) {
+    if (state.isBuildingContourClosed || !state.isDrawingAny3DBuilding) return;
+    final points = state.draftBuildingPoints;
+    if (points.isNotEmpty && haversineDistanceM(points.last, point) < 0.2) return;
+    if (state.isDraftRectangle && points.length == 2) {
+      final box = buildRotatedRectangleFrom3Points(points.first, points.last, point);
+      if (box.depthM < 0.2 || box.widthM < 0.2) {
+        state = state.copyWith(errorMessage: 'Отведите третью точку от линии фасада');
+        return;
+      }
+      _change(
+        state.copyWith(
+          draftBuildingPoints: box.points,
+          isBuildingContourClosed: true,
+          clearAimCoordinate: true,
+          clearActiveOrthoAngle: true,
+          clearError: true,
+        ),
+      );
       return;
     }
-    final targetTool = state.tool == NetworkEditorTool.drawHouseBuilding
-        ? NetworkEditorTool.drawHouseBuilding
-        : NetworkEditorTool.drawBoilerBuilding;
-    state = state.copyWith(
-      tool: targetTool,
-      draftBuildingPoints: [...state.draftBuildingPoints, point],
-      clearError: true,
-    );
+    if (points.length >= 3 && haversineDistanceM(points.first, point) < 0.2) {
+      closeBuildingContour();
+      return;
+    }
+    if (!_canAppendWall()) return;
+    _change(state.copyWith(draftBuildingPoints: [...points, point], clearError: true));
   }
 
-  /// Задаёт высоту (в метрах) рисуемого 3D-здания котельной.
   void setBuildingHeightM(double heightM) {
-    state = state.copyWith(
-      draftBuildingHeightM: heightM.clamp(3.0, 35.0),
-    );
+    final h = heightM.clamp(3.0, state.maxBuildingHeightM);
+    if (state.draftBuildingHeightM == h) return;
+    _change(state.copyWith(draftBuildingHeightM: h));
+  }
+
+  void setHouseFloors(int floors) {
+    if (state.tool != NetworkEditorTool.drawHouseBuilding) return;
+    final count = floors.clamp(1, 25);
+    _change(state.copyWith(draftBuildingHeightM: count * 3.0, draftHouseFloors: count));
   }
 
   /// Сбрасывает черновик полигона 3D-здания (котельной или дома).
   void clearBuildingDraft() {
+    endInteractiveDrag();
     state = state.copyWith(
+      clearHistory: true,
+      buildingMode: BuildingDrawingMode.rectangle,
       draftBuildingPoints: const [],
       isBuildingContourClosed: false,
       clearEditingBuildingBoilerHouse: true,
@@ -800,6 +1102,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     String? actionHint,
     int? orthoAngleDeg,
   }) {
+    if (state.isDrawingAny3DBuilding) {
+      if (state.isBuildingContourClosed) return false;
+      snap = null;
+    }
     final prevSnapKey = _snapKey(state.currentSnap);
     final nextSnapKey = _snapKey(snap);
     final snappedCoord = snap?.point ?? rawPoint;
@@ -826,29 +1132,21 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   }
 
   /// Ставит начальную точку или промежуточный поворот полилинии.
-  void addDrawPoint(
-    LatLng rawPoint,
-    SnapTarget? snap,
-    List<NetworkNodeModel> existingNodes,
-  ) {
+  void addDrawPoint(LatLng rawPoint, SnapTarget? snap, List<NetworkNodeModel> existingNodes) {
     final pt = snap?.point ?? rawPoint;
     if (state.draftPoints.isEmpty) {
-      NetworkNodeModel? existingNode = snap?.node;
-      if (existingNode == null && snap?.boilerHouse != null) {
-        existingNode = _findExistingBoilerNode(existingNodes, snap!.boilerHouse!.id);
-      } else if (existingNode == null && snap?.location != null) {
-        existingNode = _findExistingLocationNode(existingNodes, snap!.location!.id);
-      }
-
-      state = state.copyWith(
-        tool: NetworkEditorTool.drawSegment,
-        startNode: existingNode,
-        clearStartNode: existingNode == null,
-        startSnap: snap,
-        clearStartSnap: snap == null,
-        draftPoints: [existingNode?.latLng ?? pt],
-        showBrushPicker: false,
-        clearError: true,
+      final existingNode = _existingSnapNode(existingNodes, snap);
+      _change(
+        state.copyWith(
+          tool: NetworkEditorTool.drawSegment,
+          startNode: existingNode,
+          clearStartNode: existingNode == null,
+          startSnap: snap,
+          clearStartSnap: snap == null,
+          draftPoints: [existingNode?.latLng ?? pt],
+          showBrushPicker: false,
+          clearError: true,
+        ),
       );
       return;
     }
@@ -857,10 +1155,12 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     if (haversineDistanceM(state.draftPoints.last, pt) < 0.2) {
       return;
     }
-    state = state.copyWith(
-      draftPoints: [...state.draftPoints, pt],
-      showBrushPicker: false,
-      clearError: true,
+    _change(
+      state.copyWith(
+        draftPoints: [...state.draftPoints, pt],
+        showBrushPicker: false,
+        clearError: true,
+      ),
     );
   }
 
@@ -879,7 +1179,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       draftPoints: [node.latLng],
       clearEditingSegment: true,
       editingVertices: const [],
-      vertexUndoStack: const [],
+      clearHistory: true,
       scissorsCuts: const [],
       lastSavedTemplate: templateSegment ?? state.lastSavedTemplate,
       showBrushPicker: openBrushPicker,
@@ -887,45 +1187,49 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     );
   }
 
-  /// Откат последнего действия (вершины рисования / разреза «Ножниц» / шага правки углов).
-  void undoLastStep() {
+  void undoLastStep() => _restore(redo: false);
+  void redoLastStep() => _restore(redo: true);
+
+  void _restore({required bool redo}) {
+    endInteractiveDrag();
+    if (state.isSaving || !(redo ? state.canRedo : state.canUndo)) return;
     if (state.isDrawingAny3DBuilding) {
-      if (state.draftBuildingPoints.isEmpty) return;
-      final next =
-          state.draftBuildingPoints.sublist(0, state.draftBuildingPoints.length - 1);
+      final stack = redo ? state.buildingRedoStack : state.buildingUndoStack;
+      final snapshot = stack.last;
+      final remaining = stack.sublist(0, stack.length - 1);
       state = state.copyWith(
-        draftBuildingPoints: next,
-        isBuildingContourClosed: next.length >= 3 ? state.isBuildingContourClosed : false,
+        buildingMode: snapshot.mode,
+        draftBuildingPoints: snapshot.points,
+        isBuildingContourClosed: snapshot.closed,
+        draftBuildingHeightM: snapshot.height,
+        draftHouseKind: snapshot.kind,
+        draftHouseFloors: snapshot.floors,
+        buildingUndoStack: redo
+            ? _push(state.buildingUndoStack, state.buildingSnapshot)
+            : remaining,
+        buildingRedoStack: redo
+            ? remaining
+            : _push(state.buildingRedoStack, state.buildingSnapshot),
         clearError: true,
       );
       return;
     }
-    if (state.tool == NetworkEditorTool.drawSegment) {
-      if (state.draftPoints.isEmpty) return;
-      final next = state.draftPoints.sublist(0, state.draftPoints.length - 1);
-      state = state.copyWith(
-        draftPoints: next,
-        clearStartNode: next.isEmpty,
-        clearStartSnap: next.isEmpty,
-        clearError: true,
-      );
-      return;
-    }
-    if (state.tool == NetworkEditorTool.splitScissors && state.scissorsCuts.isNotEmpty) {
-      state = state.copyWith(
-        scissorsCuts: state.scissorsCuts.sublist(0, state.scissorsCuts.length - 1),
-        clearError: true,
-      );
-      return;
-    }
-    if (state.tool == NetworkEditorTool.editVertices && state.vertexUndoStack.isNotEmpty) {
-      final prevVertices = state.vertexUndoStack.last;
-      state = state.copyWith(
-        editingVertices: prevVertices,
-        vertexUndoStack: state.vertexUndoStack.sublist(0, state.vertexUndoStack.length - 1),
-        clearError: true,
-      );
-    }
+    final stack = redo ? state.vertexRedoStack : state.vertexUndoStack;
+    // Начало от ранее сохранённой точки может не иметь собственного снимка.
+    final snapshot = stack.isNotEmpty ? stack.last : (points: <LatLng>[], node: null, snap: null);
+    final remaining = stack.isEmpty ? stack : stack.sublist(0, stack.length - 1);
+    state = state.copyWith(
+      draftPoints: state.tool == NetworkEditorTool.drawSegment ? snapshot.points : null,
+      editingVertices: state.tool == NetworkEditorTool.editVertices ? snapshot.points : null,
+      scissorsCuts: state.tool == NetworkEditorTool.splitScissors ? snapshot.points : null,
+      startNode: snapshot.node,
+      clearStartNode: snapshot.node == null,
+      startSnap: snapshot.snap,
+      clearStartSnap: snapshot.snap == null,
+      vertexUndoStack: redo ? _push(state.vertexUndoStack, state.vertexSnapshot) : remaining,
+      vertexRedoStack: redo ? remaining : _push(state.vertexRedoStack, state.vertexSnapshot),
+      clearError: true,
+    );
   }
 
   /// Собирает черновик узлов и сегмента при нажатии «Завершить участок»,
@@ -998,12 +1302,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     }
 
     // 2. Определяем или создаём конечный узел
-    NetworkNodeModel? existingEnd = endSnap?.node;
-    if (existingEnd == null && endSnap?.boilerHouse != null) {
-      existingEnd = _findExistingBoilerNode(existingNodes, endSnap!.boilerHouse!.id);
-    } else if (existingEnd == null && endSnap?.location != null) {
-      existingEnd = _findExistingLocationNode(existingNodes, endSnap!.location!.id);
-    }
+    final existingEnd = _existingSnapNode(existingNodes, endSnap);
 
     late final NetworkNodeModel endNode;
     if (existingEnd != null) {
@@ -1113,15 +1412,17 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
 
-      await repo.saveLocalNetworkMutation(
+      final localVersion = await repo.saveLocalNetworkMutation(
         upsertNodes: upsertNodes,
         upsertSegments: [normalized],
+        expectedSegment: segment.backendId == null ? null : segment,
       );
 
       state = state.copyWith(
         isSaving: false,
-        lastSavedTemplate: normalized,
+        lastSavedTemplate: normalized.copyWith(updatedAt: localVersion),
         activeBrush: PipeBrushPreset.fromSegment(normalized),
+        clearHistory: clearDrawing,
         draftPoints: clearDrawing ? const [] : state.draftPoints,
         clearStartNode: clearDrawing,
         clearStartSnap: clearDrawing,
@@ -1129,7 +1430,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       );
 
       _triggerBackgroundSync();
-      return normalized;
+      return normalized.copyWith(updatedAt: localVersion);
     } catch (e) {
       state = state.copyWith(isSaving: false, errorMessage: e.toString());
       rethrow;
@@ -1190,6 +1491,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       isActive: true,
       tool: NetworkEditorTool.drawSegment,
       clearStartNode: true,
+      clearHistory: true,
       startSnap: edgeSnap,
       draftPoints: [cutPoint],
       clearError: true,
@@ -1364,11 +1666,14 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     PipeSegmentModel targetSegment,
     LatLng cutPoint,
   ) async {
+    targetSegment = await _currentGeometry(targetSegment);
     final isOffline = _isOfflineSafe();
-    if (!isOffline && targetSegment.backendId != null && targetSegment.backendId! > 0) {
+    if (!isOffline && !targetSegment.isPendingSync &&
+        targetSegment.backendId != null && targetSegment.backendId! > 0) {
       try {
         final res = await ref.read(heatingNetworkServiceProvider).splitSegment(
           segmentId: targetSegment.backendId!,
+          ifUnmodifiedSince: targetSegment.updatedAt ?? targetSegment.createdAt,
           cuts: [
             {
               'latitude': cutPoint.latitude,
@@ -1385,7 +1690,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         }
         return null;
       } catch (_) {
-        // Fallback на офлайн-разрез в Drift
+        // При потере ответа разрез уже мог быть выполнен на сервере.
+        // Не создаём повторную локальную операцию и при конфликте версий.
+        return null;
       }
     }
     final repo = ref.read(syncRepositoryProvider);
@@ -1411,10 +1718,13 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         syncStatus: 'pending',
         updatedAt: DateTime.now().toUtc().toIso8601String(),
       );
-      await repo.saveLocalNetworkMutation(upsertNodes: [normalized]);
+      final localVersion = await repo.saveLocalNetworkMutation(
+        upsertNodes: [normalized],
+        expectedNode: node.backendId == null ? null : node,
+      );
       state = state.copyWith(isSaving: false);
       _triggerBackgroundSync();
-      return normalized;
+      return normalized.copyWith(updatedAt: localVersion);
     } catch (e) {
       state = state.copyWith(isSaving: false, errorMessage: e.toString());
       rethrow;
@@ -1424,7 +1734,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   /// Удаление участка (soft-delete локально + batch-sync).
   Future<void> deleteSegment(PipeSegmentModel segment) async {
     final repo = ref.read(syncRepositoryProvider);
-    await repo.saveLocalNetworkMutation(deleteSegmentUuids: [segment.localUuid]);
+    await repo.saveLocalNetworkMutation(
+      deleteSegmentUuids: [segment.localUuid],
+      expectedSegment: segment.backendId == null ? null : segment,
+    );
     _triggerBackgroundSync();
   }
 
@@ -1442,7 +1755,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       throw StateError('Сначала удалите подключённые к узлу участки (${attached.length} шт.)');
     }
     final repo = ref.read(syncRepositoryProvider);
-    await repo.saveLocalNetworkMutation(deleteNodeUuids: [node.localUuid]);
+    await repo.saveLocalNetworkMutation(
+      deleteNodeUuids: [node.localUuid],
+      expectedNode: node.backendId == null ? null : node,
+    );
     _triggerBackgroundSync();
   }
 
@@ -1478,65 +1794,87 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   // ---------------------------------------------------------------------------
 
   void startEditVertices(PipeSegmentModel seg) {
+    endInteractiveDrag();
     state = state.copyWith(
       isActive: true,
+      clearStartNode: true,
+      clearStartSnap: true,
       tool: NetworkEditorTool.editVertices,
       editingSegment: seg,
       editingVertices: List<LatLng>.from(seg.coordinates),
-      vertexUndoStack: const [],
+      clearHistory: true,
       draftPoints: const [],
       scissorsCuts: const [],
       clearError: true,
     );
   }
 
+  /// В черновике фиксирована только начальная точка, у сохранённого
+  /// участка оба конца принадлежат узлам сети.
   void moveIntermediateVertex(int index, LatLng newPos) {
-    if (index <= 0 || index >= state.editingVertices.length - 1) return;
-    final next = List<LatLng>.from(state.editingVertices);
-    final prevSnapshot = List<LatLng>.from(state.editingVertices);
-    next[index] = newPos;
-    state = state.copyWith(
-      editingVertices: next,
-      vertexUndoStack: [...state.vertexUndoStack, prevSnapshot],
+    final draft = state.tool == NetworkEditorTool.drawSegment;
+    if (!draft && state.tool != NetworkEditorTool.editVertices) return;
+    final points = draft ? state.draftPoints : state.editingVertices;
+    if (index <= 0 || index >= points.length - (draft ? 0 : 1)) return;
+    if (points[index] == newPos) return;
+    final next = List.of(points)..[index] = newPos;
+    _change(
+      state.copyWith(
+        draftPoints: draft ? next : null,
+        editingVertices: draft ? null : next,
+        clearError: true,
+      ),
     );
   }
 
   void insertIntermediateVertex(int afterIndex, LatLng pos) {
     if (afterIndex < 0 || afterIndex >= state.editingVertices.length - 1) return;
-    final prevSnapshot = List<LatLng>.from(state.editingVertices);
-    final next = List<LatLng>.from(state.editingVertices)..insert(afterIndex + 1, pos);
-    state = state.copyWith(
-      editingVertices: next,
-      vertexUndoStack: [...state.vertexUndoStack, prevSnapshot],
-    );
+    final next = List.of(state.editingVertices)..insert(afterIndex + 1, pos);
+    _change(state.copyWith(editingVertices: next, clearError: true));
   }
 
   void removeIntermediateVertex(int index) {
-    if (index <= 0 || index >= state.editingVertices.length - 1) return;
-    if (state.editingVertices.length <= 2) return;
-    final prevSnapshot = List<LatLng>.from(state.editingVertices);
-    final next = List<LatLng>.from(state.editingVertices)..removeAt(index);
-    state = state.copyWith(
-      editingVertices: next,
-      vertexUndoStack: [...state.vertexUndoStack, prevSnapshot],
+    final draft = state.tool == NetworkEditorTool.drawSegment;
+    if (!draft && state.tool != NetworkEditorTool.editVertices) return;
+    final points = draft ? state.draftPoints : state.editingVertices;
+    if (index <= 0 || index >= points.length - (draft ? 0 : 1)) return;
+    final next = List.of(points)..removeAt(index);
+    _change(
+      state.copyWith(
+        draftPoints: draft ? next : null,
+        editingVertices: draft ? null : next,
+        clearError: true,
+      ),
     );
   }
 
   Future<PipeSegmentModel?> commitEditedVertices() async {
-    final seg = state.editingSegment;
-    if (seg == null || state.editingVertices.length < 2) return null;
-    final updated = seg.copyWith(
-      coordinates: state.editingVertices,
-      calculatedLengthM: calculatePolylineLengthM(state.editingVertices),
-    );
-    final saved = await saveSegmentAndNodes(segment: updated, clearDrawing: false);
-    state = state.copyWith(
-      tool: NetworkEditorTool.idle,
-      clearEditingSegment: true,
-      editingVertices: const [],
-      vertexUndoStack: const [],
-    );
-    return saved;
+    final original = state.editingSegment;
+    if (original == null || state.isSaving || state.editingVertices.length < 2) return null;
+    state = state.copyWith(isSaving: true, clearError: true);
+    try {
+      final seg = await _currentGeometry(original);
+      if (!ref.mounted) return null;
+      if (!identical(state.editingSegment, original)) {
+        state = state.copyWith(isSaving: false);
+        return null;
+      }
+      final updated = seg.copyWith(
+        coordinates: state.editingVertices,
+        calculatedLengthM: calculatePolylineLengthM(state.editingVertices),
+      );
+      final saved = await saveSegmentAndNodes(segment: updated, clearDrawing: false);
+      state = state.copyWith(
+        tool: NetworkEditorTool.idle,
+        clearEditingSegment: true,
+        editingVertices: const [],
+        clearHistory: true,
+      );
+      return saved;
+    } catch (e) {
+      if (ref.mounted) state = state.copyWith(isSaving: false, errorMessage: _editError(e));
+      return null;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1544,8 +1882,12 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   // ---------------------------------------------------------------------------
 
   void startScissors(PipeSegmentModel seg) {
+    endInteractiveDrag();
     state = state.copyWith(
       isActive: true,
+      clearStartNode: true,
+      clearStartSnap: true,
+      clearHistory: true,
       tool: NetworkEditorTool.splitScissors,
       editingSegment: seg,
       scissorsCuts: const [],
@@ -1568,7 +1910,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       final candidateCuts = [...state.scissorsCuts, proj.point];
       // Сразу валидируем через splitPolylineAtPoints, чтобы отсечь разрезы < 0.5 м
       splitPolylineAtPoints(seg.coordinates, candidateCuts);
-      state = state.copyWith(scissorsCuts: candidateCuts, clearError: true);
+      _change(state.copyWith(scissorsCuts: candidateCuts, clearError: true));
       return true;
     } catch (e) {
       state = state.copyWith(errorMessage: e.toString().replaceFirst('Invalid argument(s): ', ''));
@@ -1582,11 +1924,17 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       executeScissorsSplit({
     NetworkNodeType cutNodeType = NetworkNodeType.junction,
   }) async {
-    final seg = state.editingSegment;
-    if (seg == null || state.scissorsCuts.isEmpty) return null;
+    final original = state.editingSegment;
+    if (original == null || state.isSaving || state.scissorsCuts.isEmpty) return null;
 
     state = state.copyWith(isSaving: true, clearError: true);
     try {
+      final seg = await _currentGeometry(original);
+      if (!ref.mounted) return null;
+      if (!identical(state.editingSegment, original)) {
+        state = state.copyWith(isSaving: false);
+        return null;
+      }
       final isOffline = _isOfflineSafe();
       late ({List<NetworkNodeModel> createdNodes, List<PipeSegmentModel> createdSegments}) res;
 
@@ -1594,6 +1942,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         final service = ref.read(heatingNetworkServiceProvider);
         res = await service.splitSegment(
           segmentId: seg.backendId!,
+          ifUnmodifiedSince: seg.updatedAt ?? seg.createdAt,
           cuts: state.scissorsCuts
               .map(
                 (pt) => {
@@ -1619,6 +1968,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         isSaving: false,
         tool: NetworkEditorTool.idle,
         clearEditingSegment: true,
+        clearHistory: true,
         scissorsCuts: const [],
       );
       return res;
@@ -1648,22 +1998,29 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     } catch (_) {}
   }
 
-  NetworkNodeModel? _findExistingBoilerNode(List<NetworkNodeModel> nodes, int bhId) {
+  /// У длинного здания может быть несколько вводов. Переиспользуем только
+  /// узел того же здания у выбранной точки стены. Без контура сохраняем
+  /// старую привязку по идентификатору.
+  NetworkNodeModel? _existingSnapNode(List<NetworkNodeModel> nodes, SnapTarget? snap) {
+    if (snap == null || snap.node != null) return snap?.node;
+    final bhId = snap.boilerHouse?.id;
+    final locId = snap.location?.id;
+    if (bhId == null && locId == null) return null;
+    NetworkNodeModel? best;
+    var distance = snap.isWallEntry ? 0.5 : double.infinity;
     for (final n in nodes) {
-      if (!n.isDeleted && n.nodeType == NetworkNodeType.boilerHouse && n.boilerHouseId == bhId) {
-        return n;
+      if (n.isDeleted) continue;
+      final matches = bhId != null
+          ? n.nodeType == NetworkNodeType.boilerHouse && n.boilerHouseId == bhId
+          : n.nodeType == NetworkNodeType.buildingEntry && n.locationId == locId;
+      if (!matches) continue;
+      final d = haversineDistanceM(n.latLng, snap.point);
+      if (d <= distance) {
+        best = n;
+        distance = d;
       }
     }
-    return null;
-  }
-
-  NetworkNodeModel? _findExistingLocationNode(List<NetworkNodeModel> nodes, int locId) {
-    for (final n in nodes) {
-      if (!n.isDeleted && n.nodeType == NetworkNodeType.buildingEntry && n.locationId == locId) {
-        return n;
-      }
-    }
-    return null;
+    return best;
   }
 
   NetworkNodeModel _buildNodeFromSnapOrPoint({
@@ -1682,8 +2039,8 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         nodeType: NetworkNodeType.boilerHouse,
         name: bh.address,
         boilerHouseId: bh.id,
-        latitude: bh.latitude,
-        longitude: bh.longitude,
+        latitude: snap.point.latitude,
+        longitude: snap.point.longitude,
         syncStatus: 'pending',
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1695,10 +2052,10 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         localUuid: _uuid.v4(),
         nodeType: NetworkNodeType.buildingEntry,
         name: 'Ввод ${loc.name}',
-        boilerHouseId: loc.boilerHouseId ?? fallbackBoilerHouseId,
+        boilerHouseId: (loc.boilerHouseId ?? 0) > 0 ? loc.boilerHouseId : fallbackBoilerHouseId,
         locationId: loc.id,
-        latitude: loc.latitude,
-        longitude: loc.longitude,
+        latitude: snap.point.latitude,
+        longitude: snap.point.longitude,
         syncStatus: 'pending',
         createdAt: nowIso,
         updatedAt: nowIso,

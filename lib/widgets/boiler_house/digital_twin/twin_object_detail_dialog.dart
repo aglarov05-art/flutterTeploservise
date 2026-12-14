@@ -162,48 +162,20 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
       ];
       if (parts.isNotEmpty) return parts.join(' ');
     }
-    switch (unit.kind) {
-      case 'boiler':
-        return 'Водогрейный газовый';
-      case 'network_pump':
-        return 'Центробежный сетевой (ПЧ)';
-      case 'makeup_pump':
-        return 'Подпиточный ХВО';
-      case 'gas_unit':
-        return 'ГРУ-0,3 МПа';
-      case 'electrical_panel':
-        return 'ГРЩ-0,4 кВ + АВР';
-      default:
-        return '—';
-    }
-  }
-
-  String _resolveCommissionedYear() {
-    final eq = _equipmentDetail?.unit;
-    final y = eq?.commissionedYear ?? eq?.manufactureYear;
-    if (y != null && y > 1950) return '$y';
     return '—';
   }
 
+  String _resolveCommissionedYear() {
+    final year = _equipmentDetail?.unit.commissionedYear;
+    return year == null ? '—' : '$year';
+  }
+
   String _resolveTechnicalCondition(UnitTelemetryModel unit) {
-    final eq = _equipmentDetail?.unit;
-    if (eq != null) {
-      if (eq.componentsCount > 0) {
-        final healthyRatio = ((eq.componentsCount - eq.faultyComponentsCount) / eq.componentsCount)
-            .clamp(0.0, 1.0);
-        final basePct = (healthyRatio * 100).round();
-        return '$basePct%';
-      }
-      if (eq.efficiencyPercent != null && eq.efficiencyPercent! > 0) {
-        return '${eq.efficiencyPercent!.round()}%';
-      }
-    }
-    if (unit.efficiencyPct != null && unit.efficiencyPct! > 10) {
-      return '${unit.efficiencyPct!.round()}%';
-    }
-    if (unit.isFault) return 'Требует ремонта';
+    if (unit.isFault) return 'Авария';
     if (unit.isWarning) return 'Внимание';
-    return 'Исправно';
+    final eq = _equipmentDetail?.unit;
+    if (eq == null || eq.componentsCount == 0) return '—';
+    return 'Неисправно узлов: ${eq.faultyComponentsCount} из ${eq.componentsCount}';
   }
 
   DateTime? _resolveLastMaintenanceDate(UnitTelemetryModel unit) {
@@ -211,9 +183,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     final logs = _equipmentDetail?.changeLogs;
     if (logs != null) {
       for (final log in logs) {
-        if (log.eventType == 'maintenance' ||
-            log.eventType == 'verified' ||
-            log.eventType == 'replaced') {
+        if (log.eventType == 'maintenance') {
           final rawTs = log.performedAt.isNotEmpty ? log.performedAt : (log.createdAt ?? '');
           final parsed = DateTime.tryParse(rawTs);
           if (parsed != null) return parsed;
@@ -225,7 +195,9 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
 
   String _resolveNextMaintenanceLabel(UnitTelemetryModel unit) {
     if (unit.nextMaintenanceHoursLeft != null) {
-      return 'через ${unit.nextMaintenanceHoursLeft} ч';
+      final hours = unit.nextMaintenanceHoursLeft!;
+      if (hours < 0) return 'Просрочено на ${hours.abs()} ч';
+      return hours == 0 ? 'Срок наступил' : 'через $hours ч';
     }
     if (unit.nextInspectionAt != null) {
       return TwinNodePopoverCard.formatDateRu(unit.nextInspectionAt);
@@ -235,7 +207,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
       final parsed = DateTime.tryParse(eqNext);
       return parsed != null ? TwinNodePopoverCard.formatDateRu(parsed) : eqNext;
     }
-    return 'По графику ТО';
+    return '—';
   }
 
   @override
@@ -272,7 +244,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     final isEffectiveFault = effectiveSev == 'critical';
     final isEffectiveWarning = effectiveSev == 'warning';
     final nextMaintUrgent = isEffectiveFault ||
-        (unit.nextMaintenanceHoursLeft != null && unit.nextMaintenanceHoursLeft! <= 1000);
+        (unit.nextMaintenanceHoursLeft != null && unit.nextMaintenanceHoursLeft! <= 150);
 
     final statusBg = isEffectiveFault
         ? (isDark ? const Color(0xFF451A1D) : const Color(0xFFFEE2E2))
@@ -921,10 +893,12 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
 
     switch (unit.kind) {
       case 'boiler':
-        final burnerLabel = unit.flameOn == true
-            ? 'Горит'
-            : (isFault ? 'Погашена' : 'Выключена');
-        final outletTemp = unit.outletTempC ?? (unit.isRunning ? latest.supplyTempC : null);
+        final burnerLabel = switch (unit.flameOn) {
+          true => 'Горит',
+          false => isFault ? 'Погашена' : 'Выключена',
+          null => '—',
+        };
+        final outletTemp = unit.outletTempC;
         return [
           (
             label: 'Нагрузка',
@@ -1042,32 +1016,29 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
           ),
           (
             label: 'Отсечной клапан ГРУ',
-            value: unit.valveOpen == false ? 'Перекрыт' : 'Открыт',
+            value: TelemetryFormat.valveLabel(unit.valveOpen),
             alert: unit.valveOpen == false,
-            positive: unit.valveOpen != false,
+            positive: unit.valveOpen == true,
           ),
           (
             label: 'Датчик CH₄ / CO',
-            value: (unit.ch4Alarm == true || unit.coAlarm == true) ? 'ТРЕВОГА' : 'Норма',
+            value: (unit.ch4Alarm == true || unit.coAlarm == true)
+                ? 'ТРЕВОГА'
+                : (unit.ch4Alarm == false && unit.coAlarm == false ? 'Норма' : '—'),
             alert: unit.ch4Alarm == true || unit.coAlarm == true,
-            positive: unit.ch4Alarm != true && unit.coAlarm != true,
+            positive: unit.ch4Alarm == false && unit.coAlarm == false,
           ),
           channelRow,
         ];
 
       case 'electrical_panel':
-        final inputLabel = switch (unit.inputSource) {
-          'reserve_avr' => 'Резерв АВР',
-          'diesel' => 'ДГУ',
-          'off' => 'Отключён',
-          _ => 'Основной',
-        };
+        final inputLabel = TelemetryFormat.inputLabel(unit.inputSource);
         return [
           (
             label: 'Источник ввода',
             value: inputLabel,
             alert: unit.inputSource == 'off',
-            positive: unit.inputSource == null || unit.inputSource == 'main',
+            positive: unit.inputSource == 'main',
           ),
           (
             label: 'Напряжение сети',

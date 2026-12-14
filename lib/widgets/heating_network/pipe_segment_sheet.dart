@@ -19,6 +19,7 @@ import '../../repositories/sync_repository.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/heating_network_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/heating_network_styles.dart';
 import '../live_conflict_guard.dart';
 import 'network_editor_overlay.dart';
@@ -65,7 +66,13 @@ class PipeSegmentSheet extends ConsumerStatefulWidget {
   ConsumerState<PipeSegmentSheet> createState() => _PipeSegmentSheetState();
 }
 
-class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
+class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
+    with RealtimeScreenMixin<PipeSegmentSheet> {
+  late PipeSegmentModel _source;
+  int _photosRequest = 0;
+  int _inspectionsRequest = 0;
+  int _heatRequest = 0;
+  int _incidentRequest = 0;
   static const _uuid = Uuid();
 
   late TextEditingController _nameCtrl;
@@ -121,29 +128,51 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
   @override
   void initState() {
     super.initState();
+    _source = widget.segment;
     _initFromModel(widget.segment);
     if (widget.initialInspections != null) {
       _inspections = List<PipeInspectionModel>.from(widget.initialInspections!);
     }
     _heatLoad = widget.initialHeatLoad;
 
-    if (widget.canWrite &&
-        !widget.isNewSegment &&
+    if (!widget.isNewSegment &&
         widget.segment.backendId != null &&
         widget.segment.backendId! > 0) {
       _conflictCtrl = LiveConflictController(
         entityType: 'pipe_segment',
         entityId: widget.segment.backendId!,
         initialVersion: widget.segment.updatedAt,
-        onAcceptServerData: (serverData) {
-          if (!mounted) return;
-          final fresh = PipeSegmentModel.fromJson(serverData);
-          setState(() => _applyModelFields(fresh));
+        detectChanges: true,
+        readCurrentValues: _currentValues,
+        onCleanPatch: _applyPatch,
+        reloadSnapshot: () async {
+          final records = await ref.read(syncRepositoryProvider).getActivePipeSegments();
+          final item = records.where((record) => record.backendId == _source.backendId).firstOrNull;
+          return item == null ? null : _snapshot(item);
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
     }
 
     if (widget.segment.backendId != null && widget.segment.backendId! > 0) {
+      subscribeRealtime(
+        const {'heating_network_photo', 'pipe_inspection', 'incident', 'pipe_segment', 'saved_location'},
+        where: (e) {
+          if (e.isBulkReload) return true;
+          if (e.entityType == 'pipe_segment') return e.affectsId(_source.backendId!);
+          final id = e.entityData?['pipe_segment_id'] ?? e.changes?['pipe_segment_id'] ??
+              (e.parentType == 'pipe_segment' ? e.parentId : null);
+          return id == null ? e.parentType != 'network_node' : id.toString() == _source.backendId.toString();
+        },
+        onEvents: (events) {
+          bool affects(String type) => events.any((event) => event.matchesEntity(type));
+          if (affects('heating_network_photo')) _loadPhotos();
+          if (affects('pipe_inspection') && widget.initialInspections == null) _loadInspections();
+          if (affects('incident') && _incidentRequest > 0) _loadIncidentsHistory();
+          if ((affects('pipe_segment') || affects('saved_location')) && widget.initialHeatLoad == null) {
+            _loadSegmentHeatLoad();
+          }
+        },
+      );
       _loadPhotos();
       if (widget.initialInspections == null) {
         _loadInspections();
@@ -173,42 +202,138 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
     _applyModelFields(s);
   }
 
-  void _applyModelFields(PipeSegmentModel s) {
-    _nameCtrl.text = s.name ?? '';
-    _manualLenCtrl.text =
-        s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '';
-    _installYearCtrl.text = s.installYear?.toString() ?? '';
-    _overhaulYearCtrl.text = s.overhaulYear?.toString() ?? '';
-    _wallCtrl.text = s.wallThicknessMm != null ? s.wallThicknessMm!.toString() : '';
-    _depthCtrl.text = s.depthM != null ? s.depthM!.toString() : '';
-    _casingLenCtrl.text = s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '';
-    _casingDnCtrl.text = s.casingDiameterMm?.toString() ?? '';
-    _notesCtrl.text = s.notes ?? '';
+  Map<String, dynamic> _snapshot(PipeSegmentModel value) => {
+      ...value.toBatchJson(),
+      'id': value.backendId,
+      'updated_at': value.updatedAt,
+      'photos_count': value.photosCount,
+      'calculated_length_m': value.calculatedLengthM,
+      'incidents_count_3y': value.incidentsCount3y,
+      'inspections_count': value.inspectionsCount,
+  };
 
-    _role = s.networkRole;
-    _contour = s.contour;
-    _pipeCount = s.pipeCount;
-    _dnSupply = s.dnSupplyMm;
-    _dnReturn = s.dnReturnMm;
-    _separateReturnDn = s.dnReturnMm != null && s.dnReturnMm != s.dnSupplyMm;
-    _dhwDnSupply = s.dhwDnSupplyMm;
-    _dhwDnReturn = s.dhwDnReturnMm;
-    _dhwMaterial = s.dhwMaterial;
-    _dhwInsulation = s.dhwInsulationType;
-    _material = s.material;
-    _insulation = s.insulationType;
-    _layingMethod = s.layingMethod;
-    _hasOdk = s.hasOdk;
-    _surfaceType = s.surfaceType;
-    _condition = s.conditionStatus;
-    _hasWear = s.wearPercent != null;
-    _wearPercent = s.wearPercent ?? 0;
-    _pressureClass = s.pressureClass;
-    _tempSchedule = s.tempSchedule;
-    _ownerBalance = s.ownerBalance;
-    _hasCasing = s.hasCasing;
-    _casingMaterial = s.casingMaterial;
-    _crossings = List<CrossingItem>.from(s.crossings);
+  Map<String, dynamic> _currentValues() => {
+    ..._buildResultModel().toBatchJson(),
+    'name': _nameCtrl.text.trim(),
+    'manual_length_m': _manualLenCtrl.text.trim(),
+    'install_year': _installYearCtrl.text.trim(),
+    'overhaul_year': _overhaulYearCtrl.text.trim(),
+    'wall_thickness_mm': _wallCtrl.text.trim(),
+    'depth_m': _depthCtrl.text.trim(),
+    'casing_length_m': _casingLenCtrl.text.trim(),
+    'casing_diameter_mm': _casingDnCtrl.text.trim(),
+    'notes': _notesCtrl.text.trim(),
+  };
+
+  void _applyPatch(Map<String, dynamic> fields) {
+    if (!mounted || fields.isEmpty) return;
+    setState(() {
+      _source = PipeSegmentModel.fromJson({..._snapshot(_source), ...fields});
+      _applyModelFields(_source, changed: fields.keys.toSet());
+    });
+  }
+
+  void _applyModelFields(PipeSegmentModel s, {Set<String>? changed}) {
+    if (changed == null || changed.contains('name')) {
+      _nameCtrl.text = s.name ?? '';
+    }
+    if (changed == null || changed.contains('manual_length_m')) {
+      _manualLenCtrl.text =
+        s.manualLengthM != null ? PipeSegmentModel.formatLengthMeters(s.manualLengthM!) : '';
+    }
+    if (changed == null || changed.contains('install_year')) {
+      _installYearCtrl.text = s.installYear?.toString() ?? '';
+    }
+    if (changed == null || changed.contains('overhaul_year')) {
+      _overhaulYearCtrl.text = s.overhaulYear?.toString() ?? '';
+    }
+    if (changed == null || changed.contains('wall_thickness_mm')) {
+      _wallCtrl.text = s.wallThicknessMm != null ? s.wallThicknessMm!.toString() : '';
+    }
+    if (changed == null || changed.contains('depth_m')) {
+      _depthCtrl.text = s.depthM != null ? s.depthM!.toString() : '';
+    }
+    if (changed == null || changed.contains('casing_length_m')) {
+      _casingLenCtrl.text = s.casingLengthM != null ? s.casingLengthM!.toStringAsFixed(1) : '';
+    }
+    if (changed == null || changed.contains('casing_diameter_mm')) {
+      _casingDnCtrl.text = s.casingDiameterMm?.toString() ?? '';
+    }
+    if (changed == null || changed.contains('notes')) {
+      _notesCtrl.text = s.notes ?? '';
+    }
+    if (changed == null || changed.contains('network_role')) {
+      _role = s.networkRole;
+    }
+    if (changed == null || changed.contains('contour')) {
+      _contour = s.contour;
+    }
+    if (changed == null || changed.contains('pipe_count')) {
+      _pipeCount = s.pipeCount;
+    }
+    if (changed == null || changed.contains('dn_supply_mm')) {
+      _dnSupply = s.dnSupplyMm;
+    }
+    if (changed == null || changed.contains('dn_return_mm')) {
+      _dnReturn = s.dnReturnMm;
+    }
+    if (changed == null || changed.contains('dn_return_mm') || changed.contains('dn_supply_mm')) {
+      _separateReturnDn = s.dnReturnMm != null && s.dnReturnMm != s.dnSupplyMm;
+    }
+    if (changed == null || changed.contains('dhw_dn_supply_mm')) {
+      _dhwDnSupply = s.dhwDnSupplyMm;
+    }
+    if (changed == null || changed.contains('dhw_dn_return_mm')) {
+      _dhwDnReturn = s.dhwDnReturnMm;
+    }
+    if (changed == null || changed.contains('dhw_material')) {
+      _dhwMaterial = s.dhwMaterial;
+    }
+    if (changed == null || changed.contains('dhw_insulation_type')) {
+      _dhwInsulation = s.dhwInsulationType;
+    }
+    if (changed == null || changed.contains('material')) {
+      _material = s.material;
+    }
+    if (changed == null || changed.contains('insulation_type')) {
+      _insulation = s.insulationType;
+    }
+    if (changed == null || changed.contains('laying_method')) {
+      _layingMethod = s.layingMethod;
+    }
+    if (changed == null || changed.contains('has_odk')) {
+      _hasOdk = s.hasOdk;
+    }
+    if (changed == null || changed.contains('surface_type')) {
+      _surfaceType = s.surfaceType;
+    }
+    if (changed == null || changed.contains('condition_status')) {
+      _condition = s.conditionStatus;
+    }
+    if (changed == null || changed.contains('wear_percent')) {
+      _hasWear = s.wearPercent != null;
+    }
+    if (changed == null || changed.contains('wear_percent')) {
+      _wearPercent = s.wearPercent ?? 0;
+    }
+    if (changed == null || changed.contains('pressure_class')) {
+      _pressureClass = s.pressureClass;
+    }
+    if (changed == null || changed.contains('temp_schedule')) {
+      _tempSchedule = s.tempSchedule;
+    }
+    if (changed == null || changed.contains('owner_balance')) {
+      _ownerBalance = s.ownerBalance;
+    }
+    if (changed == null || changed.contains('has_casing')) {
+      _hasCasing = s.hasCasing;
+    }
+    if (changed == null || changed.contains('casing_material')) {
+      _casingMaterial = s.casingMaterial;
+    }
+    if (changed == null || changed.contains('crossings_data')) {
+      _crossings = List<CrossingItem>.from(s.crossings);
+    }
   }
 
   @override
@@ -227,6 +352,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
   }
 
   Future<void> _loadInspections() async {
+    final request = ++_inspectionsRequest;
     final segId = widget.segment.backendId;
     if (segId == null || segId <= 0) return;
     setState(() => _loadingInspections = true);
@@ -237,7 +363,12 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
               segId,
               segmentLocalUuid: widget.segment.localUuid,
             );
-        if (mounted) setState(() => _inspections = list);
+        if (mounted && request == _inspectionsRequest) {
+          setState(() {
+            _inspections = list;
+            _loadingInspections = false;
+          });
+        }
         return;
       }
     } catch (_) {
@@ -248,14 +379,15 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
             pipeSegmentId: segId,
             pipeSegmentLocalUuid: widget.segment.localUuid,
           );
-      if (mounted) setState(() => _inspections = cached);
+      if (mounted && request == _inspectionsRequest) setState(() => _inspections = cached);
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _loadingInspections = false);
+      if (mounted && request == _inspectionsRequest) setState(() => _loadingInspections = false);
     }
   }
 
   Future<void> _loadSegmentHeatLoad() async {
+    final request = ++_heatRequest;
     final segId = widget.segment.backendId;
     if (segId == null || segId <= 0) return;
     try {
@@ -266,7 +398,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
           );
       for (final item in res.segments) {
         if (item.segmentId == segId) {
-          if (mounted) setState(() => _heatLoad = item);
+          if (mounted && request == _heatRequest) setState(() => _heatLoad = item);
           break;
         }
       }
@@ -479,28 +611,30 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
   }
 
   Future<void> _loadPhotos() async {
+    final request = ++_photosRequest;
     final segId = widget.segment.backendId;
     if (segId == null || segId <= 0) return;
     setState(() => _loadingPhotos = true);
     try {
       final list = await ref.read(heatingNetworkServiceProvider).listSegmentPhotos(segId);
-      if (mounted) setState(() => _photos = list);
+      if (mounted && request == _photosRequest) setState(() => _photos = list);
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _loadingPhotos = false);
+      if (mounted && request == _photosRequest) setState(() => _loadingPhotos = false);
     }
   }
 
   Future<void> _loadIncidentsHistory() async {
+    final request = ++_incidentRequest;
     final segId = widget.segment.backendId;
-    if (segId == null || segId <= 0 || _loadingIncidents) return;
+    if (segId == null || segId <= 0) return;
     setState(() => _loadingIncidents = true);
     try {
       final res = await ref.read(heatingNetworkServiceProvider).getSegmentIncidentsHistory(segId);
-      if (mounted) setState(() => _incidentsHistory = res.items);
+      if (mounted && request == _incidentRequest) setState(() => _incidentsHistory = res.items);
     } catch (_) {
     } finally {
-      if (mounted) setState(() => _loadingIncidents = false);
+      if (mounted && request == _incidentRequest) setState(() => _loadingIncidents = false);
     }
   }
 
@@ -595,7 +729,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
 
   void _nudgeManualLength(double deltaMeters) {
     HapticFeedback.selectionClick();
-    final base = _parseManualLength() ?? widget.segment.calculatedLengthM;
+    final base = _parseManualLength() ?? _source.calculatedLengthM;
     final next = (base + deltaMeters).clamp(0.5, 100000.0);
     setState(() {
       _manualLenCtrl.text = PipeSegmentModel.formatLengthMeters(next);
@@ -652,8 +786,9 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
     final dnRet = _separateReturnDn ? _dnReturn : _dnSupply;
     final isDraft = _dnSupply == null || _material == null || _insulation == null;
 
-    return widget.segment.copyWith(
-      name: _nameCtrl.text.trim().isEmpty ? widget.segment.name : _nameCtrl.text.trim(),
+    return _source.copyWith(
+      updatedAt: _conflictCtrl?.baseVersion,
+      name: _nameCtrl.text.trim().isEmpty ? _source.name : _nameCtrl.text.trim(),
       manualLengthM: manualLen,
       clearManualLength: manualLen == null,
       networkRole: _role,
@@ -693,7 +828,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
   }
 
   void _submit({required bool continueFromEnd}) {
-    if (_conflictCtrl != null && !_conflictCtrl!.canSave) return;
+    if (_conflictCtrl?.hasWarning == true) return;
     if (_manualLengthError() != null) {
       setState(() {});
       HapticFeedback.heavyImpact();
@@ -874,7 +1009,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                     // Аварийность за 3 года + активные хомуты ОЗП + футляр + опасные пересечения + наряд PDF + кнопка создания инцидента
                     if (_hasCasing ||
                         _crossings.any((c) => c.utilityType.isHighRisk) ||
-                        widget.segment.incidentsCount3y > 0 ||
+                        _source.incidentsCount3y > 0 ||
                         widget.activeTemporaryRepairsCount > 0 ||
                         (!widget.isNewSegment &&
                             widget.segment.backendId != null &&
@@ -955,36 +1090,36 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                                 ),
                               ),
                             ),
-                          if (widget.segment.incidentsCount3y > 0)
+                          if (_source.incidentsCount3y > 0)
                             ActionChip(
                               avatar: Icon(
                                 Icons.warning_amber_rounded,
                                 size: 16,
-                                color: widget.segment.incidentsCount3y >= 2
+                                color: _source.incidentsCount3y >= 2
                                     ? HeatingNetworkPalette.ageDilapidated
                                     : HeatingNetworkPalette.ageOld,
                               ),
-                              backgroundColor: widget.segment.incidentsCount3y >= 2
+                              backgroundColor: _source.incidentsCount3y >= 2
                                   ? HeatingNetworkPalette.ageDilapidated.withValues(alpha: 0.14)
                                   : HeatingNetworkPalette.ageOld.withValues(alpha: 0.12),
                               side: BorderSide(
-                                color: widget.segment.incidentsCount3y >= 2
+                                color: _source.incidentsCount3y >= 2
                                     ? HeatingNetworkPalette.ageDilapidated.withValues(alpha: 0.55)
                                     : HeatingNetworkPalette.ageOld.withValues(alpha: 0.45),
                               ),
                               label: Text(
-                                widget.segment.incidentsCount3y >= 2
-                                    ? 'Порывов за 3 года: ${widget.segment.incidentsCount3y} • Кандидат на перекладку'
-                                    : 'Порывов за 3 года: ${widget.segment.incidentsCount3y}',
+                                _source.incidentsCount3y >= 2
+                                    ? 'Порывов за 3 года: ${_source.incidentsCount3y} • Кандидат на перекладку'
+                                    : 'Порывов за 3 года: ${_source.incidentsCount3y}',
                                 style: TextStyle(
                                   fontWeight: FontWeight.w700,
                                   fontSize: 12,
-                                  color: widget.segment.incidentsCount3y >= 2
+                                  color: _source.incidentsCount3y >= 2
                                       ? HeatingNetworkPalette.ageDilapidated
                                       : HeatingNetworkPalette.ageOld,
                                 ),
                               ),
-                              onPressed: _loadIncidentsHistory,
+                              onPressed: _loadingIncidents ? null : _loadIncidentsHistory,
                             ),
                           if (!widget.isNewSegment &&
                               widget.segment.backendId != null &&
@@ -1310,7 +1445,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet> {
                     // ─── ДЛИНА УЧАСТКА (АВТО ПО КАРТЕ + РУЧНАЯ КОРРЕКЦИЯ + КНОПКИ ±М) ───
                     Builder(
                       builder: (context) {
-                        final calcLen = widget.segment.calculatedLengthM;
+                        final calcLen = _source.calculatedLengthM;
                         final calcStr = PipeSegmentModel.formatLengthMeters(calcLen);
                         final manualVal = _parseManualLength();
                         final manualErr = _manualLengthError();

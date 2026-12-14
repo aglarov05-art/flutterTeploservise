@@ -233,6 +233,7 @@ class ServerManagerNotifier extends ChangeNotifier {
     // Если это первый сервер, автоматически выбираем
     String? activeId = _state.activeServerId;
     if (updated.length == 1) {
+      if (entry.url != _state.currentBaseUrl) await _onServerSwitch();
       activeId = entry.id;
       await _write(_activeIdKey, activeId);
     }
@@ -248,7 +249,7 @@ class ServerManagerNotifier extends ChangeNotifier {
     await _saveServers(updated);
 
     String? newActiveId = _state.activeServerId;
-    if (_state.activeServerId == id) {
+    if (_state.activeServer?.id == id) {
       newActiveId = updated.isNotEmpty ? updated.first.id : null;
       if (newActiveId != null) {
         await _write(_activeIdKey, newActiveId);
@@ -256,18 +257,17 @@ class ServerManagerNotifier extends ChangeNotifier {
       await _onServerSwitch();
     }
 
-    _updateState(_state.copyWith(servers: updated, activeServerId: newActiveId));
+    _updateState(ServerManagerState(servers: updated, activeServerId: newActiveId));
     debugPrint('🖥️ [ServerManager] Удалён сервер (ID: $id)');
   }
 
   /// Выбрать активный сервер
   Future<void> selectServer(String id) async {
-    if (_state.activeServerId == id) return;
-
-    await _write(_activeIdKey, id);
-    _updateState(_state.copyWith(activeServerId: id));
+    if (_state.activeServer?.id == id || !_state.servers.any((s) => s.id == id)) return;
 
     await _onServerSwitch();
+    await _write(_activeIdKey, id);
+    _updateState(_state.copyWith(activeServerId: id));
 
     final server = _state.activeServer;
     debugPrint(
@@ -283,8 +283,10 @@ class ServerManagerNotifier extends ChangeNotifier {
       return s;
     }).toList();
 
+    final next = _state.copyWith(servers: updated);
+    if (next.currentBaseUrl != _state.currentBaseUrl) await _onServerSwitch();
     await _saveServers(updated);
-    _updateState(_state.copyWith(servers: updated));
+    _updateState(next);
     debugPrint('🖥️ [ServerManager] Обновлён сервер (ID: $id)');
   }
 

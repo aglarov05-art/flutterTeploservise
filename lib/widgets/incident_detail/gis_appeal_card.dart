@@ -57,7 +57,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       },
       onSilentPatchCleanField: _applyServerField,
       onAcceptServerData: _applyAllServerData,
-    )..attach(ref.read(realtimeEventBusProvider));
+    )..attach(ref.read(realtimeEventBusProvider), ref: ref);
   }
 
   void _applyServerField(String key, dynamic val) {

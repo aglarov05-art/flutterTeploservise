@@ -4,6 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
 import '../services/backup_service.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/tenant_service.dart';
+import '../repositories/offline_outbox_repository.dart';
 import '../services/data_sync_service.dart';
 import '../services/full_dump_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -15,7 +18,7 @@ final backupsProvider =
     FutureProvider.family<BackupList, int>((ref, orgId) async {
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
-      .onEntitiesCoalesced({'backup'}, window: const Duration(milliseconds: 150))
+      .onEntitiesCoalesced({'backup'}, readsFromServer: true)
       .listen((events) {
     final relevant = events.any((e) =>
         e.action == RealtimeAction.reload ||
@@ -112,10 +115,26 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
 
   Future<void> _create() async {
     final note = await _askNote();
-    if (note == null) return;
+    if (note == null || !mounted) return;
 
     setState(() => _busy = true);
     try {
+      if (ref.read(isOfflineProvider)) {
+        final scope = ref.read(outboxActorScopeProvider);
+        if (!TenantService.isSuperadmin || scope.userId <= 0) {
+          throw StateError('Для резервного копирования нужны права владельца сервиса');
+        }
+        await ref.read(offlineOutboxRepositoryProvider).enqueue(
+          organizationId: scope.organizationId,
+          userId: scope.userId,
+          operationType: 'server_backup',
+          title: 'Резервная копия · ${widget.organization.name}',
+          endpoint: '/backups/$_orgId',
+          payload: {if (note.isNotEmpty) 'note':note},
+        );
+        if (mounted) _toastSuccess('Заявка сохранена. Сервер создаст копию после подключения.');
+        return;
+      }
       final info = await ref.read(backupServiceProvider).create(
             _orgId,
             note: note.isEmpty ? null : note,
@@ -338,6 +357,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final data = ref.watch(backupsProvider(_orgId));
+    final offline = ref.watch(isOfflineProvider);
 
     return Scaffold(
       appBar: AppBar(
@@ -363,11 +383,18 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
                 width: 16, height: 16,
                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
             : const Icon(Icons.backup_outlined),
-        label: const Text('Создать копию'),
+        label: Text(offline ? 'Заказать копию при подключении' : 'Создать копию'),
       ),
       body: data.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
+        error: (e, _) => offline ? ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _fullDumpCard(cs),
+            const SizedBox(height:16),
+            const Text('Список копий сервера ещё не загружен. Можно сохранить локальные данные устройства.'),
+          ],
+        ) : Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
             child: Column(

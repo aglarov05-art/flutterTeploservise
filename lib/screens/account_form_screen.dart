@@ -99,6 +99,9 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   List<AccountPhoneItem> _extraPhones = [];
   bool _extraPhonesLoading = false;
   LiveConflictController? _conflictCtrl;
+  int _entrancesRequest = 0;
+  int _servicesRequest = 0;
+  int _phonesRequest = 0;
   bool _suppressDirty = false;
 
   bool get _isEditing => widget.account != null;
@@ -160,8 +163,16 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         initialVersion: a.updatedAt,
         readCurrentValues: () => {
           for (final e in ctrlMap.entries) e.key: e.value.text.trim(),
+          'status': _status,
+          'gis_account_type': _accountType,
+          'gis_premises_type': _premisesType,
+          'gis_doc_type': _docType,
         },
         onSilentPatchCleanField: (field, val) {
+          if (field == 'status') _status = _statuses.contains(val) ? val?.toString() : null;
+          if (field == 'gis_account_type') _accountType = gisAccountTypes.contains(val) ? val?.toString() : null;
+          if (field == 'gis_premises_type') _premisesType = gisPremisesTypes.contains(val) ? val?.toString() : null;
+          if (field == 'gis_doc_type') _docType = gisDocumentTypes.contains(val) ? val?.toString() : null;
           final ctrl = ctrlMap[field];
           if (ctrl != null) {
             _suppressDirty = true;
@@ -182,19 +193,37 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           _suppressDirty = false;
           if (mounted) setState(() {});
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
 
       for (final e in ctrlMap.entries) {
         e.value.addListener(() {
           if (!_suppressDirty) _conflictCtrl?.markDirty(e.key);
         });
       }
-      subscribeRealtime(
-        const {'gis_entrance', 'extra_service', 'account_extra_service'},
-        onEvents: (_) => _loadEntrances(),
-      );
+      _conflictCtrl!.addListener(() { if (mounted) setState(() {}); });
     }
+    subscribeRealtime(
+      const {'gis_entrance'},
+      where: (e) => e.locationId == null || e.locationId == (a?.locationId ?? widget.locationId),
+      readsFromServer: true,
+      onEvents: (_) => _loadEntrances(),
+    );
     if (a != null) {
+      subscribeRealtime(
+        const {'extra_service', 'account_extra_service', 'extra_service_subscriber'},
+        readsFromServer: true,
+        onEvents: (_) => _loadExtraServices(silent: true),
+      );
+      subscribeRealtime(
+        const {'account', 'resident', 'resident_profile', 'gis_appeal', 'incident'},
+        where: (e) {
+          if (e.entityType == 'account') return e.affectsId(a.id);
+          final owner = e.entityData?['account_id'] ?? (e.parentType == 'account' ? e.parentId : null);
+          return owner == null || owner.toString() == a.id.toString();
+        },
+        readsFromServer: true,
+        onEvents: (_) => _loadExtraPhones(silent: true),
+      );
       _loadExtraServices();
       _loadExtraPhones();
     }
@@ -205,6 +234,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   /// Ошибку глушим: без списка поле остаётся обычным вводом, а падать
   /// форме из-за необязательной подсказки незачем.
   Future<void> _loadEntrances() async {
+    final request = ++_entrancesRequest;
     final locationId = widget.account?.locationId ?? widget.locationId;
     try {
       final items =
@@ -213,7 +243,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           .map((e) => e.number.trim())
           .where((e) => e.isNotEmpty)
           .toList();
-      if (mounted) setState(() => _houseEntrances = numbers);
+      if (mounted && request == _entrancesRequest) setState(() => _houseEntrances = numbers);
     } catch (_) {
       // подсказки не будет
     }
@@ -253,6 +283,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   Future<void> _save() async {
+    if (_conflictCtrl?.hasWarning == true) return;
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
@@ -381,7 +412,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     final cs = Theme.of(context).colorScheme;
     final perms = ref.watch(permissionStateProvider);
     final canSave = _isEditing
-        ? perms.hasPermission(PermissionKey.accountUpdate)
+        ? perms.hasPermission(PermissionKey.accountUpdate) && _conflictCtrl?.hasWarning != true
         : perms.hasPermission(PermissionKey.accountCreate);
 
     return Scaffold(
@@ -634,14 +665,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               _buildPickerRow(
                 Icons.badge_outlined, Colors.deepPurple,
                 'Тип лицевого счёта', _accountType, gisAccountTypes,
-                (v) => setState(() => _accountType = v),
+                (v) => setState(() { _accountType = v; _conflictCtrl?.markDirty('gis_account_type'); }),
                 help: 'Для управляющей организации — «ЛС УО»',
               ),
               _divider(),
               _buildPickerRow(
                 Icons.door_front_door_outlined, Colors.brown,
                 'Тип помещения', _premisesType, gisPremisesTypes,
-                (v) => setState(() => _premisesType = v),
+                (v) => setState(() { _premisesType = v; _conflictCtrl?.markDirty('gis_premises_type'); }),
               ),
               _divider(),
               // «Подъезд» — колонка C листа «Жилые помещения» шаблона
@@ -670,7 +701,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                 _buildPickerRow(
                   Icons.description_outlined, Colors.blueGrey,
                   'Вид документа', _docType, gisDocumentTypes,
-                  (v) => setState(() => _docType = v),
+                  (v) => setState(() { _docType = v; _conflictCtrl?.markDirty('gis_doc_type'); }),
                 ),
               ],
             ]),
@@ -809,6 +840,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         );
         if (picked != null) {
           setState(() => _status = picked.isEmpty ? null : picked);
+          _conflictCtrl?.markDirty('status');
         }
       },
       child: Padding(
@@ -900,30 +932,34 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     await _loadExtraServices();
   }
 
-  Future<void> _loadExtraServices() async {
+  Future<void> _loadExtraServices({bool silent = false}) async {
+    if (!mounted) return;
+    final request = ++_servicesRequest;
     final model = widget.account;
     if (model == null) return;
-    setState(() => _extraLoading = true);
+    if (!silent) setState(() => _extraLoading = true);
     try {
       final resp = await ref
           .read(dioProvider)
           .get('/extra-services/accounts/${model.id}');
       final items = (resp.data['items'] as List?) ?? [];
-      if (!mounted) return;
+      if (!mounted || request != _servicesRequest) return;
       setState(() {
         _extraServices = items.cast<Map<String, dynamic>>();
         _extraLoading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _servicesRequest) return;
       setState(() => _extraLoading = false);
     }
   }
 
-  Future<void> _loadExtraPhones() async {
+  Future<void> _loadExtraPhones({bool silent = false}) async {
+    if (!mounted) return;
+    final request = ++_phonesRequest;
     final model = widget.account;
     if (model == null) return;
-    setState(() => _extraPhonesLoading = true);
+    if (!silent) setState(() => _extraPhonesLoading = true);
     try {
       final resp = await ref.read(dioProvider).get('/accounts/${model.id}/phones');
       final data = resp.data;
@@ -940,17 +976,17 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           : const <Map<String, dynamic>>[];
       final serverUpdatedAt =
           data is Map ? data['updated_at']?.toString() : null;
-      if (serverUpdatedAt != null && serverUpdatedAt.isNotEmpty) {
+      if (!mounted || request != _phonesRequest) return;
+      if (!silent && _conflictCtrl?.isDirty == false && _conflictCtrl?.baseVersion == null) {
         _conflictCtrl?.setBaseVersion(serverUpdatedAt);
       }
-      if (!mounted) return;
       setState(() {
         _extraPhones = list;
         _possibleOtherResidents = otherRes;
         _extraPhonesLoading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || request != _phonesRequest) return;
       setState(() => _extraPhonesLoading = false);
     }
   }
@@ -1722,7 +1758,9 @@ class _AccountExtraServicesSheet extends ConsumerStatefulWidget {
 }
 
 class _AccountExtraServicesSheetState
-    extends ConsumerState<_AccountExtraServicesSheet> {
+    extends ConsumerState<_AccountExtraServicesSheet>
+    with RealtimeScreenMixin<_AccountExtraServicesSheet> {
+  int _request = 0;
   List<Map<String, dynamic>> _catalog = [];
   Map<String, Map<String, dynamic>> _mine = {};
   bool _loading = true;
@@ -1732,11 +1770,18 @@ class _AccountExtraServicesSheetState
   void initState() {
     super.initState();
     _load();
+    subscribeRealtime(
+      const {'extra_service', 'account_extra_service', 'extra_service_subscriber'},
+      readsFromServer: true,
+      onEvents: (_) => _load(silent: true),
+    );
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool silent = false}) async {
+    if (!mounted) return;
+    final request = ++_request;
     setState(() {
-      _loading = true;
+      if (!silent) _loading = true;
       _error = null;
     });
     try {
@@ -1749,16 +1794,16 @@ class _AccountExtraServicesSheetState
           .cast<Map<String, dynamic>>();
       final mine = ((results[1].data['items'] as List?) ?? [])
           .cast<Map<String, dynamic>>();
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _catalog = all;
         _mine = {for (final item in mine) item['code'] as String: item};
         _loading = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
-        _error = '$e';
+        if (!silent || _catalog.isEmpty) _error = '$e';
         _loading = false;
       });
     }

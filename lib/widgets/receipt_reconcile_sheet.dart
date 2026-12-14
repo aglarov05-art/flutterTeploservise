@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -138,7 +140,21 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
   final List<_EditableServiceRow> _serviceRows = [];
   ReceiptRoundingMode _roundingMode = ReceiptRoundingMode.advance;
 
-  StreamSubscription<RealtimeDomainEvent>? _wsSub;
+  StreamSubscription<List<RealtimeDomainEvent>>? _wsSub;
+  int _itemRequest = 0;
+  String? _editorBaseline;
+  ReceiptReconcileItemModel? _pendingRemote;
+  bool _unavailable = false;
+  bool _refreshing = false;
+  bool _refreshAfterWrite = false;
+
+  String _editorState() => jsonEncode([
+    _accountIdCtrl.text, _noticeCtrl.text, _paymentDateCtrl.text,
+    _periodFromCtrl.text, _periodToCtrl.text, _totalPaidCtrl.text,
+    _roundingMode.apiValue, for (final row in _serviceRows) [row.service, row.paidCtrl.text],
+  ]);
+
+  bool get _canWrite => !_unavailable && !_refreshing && _pendingRemote == null;
 
   ReceiptReconcileItemModel? get _currentItem {
     if (_items.isEmpty) return null;
@@ -146,7 +162,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     return _items[idx];
   }
 
-  bool get _isBusy => _loading || _uploading || _previewing || _applying || _undoing;
+  bool get _isBusy => _refreshing || _loading || _uploading || _previewing || _applying || _undoing;
 
   @override
   void initState() {
@@ -183,34 +199,40 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
 
   void _attachRealtime() {
     final bus = ref.read(realtimeEventBusProvider);
-    _wsSub = bus.onEntity('receipt_reconcile').listen((event) {
+    _wsSub = bus.onEntitiesCoalesced(const {'receipt_reconcile'}, readsFromServer: true).listen((events) {
       if (!mounted) return;
       final current = _currentItem;
-      if (current == null) return;
-
-      final matchesThis = event.isBulkReload ||
-          event.entityIdInt == current.id ||
-          (event.entityData != null &&
-              event.entityData!['id']?.toString() == current.id.toString());
-      if (!matchesThis) return;
-
-      if (event.isBulkReload || event.entityData == null) {
-        if (!_isBusy) {
-          _reloadCurrentItem(silent: true);
-        }
-        return;
-      }
-
-      final incoming = ReceiptReconcileItemModel.fromJson(event.entityData!);
-      final merged = current.mergeWsSummary(incoming);
-      setState(() {
-        _items[_selectedIndex] = merged;
-        _roundingMode = merged.roundingMode;
-      });
-      if (!_isBusy) {
-        _reloadCurrentItem(silent: true);
+      final id = current?.id ?? widget.initialItemId;
+      if (id == null) return;
+      final matching = events.where((event) => event.affectsId(id) ||
+          event.entityData?['id']?.toString() == id.toString());
+      if (matching.isEmpty) return;
+      if (matching.any((event) => event.entityType == 'receipt_reconcile' &&
+          event.action == RealtimeAction.delete && event.affectsId(id))) {
+        _markRemoved();
+      } else if (_previewing || _applying || _undoing || _uploading) {
+        _refreshAfterWrite = true;
+      } else {
+        _loadItemById(id, silent: true);
       }
     });
+  }
+
+  void _markRemoved() {
+    ++_itemRequest;
+    setState(() {
+      _pendingRemote = null;
+      _unavailable = true;
+      _loading = false;
+      _refreshing = false;
+      _error = 'Чек удалён на другом устройстве. Сохранение недоступно.';
+    });
+  }
+
+  void _afterWrite() {
+    if (!mounted || !_refreshAfterWrite || _unavailable) return;
+    _refreshAfterWrite = false;
+    _reloadCurrentItem(silent: true);
   }
 
   void _clearServiceRows() {
@@ -243,9 +265,14 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
         ),
       );
     }
+    _editorBaseline = _editorState();
+    _pendingRemote = null;
+    _unavailable = false;
   }
 
   Future<void> _loadItemById(int itemId, {bool silent = false}) async {
+    final request = ++_itemRequest;
+    if (silent) setState(() => _refreshing = true);
     if (!silent) {
       setState(() {
         _loading = true;
@@ -255,8 +282,22 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     try {
       final service = ref.read(receiptReconcileServiceProvider);
       final fetched = await service.getItem(itemId);
-      if (!mounted) return;
+      if (!mounted || request != _itemRequest) return;
       setState(() {
+        _refreshing = false;
+        _loading = false;
+        final previous = _currentItem;
+        if (silent && previous?.id == itemId && _editorBaseline != null &&
+            _editorBaseline != _editorState()) {
+          if (previous!.updatedAt == null || previous.updatedAt != fetched.updatedAt ||
+              previous.status != fetched.status) {
+            _pendingRemote = fetched;
+            _conflictMessage = 'Чек изменён на другом устройстве. Черновик сохранён. '
+                'Загрузите новую версию или пересчитайте ваш ввод.';
+          }
+          return;
+        }
+        if (!silent) _conflictMessage = null;
         if (_items.isEmpty) {
           _items.add(fetched);
           _selectedIndex = 0;
@@ -273,12 +314,15 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
         _hydrateEditorsFromItem(_currentItem!);
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _itemRequest) return;
+      if (e is DioException && e.response?.statusCode == 404) {
+        _markRemoved();
+        return;
+      }
       setState(() {
+        _refreshing = false;
         _loading = false;
-        if (!silent) {
-          _error = ReceiptReconcileService.extractErrorMessage(e);
-        }
+        _error = ReceiptReconcileService.extractErrorMessage(e);
       });
     }
   }
@@ -493,7 +537,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
 
   Future<void> _recalculatePreview({ReceiptRoundingMode? overrideMode}) async {
     final item = _currentItem;
-    if (item == null || _isBusy) return;
+    if (item == null || _isBusy || !_canWrite) return;
 
     final nextMode = overrideMode ?? _roundingMode;
     setState(() {
@@ -522,12 +566,14 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
         _previewing = false;
         _error = ReceiptReconcileService.extractErrorMessage(e);
       });
+    } finally {
+      _afterWrite();
     }
   }
 
   Future<void> _applyCurrentItem() async {
     final item = _currentItem;
-    if (item == null || _isBusy || !item.canApply) return;
+    if (item == null || _isBusy || !_canWrite || !item.canApply) return;
 
     setState(() {
       _applying = true;
@@ -573,12 +619,14 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
           _error = ReceiptReconcileService.extractErrorMessage(e);
         });
       }
+    } finally {
+      _afterWrite();
     }
   }
 
   Future<void> _confirmAndUndoCurrentItem() async {
     final item = _currentItem;
-    if (item == null || _isBusy || !item.canUndo) return;
+    if (item == null || _isBusy || !_canWrite || !item.canUndo) return;
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -604,7 +652,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || !_canWrite || !identical(item, _currentItem)) return;
 
     setState(() {
       _undoing = true;
@@ -648,6 +696,8 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
           _error = ReceiptReconcileService.extractErrorMessage(e);
         });
       }
+    } finally {
+      _afterWrite();
     }
   }
 
@@ -913,6 +963,18 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
             ],
           ),
           const SizedBox(height: 8),
+          if (_pendingRemote != null && _pendingRemote!.canApply)
+            TextButton(
+              onPressed: _isBusy ? null : () {
+                setState(() {
+                  _items[_selectedIndex] = _pendingRemote!;
+                  _pendingRemote = null;
+                  _conflictMessage = null;
+                });
+                _recalculatePreview();
+              },
+              child: const Text('Пересчитать мой ввод'),
+            ),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton.tonalIcon(
@@ -1015,6 +1077,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                   ? null
                   : (_) {
                       setState(() {
+                        ++_itemRequest;
                         _selectedIndex = i;
                         _conflictMessage = null;
                         _error = null;
@@ -1570,7 +1633,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
             width: double.infinity,
             child: OutlinedButton.icon(
               key: const Key('receipt_reconcile_recalc_btn'),
-              onPressed: editable ? () => _recalculatePreview() : null,
+              onPressed: editable && _canWrite ? () => _recalculatePreview() : null,
               icon: _previewing
                   ? const SizedBox(
                       width: 16,
@@ -1965,7 +2028,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
                     foregroundColor: red,
                     side: BorderSide(color: red.withAlpha(160)),
                   ),
-                  onPressed: _isBusy ? null : _confirmAndUndoCurrentItem,
+                  onPressed: _isBusy || !_canWrite ? null : _confirmAndUndoCurrentItem,
                   icon: _undoing
                       ? const SizedBox(
                           width: 16,
@@ -2001,7 +2064,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
               width: double.infinity,
               child: FilledButton.icon(
                 key: const Key('receipt_reconcile_apply_btn'),
-                onPressed: (canApply && item.canApply && !_isBusy)
+                onPressed: (canApply && item.canApply && !_isBusy && _canWrite)
                     ? _applyCurrentItem
                     : null,
                 icon: _applying

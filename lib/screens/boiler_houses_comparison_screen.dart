@@ -10,12 +10,19 @@
 /// 0 `dart:io`, 100% Web-совместим.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/telemetry_models.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/error_message_mapper.dart';
+import '../providers/boiler_digital_twin_provider.dart';
+import '../services/realtime_service.dart';
 import '../services/telemetry_service.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_digital_twin_screen.dart';
@@ -35,10 +42,21 @@ class BoilerHousesComparisonScreen extends ConsumerStatefulWidget {
       _BoilerHousesComparisonScreenState();
 }
 
-class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesComparisonScreen> {
+class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesComparisonScreen>
+    with WidgetsBindingObserver, RealtimeScreenMixin<BoilerHousesComparisonScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
   List<BoilerHouseComparisonItemModel> _items = const [];
   bool _loading = true;
+  bool _fetching = false;
+  Timer? _retry;
+  Timer? _frameBatch;
+  bool _pending = false;
+  bool _visible = true;
+  bool _foreground = true;
+  bool _connected = false;
+  StreamSubscription<bool>? _connection;
+  StreamSubscription<Map<String, dynamic>>? _frames;
+  StreamSubscription<Map<String, dynamic>>? _alerts;
   String? _error;
 
   String _filter = 'all'; // all | alerts | deviation | online
@@ -49,9 +67,42 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
   @override
   void initState() {
     super.initState();
-    if (widget.initialItems != null) {
-      _items = widget.initialItems!;
+    WidgetsBinding.instance.addObserver(this);
+    _initialize();
+  }
+
+  void _initialize() {
+    final initial = widget.initialItems;
+    if (initial != null) {
+      _retry?.cancel();
+      _pending = false;
+      _items = initial;
       _loading = false;
+      _error = null;
+      return;
+    }
+    if (_connection == null) {
+      subscribeRealtime(
+        const {...twinEvents, 'incident', 'saved_location'},
+        readsFromServer: true,
+        onEvents: (_) => _scheduleRefresh(),
+      );
+      final realtime = ref.read(realtimeServiceProvider);
+      _frames = realtime.onBoilerTelemetry.listen((_) => _scheduleRefresh());
+      _alerts = realtime.onBoilerTelemetryAlert.listen((_) => _scheduleRefresh());
+      _connected = realtime.isConnected;
+      _connection = realtime.connectionState.distinct().listen((connected) {
+        _connected = connected;
+        if (connected) {
+          _retry?.cancel();
+          _scheduleRefresh();
+        } else {
+          _scheduleRetry();
+        }
+      });
+    }
+    if (_fetching) {
+      _pending = true;
     } else {
       _load();
     }
@@ -60,40 +111,97 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
   @override
   void didUpdateWidget(covariant BoilerHousesComparisonScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.initialItems != oldWidget.initialItems && widget.initialItems != null) {
-      setState(() {
-        _items = widget.initialItems!;
-        _loading = false;
-        _error = null;
-      });
+    if (widget.initialItems != oldWidget.initialItems) _initialize();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _visible = ModalRoute.isCurrentOf(context) ?? true;
+    if (_visible && _pending && !_fetching) _scheduleRefresh();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _foreground = true;
+      _scheduleRefresh();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      _foreground = false;
+      _retry?.cancel();
     }
+  }
+
+  // Сервер сам сообщает о потере связи с контроллером через тревогу.
+  // Повторный GET нужен при обрыве WebSocket или ошибке самого запроса.
+  void _scheduleRetry() {
+    if (!mounted || !_foreground || widget.initialItems != null || _retry?.isActive == true) return;
+    if (ref.read(isOfflineProvider)) return;
+    _retry = Timer(const Duration(seconds: 5), _scheduleRefresh);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _connection?.cancel();
+    _retry?.cancel();
+    _frameBatch?.cancel();
+    _frames?.cancel();
+    _alerts?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
+  // Сравнение содержит производные показатели. Для пачки измерений
+  // запрашиваем один согласованный снимок с сервера.
+  void _scheduleRefresh() {
+    if (!mounted || widget.initialItems != null || _frameBatch?.isActive == true) return;
+    _frameBatch = Timer(Duration.zero, () {
+      if (!mounted || widget.initialItems != null) return;
+      if (_fetching || !_visible || !_foreground) {
+        _pending = true;
+        return;
+      }
+      _load(background: true);
     });
+  }
+
+  Future<void> _load({bool background = false}) async {
+    if (_fetching || widget.initialItems != null) return;
+    _retry?.cancel();
+    _fetching = true;
+    _pending = false;
+    if (!background) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final list = await ref.read(telemetryServiceProvider).fetchComparison();
-      if (mounted) {
+      if (mounted && widget.initialItems == null) {
         setState(() {
+          _error = null;
           _items = list;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && widget.initialItems == null) {
+        _scheduleRetry();
         setState(() {
           _loading = false;
-          _error = 'Не удалось загрузить сравнение котельных: $e';
+          if (_items.isEmpty) _error = ErrorMessageMapper.map(e, fallback: 'Не удалось загрузить сравнение котельных');
         });
+      }
+    } finally {
+      _fetching = false;
+      if (_pending && _visible) {
+        _scheduleRefresh();
+      } else if (!_connected) {
+        _scheduleRetry();
       }
     }
   }
@@ -201,6 +309,10 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(isOfflineProvider, (_, _) {
+      _retry?.cancel();
+      _scheduleRefresh();
+    });
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
     final brightness = theme.brightness;
@@ -217,8 +329,10 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
 
     final list = _filteredSorted;
     final onlineCount = _items.where((e) => e.isOnline).length;
-    final totalPower = _items.fold<double>(0.0, (s, e) => s + (e.thermalPowerGcalH ?? 0.0));
-    final withEff = _items.where((e) => e.efficiencyPct != null).toList();
+    final live = _items.where((e) => e.isOnline && e.source != 'simulator');
+    final powers = live.map((e) => e.thermalPowerGcalH).whereType<double>();
+    final totalPower = powers.isEmpty ? null : powers.reduce((a, b) => a + b);
+    final withEff = live.where((e) => e.efficiencyPct != null).toList();
     final avgEff = withEff.isEmpty
         ? null
         : withEff.fold<double>(0.0, (s, e) => s + e.efficiencyPct!) / withEff.length;
@@ -471,7 +585,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     required Color red,
     required int totalCount,
     required int onlineCount,
-    required double totalPower,
+    required double? totalPower,
     required double? avgEff,
     required int totalAlerts,
     required int totalIncidents,
@@ -487,10 +601,10 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
       _SummaryKpiCard(
         icon: Icons.local_fire_department_rounded,
         label: 'Суммарная мощность',
-        value: totalPower > 0
+        value: totalPower != null
             ? '${TelemetryFormat.numRu(totalPower, decimals: 1)} Гкал/ч'
             : '—',
-        sub: 'текущий отпуск',
+        sub: 'по работающим датчикам',
         color: orange,
       ),
       _SummaryKpiCard(
@@ -795,7 +909,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                                     crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        it.address,
+                                        it.source == 'simulator' ? 'Тренажёр · ${it.address}' : it.address,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: const TextStyle(
@@ -1025,7 +1139,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          it.address,
+                          it.source == 'simulator' ? 'Тренажёр · ${it.address}' : it.address,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(

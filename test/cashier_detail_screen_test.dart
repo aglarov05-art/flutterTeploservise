@@ -10,6 +10,8 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
+import 'package:teploservice_flutter/services/receipt_pdf_generator.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/cashier_detail/cashier_unified_history.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
@@ -501,6 +503,19 @@ void main() {
     expect(s.description, 'Касса №1');
   });
 
+  test('Локальная квитанция А4 собирается при долге и переплате', () async {
+    for (final amount in [1500.0, -350.0]) {
+      final details = CashierDocumentDetails.fromJson(_sampleDetails(debtEnd: amount));
+      final pdf = await ReceiptPdfGenerator.generateLocalInvoice(
+        details,
+        orgRequisites: {'org_name': 'Теплосеть'},
+        hasPendingPayment: amount < 0,
+      );
+      expect(ascii.decode(pdf.take(5).toList()), '%PDF-');
+      expect(pdf.length, greaterThan(5000));
+    }
+  });
+
   testWidgets('Service click, hide-zero toggle, date labels, field errorText, no double-minus & offline guards',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 960);
@@ -522,6 +537,7 @@ void main() {
         databaseProvider.overrideWithValue(db),
         dioProvider.overrideWithValue(dio),
         isOfflineProvider.overrideWithValue(true),
+        canEditOfflineProvider.overrideWithValue(true),
         outboxActorScopeProvider.overrideWithValue(
           const OutboxActorScope(organizationId: 1, userId: 1),
         ),
@@ -544,11 +560,29 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // 1. Offline indicators: баннер на «Одной суммой» + подсказки на онлайн-кнопках AppBar
+    // 1. Доступ к загруженным листам ГИС по правам, без запроса на сервер.
     expect(find.byKey(const Key('cashier_smart_offline_banner')), findsOneWidget);
+    expect(find.byTooltip('Квитанция PDF по данным устройства'), findsOneWidget);
+    final store = OfflineCacheStore(db);
+    await store.putRecords('gis_pd_penalty', const [
+      OfflineRecord('1', {'id':1,'payment_document_id':77,'kind':'Начисление за просрочку','amount':120.50},parentId:77),
+      OfflineRecord('2', {'id':2,'payment_document_id':78,'kind':'Чужое начисление','amount':404},parentId:78),
+    ]);
+    for (final name in ['gis_pd_debts','gis_pd_energy','gis_pd_requisites']) {
+      await store.markWarmed(name);
+    }
+    final cache = OfflineCacheInterceptor(() => store, () => true);
+    dio.interceptors.add(cache);
     await tester.tap(find.byKey(const Key('cashier_appbar_gis_btn')));
-    await tester.pump();
-    expect(find.textContaining('Сведения ГИС ЖКХ недоступны без интернета'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Дополнительные сведения ПД'), findsOneWidget);
+    expect(find.text('Начисление за просрочку'), findsOneWidget);
+    expect(find.text('Чужое начисление'), findsNothing);
+    expect(find.text('Добавить'), findsWidgets);
+    expect(adapter.calls.where((r) => r.contains('/gis/details/pd/')),isEmpty);
+    dio.interceptors.remove(cache);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
     // 2. По умолчанию нулевая доп. услуга «Парковка» скрыта;
     //    тумблер «Показать нулевые (1)» раскрывает её, повторное нажатие скрывает обратно.

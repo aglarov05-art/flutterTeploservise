@@ -15,6 +15,7 @@ import '../utils/offline_write.dart';
 import '../utils/single_flight_cache.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
+import 'offline_cache_interceptor.dart';
 
 final heatingNetworkServiceProvider = Provider<HeatingNetworkService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -112,6 +113,7 @@ class HeatingNetworkService {
   Future<({List<NetworkNodeModel> nodes, List<PipeSegmentModel> segments})> _fetchFullNetworkImpl({
     int? boilerHouseId,
   }) async {
+    final version = _syncRepository.snapshotVersion('heating_network');
     final resp = await _dio.get(
       '/heating-network/full',
       queryParameters: {
@@ -119,20 +121,21 @@ class HeatingNetworkService {
       },
     );
     final data = Map<String, dynamic>.from(resp.data as Map);
-    final nodes = (data['nodes'] as List? ?? const [])
-        .whereType<Map>()
-        .map((e) => NetworkNodeModel.fromJson(Map<String, dynamic>.from(e)))
+    if (resp.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Offline response is not an authoritative snapshot');
+    }
+    final nodes = (data['nodes'] as List)
+        .map((e) => NetworkNodeModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-    final segments = (data['segments'] as List? ?? const [])
-        .whereType<Map>()
-        .map((e) => PipeSegmentModel.fromJson(Map<String, dynamic>.from(e)))
+    final segments = (data['segments'] as List)
+        .map((e) => PipeSegmentModel.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
-
-    await _syncRepository.upsertServerNetworkGraph(
-      nodes,
-      segments,
-      reconcileMissing: boilerHouseId == null,
-    );
+    await _syncRepository.applySnapshotIfCurrent('heating_network', version,
+        () => _syncRepository.upsertServerNetworkGraph(
+          nodes,
+          segments,
+          reconcileMissing: boilerHouseId == null,
+        ));
     return (nodes: nodes, segments: segments);
   }
 
@@ -147,13 +150,22 @@ class HeatingNetworkService {
     final devId = await _getDeviceId();
     final opts = _buildWriteOptions(idempotencyKey: idempotencyKey, deviceId: devId);
 
+    final versions = await _syncRepository.networkBatchVersions(idempotencyKey);
     final resp = await _dio.post(
       '/heating-network/batch-sync',
       data: {
-        'nodes': nodes.map((n) => n.toBatchJson()).toList(),
-        'segments': segments.map((s) => s.toBatchJson()).toList(),
+        'nodes': [for (final node in nodes) {
+          ...node.toBatchJson(),
+          'if_unmodified_since': ?versions.nodes[node.localUuid],
+        }],
+        'segments': [for (final segment in segments) {
+          ...segment.toBatchJson(),
+          'if_unmodified_since': ?versions.segments[segment.localUuid],
+        }],
         'deleted_node_uuids': deletedNodeUuids,
         'deleted_segment_uuids': deletedSegmentUuids,
+        'deleted_node_versions': {for (final id in deletedNodeUuids) id: ?versions.nodes[id]},
+        'deleted_segment_versions': {for (final id in deletedSegmentUuids) id: ?versions.segments[id]},
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
       options: opts,
@@ -163,6 +175,8 @@ class HeatingNetworkService {
     );
     await _syncRepository.reconcileBatchSyncResult(
       result,
+      sentNodes: {for (final node in nodes) node.localUuid: node.updatedAt},
+      sentSegments: {for (final seg in segments) seg.localUuid: seg.updatedAt},
       deletedNodeUuids: deletedNodeUuids,
       deletedSegmentUuids: deletedSegmentUuids,
     );
@@ -227,9 +241,11 @@ class HeatingNetworkService {
     required List<Map<String, dynamic>> cuts,
     List<String>? newSegmentUuids,
     String? idempotencyKey,
+    String? ifUnmodifiedSince,
   }) async {
     final devId = await _getDeviceId();
-    final opts = _buildWriteOptions(idempotencyKey: idempotencyKey, deviceId: devId);
+    final opts = _buildWriteOptions(idempotencyKey: idempotencyKey,
+        ifUnmodifiedSince: ifUnmodifiedSince, deviceId: devId);
 
     final resp = await _dio.post(
       '/heating-network/segments/$segmentId/split',
@@ -445,9 +461,13 @@ class HeatingNetworkService {
     int segmentId, {
     String segmentLocalUuid = '',
   }) async {
+    final version = _syncRepository.snapshotVersion('heating_network');
     final resp = await _dio.get('/heating-network/segments/$segmentId/inspections');
-    final list = (resp.data as List? ?? const [])
-        .whereType<Map>()
+    if (resp.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Authoritative inspection snapshot required');
+    }
+    final list = (resp.data as List)
+        .cast<Map>()
         .map(
           (e) => PipeInspectionModel.fromJson(
             Map<String, dynamic>.from(e),
@@ -455,11 +475,12 @@ class HeatingNetworkService {
           ),
         )
         .toList();
-    await _syncRepository.upsertServerPipeInspections(
-      segmentId,
-      list,
-      segmentLocalUuid: segmentLocalUuid,
-    );
+    await _syncRepository.applySnapshotIfCurrent('heating_network', version,
+        () => _syncRepository.upsertServerPipeInspections(
+          segmentId,
+          list,
+          segmentLocalUuid: segmentLocalUuid,
+        ));
     return list;
   }
 

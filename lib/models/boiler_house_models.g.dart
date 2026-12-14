@@ -21,7 +21,7 @@ BoilerHouseResponse _$BoilerHouseResponseFromJson(Map<String, dynamic> json) =>
       siteNumber: json['site_number'] as String?,
       siteManager: json['site_manager'] as String?,
       siteManagerId: (json['site_manager_id'] as num?)?.toInt(),
-      boilerHouseUUID: json['boiler_house_u_u_i_d'] as String?,
+      boilerHouseUUID: readApiIdentifier(json, 'boiler_house_uuid') as String?,
       incidentCount: (json['incident_count'] as num?)?.toInt(),
       photos: (json['photos'] as List<dynamic>?)
           ?.map((e) => PhotoInfo.fromJson(e as Map<String, dynamic>))
@@ -45,7 +45,7 @@ Map<String, dynamic> _$BoilerHouseResponseToJson(
   'site_number': instance.siteNumber,
   'site_manager': instance.siteManager,
   'site_manager_id': instance.siteManagerId,
-  'boiler_house_u_u_i_d': instance.boilerHouseUUID,
+  'boiler_house_uuid': instance.boilerHouseUUID,
   'incident_count': instance.incidentCount,
   'photos': instance.photos,
   'total_boilers_count': instance.totalBoilersCount,
@@ -61,7 +61,7 @@ BoilerHouseCreate _$BoilerHouseCreateFromJson(Map<String, dynamic> json) =>
       siteNumber: json['site_number'] as String?,
       siteManager: json['site_manager'] as String?,
       siteManagerId: (json['site_manager_id'] as num?)?.toInt(),
-      boilerHouseUUID: json['boiler_house_u_u_i_d'] as String?,
+      boilerHouseUUID: readApiIdentifier(json, 'boiler_house_uuid') as String?,
       totalBoilersCount: (json['total_boilers_count'] as num?)?.toInt(),
     );
 
@@ -75,7 +75,7 @@ Map<String, dynamic> _$BoilerHouseCreateToJson(BoilerHouseCreate instance) =>
       'site_number': instance.siteNumber,
       'site_manager': instance.siteManager,
       'site_manager_id': instance.siteManagerId,
-      'boiler_house_u_u_i_d': instance.boilerHouseUUID,
+      'boiler_house_uuid': instance.boilerHouseUUID,
       'total_boilers_count': instance.totalBoilersCount,
     };
 

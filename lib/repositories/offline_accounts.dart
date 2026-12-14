@@ -25,7 +25,7 @@ class OfflineAccounts {
   OfflineAccounts(this._repo, this._store);
 
   /// Создание. Возвращает временный (отрицательный) id.
-  Future<int> create(AccountCreate account, {String? locationName}) async {
+  Future<int> create(AccountCreate account, {String? locationName}) => _repo.transaction(() async {
     final tempId = SyncRepository.newTempId();
     final nowIso = DateTime.now().toUtc().toIso8601String();
     final payload = account.toJson();
@@ -50,15 +50,15 @@ class OfflineAccounts {
       payload: payload,
     );
     return tempId;
-  }
+  });
 
-  Future<void> update(int id, AccountUpdate update) async {
+  Future<void> update(int id, AccountUpdate update) => _repo.transaction(() async {
     final changes = update.toJson();
     // Версия с сервера, поверх которой правим (до наложения правки).
-    final base = (await _store.getRecord(OfflineCollections.account, '$id'))?['updated_at'];
+    final row = await _store.getRecord(OfflineCollections.account, '$id');
+    final base = id > 0 ? (row?['updated_at'] ?? row?['created_at']) : null;
     await _store.mergeRecord(OfflineCollections.account, '$id', <String, dynamic>{
       ...changes,
-      'updated_at': DateTime.now().toUtc().toIso8601String(),
       offlinePendingField: true,
     });
     // Счёт создан без сети и ещё не отправлен — правка вливается в создание.
@@ -70,7 +70,7 @@ class OfflineAccounts {
       payload: changes,
       baseVersion: base?.toString(),
     );
-  }
+  });
 
   Future<void> delete(int id) async {
     await _store.deleteRecord(OfflineCollections.account, '$id');

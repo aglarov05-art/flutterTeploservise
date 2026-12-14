@@ -6,12 +6,7 @@ import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'sync_center_sheet.dart';
 
-/// Подтверждение выхода с финансовой защитой очереди кассы (`offline_outbox`).
-///
-/// - Обычные `pending_changes` при выходе удаляются (предупреждаем).
-/// - `offline_outbox` кассы НЕ удаляется при выходе (при повторном входе под
-///   тем же пользователем и организацией очередь восстановится), но кассир
-///   получает явное предупреждение, чтобы не оставить платежи неотправленными.
+/// Обе очереди остаются в локальной базе сотрудника.
 Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
   final unsynced = ref.read(pendingCountsProvider).value?.unsynced ?? 0;
   final outbox = ref.read(outboxSummaryProvider).value ?? const OutboxSummary();
@@ -51,7 +46,7 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
                 border: Border.all(color: orange.withAlpha(85)),
               ),
               child: Text(
-                'В очереди кассы есть неотправленные платежи: ${outbox.unsynced}. '
+                'Операций в очереди отправки — ${outbox.unsynced}. '
                 'Они НЕ будут удалены и восстановятся при повторном входе под вашим '
                 'аккаунтом, но рекомендуем отправить их на сервер до выхода.',
                 style: TextStyle(color: orange, fontSize: 13, height: 1.35),
@@ -69,8 +64,7 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
               ),
               child: Text(
                 'Не отправлено на сервер: ${pluralChanges(unsynced)}. '
-                'При выходе они будут удалены. Чтобы сохранить их, дождитесь '
-                'подключения к интернету и синхронизации.',
+                'Изменения останутся на устройстве. Отправка продолжится после повторного входа в вашу учётную запись.',
                 style: TextStyle(color: danger, fontSize: 13, height: 1.35),
               ),
             ),
@@ -82,7 +76,7 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('Отмена'),
         ),
-        if (outbox.unsynced > 0)
+        if (outbox.unsynced > 0 || unsynced > 0)
           FilledButton.tonal(
             onPressed: () {
               Navigator.pop(ctx, false);
@@ -93,7 +87,7 @@ Future<bool> confirmLogout(BuildContext context, WidgetRef ref) async {
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: danger),
           onPressed: () => Navigator.pop(ctx, true),
-          child: Text(unsynced > 0 ? 'Выйти и удалить' : 'Выйти'),
+          child: const Text('Выйти'),
         ),
       ],
     ),

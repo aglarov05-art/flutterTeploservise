@@ -1094,6 +1094,7 @@ void main() {
     // Шаг 1 → Шаг 2: открываем недавнюю проверку
     final sessionTile = find.text('list_a.xlsx → etalon.xlsx');
     await tester.ensureVisible(sessionTile);
+    await tester.pump();
     await tester.tap(sessionTile);
     await tester.pumpAndSettle();
 
@@ -1268,6 +1269,7 @@ void main() {
     // Открываем недавнюю сессию и переключаем вид на «Карточки»
     final sessionTile = find.text('src.xlsx → ref.xlsx');
     await tester.ensureVisible(sessionTile);
+    await tester.pump();
     await tester.tap(sessionTile);
     await tester.pumpAndSettle();
 
@@ -2219,7 +2221,7 @@ void main() {
   });
 
   testWidgets(
-      'OfflineGuard: при открытии уже без интернета показывает заглушку и открывает экран после возврата сети',
+      'OfflineGuard: открывает экран сразу без сети и сохраняет его при подключении',
       (tester) async {
     final offlineCtrl = ValueNotifier<bool>(true);
     addTearDown(offlineCtrl.dispose);
@@ -2247,12 +2249,13 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Недоступно без интернета'), findsOneWidget);
-    expect(find.byKey(const ValueKey('offline_guard_retry_btn')), findsOneWidget);
+    expect(find.text('Недоступно без интернета'), findsNothing);
+    expect(find.text('Что проверяем'), findsOneWidget);
+    final original = tester.element(find.byType(AddressCompareScreen));
 
-    // Связь появилась -> экран сравнения открылся автоматически
     offlineCtrl.value = false;
     await tester.pumpAndSettle();
+    expect(tester.element(find.byType(AddressCompareScreen)), same(original));
     expect(find.text('Недоступно без интернета'), findsNothing);
     expect(find.text('Что проверяем'), findsOneWidget);
   });

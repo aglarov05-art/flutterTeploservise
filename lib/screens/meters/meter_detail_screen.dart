@@ -2,6 +2,9 @@
 /// график расхода, история показаний, цепочка замен и операции жизненного цикла.
 library;
 
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,6 +14,7 @@ import '../../models/permission_key.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../widgets/ios_ui.dart';
@@ -38,6 +42,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
   String? _error;
   bool _showInactiveValues = false;
   int? _selectedResourceId;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
@@ -45,18 +50,52 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
     _load();
     subscribeRealtime(
       const {'meter', 'meter_value'},
-      window: const Duration(milliseconds: 150),
-      where: (e) {
-        if (e.isBulkReload) return true;
-        if (e.affectsId(widget.meterId)) return true;
-        final mid = e.entityData?['meter_id'];
-        return mid == widget.meterId || mid?.toString() == '${widget.meterId}';
+      readsFromServer: true,
+      where: (e) => affectsMeter(e, widget.meterId),
+      onEvents: (events) {
+        // Изменения показаний могут прийти в одной пачке с удалением ПУ.
+        final passport = events.where((e) => e.entityType == 'meter').lastOrNull;
+        if (passport != null &&
+            passport.action == RealtimeAction.delete &&
+            passport.affectsId(widget.meterId)) {
+          _markDeleted();
+          return;
+        }
+        _load(silent: true);
       },
-      onEvents: (_) => _load(silent: true),
     );
   }
 
+  @override
+  void didUpdateWidget(covariant MeterDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.meterId == widget.meterId) return;
+    _meter = null;
+    _values = const [];
+    _logs = const [];
+    _selectedResourceId = null;
+    _showInactiveValues = false;
+    _load();
+  }
+
+  void _markDeleted() {
+    ++_loadGeneration;
+    setState(() {
+      _loading = false;
+      _meter = null;
+      _values = const [];
+      _logs = const [];
+      _error = 'Прибор удалён на другом устройстве';
+    });
+    final route = ModalRoute.of(context);
+    if (route != null && route.isCurrent && !route.isFirst) {
+      _toast(_error!, isError: true);
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _load({bool silent = false}) async {
+    final generation = ++_loadGeneration;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -72,32 +111,46 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           includeInactive: _showInactiveValues,
           limit: 200,
         ),
-      ]);
-      List<ActionLogEntry> logs = const [];
-      try {
-        logs = await svc.listMeterAuditLogs(widget.meterId, limit: 20);
-      } catch (_) {
-        // Журнал опционален: пользователь может не иметь права action_log.read.
-      }
-      if (!mounted) return;
+      ], eagerError: true);
+      if (!mounted || generation != _loadGeneration) return;
       final meter = results[0] as MeterModel;
       final vals = results[1] as List<MeterValueModel>;
       setState(() {
         _meter = meter;
         _values = vals;
-        _logs = logs;
-        _selectedResourceId ??= meter.primaryResource?.id;
+        if (!meter.resources.any((resource) => resource.id == _selectedResourceId)) {
+          _selectedResourceId = meter.primaryResource?.id;
+        }
         _loading = false;
         _error = null;
       });
+      unawaited(_loadAudit(svc, generation));
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
+      if (e is DioException && e.response?.statusCode == 404 && _meter != null) {
+        _markDeleted();
+        return;
+      }
       if (silent && _meter != null) return;
       setState(() {
         _loading = false;
         _error = extractMeterError(e).message;
       });
     }
+  }
+
+  // Журнал может быть недоступен по правам. Паспорт и показания
+  // отображаются независимо от времени ответа журнала.
+  Future<void> _loadAudit(MeterService service, int generation) async {
+    List<ActionLogEntry> logs;
+    try {
+      logs = await service.listMeterAuditLogs(widget.meterId, limit: 20);
+    } catch (_) {
+      logs = const [];
+    }
+    if (!mounted || generation != _loadGeneration) return;
+    if (_logs.isEmpty && logs.isEmpty) return;
+    setState(() => _logs = logs);
   }
 
   void _toast(String msg, {bool isError = false}) {

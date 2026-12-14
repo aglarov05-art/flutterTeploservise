@@ -9,12 +9,14 @@ import '../../models/cashier_detail_models.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
-import '../../services/user_cache_service.dart';
+import '../../providers/offline_edit_permission.dart';
+import '../../utils/offline_write.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../widgets/ios_ui.dart';
+import 'cashier_payment_period.dart';
 import 'cashier_preview_diff_box.dart';
 
 enum CashierPanelMode { pay, recalc, charge, correct, undoRedo }
@@ -34,6 +36,8 @@ class CashierOperationPanel extends ConsumerStatefulWidget {
   final bool canUpdate;
   final bool inBottomSheet;
   final bool isDocumentDeleted;
+  final bool refreshRequired;
+  final VoidCallback? retryRefresh;
   final VoidCallback onOperationSuccess;
   final VoidCallback? onConflictReload;
   final void Function({String? txGroupId, int? operationId})? onOpenReceipt;
@@ -48,6 +52,8 @@ class CashierOperationPanel extends ConsumerStatefulWidget {
     required this.canUpdate,
     this.inBottomSheet = false,
     this.isDocumentDeleted = false,
+    this.refreshRequired = false,
+    this.retryRefresh,
     required this.onOperationSuccess,
     this.onConflictReload,
     this.onOpenReceipt,
@@ -67,6 +73,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   String _correctField = 'debt_end';
   String _undoRedoTarget = 'undo'; // 'undo' | 'redo'
   bool _capToDebt = false;
+  DateTimeRange? _paymentPeriod;
+  bool _amountFromChip = false;
+  bool _autoWriteoffRounding = false;
   bool _recalcIsMinus = true;
   String _paymentMethod = 'cashier'; // 'cashier' (Касса) | 'bank' (Банк)
   DateTime _paymentDate = DateTime.now();
@@ -110,17 +119,37 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   void didUpdateWidget(covariant CashierOperationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
     final docSwitched = widget.details.id != oldWidget.details.id;
+    if (widget.refreshRequired || widget.isDocumentDeleted) {
+      _debounce?.cancel();
+      _previewCancel?.cancel();
+      _preview = null;
+      _previewLoading = false;
+      return;
+    }
+    if (_mode == CashierPanelMode.correct && !widget.canUpdate && widget.canCreate) {
+      _mode = CashierPanelMode.pay;
+    } else if (_mode != CashierPanelMode.correct && !widget.canCreate && widget.canUpdate) {
+      _mode = CashierPanelMode.correct;
+    }
     final servicesChanged =
-        widget.details.services.length != oldWidget.details.services.length;
+        widget.details.services.length != oldWidget.details.services.length ||
+        widget.details.services.any((s) => !_manualCtrls.containsKey(s.key));
     if (servicesChanged || docSwitched) {
+      _resetPaymentOptions();
       _syncManualControllers();
       if (!widget.details.services.any((s) => s.key == _selectedService)) {
         _selectedService = _resolveInitialService(widget.selectedServiceKey);
+        _serviceAmountCtrl.clear();
+        _recalcAmountCtrl.clear();
+        _chargeAmountCtrl.clear();
+        _syncCorrectFieldValue();
+        _validationError = 'Состав услуг изменился. Проверьте выбранную услугу.';
       }
     }
     if (widget.selectedServiceKey != null &&
         widget.selectedServiceKey != oldWidget.selectedServiceKey &&
         widget.details.services.any((s) => s.key == widget.selectedServiceKey)) {
+      _resetPaymentOptions();
       _selectedService = widget.selectedServiceKey!;
       if (_mode == CashierPanelMode.pay && _paySubMode == CashierPaySubMode.smart) {
         _paySubMode = CashierPaySubMode.byService;
@@ -131,7 +160,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     }
 
     // Бесшовный пересчёт превью «Было → Стало» при изменении баланса на соседней кассе.
-    final balanceOrVersionChanged = docSwitched ||
+    final balanceOrVersionChanged = oldWidget.refreshRequired || docSwitched ||
         servicesChanged ||
         widget.details.updatedAt != oldWidget.details.updatedAt ||
         (widget.details.totals.debtEnd - oldWidget.details.totals.debtEnd).abs() > 0.004 ||
@@ -209,8 +238,48 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     _correctValueCtrl.text = val.toStringAsFixed(2);
   }
 
-  void _schedulePreview({bool immediate = false}) {
+  void _resetPaymentOptions() {
+    _paymentPeriod = null;
+    _amountFromChip = false;
+    _autoWriteoffRounding = false;
+  }
+
+  // Только ручной выбор является заявленным периодом. В «Авто» сервер
+  // рассчитывает срок на актуальном балансе, в том числе при офлайн-повторе.
+  Map<String, dynamic> get _paymentOptions => {
+    if (_paymentPeriod != null) ...{
+      'period_from': _isoDate(_paymentPeriod!.start),
+      'period_to': _isoDate(_paymentPeriod!.end),
+    },
+    'auto_writeoff_rounding': _autoWriteoffRounding,
+  };
+
+  void _selectPeriod(DateTimeRange? range, double? amount) {
+    setState(() {
+      _paymentPeriod = range;
+      if (_paySubMode == CashierPaySubMode.smart &&
+          amount != null &&
+          (_smartAmountCtrl.text.trim().isEmpty || _amountFromChip)) {
+        _smartAmountCtrl.text = amount.toStringAsFixed(2);
+        _amountFromChip = true;
+        _amountFieldError = null;
+        _validationError = null;
+      }
+    });
+    _schedulePreview(immediate: true);
+  }
+
+  void _schedulePreview({bool immediate = false, bool togglingRounding = false}) {
     _debounce?.cancel();
+    _previewCancel?.cancel();
+    // Отменяем сразу, иначе ответ на старую сумму может прийти во время debounce.
+    if (_mode == CashierPanelMode.pay && !togglingRounding) {
+      setState(() {
+        _preview = null;
+        _previewError = null;
+        _autoWriteoffRounding = false;
+      });
+    }
     if (immediate) {
       _fetchPreview();
     } else {
@@ -228,6 +297,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'operation': 'pay_smart',
             'amount': amt,
             'overpayment_mode': _capToDebt ? 'cap_to_debt' : 'advance',
+            ..._paymentOptions,
           };
         }
         if (_paySubMode == CashierPaySubMode.byService) {
@@ -237,6 +307,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'operation': 'pay',
             'service': _selectedService,
             'amount': amt,
+            ..._paymentOptions,
           };
         }
         final map = <String, double>{};
@@ -247,7 +318,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           }
         }
         if (map.isEmpty) return null;
-        return {'operation': 'pay', 'amounts_by_service': map};
+        return {'operation': 'pay', 'amounts_by_service': map, ..._paymentOptions};
 
       case CashierPanelMode.recalc:
         final raw = parseMoneyInput(_recalcAmountCtrl.text);
@@ -296,6 +367,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   }
 
   Future<void> _fetchPreview() async {
+    if (widget.isDocumentDeleted || widget.refreshRequired) return;
     _previewCancel?.cancel();
     final body = _buildPreviewBody();
     if (body == null) {
@@ -324,6 +396,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         cancelToken: token,
       );
       if (!mounted || token.isCancelled) return;
+      if (_autoWriteoffRounding && res.roundingDelta == null) {
+        // Баланс мог измениться между предпросмотром и включением тумблера.
+        // Убираем устаревшее согласие и обновляем обычный расчёт.
+        _validationError = 'Остаток изменился. Списание отключено, проверьте сумму.';
+        _schedulePreview(immediate: true);
+        return;
+      }
       setState(() {
         _preview = res;
         _previewLoading = false;
@@ -363,9 +442,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   /// Выполняет выбранную операцию с защитой от двойного клика, синхронной
   /// валидацией и честным офлайн-фолбэком в `offline_outbox`.
   Future<void> _submit({String? overrideUndoRedo}) async {
-    if (_busy) return;
+    if (_busy || widget.refreshRequired || widget.isDocumentDeleted) return;
+    if (_mode == CashierPanelMode.correct ? !widget.canUpdate : !widget.canCreate) return;
     _debounce?.cancel();
+    _previewCancel?.cancel();
     setState(() {
+      _previewLoading = false;
       _validationError = null;
       _amountFieldError = null;
       _noteFieldError = null;
@@ -427,30 +509,13 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             });
             return;
           }
-          // Фикс P0-9: всегда отправляем актуальную сумму из поля, а period_from/to
-          // берём из актуального preview (или пересчитываем прямо перед отправкой).
-          OperationPreviewResult? latestPreview = _preview;
-          if (latestPreview == null ||
-              (latestPreview.totalApplied + latestPreview.cappedExcess - amt).abs() > 0.02) {
-            try {
-              latestPreview = await svc.previewOperation(docId, {
-                'operation': 'pay_smart',
-                'amount': amt,
-                'overpayment_mode': _capToDebt ? 'cap_to_debt' : 'advance',
-              });
-            } catch (_) {
-              // Офлайн — пойдёт напрямую в /pay-auto и при обрыве в outbox.
-            }
-          }
-
           final methodLabel = _paymentMethod == 'bank' ? 'Банк' : 'Касса';
           final payload = <String, dynamic>{
             'total_amount': amt,
             'overpayment_mode': _capToDebt ? 'cap_to_debt' : 'advance',
             'payment_date': payDateIso,
             'payment_method': _paymentMethod,
-            if (latestPreview?.periodFrom != null) 'period_from': latestPreview!.periodFrom,
-            if (latestPreview?.periodTo != null) 'period_to': latestPreview!.periodTo,
+            ..._paymentOptions,
             if (note.isNotEmpty) 'note': note,
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
@@ -488,8 +553,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'paid_$_selectedService': amt,
             'payment_date': payDateIso,
             'payment_method': _paymentMethod,
-            if (_preview?.periodFrom != null) 'period_from': _preview!.periodFrom,
-            if (_preview?.periodTo != null) 'period_to': _preview!.periodTo,
+            ..._paymentOptions,
             if (note.isNotEmpty) 'note': note,
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
@@ -516,8 +580,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final payload = <String, dynamic>{
             'payment_date': payDateIso,
             'payment_method': _paymentMethod,
-            if (_preview?.periodFrom != null) 'period_from': _preview!.periodFrom,
-            if (_preview?.periodTo != null) 'period_to': _preview!.periodTo,
+            ..._paymentOptions,
             if (note.isNotEmpty) 'note': note,
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
@@ -677,6 +740,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (!mounted) return;
       _noteCtrl.clear();
       setState(() {
+        _resetPaymentOptions();
         _preview = null;
         _previewError = null;
       });
@@ -704,10 +768,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (!mounted) return;
       if (e.response?.statusCode == 409) {
         setState(() {
+          _autoWriteoffRounding = false;
           _preview = null;
           _previewError = null;
           _validationError =
-              'Документ только что изменил другой кассир — балансы обновлены. '
+              'Документ только что изменил другой кассир. Обновляем баланс. '
               'Проверьте предпросмотр «Было → Стало» и подтвердите операцию повторно.';
         });
         (widget.onConflictReload ?? widget.onOperationSuccess)();
@@ -737,30 +802,45 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     required Map<String, dynamic> payload,
     required Future<Map<String, dynamic>> Function() onlineCall,
   }) async {
-    try {
-      return await onlineCall();
-    } catch (e) {
-      if (!isNetworkError(e)) rethrow;
-      final repo = ref.read(offlineOutboxRepositoryProvider);
-      final scope = ref.read(outboxActorScopeProvider);
-      var userId = scope.userId;
-      if (userId <= 0) {
-        userId = (await UserCacheService.getCachedUser())?.id ?? 0;
+    final scope = ref.read(outboxActorScopeProvider);
+    final details = widget.details;
+    if (!ref.read(isOfflineProvider)) {
+      try {
+        return await onlineCall();
+      } catch (e) {
+        if (!isNetworkError(e)) rethrow;
       }
-      await repo.enqueue(
-        organizationId: scope.organizationId,
-        userId: userId,
-        idempotencyKey: payload['client_tx_id']?.toString(),
-        operationType: opType,
-        title: title,
-        endpoint: endpoint,
-        payload: payload,
-        docId: widget.details.id,
-        amount: amount,
-        accountNumber: widget.details.accountNumber,
-      );
-      return null;
     }
+    if (!mounted || scope.userId <= 0 || scope.organizationId <= 0 ||
+        !ref.read(canEditOfflineProvider)) {
+      throw const OfflineWriteNotPermitted();
+    }
+    final current = ref.read(outboxActorScopeProvider);
+    if (scope.userId != current.userId || scope.organizationId != current.organizationId) {
+      throw const OfflineWriteNotPermitted();
+    }
+    await ref.read(offlineOutboxRepositoryProvider).enqueue(
+      organizationId: scope.organizationId,
+      userId: scope.userId,
+      idempotencyKey: payload['client_tx_id']?.toString(),
+      operationType: opType,
+      title: title,
+      endpoint: endpoint,
+      payload: {
+        ...payload,
+        '_cashier_version': ?details.updatedAt,
+        '_cashier_base': {
+          'debt_end': details.totals.debtEnd,
+          'paid': details.totals.paid,
+          'charged': details.totals.charged,
+          'recalc': details.totals.recalc,
+        },
+      },
+      docId: details.id,
+      amount: amount,
+      accountNumber: details.accountNumber,
+    );
+    return null;
   }
 
   @override
@@ -806,6 +886,15 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (widget.refreshRequired && !widget.isDocumentDeleted)
+            if (widget.retryRefresh != null)
+              TextButton.icon(
+                onPressed: widget.retryRefresh,
+                icon: const Icon(Icons.refresh),
+                label: const Text('Документ изменился. Повторить загрузку'),
+              )
+            else
+              const LinearProgressIndicator(key: Key('cashier_refreshing')),
           if (widget.isDocumentDeleted) ...[
             Container(
               key: const Key('cashier_doc_deleted_banner'),
@@ -851,7 +940,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               if (widget.onOpenReceipt != null)
                 TextButton.icon(
                   key: const Key('cashier_panel_receipt_btn'),
-                  onPressed: (_busy || widget.isDocumentDeleted)
+                  onPressed: (_busy || widget.isDocumentDeleted || widget.refreshRequired)
                       ? null
                       : () => widget.onOpenReceipt!(),
                   icon: const Icon(Icons.receipt_rounded, size: 17),
@@ -880,6 +969,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       ? null
                       : (_) {
                           setState(() {
+                            if (_mode != m) _resetPaymentOptions();
                             _mode = m;
                             _validationError = null;
                             _amountFieldError = null;
@@ -979,7 +1069,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             FilledButton.icon(
               key: const Key('cashier_sheet_submit_btn'),
               onPressed: (_busy ||
-                      widget.isDocumentDeleted ||
+                      widget.isDocumentDeleted || widget.refreshRequired ||
                       (_preview != null && !_preview!.canApply))
                   ? null
                   : () => _submit(),
@@ -1040,6 +1130,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               ? null
               : (s) {
                   setState(() {
+                    if (_paySubMode != s.first) _resetPaymentOptions();
                     _paySubMode = s.first;
                     _validationError = null;
                     _amountFieldError = null;
@@ -1117,6 +1208,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
             ),
             onChanged: (_) {
+              _amountFromChip = false;
               if (_amountFieldError != null) {
                 setState(() => _amountFieldError = null);
               }
@@ -1136,6 +1228,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       ? null
                       : () {
                           _smartAmountCtrl.text = debt.toStringAsFixed(2);
+                          _amountFromChip = false;
                           _schedulePreview(immediate: true);
                         },
                 ),
@@ -1147,6 +1240,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       ? null
                       : () {
                           _smartAmountCtrl.text = charged.toStringAsFixed(2);
+                          _amountFromChip = false;
                           _schedulePreview(immediate: true);
                         },
                 ),
@@ -1258,6 +1352,21 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               ),
             ),
         ],
+        const SizedBox(height: 6),
+        CashierPaymentPeriod(
+          key: ValueKey(widget.details.id),
+          details: widget.details,
+          preview: _preview,
+          smart: _paySubMode == CashierPaySubMode.smart,
+          enabled: !_busy && !widget.isDocumentDeleted,
+          selection: _paymentPeriod,
+          onSelect: _selectPeriod,
+          writeoff: _autoWriteoffRounding,
+          onWriteoff: (value) {
+            setState(() => _autoWriteoffRounding = value);
+            _schedulePreview(immediate: true, togglingRounding: true);
+          },
+        ),
       ],
     );
   }
@@ -1400,8 +1509,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     Color accent,
     bool isOffline,
   ) {
-    final canUndo = widget.details.undoAvailable && !isOffline && !widget.isDocumentDeleted;
-    final canRedo = widget.details.redoAvailable && !isOffline && !widget.isDocumentDeleted;
+    final canUndo = widget.details.undoAvailable && !isOffline && !widget.isDocumentDeleted && !widget.refreshRequired;
+    final canRedo = widget.details.redoAvailable && !isOffline && !widget.isDocumentDeleted && !widget.refreshRequired;
     final activeTarget =
         (_undoRedoTarget == 'redo' && widget.details.redoAvailable) ||
                 !widget.details.undoAvailable && widget.details.redoAvailable
@@ -1529,7 +1638,10 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ? null
           : (v) {
               if (v == null) return;
-              setState(() => _selectedService = v);
+              setState(() {
+                if (_selectedService != v) _resetPaymentOptions();
+                _selectedService = v;
+              });
               onChanged?.call();
               _schedulePreview(immediate: true);
             },

@@ -5,6 +5,7 @@ import '../../../utils/app_theme.dart';
 import '../../../utils/realtime_screen_mixin.dart';
 import '../../../widgets/ios_ui.dart';
 import '../report_utils.dart';
+import '../report_fetchers.dart';
 
 /// Открывает интерактивную шторку для выбранной корзины старения долгов или
 /// сегмента дисциплины: список жильцов с выбором конкретных ЛС и реестр их
@@ -19,6 +20,10 @@ Future<void> showAgingBucketPaymentsSheet({
   String? periodFrom,
   String? periodTo,
   int? locationId,
+  int? boilerHouseId,
+  String offBalance = 'exclude',
+  bool byPaymentDate = false,
+  String paymentSource = 'all',
   double courtMinDebt = 5000.0,
   int courtMinMonths = 3,
   bool onlyOverdue = true,
@@ -37,6 +42,10 @@ Future<void> showAgingBucketPaymentsSheet({
       periodFrom: periodFrom,
       periodTo: periodTo,
       locationId: locationId,
+      boilerHouseId: boilerHouseId,
+      offBalance: offBalance,
+      byPaymentDate: byPaymentDate,
+      paymentSource: paymentSource,
       courtMinDebt: courtMinDebt,
       courtMinMonths: courtMinMonths,
       onlyOverdue: onlyOverdue,
@@ -57,6 +66,10 @@ class AgingBucketPaymentsSheet extends ConsumerStatefulWidget {
   final String? periodFrom;
   final String? periodTo;
   final int? locationId;
+  final int? boilerHouseId;
+  final String offBalance;
+  final bool byPaymentDate;
+  final String paymentSource;
   final double courtMinDebt;
   final int courtMinMonths;
   final bool onlyOverdue;
@@ -72,6 +85,10 @@ class AgingBucketPaymentsSheet extends ConsumerStatefulWidget {
     this.periodFrom,
     this.periodTo,
     this.locationId,
+    this.boilerHouseId,
+    this.offBalance = 'exclude',
+    this.byPaymentDate = false,
+    this.paymentSource = 'all',
     this.courtMinDebt = 5000.0,
     this.courtMinMonths = 3,
     this.onlyOverdue = true,
@@ -108,15 +125,16 @@ class _AgingBucketPaymentsSheetState
   int _paymentsCount = 0;
   double _cashierTotal = 0.0;
   double _xlsTotal = 0.0;
-  bool _paymentsTruncated = false;
+  int _residentsReqSeq = 0;
 
   @override
   void initState() {
     super.initState();
+    _paymentSource = widget.paymentSource;
     _loadResidents();
     subscribeRealtime(
       const {'payment_document', 'cashier_operation', 'account', 'debt_notice'},
-      window: const Duration(milliseconds: 250),
+      readsFromServer: true,
       where: (e) {
         if (e.isBulkReload || widget.locationId == null) return true;
         return e.locationId == null || e.locationId == widget.locationId;
@@ -146,6 +164,7 @@ class _AgingBucketPaymentsSheetState
   }
 
   Future<void> _loadResidents({bool silent = false}) async {
+    final seq = ++_residentsReqSeq;
     if (!silent) {
       setState(() {
         _loadingResidents = true;
@@ -153,34 +172,34 @@ class _AgingBucketPaymentsSheetState
       });
     }
     try {
-      final resp = await widget.dio.get(
-        '/payment-documents/reports/debtors',
-        queryParameters: {
-          if (widget.periodDate != null && widget.periodDate!.isNotEmpty)
-            'period_date': widget.periodDate,
-          if (widget.locationId != null) 'location_id': widget.locationId,
-          'only_overdue': widget.onlyOverdue,
-          'court_min_debt': widget.courtMinDebt,
-          'court_min_months': widget.courtMinMonths,
-          if (widget.agingBucket != null && widget.agingBucket!.isNotEmpty)
-            'aging_bucket': widget.agingBucket,
-          if (widget.disciplineSegment != null && widget.disciplineSegment!.isNotEmpty)
-            'discipline_segment': widget.disciplineSegment,
-          'limit': 500,
-        },
-      );
-      if (!mounted) return;
-      final data = resp.data;
-      final Map<String, dynamic> map = data is Map
-          ? Map<String, dynamic>.from(data)
-          : <String, dynamic>{};
-      final List rawItems = data is List
-          ? data
-          : ((map['items'] as List?) ?? const []);
-      final items = rawItems
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      final items = <Map<String, dynamic>>[];
+      var isOpen = false;
+      while (true) {
+        final resp = await widget.dio.get(
+          '/payment-documents/reports/debtors',
+          queryParameters: {
+            'period_date': ?widget.periodDate,
+            'location_id': ?widget.locationId,
+            'boiler_house_id': ?widget.boilerHouseId,
+            'off_balance': widget.offBalance,
+            'only_overdue': widget.onlyOverdue,
+            'court_min_debt': widget.courtMinDebt,
+            'court_min_months': widget.courtMinMonths,
+            'aging_bucket': ?widget.agingBucket,
+            'discipline_segment': ?widget.disciplineSegment,
+            'limit': 500,
+            'offset': items.length,
+          },
+        );
+        if (!mounted || seq != _residentsReqSeq) return;
+        final data = resp.data;
+        final map = data is Map ? data : const {};
+        final rawItems = data is List ? data : (map['items'] as List?) ?? const [];
+        items.addAll(rawItems.cast<Map<String, dynamic>>());
+        isOpen = map['is_open_period'] == true;
+        if (items.length >= (map['total_matched'] as int? ?? items.length)) break;
+        if (rawItems.isEmpty) throw StateError('Список ЛС изменился. Обновите данные.');
+      }
 
       final availableIds = <int>{};
       for (final item in items) {
@@ -190,7 +209,7 @@ class _AgingBucketPaymentsSheetState
 
       setState(() {
         _residents = items;
-        _isOpenPeriod = map['is_open_period'] == true;
+        _isOpenPeriod = isOpen;
         if (!silent || !_hasLoadedOnce) {
           _selectedAccountIds
             ..clear()
@@ -210,7 +229,7 @@ class _AgingBucketPaymentsSheetState
         await _loadPayments(silent: true);
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _residentsReqSeq) return;
       if (silent && _residents.isNotEmpty) return;
       setState(() {
         _residentsError = e.toString();
@@ -230,7 +249,6 @@ class _AgingBucketPaymentsSheetState
         _paymentsCount = 0;
         _cashierTotal = 0.0;
         _xlsTotal = 0.0;
-        _paymentsTruncated = false;
       });
       return;
     }
@@ -243,35 +261,37 @@ class _AgingBucketPaymentsSheetState
     }
 
     final sortedIds = _selectedAccountIds.toList()..sort();
-    final idsCsv = sortedIds.take(500).join(',');
-    final qp = <String, dynamic>{
-      'account_ids': idsCsv,
+    final params = <String, dynamic>{
       'source': _paymentSource,
-      'limit': 500,
       'sort_by': 'date',
       'sort_order': 'desc',
+      'location_id': ?widget.locationId,
+      'boiler_house_id': ?widget.boilerHouseId,
+      'off_balance': widget.offBalance,
+      if (!_allTimePayments) ...reportPaymentDates(
+        widget.periodFrom ?? widget.periodDate,
+        widget.periodTo ?? widget.periodDate,
+        byPaymentDate: widget.byPaymentDate,
+      ),
     };
-    if (!_allTimePayments) {
-      final pFrom = widget.periodFrom ?? widget.periodDate;
-      final pTo = widget.periodTo ?? widget.periodDate;
-      if (pFrom != null && pFrom.isNotEmpty) qp['period_from'] = pFrom;
-      if (pTo != null && pTo.isNotEmpty) qp['period_to'] = pTo;
-    }
 
     try {
-      final resp = await widget.dio.get(
-        '/payment-documents/reports/payments-register',
-        queryParameters: qp,
-      );
-      if (!mounted || reqSeq != _paymentsReqSeq) return;
-      final body = resp.data is Map
-          ? Map<String, dynamic>.from(resp.data as Map)
-          : <String, dynamic>{};
-      final rawItems = (body['rows'] as List?) ?? (body['items'] as List?) ?? const [];
-      final items = rawItems
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .toList();
+      final items = <Map<String, dynamic>>[];
+      // API ограничивает число ЛС в одном запросе. Суммы считаем один раз
+      // после объединения непересекающихся выборок.
+      for (var offset = 0; offset < sortedIds.length; offset += 500) {
+        final batch = await loadGroupedPayments(widget.dio, {
+          ...params,
+          'account_ids': sortedIds.skip(offset).take(500).join(','),
+        });
+        if (!mounted || reqSeq != _paymentsReqSeq) return;
+        items.addAll(batch['rows'] as List<Map<String, dynamic>>);
+      }
+      if (sortedIds.length > 500) {
+        String stamp(Map row) => '${row['date'] ?? ''} ${row['time'] ?? ''}';
+        items.sort((a, b) => stamp(b).compareTo(stamp(a)));
+      }
+      final body = summarizePayments(items);
       final byCh = body['by_channel'] is Map
           ? Map<String, dynamic>.from(body['by_channel'] as Map)
           : <String, dynamic>{};
@@ -288,7 +308,6 @@ class _AgingBucketPaymentsSheetState
         _paymentsCount = (body['count'] as num?)?.toInt() ?? items.length;
         _cashierTotal = ((cMap['amount'] ?? cMap['total']) as num?)?.toDouble() ?? 0.0;
         _xlsTotal = ((xMap['amount'] ?? xMap['total']) as num?)?.toDouble() ?? 0.0;
-        _paymentsTruncated = body['truncated'] == true;
         _loadingPayments = false;
       });
     } catch (e) {
@@ -899,7 +918,7 @@ class _AgingBucketPaymentsSheetState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Платежей: $_paymentsCount${_paymentsTruncated ? ' (показаны первые ${_payments.length})' : ''}',
+                          'Платежей: $_paymentsCount',
                           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 2),
@@ -987,15 +1006,8 @@ class _AgingBucketPaymentsSheetState
                                 : int.tryParse(p['doc_id']?.toString() ?? '');
                             final dateStr = p['date']?.toString() ?? '—';
                             final timeStr = p['time']?.toString();
-                            final periodFromStr = p['period_from']?.toString();
-                            final periodToStr = p['period_to']?.toString();
-                            final periodCaption = periodFromStr != null && periodFromStr.isNotEmpty
-                                ? (periodToStr != null &&
-                                        periodToStr.isNotEmpty &&
-                                        periodToStr != periodFromStr
-                                    ? 'Период: $periodFromStr — $periodToStr'
-                                    : 'Период: $periodFromStr')
-                                : null;
+                            final period = paymentPeriodLabel(p);
+                            final periodCaption = period.isEmpty ? null : 'Период: $period';
 
                             return IosGlassCard(
                               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),

@@ -256,19 +256,21 @@ CashierDocumentDetails _buildSampleCashierDetails({
   });
 }
 
-OrgDiagnosticsReport _sampleFiveClassDiagnostics() {
+OrgDiagnosticsReport _sampleDiagnostics() {
   return OrgDiagnosticsReport.fromJson({
     'organization_id': 7,
     'checked_accounts_count': 165,
     'checked_documents_count': 330,
-    'total_anomalies': 5,
-    'total_all_anomalies': 5,
-    'affected_accounts_count': 5,
+    'total_anomalies': 7,
+    'total_all_anomalies': 7,
+    'affected_accounts_count': 6,
     'summary': {
       'period_shift_import': 1,
       'bundled_tariff_odn_doubling': 1,
       'service_months_mismatch': 1,
       'false_overpayment_or_advance': 1,
+      'balance_formula_mismatch': 1,
+      'declared_period_mismatch': 1,
       'single_service_advance_dump': 1,
     },
     'tariff_anomalies': [
@@ -332,7 +334,51 @@ OrgDiagnosticsReport _sampleFiveClassDiagnostics() {
         'location_name': 'ул. Солнечная, д. 128В',
         'payment_document_id': 304,
         'period_date': '2026-12-01',
+        'details': {
+          'total_debt_end': 115.00,
+          'negative_services': {'maintenance': -0.10},
+          'positive_services': {'odn_electricity': 115.10},
+        },
         'explanation': 'Отрицательный остаток из-за дыры во входящем долге.',
+      },
+      {
+        'anomaly_type': 'balance_formula_mismatch',
+        'label': 'Контроль сальдо',
+        'severity': 'high',
+        'account_id': 110,
+        'period_date': '2026-12-01',
+        'details': {
+          'services': [
+            {
+              'service': 'maintenance',
+              'expected_end': 127.41,
+              'actual_end': 127.40,
+              'delta': -0.01,
+              'manual_correction_id': 599997,
+            },
+            {'service': 'heating', 'expected_end': 1.10, 'actual_end': 1.12, 'delta': 0.02},
+          ],
+        },
+      },
+      {
+        'anomaly_type': 'declared_period_mismatch',
+        'label': 'Назначение и зачёт платежа',
+        'severity': 'medium',
+        'sub_reason': 'declared_start_before_coverage',
+        'account_id': 110,
+        'account_number': 'Тест-0500',
+        'payment_document_id': 306,
+        'period_date': '2026-12-01',
+        'details': {
+          'declared_from': '2026-11-01',
+          'declared_to': '2026-12-01',
+          'calculated_from': '2026-12-01',
+          'calculated_to': '2026-12-01',
+          'operation_ids': [701, 702],
+          'amount': 2579.8,
+          'review_only': true,
+        },
+        'explanation': 'Ноябрь уже закрыт.',
       },
       {
         'anomaly_type': 'single_service_advance_dump',
@@ -482,14 +528,14 @@ void main() {
 
   group('ReceiptDiagnosticsScreen & 2-step org-period-shift', () {
     testWidgets(
-      'renders all 5 anomaly classes, filters, RBAC hides shift for non-ADMIN, ADMIN runs 2-step preview -> confirm_token -> apply',
+      'renders anomaly classes and filters, RBAC hides shift for non-ADMIN, ADMIN runs 2-step preview -> confirm_token -> apply',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 1000);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.view.resetDevicePixelRatio);
 
-        final fakeSvc = _FakeDiagnosticsService(_sampleFiveClassDiagnostics());
+        final fakeSvc = _FakeDiagnosticsService(_sampleDiagnostics());
 
         // 1) Оператор НЕ ADMIN (даже с receipt_reconcile.apply) -> инструмент сдвига периода скрыт
         await tester.pumpWidget(
@@ -524,11 +570,48 @@ void main() {
         expect(find.byKey(const Key('diag_org_period_shift_btn')), findsNothing);
         expect(find.byKey(const Key('diag_period_shift_cta_banner')), findsNothing);
 
-        // Фильтрация по service_months_mismatch показывает подпричину смены тарифа ОДН 1,00 -> 2,00
+        expect(find.byKey(const Key('diag_filter_balance_formula_mismatch')), findsOneWidget);
+        // Старый API не подтверждает даты тарифов и может неверно подписать долг.
+        await tester.tap(find.byKey(const Key('diag_filter_false_overpayment_or_advance')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Долг по ЛС'), findsOneWidget);
+        expect(find.textContaining('Ложная переплата'), findsNothing);
+        expect(find.textContaining('На конец периода 12.2026'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('diag_filter_balance_formula_mismatch')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('по расчёту'), findsOneWidget);
+        expect(find.textContaining('разница'), findsOneWidget);
+        final formulaDetails = tester.widget<Text>(find.textContaining('разница')).data!;
+        expect(formulaDetails, contains('Ручная корректировка № 599997'));
+        expect('Ручная корректировка'.allMatches(formulaDetails), hasLength(1));
+        await tester.tap(find.byKey(const Key('diag_filter_declared_period_mismatch')));
+        await tester.pumpAndSettle();
+        expect(find.text('Период платежа (1)'), findsOneWidget);
+        expect(find.text('Назначение и зачёт платежа'), findsOneWidget);
+        expect(find.text('Требуется сверка с исходным чеком'), findsOneWidget);
+        expect(find.textContaining('Платёж 2 579,80 ₽'), findsOneWidget);
+        expect(find.textContaining('В назначении · Ноябрь 2026 — Декабрь 2026'), findsOneWidget);
+        expect(find.textContaining('Зачёт по расчёту · Декабрь 2026'), findsOneWidget);
+        expect(find.textContaining('Операции № 701, 702'), findsOneWidget);
+        expect(find.textContaining('Ноябрь уже закрыт.'), findsOneWidget);
+        expect(find.textContaining('declared_start_before_coverage'), findsNothing);
+        final periodCard = find.byKey(
+          const Key('diag_anomaly_card_declared_period_mismatch_110'),
+        );
+        expect(periodCard, findsOneWidget);
+        expect(
+          find.descendant(of: periodCard, matching: find.bySubtype<ButtonStyleButton>()),
+          findsNothing,
+        );
+        await tester.enterText(find.byKey(const Key('diag_search_field')), '701');
+        await tester.pumpAndSettle();
+        expect(periodCard, findsOneWidget);
+        await tester.enterText(find.byKey(const Key('diag_search_field')), '');
+        await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('diag_filter_service_months_mismatch')));
         await tester.pumpAndSettle();
         expect(
-          find.textContaining('Смена исторического тарифа ОДН (1,00 → 2,00'),
+          find.textContaining('Сверьте историю тарифов ОДН'),
           findsOneWidget,
         );
         expect(find.byKey(const Key('diag_anomaly_card_period_shift_import_71')), findsNothing);
@@ -752,6 +835,9 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(submittedPeriods, ['2026-11-01', '2026-10-01']);
+        // Drift освобождает подписки экрана импорта в следующем цикле.
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 1));
       },
     );
   });

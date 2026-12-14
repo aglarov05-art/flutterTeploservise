@@ -9,15 +9,20 @@
 /// - выгрузка отфильтрованного журнала в Excel (`.xlsx`) через [FileExportHelper] (0 `dart:io`).
 library;
 
+import '../../../utils/error_message_mapper.dart';
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../models/telemetry_models.dart';
+import '../../../providers/boiler_digital_twin_provider.dart';
 import '../../../services/file_export_helper.dart';
+import '../../../services/equipment_service.dart';
 import '../../../services/telemetry_service.dart';
+import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
 
@@ -26,6 +31,8 @@ class TwinEventsJournalTab extends ConsumerStatefulWidget {
   final String boilerHouseAddress;
   final List<BoilerTelemetryEventModel> fallbackEvents;
   final TelemetryEventsJournalModel? initialJournal;
+  final bool visible;
+  final Future<void> Function()? onChanged;
   final bool canAck;
   final bool canCreateIncident;
   final Future<void> Function(BoilerTelemetryEventModel ev, String? comment)? onAck;
@@ -38,6 +45,8 @@ class TwinEventsJournalTab extends ConsumerStatefulWidget {
     required this.boilerHouseAddress,
     this.fallbackEvents = const [],
     this.initialJournal,
+    this.visible = true,
+    this.onChanged,
     this.canAck = false,
     this.canCreateIncident = false,
     this.onAck,
@@ -49,12 +58,17 @@ class TwinEventsJournalTab extends ConsumerStatefulWidget {
   ConsumerState<TwinEventsJournalTab> createState() => _TwinEventsJournalTabState();
 }
 
-class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
+class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
+    with RealtimeScreenMixin<TwinEventsJournalTab> {
   final TextEditingController _searchCtrl = TextEditingController();
   Timer? _searchDebounce;
 
   TelemetryEventsJournalModel? _journal;
+  static const _pageSize = 100;
+  int _offset = 0;
+  int _request = 0;
   bool _loading = false;
+  bool _backgroundRefresh = false;
   bool _exporting = false;
   String? _loadError;
   final Set<int> _busyEventIds = <int>{};
@@ -68,6 +82,14 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
   @override
   void initState() {
     super.initState();
+    subscribeRealtime(
+      const {'boiler_telemetry_alert', 'incident'},
+      where: (e) => _allBoilerHouses || affectsBoilerHouse(e, widget.boilerHouseId),
+      readsFromServer: true,
+      onEvents: (_) {
+        if (widget.initialJournal == null && widget.visible) _load(offset: _offset, background: true);
+      },
+    );
     if (widget.initialJournal != null) {
       _journal = widget.initialJournal;
     } else {
@@ -81,16 +103,23 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialJournal != null && widget.initialJournal != oldWidget.initialJournal) {
       _journal = widget.initialJournal;
-    } else if (widget.initialJournal == null &&
-        widget.fallbackEvents != oldWidget.fallbackEvents &&
-        !_allBoilerHouses &&
-        _severityFilter == null &&
-        _statusFilter == 'all' &&
-        _periodFilter == 'all' &&
-        _search.isEmpty) {
-      _journal = _buildFallbackJournal(widget.fallbackEvents);
+    } else if (widget.initialJournal == null && widget.visible) {
+      // Снимок двойника содержит лишь последние события, без сводки и истории.
+      // Обновляем текущую страницу, сохраняя все фильтры и охват.
+      if (widget.boilerHouseId != oldWidget.boilerHouseId) {
+        _load();
+      } else if (!oldWidget.visible ||
+          (!identical(widget.fallbackEvents, oldWidget.fallbackEvents) &&
+              !listEquals(_versions(widget.fallbackEvents), _versions(oldWidget.fallbackEvents)))) {
+        _load(offset: _offset, background: true);
+      }
     }
   }
+
+  static List<Object> _versions(List<BoilerTelemetryEventModel> events) => [
+    for (final e in events)
+      (e.id, e.status, e.severity, e.escalationLevel, e.linkedIncidentId, e.acknowledgedAt, e.resolvedAt),
+  ];
 
   @override
   void dispose() {
@@ -133,15 +162,22 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
     );
   }
 
-  Future<void> _load() async {
-    if (widget.initialJournal != null) return;
+  Future<void> _load({int offset = 0, bool background = false}) async {
+    if (!mounted || widget.initialJournal != null) return;
+    if (background && (_loading || _backgroundRefresh || (_searchDebounce?.isActive ?? false))) return;
+    _searchDebounce?.cancel();
+    final request = ++_request;
     setState(() {
-      _loading = true;
+      _backgroundRefresh = background;
+      _loading = !background;
+      if (!background) _journal = const TelemetryEventsJournalModel();
       _loadError = null;
     });
     try {
       final res = await ref.read(telemetryServiceProvider).fetchEventsJournal(
             boilerHouseId: _allBoilerHouses ? null : widget.boilerHouseId,
+            limit: _pageSize,
+            offset: offset,
             severity: _severityFilter,
             status: (_statusFilter == 'all' || _statusFilter == 'escalated')
                 ? null
@@ -150,17 +186,24 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
             dateFrom: _computedDateFrom,
             search: _search.trim().isEmpty ? null : _search.trim(),
           );
-      if (mounted) {
+      if (mounted && request == _request) {
+        if (offset > 0 && res.items.isEmpty) {
+          await _load(offset: ((res.total - 1).clamp(0, offset - 1) ~/ _pageSize) * _pageSize);
+          return;
+        }
         setState(() {
+          _offset = offset;
+          _backgroundRefresh = false;
           _journal = res;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _loading = false;
-          _loadError = 'Не удалось обновить журнал: $e';
+          _backgroundRefresh = false;
+          _loadError = ErrorMessageMapper.map(e, fallback: 'Не удалось обновить журнал');
         });
       }
     }
@@ -169,6 +212,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
   void _onSearchChanged(String val) {
     setState(() => _search = val);
     if (widget.initialJournal != null) return;
+    _request++;
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 300), () {
       if (mounted) _load();
@@ -244,7 +288,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
     );
     final comment = ctrl.text.trim();
     ctrl.dispose();
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     setState(() => _busyEventIds.add(ev.id));
     try {
@@ -262,7 +306,10 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
           const SnackBar(content: Text('Событие квитировано и принято в работу')),
         );
       }
-      await _load();
+      if (mounted) {
+        if (widget.onChanged != null) unawaited(widget.onChanged!());
+        await _load(offset: _offset);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -288,13 +335,27 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
           SnackBar(content: Text('Событие «${ev.title}» эскалировано руководителю')),
         );
       }
-      await _load();
+      if (mounted) {
+        if (widget.onChanged != null) unawaited(widget.onChanged!());
+        await _load(offset: _offset);
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Ошибка эскалации: $e')),
         );
       }
+    } finally {
+      if (mounted) setState(() => _busyEventIds.remove(ev.id));
+    }
+  }
+
+  Future<void> _handleIncident(BoilerTelemetryEventModel ev) async {
+    if (!_busyEventIds.add(ev.id)) return;
+    setState(() {});
+    try {
+      await widget.onCreateOrOpenIncident!(ev);
+      if (ev.linkedIncidentId == null) await _load(offset: _offset);
     } finally {
       if (mounted) setState(() => _busyEventIds.remove(ev.id));
     }
@@ -340,6 +401,14 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.initialJournal == null && widget.visible) {
+      ref.listen(telemetryAlertsProvider, (_, next) {
+        final data = next.asData?.value;
+        if (data != null && (_allBoilerHouses || data['boiler_house_id'] == widget.boilerHouseId)) {
+          _load(offset: _offset, background: true);
+        }
+      });
+    }
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
     final brightness = theme.brightness;
@@ -428,7 +497,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                         icon: Icons.refresh_rounded,
                         tooltip: 'Обновить журнал',
                         size: 36,
-                        onPressed: _loading ? null : _load,
+                        onPressed: _loading ? null : () => _load(offset: _offset),
                       ),
                       FilledButton.tonalIcon(
                         key: const ValueKey('journal_export_xlsx_btn'),
@@ -581,6 +650,8 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                 padding: EdgeInsets.all(28),
                 child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
               )
+            else if (items.isEmpty && _loadError != null)
+              TextButton(onPressed: _load, child: const Text('Повторить загрузку'))
             else if (items.isEmpty)
               IosGlassCard(
                 borderRadius: AppTheme.cardCornerRadius,
@@ -588,7 +659,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                   icon: Icons.verified_user_rounded,
                   iconColor: green,
                   title: 'Событий нет',
-                  subtitle: 'По выбранным фильтрам отклонений не зафиксировано — режим штатный.',
+                  subtitle: 'По выбранным фильтрам событий не найдено.',
                   action: (_severityFilter != null ||
                           _statusFilter != 'all' ||
                           _periodFilter != 'all' ||
@@ -690,7 +761,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                         onAck: () => _handleAckDialog(items[i]),
                         onEscalate: () => _handleEscalate(items[i]),
                         onIncident: widget.onCreateOrOpenIncident != null
-                            ? () => widget.onCreateOrOpenIncident!(items[i])
+                            ? () => _handleIncident(items[i])
                             : null,
                       ),
                     ],
@@ -712,11 +783,29 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab> {
                       onAck: () => _handleAckDialog(ev),
                       onEscalate: () => _handleEscalate(ev),
                       onIncident: widget.onCreateOrOpenIncident != null
-                          ? () => widget.onCreateOrOpenIncident!(ev)
+                          ? () => _handleIncident(ev)
                           : null,
                     ),
                     const SizedBox(height: 9),
                   ],
+                ],
+              ),
+            if (!_loading && widget.initialJournal == null && journal.total > _pageSize)
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  IconButton(
+                    tooltip: 'Предыдущая страница',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: _offset == 0 ? null : () => _load(offset: _offset - _pageSize),
+                  ),
+                  Text('${_offset + 1}–${_offset + items.length} из ${journal.total}'),
+                  IconButton(
+                    tooltip: 'Следующая страница',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: _offset + _pageSize >= journal.total
+                        ? null : () => _load(offset: _offset + _pageSize),
+                  ),
                 ],
               ),
           ],
@@ -1073,7 +1162,7 @@ class _JournalDesktopRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  event.boilerHouseAddress ?? fallbackAddress,
+                  event.source == 'simulator' ? 'Тренажёр · ${event.boilerHouseAddress ?? fallbackAddress}' : event.boilerHouseAddress ?? fallbackAddress,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(fontSize: 12.2, fontWeight: FontWeight.w700),
@@ -1253,7 +1342,7 @@ class _JournalMobileCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            event.boilerHouseAddress ?? fallbackAddress,
+            event.source == 'simulator' ? 'Тренажёр · ${event.boilerHouseAddress ?? fallbackAddress}' : event.boilerHouseAddress ?? fallbackAddress,
             style: TextStyle(fontSize: 11.2, color: onSurface.withValues(alpha: 0.58)),
           ),
           const SizedBox(height: 3),

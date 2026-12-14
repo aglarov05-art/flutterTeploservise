@@ -164,7 +164,7 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
             _suppressDirty = false;
           }
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
 
       for (final entry in ctrlMap.entries) {
         entry.value.addListener(() {

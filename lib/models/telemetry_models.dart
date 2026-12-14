@@ -178,7 +178,7 @@ class UnitTelemetryModel {
       label: (json['label'] ?? '').toString(),
       equipmentUnitId: _asInt(json['equipment_unit_id']),
       boilerNumber: _asInt(json['boiler_number']),
-      state: (json['state'] ?? 'running').toString(),
+      state: (json['state'] ?? 'offline').toString(),
       flameOn: json['flame_on'] as bool?,
       loadPct: _asDouble(json['load_pct']),
       powerGcalH: _asDouble(json['power_gcal_h']),
@@ -918,6 +918,29 @@ class TelemetryOverviewModel {
     required this.measuredAt,
   });
 
+  bool get isLive => isOnline && source != 'simulator' &&
+      source != 'manual_shift' && overallStatus != 'offline';
+
+  String get sourceLabel => switch (source) {
+    'simulator' => 'Тренажёр',
+    'manual_shift' => 'Замер смены',
+    _ => isLive ? 'LIVE' : 'Нет связи',
+  };
+
+  TelemetryOverviewModel asOffline() => !isOnline ? this : TelemetryOverviewModel(
+    boilerHouseId: boilerHouseId,
+    isOnline: false,
+    source: source,
+    overallStatus: 'offline',
+    statusHeadline: 'Нет связи с сервером · последний замер',
+    thermalPowerGcalH: thermalPowerGcalH,
+    efficiencyPct: efficiencyPct,
+    supplyTempC: supplyTempC,
+    returnTempC: returnTempC,
+    activeAlertsCount: activeAlertsCount,
+    measuredAt: measuredAt,
+  );
+
   factory TelemetryOverviewModel.fromJson(Map<String, dynamic> json) {
     return TelemetryOverviewModel(
       boilerHouseId: _asInt(json['boiler_house_id']) ?? 0,
@@ -1174,6 +1197,12 @@ class TelemetryScenarioInfo {
       severity: 'critical',
     ),
     TelemetryScenarioInfo(
+      code: 'gas_leak_alarm',
+      title: 'Загазованность и останов всех котлов',
+      subtitle: 'Сигнал CH₄, закрытие клапана и прекращение выработки тепла',
+      severity: 'critical',
+    ),
+    TelemetryScenarioInfo(
       code: 'gas_pressure_drop',
       title: 'Падение давления газа (ГРУ)',
       subtitle: 'Просадка давления на вводе Г и разгрузка горелок',
@@ -1200,6 +1229,20 @@ class TelemetryFormat {
     if (value == null) return fallback;
     return value.toStringAsFixed(decimals).replaceAll('.', ',');
   }
+
+  static String valveLabel(bool? open) => switch (open) {
+    true => 'Открыт',
+    false => 'Перекрыт',
+    null => '—',
+  };
+
+  static String inputLabel(String? source) => switch (source) {
+    'main' => 'Основной',
+    'reserve_avr' => 'Резерв АВР',
+    'diesel' => 'ДГУ',
+    'off' => 'Отключён',
+    _ => '—',
+  };
 
   static String signedTemp(double? value) {
     if (value == null) return '—';
@@ -2017,6 +2060,13 @@ class IncidentTelemetryVerificationModel {
     this.relapseNotifiedAt,
   });
 
+  bool get isTraining => telemetryEvidence['include_simulator'] == true;
+
+  String? get residentReplyForUse =>
+      isTraining || (draftResidentReply?.trim().isEmpty ?? true)
+          ? null
+          : draftResidentReply;
+
   String get verdictLabel {
     switch (verdict) {
       case 'confirmed':
@@ -2386,6 +2436,7 @@ class TelemetryDataQualityModel {
 
 class PilotKpiMonitoringModel {
   final int totalEvents;
+  final int? warningsCount;
   final int earlyWarningsCount;
   final int alarmsCount;
   final int criticalsCount;
@@ -2396,6 +2447,7 @@ class PilotKpiMonitoringModel {
 
   const PilotKpiMonitoringModel({
     this.totalEvents = 0,
+    this.warningsCount,
     this.earlyWarningsCount = 0,
     this.alarmsCount = 0,
     this.criticalsCount = 0,
@@ -2408,6 +2460,7 @@ class PilotKpiMonitoringModel {
   factory PilotKpiMonitoringModel.fromJson(Map<String, dynamic> json) {
     return PilotKpiMonitoringModel(
       totalEvents: _asInt(json['total_events']) ?? 0,
+      warningsCount: _asInt(json['warnings_count']),
       earlyWarningsCount: _asInt(json['early_warnings_count']) ?? 0,
       alarmsCount: _asInt(json['alarms_count']) ?? 0,
       criticalsCount: _asInt(json['criticals_count']) ?? 0,
@@ -2430,6 +2483,7 @@ class PilotKpiAppealsModel {
   final int verifiedRecoveryCount;
   final double verifiedRecoveryPct;
   final int relapseCount;
+  final double? relapsePct;
   final int? avgResponseSlaMinutes;
   final int? avgResolutionSlaMinutes;
 
@@ -2444,6 +2498,7 @@ class PilotKpiAppealsModel {
     this.verifiedRecoveryCount = 0,
     this.verifiedRecoveryPct = 0.0,
     this.relapseCount = 0,
+    this.relapsePct,
     this.avgResponseSlaMinutes,
     this.avgResolutionSlaMinutes,
   });
@@ -2459,6 +2514,7 @@ class PilotKpiAppealsModel {
       insufficientPct: _asDouble(json['insufficient_pct']) ?? 0.0,
       verifiedRecoveryCount: _asInt(json['verified_recovery_count']) ?? 0,
       verifiedRecoveryPct: _asDouble(json['verified_recovery_pct']) ?? 0.0,
+      relapsePct: _asDouble(json['relapse_pct']),
       relapseCount: _asInt(json['relapse_count']) ?? 0,
       avgResponseSlaMinutes: _asInt(json['avg_response_sla_minutes']),
       avgResolutionSlaMinutes: _asInt(json['avg_resolution_sla_minutes']),
@@ -2493,6 +2549,12 @@ class PilotKpiOperationsModel {
 }
 
 class PilotKpiEfficiencyModel {
+  final bool hasData;
+  final List<EfficiencyDailyPointModel> dailySeries;
+
+  bool get hasFinancialData => hasData &&
+      (avgSpecificGasM3Gcal != null || avgSpecificElectricKwhGcal != null || avgSpecificWaterM3Gcal != null);
+
   final double totalHeatGcal;
   final double? weightedEfficiencyPct;
   final double? avgSpecificGasM3Gcal;
@@ -2503,6 +2565,8 @@ class PilotKpiEfficiencyModel {
   final double estimatedSavingsRub;
 
   const PilotKpiEfficiencyModel({
+    this.hasData = false,
+    this.dailySeries = const [],
     this.totalHeatGcal = 0.0,
     this.weightedEfficiencyPct,
     this.avgSpecificGasM3Gcal,
@@ -2515,6 +2579,12 @@ class PilotKpiEfficiencyModel {
 
   factory PilotKpiEfficiencyModel.fromJson(Map<String, dynamic> json) {
     return PilotKpiEfficiencyModel(
+      hasData: json['has_data'] == true ||
+          (json['has_data'] == null && (_asDouble(json['total_heat_gcal']) ?? 0) > 0),
+      dailySeries: (json['daily_series'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(EfficiencyDailyPointModel.fromJson)
+          .toList(),
       totalHeatGcal: _asDouble(json['total_heat_gcal']) ?? 0.0,
       weightedEfficiencyPct: _asDouble(json['weighted_efficiency_pct']),
       avgSpecificGasM3Gcal: _asDouble(json['avg_specific_gas_m3_gcal']),
@@ -2528,6 +2598,13 @@ class PilotKpiEfficiencyModel {
 }
 
 class PilotKpiBoilerHouseRowModel {
+  final bool hasData;
+  final double? specificElectricKwhGcal;
+  final double? specificWaterM3Gcal;
+
+  bool get hasFinancialData => hasData &&
+      (specificGasM3Gcal != null || specificElectricKwhGcal != null || specificWaterM3Gcal != null);
+
   final int boilerHouseId;
   final String address;
   final int commissioningStage;
@@ -2541,6 +2618,9 @@ class PilotKpiBoilerHouseRowModel {
   final double overrunRub;
 
   const PilotKpiBoilerHouseRowModel({
+    this.hasData = false,
+    this.specificElectricKwhGcal,
+    this.specificWaterM3Gcal,
     required this.boilerHouseId,
     required this.address,
     this.commissioningStage = 1,
@@ -2556,6 +2636,10 @@ class PilotKpiBoilerHouseRowModel {
 
   factory PilotKpiBoilerHouseRowModel.fromJson(Map<String, dynamic> json) {
     return PilotKpiBoilerHouseRowModel(
+      hasData: json['has_data'] == true ||
+          (json['has_data'] == null && json['specific_gas_m3_gcal'] != null),
+      specificElectricKwhGcal: _asDouble(json['specific_electric_kwh_gcal']),
+      specificWaterM3Gcal: _asDouble(json['specific_water_m3_gcal']),
       boilerHouseId: _asInt(json['boiler_house_id']) ?? 0,
       address: (json['address'] ?? '').toString(),
       commissioningStage: _asInt(json['commissioning_stage']) ?? 1,

@@ -57,7 +57,7 @@ class ServerListScreen extends ConsumerWidget {
                                   .confirmOrganizationSwitch(context, ref);
                               if (!allowed || !context.mounted) return;
                             }
-                            ref.read(serverManagerProvider).selectServer(server.id);
+                            await ref.read(serverManagerProvider).selectServer(server.id);
                             if (context.mounted) Navigator.pop(context);
                           },
                           onDelete: () => _confirmDelete(context, ref, server),
@@ -115,9 +115,9 @@ class ServerListScreen extends ConsumerWidget {
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppTheme.red(context)),
-            onPressed: () {
-              ref.read(serverManagerProvider).deleteServer(server.id);
-              Navigator.pop(ctx);
+            onPressed: () async {
+              await ref.read(serverManagerProvider).deleteServer(server.id);
+              if (ctx.mounted) Navigator.pop(ctx);
             },
             child: const Text('Удалить'),
           ),

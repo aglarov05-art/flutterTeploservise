@@ -6,13 +6,16 @@
 /// 100% Web-совместим, 0 `dart:io`.
 library;
 
+import '../../../utils/error_message_mapper.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../models/telemetry_models.dart';
 import '../../../providers/boiler_digital_twin_provider.dart';
+import '../../../services/equipment_service.dart';
 import '../../../services/telemetry_service.dart';
+import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
 
@@ -26,6 +29,7 @@ String _formatSlaMinutes(int? minutes) {
 
 class TwinAppealsTab extends ConsumerStatefulWidget {
   final int boilerHouseId;
+  final bool visible;
   final bool canWrite;
   final void Function(int incidentId)? onOpenIncidentById;
   final BoilerHouseAppealsModel? initialAppeals;
@@ -34,6 +38,7 @@ class TwinAppealsTab extends ConsumerStatefulWidget {
   const TwinAppealsTab({
     super.key,
     required this.boilerHouseId,
+    this.visible = true,
     this.canWrite = false,
     this.onOpenIncidentById,
     this.initialAppeals,
@@ -44,7 +49,8 @@ class TwinAppealsTab extends ConsumerStatefulWidget {
   ConsumerState<TwinAppealsTab> createState() => _TwinAppealsTabState();
 }
 
-class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
+class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
+    with RealtimeScreenMixin<TwinAppealsTab> {
   BoilerHouseAppealsModel? _data;
   bool _loading = false;
   String? _error;
@@ -57,6 +63,12 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
   @override
   void initState() {
     super.initState();
+    subscribeRealtime(
+      const {'incident', 'telemetry_verification', 'boiler_telemetry_alert'},
+      where: (e) => widget.visible && affectsBoilerHouse(e, widget.boilerHouseId),
+      readsFromServer: true,
+      onEvents: (_) => _load(),
+    );
     _data = widget.initialAppeals;
     if (widget.initialAppeals == null) {
       Future.microtask(_load);
@@ -74,13 +86,18 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
     super.didUpdateWidget(oldWidget);
     if (widget.initialAppeals != null && widget.initialAppeals != oldWidget.initialAppeals) {
       _data = widget.initialAppeals;
-    } else if (widget.boilerHouseId != oldWidget.boilerHouseId && widget.initialAppeals == null) {
+    } else if (widget.initialAppeals == null && widget.visible &&
+        (!oldWidget.visible || widget.boilerHouseId != oldWidget.boilerHouseId)) {
+      if (widget.boilerHouseId != oldWidget.boilerHouseId) _data = null;
       _load();
     }
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
-    if (widget.initialAppeals != null) return;
+    if (!mounted || widget.initialAppeals != null) return;
+    final request = ++_request;
     setState(() {
       _loading = true;
       _error = null;
@@ -89,16 +106,16 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
       final res = await ref.read(telemetryServiceProvider).fetchBoilerHouseAppeals(
             widget.boilerHouseId,
           );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _data = res;
           _loading = false;
         });
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
-          _error = e.toString();
+          _error = ErrorMessageMapper.map(e);
           _loading = false;
         });
       }
@@ -170,6 +187,16 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.initialAppeals == null && widget.visible) {
+      ref.listen(telemetryAlertsProvider, (_, next) {
+        final data = next.asData?.value;
+        if (data?['boiler_house_id'] == widget.boilerHouseId &&
+            (data?['event_code'] == 'appeal_recovery_verified' ||
+             data?['event_code'] == 'appeal_recovery_relapse')) {
+          _load();
+        }
+      });
+    }
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
@@ -180,7 +207,10 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab> {
     final data = _data;
     final q = _search.trim().toLowerCase();
     final filtered = (data?.items ?? const <AppealVerificationItemModel>[]).where((item) {
-      final vCode = item.verification?.verdict ?? 'insufficient_data';
+      final verification = item.verification;
+      final vCode = verification == null || verification.isTraining
+          ? 'insufficient_data'
+          : verification.verdict;
       if (_verdictFilter != null && vCode != _verdictFilter) return false;
       if (_statusFilter == 'open' && !const {'open', 'in_progress'}.contains(item.status)) {
         return false;
@@ -755,6 +785,7 @@ class _AppealCard extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final v = item.verification;
+    final reply = v?.residentReplyForUse;
     final verdictColor = v == null || v.verdict == 'insufficient_data'
         ? onSurface.withValues(alpha: 0.55)
         : (v.verdict == 'confirmed' ? red : green);
@@ -813,6 +844,8 @@ class _AppealCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (v?.isTraining == true)
+                IosStatusPill(label: 'Тренажёр', color: orange, showDot: true),
               IosStatusPill(
                 label: v?.verdictLabel ?? 'Не проверено',
                 color: verdictColor,
@@ -984,7 +1017,7 @@ class _AppealCard extends StatelessWidget {
                       : const Icon(Icons.refresh_rounded, size: 15),
                   label: const Text('Перепроверить', style: TextStyle(fontSize: 12)),
                 ),
-              if (canWrite && v?.draftResidentReply != null && item.isGisAppeal)
+              if (canWrite && reply != null && item.isGisAppeal)
                 FilledButton.tonalIcon(
                   onPressed: isBusy ? null : onApplyDraft,
                   style: FilledButton.styleFrom(
@@ -994,10 +1027,10 @@ class _AppealCard extends StatelessWidget {
                   icon: const Icon(Icons.edit_note_rounded, size: 15),
                   label: const Text('Подставить в ГИС', style: TextStyle(fontSize: 12)),
                 ),
-              if (v?.draftResidentReply != null)
+              if (reply != null)
                 TextButton.icon(
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: v!.draftResidentReply!));
+                    Clipboard.setData(ClipboardData(text: reply));
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(content: Text('Черновик ответа скопирован')),
                     );
@@ -1097,7 +1130,8 @@ class IncidentTelemetryVerificationCard extends ConsumerStatefulWidget {
 }
 
 class _IncidentTelemetryVerificationCardState
-    extends ConsumerState<IncidentTelemetryVerificationCard> {
+    extends ConsumerState<IncidentTelemetryVerificationCard>
+    with RealtimeScreenMixin<IncidentTelemetryVerificationCard> {
   IncidentTelemetryVerificationModel? _verif;
   bool _loading = false;
   bool _busy = false;
@@ -1106,6 +1140,18 @@ class _IncidentTelemetryVerificationCardState
   @override
   void initState() {
     super.initState();
+    subscribeRealtime(
+      const {'telemetry_verification'},
+      where: (e) {
+        final id = e.entityData?['incident_id'] ?? e.changes?['incident_id'] ??
+            (e.parentType == 'incident' ? e.parentId : null);
+        return id == null || id.toString() == widget.incidentId.toString();
+      },
+      readsFromServer: true,
+      onEvents: (_) {
+        if (widget.initialVerification == null && widget.incidentId > 0) _load();
+      },
+    );
     _verif = widget.initialVerification;
     if (_verif != null) {
       _selectedWindowMin = _verif!.analysisWindowMinutes;
@@ -1139,14 +1185,17 @@ class _IncidentTelemetryVerificationCardState
     } catch (_) {}
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
-    if (widget.initialVerification != null) return;
-    if (mounted) setState(() => _loading = true);
+    if (!mounted || widget.initialVerification != null) return;
+    final request = ++_request;
+    setState(() => _loading = true);
     try {
       final v = await ref
           .read(telemetryServiceProvider)
           .fetchIncidentTelemetryVerification(widget.incidentId);
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _verif = v;
           if (v != null) _selectedWindowMin = v.analysisWindowMinutes;
@@ -1155,7 +1204,7 @@ class _IncidentTelemetryVerificationCardState
         if (v != null) _syncSummaryCache(v);
       }
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && request == _request) setState(() => _loading = false);
     }
   }
 
@@ -1242,6 +1291,14 @@ class _IncidentTelemetryVerificationCardState
 
   @override
   Widget build(BuildContext context) {
+    if (widget.initialVerification == null && widget.incidentId > 0) {
+      ref.listen(telemetryAlertsProvider, (_, next) {
+        final data = next.asData?.value;
+        if ((data?['incident_id'] ?? data?['linked_incident_id']) == widget.incidentId) {
+          _load();
+        }
+      });
+    }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final green = AppTheme.green(context);
@@ -1250,6 +1307,7 @@ class _IncidentTelemetryVerificationCardState
     final accent = AppTheme.accent(context);
 
     final v = _verif;
+    final reply = v?.residentReplyForUse;
     final vColor = v == null || v.verdict == 'insufficient_data'
         ? onSurface.withValues(alpha: 0.55)
         : (v.verdict == 'confirmed' ? red : green);
@@ -1292,6 +1350,8 @@ class _IncidentTelemetryVerificationCardState
                   ),
                 ],
               ),
+              if (v?.isTraining == true)
+                IosStatusPill(label: 'Тренажёр', color: orange, showDot: true),
               if (v != null)
                 IosStatusPill(label: v.verdictLabel, color: vColor, showDot: true),
             ],
@@ -1524,7 +1584,7 @@ class _IncidentTelemetryVerificationCardState
                     icon: const Icon(Icons.refresh_rounded, size: 15),
                     label: const Text('Перепроверить', style: TextStyle(fontSize: 12)),
                   ),
-                  if (widget.isGisAppeal && v.draftResidentReply != null)
+                  if (widget.isGisAppeal && reply != null)
                     FilledButton.tonalIcon(
                       onPressed: _busy ? null : _applyDraft,
                       style: FilledButton.styleFrom(
@@ -1534,10 +1594,10 @@ class _IncidentTelemetryVerificationCardState
                       icon: const Icon(Icons.edit_note_rounded, size: 15),
                       label: const Text('Подставить в ГИС', style: TextStyle(fontSize: 12)),
                     ),
-                  if (v.draftResidentReply != null)
+                  if (reply != null)
                     TextButton.icon(
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: v.draftResidentReply!));
+                        Clipboard.setData(ClipboardData(text: reply));
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('Черновик ответа скопирован')),
                         );

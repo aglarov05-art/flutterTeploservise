@@ -7,7 +7,10 @@ import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/heating_network_geometry.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'offline_media_cache.dart';
 import 'device_id_service.dart';
+import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 import '../utils/single_flight_cache.dart';
 
@@ -35,6 +38,8 @@ class BoilerHouseService {
           clock: clock,
         );
 
+  int _lastSnapshotVersion = 0;
+
   void invalidateAllBoilerHousesCache() => _allBoilerHousesFlight.invalidate();
 
   String _resolveMediaUrl(String path) {
@@ -59,13 +64,20 @@ class BoilerHouseService {
 
   Future<int> countBoilerHouses({bool useCache = true}) async {
     final response = await _dio.get('/boiler-houses/count', queryParameters: {'use_cache': useCache});
-    return response.data as int;
+    return parseApiCount(response.data);
   }
 
   Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) {
+    final current = _syncRepository.snapshotVersion('boiler_house');
+    if (_lastSnapshotVersion != current) {
+      _allBoilerHousesFlight.invalidate();
+      _lastSnapshotVersion = current;
+    }
     return _allBoilerHousesFlight.run(
       () async {
+        final version = _syncRepository.snapshotVersion('boiler_house');
         final allBhs = <BoilerHouseResponse>[];
+        final ids = <int>{};
         int skip = 0;
         const int limit = 500;
 
@@ -74,20 +86,28 @@ class BoilerHouseService {
             'skip': skip,
             'limit': limit,
           });
+          if (response.extra[offlineCacheExtraKey] == true) {
+            throw StateError('Offline page is not an authoritative snapshot');
+          }
           final batch = (response.data as List)
               .map((e) => BoilerHouseResponse.fromJson(e))
               .toList();
+          if (batch.any((row) => !ids.add(row.id))) {
+            throw const FormatException('Pagination changed during refresh');
+          }
           allBhs.addAll(batch);
 
           if (batch.length < limit) break;
           skip += limit;
         }
 
-        // Cache to local DB
-        await _syncRepository.upsertBoilerHouses(allBhs);
+        await _syncRepository.applySnapshotIfCurrent('boiler_house', version, () async {
+          // Cache to local DB
+          await _syncRepository.upsertBoilerHouses(allBhs);
 
-        // Remove local boiler houses that no longer exist on the server
-        await _syncRepository.reconcileBoilerHouses(allBhs.map((b) => b.id).toList());
+          // Remove local boiler houses that no longer exist on the server
+          await _syncRepository.reconcileBoilerHouses(allBhs.map((b) => b.id).toList());
+        });
 
         return allBhs;
       },
@@ -95,14 +115,18 @@ class BoilerHouseService {
     );
   }
 
-  Future<BoilerHouseResponse> getBoilerHouse(int id) async {
+  Future<BoilerHouseResponse> getBoilerHouse(int id, {bool requireServer = false}) async {
+    final version = _syncRepository.snapshotVersion('boiler_house');
     final response = await _dio.get('/boiler-houses/$id');
-    final boilerHouse = BoilerHouseResponse.fromJson(response.data);
-    
-    // Cache to local DB
-    await _syncRepository.upsertBoilerHouses([boilerHouse]);
-    
-    return boilerHouse;
+    final result = BoilerHouseResponse.fromJson(response.data);
+    if (result.id != id) throw const FormatException('Unexpected boiler_house id');
+    if (response.extra[offlineCacheExtraKey] == true) {
+      if (!requireServer) return result;
+      throw StateError('Offline response is not an authoritative snapshot');
+    }
+    await _syncRepository.applySnapshotIfCurrent('boiler_house', version,
+        () => _syncRepository.upsertBoilerHouses([result]));
+    return result;
   }
 
   Future<BoilerHouseResponse> createBoilerHouse(BoilerHouseCreate boilerHouse, {String? idempotencyKey}) async {
@@ -115,6 +139,27 @@ class BoilerHouseService {
     invalidateAllBoilerHousesCache();
     
     return result;
+  }
+
+  Future<void> _storeBuildingUpdate(
+    BoilerHouseResponse result, {
+    required bool geometryChanged,
+    Object? networkVersions,
+  }) async {
+    await _syncRepository.transaction(() async {
+      if (geometryChanged && result.additionalData?[kBoilerBuildingPolygonKey] != null) {
+        await _syncRepository.applyBuildingFootprint(
+          isHouse: false,
+          id: result.id,
+          additionalData: result.additionalData!,
+          center: LatLng(result.latitude, result.longitude),
+          updatedAt: result.updatedAt,
+          networkVersions: networkVersions,
+        );
+        await _syncRepository.acceptBuildingNetworkVersions(networkVersions);
+      }
+      await _syncRepository.upsertBoilerHouses([result]);
+    });
   }
 
   Future<BoilerHouseResponse> updateBoilerHouse(
@@ -133,8 +178,11 @@ class BoilerHouseService {
     );
     final result = BoilerHouseResponse.fromJson(response.data);
     
-    // Cache to local DB so map UI updates immediately on this device
-    await _syncRepository.upsertBoilerHouses([result]);
+    await _storeBuildingUpdate(
+      result,
+      geometryChanged: update.additionalData?[kBoilerBuildingPolygonKey] != null,
+      networkVersions: response.data['network_versions'],
+    );
     invalidateAllBoilerHousesCache();
     
     return result;
@@ -147,16 +195,9 @@ class BoilerHouseService {
         options: offlineWriteOptions(idempotencyKey: idempotencyKey),
       );
     } on DioException catch (e) {
-      if (e.response?.statusCode == 404) {
-        // Котельная уже удалена на сервере (например, с другого устройства)
-        // Каскадно удаляем из локального кеша вместе с домами и инцидентами
-        await _syncRepository.deleteBoilerHouseCascade(id);
-        invalidateAllBoilerHousesCache();
-        return;
-      }
-      rethrow;
+      if (e.response?.statusCode != 404) rethrow;
     }
-    // Успешное удаление — каскадно очищаем локальный кеш
+    // После удаления с этого или другого устройства дома остаются в базе.
     await _syncRepository.deleteBoilerHouseCascade(id);
     invalidateAllBoilerHousesCache();
   }
@@ -178,11 +219,15 @@ class BoilerHouseService {
 
   /// Список фотографий котельной (GET /boiler-houses/{id}/photos/).
   Future<List<PhotoInfo>> getBoilerHousePhotos(int boilerHouseId) async {
+    final version = _syncRepository.snapshotVersion('boiler_house');
     final response = await _dio.get('/boiler-houses/$boilerHouseId/photos/');
-    final photos = (response.data as List? ?? [])
+    final photos = (response.data as List)
         .map((e) => _normalizePhotoUrls(PhotoInfo.fromJson(e as Map<String, dynamic>)))
         .toList();
-    await _syncRepository.replaceBoilerPhotos(boilerHouseId, photos);
+    if (response.extra[offlineCacheExtraKey] != true) {
+      await _syncRepository.applySnapshotIfCurrent('boiler_house', version,
+          () => _syncRepository.replaceBoilerPhotos(boilerHouseId, photos));
+    }
     return photos;
   }
 
@@ -223,6 +268,10 @@ class BoilerHouseService {
       '/boiler-houses/$boilerHouseId/photos/',
       data: formData,
     );
+    if (response.extra['offline_queued'] == true) {
+      return PhotoInfo.fromJson(response.data as Map<String,dynamic>);
+    }
+    await cacheUploadedMedia(_syncRepository.photoBlobs, response);
     final photo = _normalizePhotoUrls(PhotoInfo.fromJson(response.data as Map<String, dynamic>));
     await _syncRepository.upsertBoilerPhotos(boilerHouseId, [photo]);
     invalidateAllBoilerHousesCache();
@@ -246,6 +295,47 @@ class BoilerHouseService {
     }
     await _syncRepository.deleteBoilerPhoto(photoId);
     invalidateAllBoilerHousesCache();
+  }
+
+  Future<Map<(bool, int), BuildingFootprintDetectionResult>> detectBuildingFootprintsBatch(
+    List<FootprintRequest> items,
+  ) async {
+    if (items.isEmpty) return const {};
+    final pending = await _syncRepository.pendingBuildingEdits();
+    final requested = {
+      for (final item in items)
+        if (!pending.contains((item.isHouse, item.id))) (item.isHouse, item.id): item,
+    };
+    if (requested.isEmpty) return const {};
+    final devId = (await _deviceIdService?.getDeviceId()) ?? 'flutter-client';
+    final response = await _dio.post<List<dynamic>>(
+      '/boiler-houses/building-footprints-batch',
+      queryParameters: {'device_id': devId},
+      data: [for (final item in requested.values) item.toJson()],
+    );
+    final results = <(bool, int), BuildingFootprintDetectionResult>{};
+    await _syncRepository.transaction(() async {
+      final editing = await _syncRepository.pendingBuildingEdits();
+      for (final row in response.data ?? const []) {
+        if (row is! Map<String, dynamic> || row['retry'] == true) continue;
+        final key = (row['kind'] == 'location', row['id'] as int);
+        final item = requested[key];
+        if (item == null || editing.contains(key)) continue;
+        results[key] = BuildingFootprintDetectionResult.fromJson(row);
+        if (row['persisted'] == true && row['additional_data'] is Map<String, dynamic>) {
+          await _syncRepository.applyBuildingFootprint(
+            isHouse: item.isHouse,
+            id: item.id,
+            center: LatLng((row['latitude'] as num?)?.toDouble() ?? item.point.latitude,
+                (row['longitude'] as num?)?.toDouble() ?? item.point.longitude),
+            updatedAt: row['updated_at'] as String?,
+            additionalData: row['additional_data'] as Map<String, dynamic>,
+          );
+        }
+      }
+    });
+    invalidateAllBoilerHousesCache();
+    return results;
   }
 
   /// Определяет реальный контур здания (OSM) по точке на карте.
@@ -339,10 +429,27 @@ class BoilerHouseService {
     final updated = BoilerHouseResponse.fromJson(
       Map<String, dynamic>.from(response.data as Map),
     );
-    await _syncRepository.upsertBoilerHouses([updated]);
+    await _storeBuildingUpdate(updated, geometryChanged: true);
     invalidateAllBoilerHousesCache();
     return updated;
   }
+}
+
+class FootprintRequest {
+  final bool isHouse;
+  final int id;
+  final LatLng point;
+  final String address;
+
+  const FootprintRequest({required this.isHouse, required this.id, required this.point, required this.address});
+
+  Map<String, dynamic> toJson() => {
+    'kind': isHouse ? 'location' : 'boiler_house',
+    'id': id,
+    'lat': point.latitude,
+    'lon': point.longitude,
+    'address': address,
+  };
 }
 
 class BuildingFootprintDetectionResult {

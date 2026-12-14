@@ -7,6 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/api_models.dart';
 import '../providers/user_presence_provider.dart';
+import '../providers/connectivity_provider.dart';
+import '../utils/network_errors.dart';
 import '../repositories/sync_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -222,7 +224,6 @@ class _WebSocketDiagnosticsSheetState
         .read(realtimeEventBusProvider)
         .onEntitiesCoalesced(
           const {'presence', 'user'},
-          window: const Duration(milliseconds: 500),
         )
         .listen((_) {
       if (!mounted || widget.statsLoader != null) return;
@@ -257,6 +258,7 @@ class _WebSocketDiagnosticsSheetState
     if (widget.statsLoader != null) {
       return widget.statsLoader!();
     }
+    if (ref.read(isOfflineProvider)) return const {'local_only': true};
     final resp = await ref.read(dioProvider).get('/admin/websocket/stats');
     if (resp.data is Map) {
       return Map<String, dynamic>.from(resp.data as Map);
@@ -541,6 +543,17 @@ class _WebSocketDiagnosticsSheetState
       return const Center(child: CircularProgressIndicator());
     }
 
+    if (snap.data?['local_only'] == true ||
+        (snap.hasError && widget.statsLoader == null && isNetworkError(snap.error!))) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _buildLocalClientCard(context, cardBg: cardBg, borderColor: borderColor, subtleText: subtleText),
+          const SizedBox(height: 12),
+          const Text('Без сети показано состояние этого устройства. Показатели сервера можно обновить после подключения.'),
+        ],
+      );
+    }
     if (snap.hasError) {
       final err = snap.error;
       final msg = err is DioException && err.response?.data is Map
@@ -561,6 +574,7 @@ class _WebSocketDiagnosticsSheetState
 
     final data = snap.data ?? <String, dynamic>{};
     final parsed = _parsePayload(data);
+    final journal = (data['summary'] as Map?)?['journal'] as Map?;
 
     return RefreshIndicator(
       onRefresh: _refresh,
@@ -614,6 +628,20 @@ class _WebSocketDiagnosticsSheetState
                 ],
               ),
 
+              if (journal != null) ...[
+                const SizedBox(height: 12),
+                ListTile(
+                  leading: Icon(journal['active'] == true
+                      ? Icons.sync_rounded : Icons.sync_disabled_rounded),
+                  title: Text(journal['active'] == true
+                      ? 'Журнал изменений · текущий процесс'
+                      : 'Восстановление из журнала отключено'),
+                  subtitle: Text(
+                    'Подключено ${journal['connected']} · ждут подтверждения ${journal['awaiting_ack']}'
+                    '\nСамое долгое ожидание ${journal['oldest_ack_ms']} мс',
+                  ),
+                ),
+              ],
               // ── Раздел 1: Сейчас онлайн ──
               const SizedBox(height: 22),
               _SectionTitle(

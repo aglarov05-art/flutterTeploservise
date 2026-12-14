@@ -68,6 +68,7 @@ PermissionSnapshot _allPermsSnapshot() {
     permissions: {
       PermissionKey.accountCreate: true,
       PermissionKey.accountUpdate: true,
+      PermissionKey.reportRead: true,
       PermissionKey.dataExport: true,
       PermissionKey.dataImport: true,
       PermissionKey.userRead: true,
@@ -328,6 +329,28 @@ void main() {
       expect(find.text('Импорт XLS'), findsOneWidget);
       // Других категорий на этом экране нет.
       expect(find.text('Биллинг и начисления'), findsNothing);
+    });
+
+    testWidgets('право экспорта без чтения отчётов не открывает их в меню и поиске',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 932);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final admin = _allPermsSnapshot();
+      final limited = admin.copyWith(
+        permissions: {...admin.permissions}..remove(PermissionKey.reportRead),
+      );
+      await tester.pumpWidget(buildSettingsApp(perms: limited));
+      await tester.pumpAndSettle();
+      expect(find.text('Документы и оплаты'), findsOneWidget);
+      expect(find.text('Отчёты и аналитика'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'оборотная');
+      await tester.pumpAndSettle();
+      expect(find.text('Оборотная ведомость', findRichText: true), findsNothing);
+      expect(find.text('Ничего не найдено'), findsOneWidget);
     });
 
     testWidgets('поиск в настройках находит все 9 отчётов и реестров по названию, но не дублирует их в категории',

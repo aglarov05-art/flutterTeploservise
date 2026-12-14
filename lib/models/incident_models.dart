@@ -3,6 +3,17 @@ import 'equipment_models.dart';
 
 part 'incident_models.g.dart';
 
+/// Старые записи и обращения из ГИС содержат словесную степень серьёзности.
+/// В Drift и в форме инцидента используется числовой код.
+int? incidentSeverityCode(String? raw) => switch (raw?.trim().toLowerCase()) {
+  'critical' => 1,
+  'high' => 2,
+  'normal' || 'medium' => 3,
+  'low' => 4,
+  final value? => int.tryParse(value),
+  null => null,
+};
+
 enum IncidentStatus {
   @JsonValue('open')
   open,

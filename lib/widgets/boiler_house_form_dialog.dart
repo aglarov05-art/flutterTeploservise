@@ -1,3 +1,4 @@
+import 'offline_photo_image.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -84,7 +85,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
         readCurrentValues: _readCurrentAndSyncDirty,
         onSilentPatchCleanField: _applySilentPatchField,
         onAcceptServerData: _applyFullServerData,
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref, initialValues: _baselineValues);
       _loadPhotos();
       // Фотографии котельной реактивно приходят из Drift (`boilerPhotosProvider` / `watchBoilerPhotos`);
       // на `system.reload` тихо синхронизируем их с сервером.
@@ -246,7 +247,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: const Text('Фото котельной загружено'),
+              content: Text(photo.id < 0 ? 'Фото сохранено на устройстве' : 'Фото котельной загружено'),
               backgroundColor: AppTheme.green(context),
             ),
           );
@@ -309,7 +310,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
           _uploadingPhoto = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: const Text('Фото котельной загружено'), backgroundColor: AppTheme.green(context)),
+          SnackBar(content: Text(photo.id < 0 ? 'Фото сохранено на устройстве' : 'Фото котельной загружено'), backgroundColor: AppTheme.green(context)),
         );
       }
     } catch (e) {
@@ -353,11 +354,14 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
   }
 
   void _openFullscreenPhoto(List<PhotoInfo> photos, int index) {
+    final id = widget.initialBoilerHouse?.id;
+    final changes = id == null ? null : ref.read(syncRepositoryProvider).watchBoilerPhotos(id);
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => FullscreenImageViewer(
           photos: photos,
+          changes: changes,
           initialIndex: index,
           title: 'Фото котельной',
         ),
@@ -1050,7 +1054,7 @@ class _BoilerHouseFormDialogState extends ConsumerState<BoilerHouseFormDialog>
                         borderRadius: BorderRadius.circular(10),
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(10),
-                          child: Image.network(
+                          child: OfflinePhotoImage(
                             imgUrl,
                             width: 88,
                             height: 88,

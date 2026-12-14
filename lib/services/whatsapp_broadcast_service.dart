@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
 
 /// Сервис API WhatsApp-рассылок и быстрого обновления телефона Л/С.
 class WhatsappBroadcastService {
@@ -113,9 +114,11 @@ class WhatsappBroadcastService {
     String sortBy = 'debt_desc',
     int skip = 0,
     int limit = 100,
+    bool requireFresh = false,
   }) async {
     final resp = await _dio.get(
       '/whatsapp/recipients',
+      options: requireFresh ? Options(extra: const {offlineBypassExtraKey: true}) : null,
       queryParameters: {
         'only_with_phone': onlyWithPhone,
         'only_debtors': onlyDebtors,

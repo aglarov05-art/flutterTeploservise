@@ -47,9 +47,11 @@ class CashierPreviewDiffBox extends StatelessWidget {
               child: CircularProgressIndicator(strokeWidth: 2),
             ),
             const SizedBox(width: 10),
-            Text(
-              'Рассчитываем «Было → Стало»…',
-              style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(180)),
+            Expanded(
+              child: Text(
+                'Рассчитываем «Было → Стало»…',
+                style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(180)),
+              ),
             ),
           ],
         ),
@@ -128,11 +130,12 @@ class CashierPreviewDiffBox extends StatelessWidget {
             children: [
               Icon(Icons.compare_arrows_rounded, size: 16, color: accent),
               const SizedBox(width: 6),
-              const Text(
-                'Предпросмотр: Было → Стало',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+              const Expanded(
+                child: Text(
+                  'Предпросмотр: Было → Стало',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                ),
               ),
-              const Spacer(),
               if (loading)
                 const SizedBox(
                   width: 12,
@@ -142,6 +145,19 @@ class CashierPreviewDiffBox extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 8),
+
+          if (p.periodDisplayHeader?.trim().isNotEmpty == true) ...[
+            Text(
+              p.periodDisplayHeader!,
+              key: const Key('cashier_period_display_header'),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: accent,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
 
           // Целевая операция (для Undo / Redo)
           if (p.targetOperation != null) ...[
@@ -239,7 +255,9 @@ class CashierPreviewDiffBox extends StatelessWidget {
                         children: [
                           Flexible(
                             child: Text(
-                              s.label,
+                              s.field == 'recalc' && p.operation.startsWith('pay')
+                                  ? 'Округление · ${s.label}'
+                                  : s.label,
                               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -291,7 +309,9 @@ class CashierPreviewDiffBox extends StatelessWidget {
               spacing: 6,
               runSpacing: 4,
               children: [
-                for (final c in p.coveredPeriods.where((x) => ((x['covered'] as num?)?.toDouble() ?? 0) >= 0.005))
+                for (final c in p.coveredPeriods.where((x) =>
+                    x['rounding_only'] != true &&
+                    ((x['covered'] as num?)?.toDouble() ?? 0) >= 0.005))
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(

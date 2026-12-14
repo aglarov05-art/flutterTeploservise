@@ -10,6 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import 'meter_help_sheet.dart';
@@ -492,7 +494,111 @@ class _VerifyMeterDialog extends ConsumerStatefulWidget {
   ConsumerState<_VerifyMeterDialog> createState() => _VerifyMeterDialogState();
 }
 
-class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
+/// Поверка и замена опираются на состояние старого ПУ. При смене прибора
+/// или последнего показания нужно ещё раз проверить введённые значения.
+abstract class _MeterOperationState<T extends ConsumerStatefulWidget>
+    extends ConsumerState<T> with RealtimeScreenMixin<T> {
+  late MeterModel _meter;
+  int _revision = 0;
+  bool _busy = false;
+  bool _unavailable = false;
+  bool _review = false;
+  String? _warning;
+
+  bool get _blocked => _busy || _warning != null || _review || !_meter.isActive;
+
+  void _watchMeter(MeterModel initial) {
+    _meter = initial;
+    subscribeRealtime(
+      const {'meter', 'meter_value'},
+      where: (event) => affectsMeter(event, _meter.id),
+      readsFromServer: true,
+      onEvents: (events) {
+        if (_unavailable) return;
+        if (events.any((event) =>
+            event.entityType == 'meter' && event.action == RealtimeAction.delete &&
+            event.affectsId(_meter.id))) {
+          ++_revision;
+          setState(() {
+            _unavailable = true;
+            _busy = false;
+            _warning = 'Прибор удалён. Операция недоступна.';
+          });
+          return;
+        }
+        _refresh();
+      },
+    );
+  }
+
+  Object _inputs(MeterModel meter) {
+    final res = meter.primaryResource;
+    return (
+      meter.serialNumber, meter.brand, meter.model, meter.status,
+      meter.locationId, meter.lastVerificationDate,
+      meter.verificationIntervalYears, meter.tariffCount,
+      res?.id, res?.resource, res?.lastKnownDate,
+      res?.lastKnownT1, res?.lastKnownT2, res?.lastKnownT3,
+    );
+  }
+
+  void _mergeDefaults(MeterModel next);
+
+  void _mergeText(TextEditingController controller, String before, String after) {
+    if (before != after && controller.text == before) controller.text = after;
+  }
+
+  Future<void> _refresh() async {
+    final revision = ++_revision;
+    setState(() => _busy = true);
+    try {
+      final next = await ref.read(meterServiceProvider).getMeter(_meter.id);
+      if (!mounted || revision != _revision) return;
+      setState(() {
+        if (_inputs(_meter) != _inputs(next)) {
+          _mergeDefaults(next);
+          _review = true;
+        }
+        _meter = next;
+        _warning = null;
+        _busy = false;
+      });
+    } catch (error) {
+      if (!mounted || revision != _revision) return;
+      final reason = extractMeterError(error);
+      setState(() {
+        _busy = false;
+        _unavailable = reason.statusCode == 404 || reason.statusCode == 410;
+        _warning = _unavailable ? 'Прибор больше недоступен.' : reason.message;
+      });
+    }
+  }
+
+  Widget _reviewBanner() {
+    if (_busy) return const LinearProgressIndicator();
+    if (_warning != null || !_meter.isActive) {
+      return Column(children: [
+        Text(_warning ?? 'Прибор переведён в архив.',
+            style: TextStyle(color: AppTheme.red(context))),
+        if (!_unavailable && _warning != null)
+          TextButton(onPressed: _refresh, child: const Text('Обновить прибор')),
+      ]);
+    }
+    final resource = _meter.primaryResource;
+    final values = [resource?.lastKnownT1, resource?.lastKnownT2,
+        resource?.lastKnownT3].whereType<String>().join(' / ');
+    return Column(children: [
+      const Text('Данные прибора изменились. Проверьте введённые значения.'),
+      if (values.isNotEmpty) Text('Последние показания — $values'),
+      TextButton(
+        onPressed: () => setState(() => _review = false),
+        child: const Text('Данные проверены'),
+      ),
+    ]);
+  }
+}
+
+class _VerifyMeterDialogState extends _MeterOperationState<_VerifyMeterDialog> {
   DateTime _verificationDate = DateTime.now();
   late final TextEditingController _intervalCtrl;
   final _valueT1Ctrl = TextEditingController();
@@ -503,15 +609,22 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
   String? _error;
 
   int get _tariffCount {
-    final res = widget.meter.primaryResource;
-    return res != null ? widget.meter.effectiveTariffCountFor(res) : 1;
+    final res = _meter.primaryResource;
+    return res != null ? _meter.effectiveTariffCountFor(res) : 1;
+  }
+
+  @override
+  void _mergeDefaults(MeterModel next) {
+    _mergeText(_intervalCtrl, (_meter.verificationIntervalYears ?? 6).toString(),
+        (next.verificationIntervalYears ?? 6).toString());
   }
 
   @override
   void initState() {
     super.initState();
+    _watchMeter(widget.meter);
     _intervalCtrl = TextEditingController(
-      text: (widget.meter.verificationIntervalYears ?? 6).toString(),
+      text: (_meter.verificationIntervalYears ?? 6).toString(),
     );
   }
 
@@ -526,6 +639,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
   }
 
   Future<void> _submit() async {
+    if (_blocked) return;
     final interval = int.tryParse(_intervalCtrl.text.trim());
     if (interval == null || interval < 1 || interval > 20) {
       setState(() => _error = 'МПИ должен быть от 1 до 20 лет');
@@ -556,7 +670,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
           return;
         }
       }
-      final res = widget.meter.primaryResource;
+      final res = _meter.primaryResource;
       values = [
         {
           if (res != null && res.id > 0) 'meter_resource_id': res.id,
@@ -577,7 +691,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
 
     try {
       final res = await ref.read(meterServiceProvider).verifyMeter(
-            widget.meter.id,
+            _meter.id,
             verificationDate: _verificationDate,
             verificationIntervalYears: interval,
             values: values,
@@ -601,7 +715,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
       title: Row(
         children: [
           Expanded(
-            child: Text('Поверка ПУ № ${widget.meter.serialNumber}'),
+            child: Text('Поверка ПУ № ${_meter.serialNumber}'),
           ),
           const MeterHelpButton(
             initialSection: MeterHelpSection.meters,
@@ -616,6 +730,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_blocked) _reviewBanner(),
               InkWell(
                 onTap: () async {
                   final d = await showDatePicker(
@@ -743,7 +858,7 @@ class _VerifyMeterDialogState extends ConsumerState<_VerifyMeterDialog> {
           child: const Text('Отмена'),
         ),
         FilledButton(
-          onPressed: _submitting ? null : _submit,
+          onPressed: _submitting || _blocked ? null : _submit,
           child: Text(_submitting ? 'Сохранение…' : 'Зафиксировать'),
         ),
       ],
@@ -773,7 +888,7 @@ class _ReplaceMeterDialog extends ConsumerStatefulWidget {
       _ReplaceMeterDialogState();
 }
 
-class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
+class _ReplaceMeterDialogState extends _MeterOperationState<_ReplaceMeterDialog> {
   DateTime _replaceDate = DateTime.now();
   String _reason = 'replacement';
   final _finalT1Ctrl = TextEditingController();
@@ -790,17 +905,26 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
   String? _error;
 
   int get _tariffCount {
-    final res = widget.meter.primaryResource;
-    return res != null ? widget.meter.effectiveTariffCountFor(res) : 1;
+    final res = _meter.primaryResource;
+    return res != null ? _meter.effectiveTariffCountFor(res) : 1;
+  }
+
+  @override
+  void _mergeDefaults(MeterModel next) {
+    _mergeText(_newBrandCtrl, _meter.brand, next.brand);
+    _mergeText(_newModelCtrl, _meter.model, next.model);
+    _mergeText(_newIntervalCtrl, (_meter.verificationIntervalYears ?? 6).toString(),
+        (next.verificationIntervalYears ?? 6).toString());
   }
 
   @override
   void initState() {
     super.initState();
-    _newBrandCtrl = TextEditingController(text: widget.meter.brand);
-    _newModelCtrl = TextEditingController(text: widget.meter.model);
+    _watchMeter(widget.meter);
+    _newBrandCtrl = TextEditingController(text: _meter.brand);
+    _newModelCtrl = TextEditingController(text: _meter.model);
     _newIntervalCtrl = TextEditingController(
-      text: (widget.meter.verificationIntervalYears ?? 6).toString(),
+      text: (_meter.verificationIntervalYears ?? 6).toString(),
     );
   }
 
@@ -820,6 +944,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
   }
 
   Future<void> _submit() async {
+    if (_blocked) return;
     final serial = _newSerialCtrl.text.trim();
     final brand = _newBrandCtrl.text.trim();
     final model = _newModelCtrl.text.trim();
@@ -830,7 +955,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
       return;
     }
 
-    final primaryRes = widget.meter.primaryResource;
+    final primaryRes = _meter.primaryResource;
     final dateIso = MeterUiHelper.toIsoDate(_replaceDate);
 
     List<Map<String, dynamic>>? finalVals;
@@ -914,7 +1039,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
     try {
       final interval = int.tryParse(_newIntervalCtrl.text.trim());
       final res = await ref.read(meterServiceProvider).replaceMeter(
-        widget.meter.id,
+        _meter.id,
         {
           'replace_date': dateIso,
           'archive_reason': _reason,
@@ -947,7 +1072,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
       title: Row(
         children: [
           Expanded(
-            child: Text('Замена ПУ № ${widget.meter.serialNumber}'),
+            child: Text('Замена ПУ № ${_meter.serialNumber}'),
           ),
           const MeterHelpButton(
             initialSection: MeterHelpSection.meters,
@@ -962,6 +1087,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_blocked) _reviewBanner(),
               Row(
                 children: [
                   Expanded(
@@ -1031,8 +1157,8 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                   labelText: _tariffCount > 1
                       ? 'Финальное показание Т1 старого ПУ'
                       : 'Финальное показание старого ПУ',
-                  hintText: widget.meter.primaryResource?.lastKnownT1 != null
-                      ? 'Прошлое: ${MeterUiHelper.displayNumber(widget.meter.primaryResource!.lastKnownT1)}'
+                  hintText: _meter.primaryResource?.lastKnownT1 != null
+                      ? 'Прошлое: ${MeterUiHelper.displayNumber(_meter.primaryResource!.lastKnownT1)}'
                       : null,
                   helperText: 'Конечная цифра снятого счётчика из акта демонтажа',
                   helperMaxLines: 2,
@@ -1054,9 +1180,9 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                         decoration: InputDecoration(
                           labelText: 'Финальное Т2',
                           hintText:
-                              widget.meter.primaryResource?.lastKnownT2 != null
+                              _meter.primaryResource?.lastKnownT2 != null
                                   ? MeterUiHelper.displayNumber(
-                                      widget.meter.primaryResource!.lastKnownT2,
+                                      _meter.primaryResource!.lastKnownT2,
                                     )
                                   : null,
                           border: const OutlineInputBorder(),
@@ -1079,7 +1205,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
                                         .meter.primaryResource?.lastKnownT3 !=
                                     null
                                 ? MeterUiHelper.displayNumber(
-                                    widget.meter.primaryResource!.lastKnownT3,
+                                    _meter.primaryResource!.lastKnownT3,
                                   )
                                 : null,
                             border: const OutlineInputBorder(),
@@ -1243,7 +1369,7 @@ class _ReplaceMeterDialogState extends ConsumerState<_ReplaceMeterDialog> {
           child: const Text('Отмена'),
         ),
         FilledButton(
-          onPressed: _submitting ? null : _submit,
+          onPressed: _submitting || _blocked ? null : _submit,
           child: Text(_submitting ? 'Замена…' : 'Заменить ПУ'),
         ),
       ],

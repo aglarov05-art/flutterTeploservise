@@ -72,6 +72,105 @@ class ReceiptPdfGenerator {
     };
   }
 
+  /// Квитанция за весь месяц с данными карточки и локальными расчётами.
+  /// Пометку «Принято офлайн» ставим только при наличии ожидающей оплаты.
+  static Future<Uint8List> generateLocalInvoice(
+    CashierDocumentDetails details, {
+    Map<String, dynamic>? orgRequisites,
+    required bool hasPendingPayment,
+  }) {
+    final data = ReceiptDataModel.fromLocalDetails(
+      details,
+      orgRequisites: orgRequisites,
+      isOfflinePending: hasPendingPayment,
+      receiptNumber: 'ПД-${details.id} (локальная копия)',
+    );
+    return generate(
+      data: data,
+      layout: ReceiptPrintLayout.a4Full,
+      style: ReceiptDisplayStyle.epd43,
+    );
+  }
+
+  /// Страницы нумеруются с единицы, как в форме массовой печати.
+  /// Карточки вписываются в ячейку и не перекрывают соседние даже при
+  /// большом количестве услуг или длинном адресе.
+  static Future<Uint8List?> generateBatch(
+    List<ReceiptDataModel> receipts, {
+    required String template,
+    required int perPage,
+    bool landscape = false,
+    bool cutLines = true,
+    int pageFrom = 1,
+    int? pageTo,
+  }) async {
+    final style = switch (template) {
+      'standard' => ReceiptDisplayStyle.detailed,
+      'compact' => ReceiptDisplayStyle.compact,
+      'bank' => ReceiptDisplayStyle.pd4,
+      'epd43' => ReceiptDisplayStyle.epd43,
+      _ => null,
+    };
+    if (style == null || !const {1, 2, 4, 6, 8}.contains(perPage)) return null;
+    final size = template == 'compact' && perPage == 1 ? 2 : perPage;
+    final total = (receipts.length / size).ceil();
+    if (pageFrom < 1 || pageFrom > total || (pageTo != null && pageTo < pageFrom)) return null;
+    final last = (pageTo ?? total).clamp(pageFrom, total);
+    final short = size < 4 ? 1 : 2;
+    final cols = landscape ? size ~/ short : short;
+    final rows = size ~/ cols;
+    final format = landscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4;
+    const margin = 6 * PdfPageFormat.mm;
+    final w = (format.width - 2 * margin) / cols;
+    final h = (format.height - 2 * margin) / rows;
+    final regular = await _loadRegularFont();
+    final bold = await _loadBoldFont(regular);
+    final doc = pw.Document(
+      theme: pw.ThemeData.withFont(base: regular, bold: bold),
+      title: 'Квитанции по сохранённым данным',
+    );
+    for (var page = pageFrom; page <= last; page++) {
+      final offset = (page - 1) * size;
+      doc.addPage(pw.Page(
+        pageFormat: format,
+        margin: const pw.EdgeInsets.all(margin),
+        build: (_) => pw.Stack(children: [
+          if (cutLines) ...[
+            for (var col = 1; col < cols; col++)
+              pw.Positioned(left: col * w, top: 0, child: _dashedVertical(rows * h)),
+            for (var row = 1; row < rows; row++)
+              pw.Positioned(left: 0, top: row * h, child: _dashedHorizontal(cols * w)),
+          ],
+          for (var i = 0; i < size && offset + i < receipts.length; i++)
+            pw.Positioned(
+              left: (i % cols) * w + 4,
+              top: (i ~/ cols) * h + 4,
+              child: pw.SizedBox(
+                width: w - 8,
+                height: h - 8,
+                child: pw.FittedBox(
+                  fit: pw.BoxFit.scaleDown,
+                  child: pw.SizedBox(
+                    width: (w - 8).clamp(270.0, 550.0),
+                    height: (h - 8).clamp(size >= 4 ? 315.0 : 390.0, 800.0),
+                    child: _styledReceiptBlock(
+                      receipts[offset + i],
+                      style: style,
+                      compact: size >= 4,
+                      qrSize: size >= 4 ? 68 : 104,
+                      fullPage: size == 1,
+                      copyBadge: 'Локальная копия',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ]),
+      ));
+    }
+    return doc.save();
+  }
+
   /// Генерирует PDF-байты чека в выбранном макете, стандарте и секторе.
   static Future<Uint8List> generate({
     required ReceiptDataModel data,
@@ -88,7 +187,9 @@ class ReceiptPdfGenerator {
     final baseTheme = pw.ThemeData.withFont(base: regularFont, bold: boldFont);
     final doc = pw.Document(
       theme: baseTheme,
-      title: 'Чек ${data.receiptNumber}',
+      title: style == ReceiptDisplayStyle.epd43
+          ? 'Платёжный документ ${data.receiptNumber}'
+          : 'Чек ${data.receiptNumber}',
       author: data.org['name'] ?? 'ТеплоСервис',
     );
 

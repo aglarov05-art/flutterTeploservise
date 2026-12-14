@@ -48,6 +48,20 @@ class OrganizationFunctionSelector extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showDescriptions && onChanged != null) ...[
+          Text(
+            'В режимах «Только РСО» и «УК + РСО» дома без котельной снимаются '
+            'с баланса и исключаются из начислений и отчётов. При переходе '
+            'в «Только УК» автоматически вернутся на баланс только дома, '
+            'снятые по этой причине.',
+            style: TextStyle(
+              color: cs.onSurfaceVariant,
+              fontSize: 13,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         for (int i = 0; i < OrganizationFunction.values.length; i++) ...[
           if (i > 0) const SizedBox(height: 8),
           _buildOptionTile(

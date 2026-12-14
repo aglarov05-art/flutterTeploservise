@@ -5,6 +5,8 @@ import '../models/organization_models.dart';
 import '../providers/organization_providers.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
+import '../utils/network_errors.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/offline_guard.dart';
 import '../widgets/organization_function_selector.dart';
@@ -82,7 +84,9 @@ class _OrganizationsScreenState extends ConsumerState<OrganizationsScreen> {
           icon: Icons.error_outline_rounded,
           iconColor: AppTheme.red(context),
           title: 'Не удалось загрузить организации',
-          subtitle: '$e',
+          subtitle: isNetworkError(e)
+              ? 'На устройстве ещё нет списка организаций. Обновите его при подключении.'
+              : ErrorMessageMapper.map(e),
           action: FilledButton(
             onPressed: () => ref.invalidate(organizationsProvider),
             child: const Text('Повторить'),

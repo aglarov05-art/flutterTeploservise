@@ -16,8 +16,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
 import '../../screens/meters/meter_detail_screen.dart';
-import '../../services/base_api_service.dart';
 import '../../services/meter_service.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/upload_file.dart';
 import '../ios_ui.dart';
@@ -82,7 +82,9 @@ class MeterGisExchangeSheet extends ConsumerStatefulWidget {
 }
 
 class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, RealtimeScreenMixin<MeterGisExchangeSheet> {
+  int _historySeq = 0;
+  int _locationsSeq = 0;
   late final TabController _tabController;
 
   // ── Вкладка 1: Выгрузка ──
@@ -93,6 +95,8 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   List<int>? _lockedMeterIds;
   List<Map<String, dynamic>> _locations = const [];
   bool _validating = false;
+  bool _lostSelection = false;
+  int _validationSeq = 0;
   bool _exporting = false;
   MeterValidationReport? _validationReport;
   String? _exportError;
@@ -180,6 +184,16 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         _loadHistory();
       }
     });
+    subscribeRealtime(
+      const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
+      readsFromServer: true,
+      onEvents: (events) async {
+        if (events.any((e) => e.matchesEntity('saved_location'))) await _loadLocations();
+        if (!mounted) return;
+        if (_tabController.index == 2) _loadHistory(silent: true);
+        _runValidate();
+      },
+    );
     _loadLocations();
     _runValidate();
     if (_tabController.index == 2) {
@@ -205,18 +219,30 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   }
 
   Future<void> _loadLocations() async {
+    final request = ++_locationsSeq;
     try {
-      final resp = await ref.read(dioProvider).get<dynamic>('/locations/');
-      final raw = resp.data;
-      final list = (raw is List ? raw : const [])
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m))
-          .toList();
-      if (mounted) setState(() => _locations = list);
+      final list = await ref.read(meterServiceProvider).listLocations();
+      if (!mounted || request != _locationsSeq) return;
+      setState(() {
+        _locations = list;
+        if (_lockedMeterIds == null && _selectedLocationIds.isNotEmpty) {
+          final active = list.map((row) => row['id']).whereType<int>().toSet();
+          if (!active.containsAll(_selectedLocationIds)) {
+            // Пустой фильтр означал бы экспорт всех домов.
+            _lostSelection = true;
+            _selectedLocationIds.retainAll(active);
+            ++_validationSeq;
+            _validating = false;
+            _validationReport = null;
+          }
+        }
+      });
     } catch (_) {}
   }
 
   Future<void> _runValidate() async {
+    if (_lostSelection) return;
+    final seq = ++_validationSeq;
     setState(() {
       _validating = true;
       _exportError = null;
@@ -231,13 +257,13 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
             period: _exportMode == 'info' ? null : _period,
             includeUnexportedOnly: _includeUnexportedOnly,
           );
-      if (!mounted) return;
+      if (!mounted || seq != _validationSeq) return;
       setState(() {
         _validationReport = report;
         _validating = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _validationSeq) return;
       setState(() {
         _validating = false;
         _exportError = extractMeterError(e).message;
@@ -246,6 +272,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   }
 
   Future<void> _runExport({required bool onlyValid}) async {
+    if (_lostSelection || _validating || _exporting) return;
     setState(() {
       _exporting = true;
       _exportError = null;
@@ -367,9 +394,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
     }
   }
 
-  Future<void> _loadHistory() async {
+  Future<void> _loadHistory({bool silent = false}) async {
+    final request = ++_historySeq;
     setState(() {
-      _loadingHistory = true;
+      if (!silent) _loadingHistory = true;
       _historyError = null;
     });
     try {
@@ -379,7 +407,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         svc.listGisBatches(limit: 50),
         svc.listGisTemplates(),
       ]);
-      if (!mounted) return;
+      if (!mounted || request != _historySeq) return;
       setState(() {
         _manualActions = results[0] as List<MeterGisManualAction>;
         _batches = results[1] as List<MeterGisBatchModel>;
@@ -387,7 +415,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         _loadingHistory = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _historySeq) return;
       setState(() {
         _loadingHistory = false;
         _historyError = extractMeterError(e).message;
@@ -575,6 +603,28 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         ],
 
         if (_locations.isNotEmpty && _lockedMeterIds == null) ...[
+          if (_locations.length > 12)
+            DropdownMenu<int>(
+              key: ValueKey(_selectedLocationIds.length),
+              expandedInsets: EdgeInsets.zero,
+              menuHeight: 300,
+              enableFilter: true,
+              requestFocusOnTap: true,
+              label: const Text('Добавить дом по адресу'),
+              dropdownMenuEntries: [
+                for (final loc in _locations)
+                  if (!_selectedLocationIds.contains(loc['id']))
+                    DropdownMenuEntry(
+                      value: (loc['id'] as num).toInt(),
+                      label: loc['name']?.toString() ?? 'Дом #${loc['id']}',
+                    ),
+              ],
+              onSelected: (id) {
+                if (id == null) return;
+                setState(() => _selectedLocationIds.add(id));
+                _runValidate();
+              },
+            ),
           Wrap(
             spacing: 6,
             runSpacing: 4,
@@ -587,8 +637,8 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                   _runValidate();
                 },
               ),
-              for (final loc in _locations.take(12))
-                if (loc['id'] != null)
+              for (final loc in _locations)
+                if (_locations.length <= 12 || _selectedLocationIds.contains(loc['id']))
                   FilterChip(
                     label: Text(
                       loc['name']?.toString() ?? 'Дом #${loc['id']}',
@@ -614,7 +664,19 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         ],
 
         // ── Итог предпроверки ──
-        if (_validating)
+        if (_lostSelection) ...[
+          Text('Список доступных домов изменился. Проверьте выбор для выгрузки.',
+              style: TextStyle(color: red)),
+          TextButton(
+            onPressed: () {
+              setState(() => _lostSelection = false);
+              _runValidate();
+            },
+            child: Text(_selectedLocationIds.isEmpty
+                ? 'Проверить все дома'
+                : 'Проверить выбранные дома'),
+          ),
+        ] else if (_validating)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 20),
             child: Center(child: CircularProgressIndicator()),

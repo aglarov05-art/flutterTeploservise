@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,6 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/boiler_house_models.dart';
 import '../models/import_policy_models.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/offline_cache_store.dart';
+import '../services/offline_resolver_domains.dart';
 import '../services/base_api_service.dart';
 import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
@@ -20,14 +21,21 @@ import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
+import '../widgets/gis_preflight_card.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../widgets/meters/meter_help_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import 'accounts_list_screen.dart';
+import 'address_book_screen.dart';
 import 'gis_transfer_screen.dart';
+import 'incident_list_screen.dart';
+import 'payment_documents_screen.dart';
+import 'reports/payments_register_screen.dart';
 import 'gis_executors_screen.dart';
 import 'import_center/import_center_screen.dart';
 import 'meters/meters_screen.dart';
+import 'org_requisites_screen.dart';
 
 /// Допустимые расширения для загрузки шаблонов и выгрузок ГИС ЖКХ
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
@@ -52,14 +60,31 @@ final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
           'gis_parameter',
           'gis_account_basis',
           'gis_executor',
+          'gis_pd_penalty',
+          'gis_pd_debt',
+          'gis_pd_energy',
+          'gis_pd_requisite',
+          'gis_pd_service_status',
+          'gis_pd_payment_notice',
+          'org_requisites',
+          'meter_gis_batch',
+          'meter_settings',
           'meter',
           'meter_value',
         },
-        window: const Duration(milliseconds: 300),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
-  return ref.watch(gisServiceProvider).getTemplates();
+  final offline = ref.watch(isOfflineProvider);
+  if (!ref.watch(permissionStateProvider).hasPermission(PermissionKey.dataExport)) return [];
+  try {
+    return await ref.watch(gisServiceProvider).getTemplates();
+  } on DioException {
+    // Шаблоны и проверка экспорта не должны блокировать локальные карточки.
+    if (offline) return [];
+    rethrow;
+  }
 });
 
 /// Котельные для выбора при загрузке шаблонов МКД и ЛС.
@@ -68,9 +93,14 @@ final gisBoilerHousesProvider =
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
-      .onEntitiesCoalesced({'boiler_house'}, window: const Duration(milliseconds: 150))
+      .onEntitiesCoalesced({'boiler_house'}, readsFromServer: true)
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);
+  if (ref.watch(isOfflineProvider)) {
+    if (!ref.watch(permissionStateProvider).hasPermission(PermissionKey.boilerHouseRead)) return [];
+    final rows = await ref.watch(offlineCacheStoreProvider).getBoilerHousesAsApiJson();
+    return rows.map(BoilerHouseResponse.fromJson).toList();
+  }
   return ref.watch(boilerHouseServiceProvider).getAllBoilerHouses();
 });
 
@@ -105,7 +135,7 @@ class GisScreen extends ConsumerStatefulWidget {
   ConsumerState<GisScreen> createState() => _GisScreenState();
 }
 
-/// 5 независимых направлений работы с ГИС ЖКХ.
+/// 6 независимых направлений работы с ГИС ЖКХ.
 enum _GisSectionTab {
   housesAndAccounts(
     label: '1. Дома и счета',
@@ -149,6 +179,56 @@ enum _GisSectionTab {
   });
 }
 
+/// Краткая сводка по фактически сохранённым данным устройства. Решение
+/// о допустимости выгрузки принимает сервер при восстановлении связи.
+final _gisOfflineSummary = FutureProvider.autoDispose.family<String, _GisSectionTab>((ref, tab) async {
+  final grants = ref.watch(permissionStateProvider);
+  final store = ref.watch(offlineCacheStoreProvider);
+  final lines = <String>[];
+  Future<int> count(String sql) async => (await store.database
+      .customSelect('SELECT count(*) AS n FROM $sql').getSingle()).read<int>('n');
+  switch (tab) {
+    case _GisSectionTab.housesAndAccounts:
+      if (grants.hasPermission(PermissionKey.savedLocationRead)) {
+        final houses = (await store.getSavedLocationsAsApiJson()).where((h) => h['is_off_balance'] != true);
+        final missing = houses.where((h) => '${h['fias_house_guid'] ?? ''}'.trim().isEmpty).length;
+        lines.add('Домов на балансе: ${houses.length}, без ФИАС: $missing');
+      }
+      if (grants.hasPermission(PermissionKey.accountRead)) {
+        final accounts = await count("cached_records WHERE collection='account'");
+        final missing = await count(r"cached_records WHERE collection='account' AND trim(coalesce(json_extract(body,'$.jku_identifier'),''))=''");
+        lines.add('Лицевых счетов: $accounts, без ИЖКУ: $missing');
+      }
+    case _GisSectionTab.billingPd:
+      if (grants.hasPermission(PermissionKey.accountRead)) {
+        final docs = await count(r"cached_records WHERE collection='payment_document' AND coalesce(json_extract(body,'$.import_source'),'') NOT GLOB 'debt_backfill_*'");
+        lines.add('Платёжных документов за все месяцы без расчётной истории: $docs');
+      }
+    case _GisSectionTab.paymentsAndKvit:
+      if (grants.hasPermission(PermissionKey.accountRead)) {
+        final n = await count(r"cached_records WHERE collection='cashier_operation' AND json_extract(body,'$.operation_type')='payment' AND coalesce(json_extract(body,'$.is_undone'),0)=0");
+        final notices = await count("cached_records WHERE collection='gis_pd_payment_notice'");
+        lines.add('Учтённых оплат в кассе: $n, извещений ГИС: $notices');
+      }
+    case _GisSectionTab.appeals:
+      if (grants.hasPermission(PermissionKey.incidentRead)) {
+        final n = await count("incidents WHERE coalesce(gis_appeal_guid,gis_appeal_number,'')<>''");
+        lines.add('Обращений из ГИС: $n');
+      }
+    case _GisSectionTab.houseWorks:
+      if (grants.hasPermission(PermissionKey.savedLocationRead)) {
+        final data = await OfflineResolverDomains.resolve(store, '/house-works/summary', {});
+        if (data is Map) lines.add('Домов с перечнем работ: ${data['houses']}');
+      }
+    case _GisSectionTab.meters:
+      if (grants.hasPermission(PermissionKey.meterRead)) {
+        final stats = await OfflineResolverDomains.resolve(store, '/meters/stats', {});
+        if (stats is Map) lines.add('Приборов учёта: ${stats['total']}, требуют действий в ГИС: ${stats['gis_needs_action']}');
+      }
+  }
+  return lines.join('\n');
+});
+
 class _GisScreenState extends ConsumerState<GisScreen> {
   String? _busyKind;
   DateTime? _pdPeriod;
@@ -163,6 +243,19 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       fileName.toLowerCase().endsWith('.zip') ? 'application/zip' : _mime;
 
   bool get _busy => _busyKind != null;
+
+  GisPdPeriod get _selection =>
+      (period: _pdPeriod, from: _pdPeriodFrom, to: _pdPeriodTo);
+
+  void _refreshPreflight() => ref.invalidate(gisPreflightProvider(_selection));
+
+  Future<void> _openRequisites() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => const OrgRequisitesScreen()),
+    );
+    if (mounted) _refreshPreflight();
+  }
 
   // ─────────────────────────── экспорт ───────────────────────────
 
@@ -223,6 +316,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             from: range.from,
             to: range.to,
             onlyUnsent: range.onlyUnsent,
+            markSent: range.markSent,
           );
           break;
         case 'works':
@@ -246,6 +340,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       );
       if (mounted) await _showExportResult(title, result);
     } catch (e) {
+      if (mounted && e is DioException && e.response?.statusCode == 422) {
+        _refreshPreflight();
+      }
       _toast(_errorText(e), isError: true);
     } finally {
       if (mounted) setState(() => _busyKind = null);
@@ -259,14 +356,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// (ФИАС у дома, идентификатор ЖКУ у лицевого счёта) портал не примет,
   /// и её нужно сначала дозаполнить.
   Future<void> _showExportResult(String title, GisExportResult r) async {
-    if (!r.hasStats) {
-      _toast('Файл готов. Загрузите его в личном кабинете ГИС ЖКХ.');
-      return;
-    }
-
-    if (r.skipped == 0 && (r.exported > 0 || r.warnings.isEmpty)) {
-      _toast('Файл готов: ${r.exported} записей. '
-          'Загрузите его в личном кабинете ГИС ЖКХ.');
+    const archiveHint = 'Распакуйте ZIP и загрузите каждый файл в ГИС ЖКХ.';
+    if (!r.hasIssues) {
+      final total = r.hasStats ? 'Записей в выгрузке ${r.exported}. ' : '';
+      final next = r.isArchive
+          ? archiveHint
+          : 'Загрузите файл в личном кабинете ГИС ЖКХ.';
+      _toast('$total$next');
       return;
     }
 
@@ -296,6 +392,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (r.isArchive) ...[
+                          const Text(archiveHint),
+                          const SizedBox(height: 10),
+                        ],
                         if (r.notInWork > 0) ...[
                           IosGlassCard(
                             tintColor: AppTheme.orange(ctx),
@@ -356,15 +456,16 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          'Портал сопоставляет записи по идентификаторам (ИЖКУ, ЕЛС, ФИАС). '
-                          'Записи без обязательных идентификаторов вынесены из файла, чтобы портал не отклонил весь пакет.',
-                          style: TextStyle(
-                              fontSize: 12,
-                              height: 1.35,
-                              color: cs.onSurface.withAlpha(170)),
-                        ),
+                        if (r.problems > 0) ...[
+                          const SizedBox(height: 10),
+                          Text(
+                            'Проверьте список проблем и исправьте данные перед повторной выгрузкой.',
+                            style: TextStyle(
+                                fontSize: 12,
+                                height: 1.35,
+                                color: cs.onSurface.withAlpha(170)),
+                          ),
+                        ],
                         if (r.warnings.isNotEmpty) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(
@@ -392,8 +493,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                           ),
                         ],
                         const SizedBox(height: 16),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          spacing: 8,
                           children: [
                             if (r.problems > 0) ...[
                               OutlinedButton.icon(
@@ -405,7 +507,6 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     size: 17, color: AppTheme.red(ctx)),
                                 label: const Text('Скачать файл проблем'),
                               ),
-                              const SizedBox(width: 8),
                             ],
                             FilledButton(
                               onPressed: () => Navigator.pop(ctx),
@@ -683,7 +784,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                             lastDate: DateTime(now.year + 2, 12, 31),
                                             helpText: 'Начало периода (От)',
                                           );
-                                          if (picked != null) {
+                                          if (picked != null && ctx.mounted) {
                                             setDialog(() {
                                               from = DateTime(picked.year, picked.month, picked.day);
                                               if (to != null && to!.isBefore(from!)) {
@@ -710,7 +811,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                             lastDate: DateTime(now.year + 2, 12, 31),
                                             helpText: 'Конец периода (До)',
                                           );
-                                          if (picked != null) {
+                                          if (picked != null && ctx.mounted) {
                                             setDialog(() {
                                               to = DateTime(picked.year, picked.month, picked.day);
                                               if (from != null && from!.isAfter(to!)) {
@@ -738,7 +839,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                           lastYear: now.year + 2,
                                           title: 'Месяц оплат',
                                         );
-                                        if (picked != null) {
+                                        if (picked != null && ctx.mounted) {
                                           setDialog(() {
                                             from = DateTime(picked.year, picked.month, 1);
                                             to = DateTime(picked.year, picked.month + 1, 0);
@@ -815,7 +916,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                       final upload = pf != null
                                           ? UploadFile.fromPlatformFile(pf)
                                           : null;
-                                      if (upload != null) {
+                                      if (upload != null && ctx.mounted) {
                                         setDialog(() {
                                           noticesFile = upload;
                                           noticesName = upload.name;
@@ -944,7 +1045,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                           lastDate: DateTime(now.year + 2, 12, 31),
                                           helpText: 'Начало периода (От)',
                                         );
-                                        if (picked != null) {
+                                        if (picked != null && ctx.mounted) {
                                           setDialog(() {
                                             from = DateTime(picked.year, picked.month, picked.day);
                                             if (to != null && to!.isBefore(from!)) {
@@ -971,7 +1072,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                           lastDate: DateTime(now.year + 2, 12, 31),
                                           helpText: 'Конец периода (До)',
                                         );
-                                        if (picked != null) {
+                                        if (picked != null && ctx.mounted) {
                                           setDialog(() {
                                             to = DateTime(picked.year, picked.month, picked.day);
                                             if (from != null && from!.isAfter(to!)) {
@@ -999,7 +1100,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                         lastYear: now.year + 2,
                                         title: 'Месяц оплат',
                                       );
-                                      if (picked != null) {
+                                      if (picked != null && ctx.mounted) {
                                         setDialog(() {
                                           from = DateTime(picked.year, picked.month, 1);
                                           to = DateTime(picked.year, picked.month + 1, 0);
@@ -1058,7 +1159,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       lastYear: now.year + 2,
       title: 'Расчётный период ПД (1 месяц)',
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         _pdPeriod = DateTime(picked.year, picked.month);
         _pdPeriodFrom = null;
@@ -1076,7 +1177,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       lastYear: now.year + 2,
       title: 'Начальный месяц ПД (От)',
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         _pdPeriod = null;
         _pdPeriodFrom = DateTime(picked.year, picked.month);
@@ -1096,7 +1197,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       lastYear: now.year + 2,
       title: 'Конечный месяц ПД (До)',
     );
-    if (picked != null) {
+    if (picked != null && mounted) {
       setState(() {
         _pdPeriod = null;
         _pdPeriodTo = DateTime(picked.year, picked.month);
@@ -1119,33 +1220,57 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
-  String _errorText(Object e) {
-    if (e is DioException) {
-      var data = e.response?.data;
-      // Выгрузки идут с ResponseType.bytes — тело ошибки приходит байтами.
-      // Без разбора пользователь видел только «status code of 400».
-      if (data is List<int>) {
-        try {
-          data = jsonDecode(utf8.decode(data));
-        } catch (_) {
-          data = null;
-        }
-      } else if (data is String) {
-        try {
-          data = jsonDecode(data);
-        } catch (_) {}
-      }
-      final detail = data is Map ? data['detail']?.toString() : null;
-      if (detail != null && detail.startsWith('permission_denied')) {
-        return 'Нет прав на обмен данными с ГИС';
-      }
-      if (e.response?.statusCode == 503) {
-        return detail ?? 'Шаблоны ГИС не установлены на сервере';
-      }
-      return detail ?? e.message ?? 'Ошибка сети';
-    }
-    return e.toString();
+  bool _queued(Map<String,dynamic> data, {bool preview = false}) {
+    if (data['offline_queued'] != true) return false;
+    _toast(preview
+        ? 'Файлы сохранены для проверки после подключения. Импорт пока не выполнен.'
+        : 'Шаблоны сохранены в очереди. Привязка к домам выполнится после подключения.');
+    return true;
   }
+
+  Widget _offlineOverview(PermissionSnapshot perms) {
+    final summary = ref.watch(_gisOfflineSummary(_activeTab));
+    final buttons = <Widget>[];
+    void link(String permission, String label, Widget screen) {
+      if (!perms.hasPermission(permission)) return;
+      buttons.add(TextButton(
+        child: Text(label),
+        onPressed: () async {
+          await Navigator.of(context).push(MaterialPageRoute(builder: (_) => screen));
+          if (mounted) ref.invalidate(_gisOfflineSummary(_activeTab));
+        },
+      ));
+    }
+    switch (_activeTab) {
+      case _GisSectionTab.housesAndAccounts:
+        link(PermissionKey.savedLocationRead, 'Адресная база', const AddressBookScreen());
+        link(PermissionKey.accountRead, 'Открыть лицевые счета', const AccountsListScreen());
+      case _GisSectionTab.billingPd:
+        link(PermissionKey.accountRead, 'Открыть платёжные документы', const PaymentDocumentsScreen());
+        link(PermissionKey.accountRead, 'Реквизиты', const OrgRequisitesScreen());
+      case _GisSectionTab.paymentsAndKvit:
+        link(PermissionKey.accountRead, 'Реестр оплат', const PaymentsRegisterScreen());
+      case _GisSectionTab.appeals:
+        link(PermissionKey.incidentRead, 'Открыть обращения', const IncidentListScreen());
+      case _GisSectionTab.houseWorks:
+        link(PermissionKey.savedLocationRead, 'Перейти к домам', const AddressBookScreen());
+      case _GisSectionTab.meters:
+        link(PermissionKey.meterRead, 'Открыть очередь ГИС', const MetersScreen(initialTab: 3));
+    }
+    return IosGlassCard(
+      key: ValueKey('gis_offline_${_activeTab.name}'),
+      padding: const EdgeInsets.all(14),
+      margin: const EdgeInsets.only(bottom: 14),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('Сохранено на устройстве', style: TextStyle(fontWeight: FontWeight.w600)),
+        if (summary.asData?.value.isNotEmpty == true) Text(summary.requireValue),
+        const Text('Проверка и выгрузка на портал доступны после подключения.'),
+        if (buttons.isNotEmpty) Wrap(spacing: 8, children: buttons),
+      ]),
+    );
+  }
+
+  String _errorText(Object e) => gisErrorText(e);
 
   // ─────────────────────────── интерфейс ───────────────────────────
 
@@ -1153,14 +1278,23 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Widget build(BuildContext context) {
     final templates = ref.watch(gisTemplatesProvider);
     final perms = ref.watch(permissionStateProvider);
-    final canExport = perms.hasPermission(PermissionKey.dataExport);
+    final offline = ref.watch(isOfflineProvider);
+    final canExport = !offline && perms.hasPermission(PermissionKey.dataExport);
     final canImport = perms.hasPermission(PermissionKey.dataImport);
+    final financialTab = _activeTab == _GisSectionTab.paymentsAndKvit;
+    final check = canExport && (financialTab ||
+            _activeTab == _GisSectionTab.housesAndAccounts ||
+            _activeTab == _GisSectionTab.billingPd)
+        ? ref.watch(gisPreflightProvider(_selection))
+        : null;
+    final blocked = check?.asData?.value.valid == false;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('ГИС ЖКХ'),
         actions: [
           // Справочник исполнителей: от кого уходят ответы на обращения.
+          if (perms.hasPermission(PermissionKey.incidentRead))
           IosCircleIconButton(
             icon: Icons.people_outline_rounded,
             tooltip: 'Исполнители ГИС ЖКХ',
@@ -1174,7 +1308,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
-            onPressed: _busy ? null : () => ref.invalidate(gisTemplatesProvider),
+            onPressed: _busy ? null : () {
+              ref.invalidate(gisTemplatesProvider);
+              ref.invalidate(_gisOfflineSummary(_activeTab));
+              _refreshPreflight();
+            },
           ),
           const SizedBox(width: 12),
         ],
@@ -1205,10 +1343,25 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   const SizedBox(height: 14),
                   _buildSectionTabBar(),
                   const SizedBox(height: 14),
+                  if (offline) _offlineOverview(perms),
+                  if (check != null && (!financialTab || blocked))
+                    GisPreflightCard(
+                      selection: _selection,
+                      check: check,
+                      busy: _busy,
+                      requisitesOnly: financialTab,
+                      onRefresh: _refreshPreflight,
+                      onRequisites: perms.hasPermission(PermissionKey.accountRead)
+                          ? _openRequisites
+                          : null,
+                      onProblems: _downloadPdProblems,
+                      onPickMonth: _pickPeriod,
+                    ),
                   ..._buildActiveSectionContent(
                     byKind: byKind,
                     canExport: canExport,
                     canImport: canImport,
+                    blocked: blocked,
                   ),
                 ],
               ),
@@ -1249,7 +1402,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                               icon: Icons.error_outline_rounded,
                               iconColor: AppTheme.red(ctx),
                               title: 'Ошибка загрузки',
-                              subtitle: '${snap.error}',
+                              subtitle: _errorText(snap.error!),
                             )
                           : Builder(builder: (_) {
                               final data = snap.data?.data as Map<String, dynamic>? ?? {};
@@ -1349,7 +1502,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
-  Widget _worksExportEntry({required bool canExport, required bool canImport}) {
+  Widget _worksExportEntry({
+    required bool canExport,
+    required bool canImport,
+    required bool hasBlank,
+  }) {
     final isBusy = _busyKind == 'export_works';
     final isUploading = _busyKind == 'upload_works_templates';
     final cs = Theme.of(context).colorScheme;
@@ -1386,7 +1543,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 icon: Icons.summarize_outlined,
                 iconColor: Colors.deepPurple,
                 tooltip: 'Сводка по домам',
-                onPressed: _showWorksSummary,
+                onPressed: ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead) ? _showWorksSummary : null,
               ),
               const SizedBox(width: 6),
               if (canExport)
@@ -1406,6 +1563,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       ),
             ],
           ),
+          if (canExport && hasBlank)
+            TextButton.icon(
+              onPressed: _busy
+                  ? null
+                  : () => _downloadBlank('works', 'Перечень работ и услуг'),
+              icon: const Icon(Icons.description_outlined, size: 18),
+              label: const Text('Скачать пустой шаблон'),
+            ),
           if (canImport) ...[
             const SizedBox(height: 12),
             // Кнопка загрузки пустых шаблонов с портала.
@@ -1796,12 +1961,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         .map(UploadFile.fromPlatformFile)
         .whereType<UploadFile>()
         .toList();
-    if (uploads.isEmpty) return;
+    if (uploads.isEmpty || !mounted) return;
 
     setState(() => _busyKind = 'upload_plan_templates');
     try {
       final service = ref.read(gisServiceProvider);
       final data = await service.uploadPlanTemplateFiles(uploads);
+      if (_queued(data)) return;
       final total = data['total'] as int? ?? 0;
       final parsed = (data['parsed'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
@@ -1874,11 +2040,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                               onPressed: () async {
                                 final house = await _pickPlanTemplateHouse(
                                     '${nf['file']}');
-                                if (house == null) return;
+                                if (house == null || !ctx.mounted) return;
                                 try {
                                   final guid = '${nf['work_list_guid'] ?? nf['house_guid'] ?? ''}';
                                   final r = await service.bindPlanTemplate(
                                       guid, house['id'] as int);
+                                  if (!ctx.mounted) return;
                                   setLocal(() {
                                     notFound.remove(nf);
                                     matched.add({
@@ -2210,12 +2377,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         .map(UploadFile.fromPlatformFile)
         .whereType<UploadFile>()
         .toList();
-    if (uploads.isEmpty) return;
+    if (uploads.isEmpty || !mounted) return;
 
     setState(() => _busyKind = 'upload_report_templates');
     try {
       final service = ref.read(gisServiceProvider);
       final data = await service.uploadReportTemplateFiles(uploads);
+      if (_queued(data)) return;
       final total = data['total'] as int? ?? 0;
       final parsed = (data['parsed'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
@@ -2287,11 +2455,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                               onPressed: () async {
                                 final house = await _pickReportTemplateHouse(
                                     '${nf['file']}');
-                                if (house == null) return;
+                                if (house == null || !ctx.mounted) return;
                                 try {
                                   final guid = '${nf['reporting_period_guid'] ?? ''}';
                                   final r = await service.bindReportTemplate(
                                       guid, house['id'] as int);
+                                  if (!ctx.mounted) return;
                                   setLocal(() {
                                     notFound.remove(nf);
                                     matched.add({
@@ -2403,12 +2572,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         .map(UploadFile.fromPlatformFile)
         .whereType<UploadFile>()
         .toList();
-    if (uploads.isEmpty) return;
+    if (uploads.isEmpty || !mounted) return;
 
     setState(() => _busyKind = 'upload_works_templates');
     try {
       final service = ref.read(gisServiceProvider);
       final data = await service.uploadWorksTemplateFiles(uploads);
+      if (_queued(data)) return;
       final saved = data['saved'] as int? ?? 0;
       final total = data['total'] as int? ?? 0;
       final notFound = (data['not_found'] as List? ?? const [])
@@ -2466,11 +2636,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                               onPressed: () async {
                                 final house = await _pickTemplateHouse(
                                     '${nf['file']}');
-                                if (house == null) return;
+                                if (house == null || !ctx.mounted) return;
                                 try {
                                   final r = await service.bindWorksTemplate(
                                       '${nf['house_guid']}',
                                       house['id'] as int);
+                                  if (!ctx.mounted) return;
                                   setLocal(() {
                                     notFound.remove(nf);
                                     matched.add({
@@ -2771,12 +2942,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         .map(UploadFile.fromPlatformFile)
         .whereType<UploadFile>()
         .toList();
-    if (uploads.isEmpty) return;
+    if (uploads.isEmpty || !mounted) return;
 
     setState(() => _busyKind = 'import_pd_batch');
     try {
       final service = ref.read(gisServiceProvider);
-      final data = await service.importPaymentDocumentsBatch(uploads);
+      final data = await service.importPaymentDocumentsBatch(uploads, dryRun: ref.read(isOfflineProvider));
+      if (_queued(data, preview: true)) return;
       final created = data['created'] as int? ?? 0;
       final updated = data['updated'] as int? ?? 0;
       final skipped = data['skipped'] as int? ?? 0;
@@ -2937,6 +3109,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             child: Material(
               color: Colors.transparent,
               child: InkWell(
+                key: ValueKey('gis_tab_${tab.name}'),
                 onTap: () => setState(() => _activeTab = tab),
                 borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
                 child: AnimatedContainer(
@@ -3100,6 +3273,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     GisTemplateInfo t, {
     required bool canExport,
     required bool canImport,
+    bool blocked = false,
   }) {
     return _TemplateCard(
       info: t,
@@ -3126,7 +3300,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                 _pdPeriodTo = null;
               })
           : null,
-      onExport: () => _export(t.kind, t.title),
+      onExport: blocked ? null : () => _export(t.kind, t.title),
       onImport: () => _openImportCenterForKind(t.kind),
       onBlank: () => _downloadBlank(t.kind, t.title),
     );
@@ -3136,6 +3310,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     required Map<String, GisTemplateInfo> byKind,
     required bool canExport,
     required bool canImport,
+    required bool blocked,
   }) {
     switch (_activeTab) {
       case _GisSectionTab.housesAndAccounts:
@@ -3183,7 +3358,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           const GisKvitChecklistCard(),
           const SizedBox(height: 14),
           if (pd != null)
-            _buildSingleTemplateCard(pd, canExport: canExport, canImport: canImport),
+            _buildSingleTemplateCard(pd, canExport: canExport, canImport: canImport, blocked: blocked),
           if (canImport) ...[
             const SizedBox(height: 10),
             _portalPdBatchImportEntry(badgeLabel: 'Шаг 2 — Загрузить результат / выгрузки ПД с сайта'),
@@ -3230,13 +3405,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             const SizedBox(height: 10),
           ],
           if (payments != null)
-            _buildSingleTemplateCard(payments, canExport: canExport, canImport: canImport),
+            _buildSingleTemplateCard(payments, canExport: canExport, canImport: canImport, blocked: blocked),
           if (canImport) ...[
             _noticesEntry(),
             const SizedBox(height: 10),
           ],
           if (kvit != null)
-            _buildSingleTemplateCard(kvit, canExport: canExport, canImport: canImport),
+            _buildSingleTemplateCard(kvit, canExport: canExport, canImport: canImport, blocked: blocked),
         ];
 
       case _GisSectionTab.appeals:
@@ -3266,7 +3441,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          _executorsEntry(),
+          if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.incidentRead)) _executorsEntry(),
           const SizedBox(height: 10),
           if (appeals != null)
             _buildSingleTemplateCard(appeals, canExport: canExport, canImport: canImport),
@@ -3298,8 +3473,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          if (canExport || canImport) ...[
-            _worksExportEntry(canExport: canExport, canImport: canImport),
+          if (canExport || canImport || ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationRead)) ...[
+            _worksExportEntry(
+              canExport: canExport,
+              canImport: canImport,
+              hasBlank: byKind['works']?.available == true,
+            ),
             const SizedBox(height: 10),
             _workPlansExportEntry(canExport: canExport, canImport: canImport),
             const SizedBox(height: 10),
@@ -3532,7 +3711,7 @@ class _TemplateCard extends StatelessWidget {
   final VoidCallback? onPickPeriodFrom;
   final VoidCallback? onPickPeriodTo;
   final VoidCallback? onClearPeriod;
-  final VoidCallback onExport;
+  final VoidCallback? onExport;
   final VoidCallback onImport;
   final VoidCallback onBlank;
 

@@ -7,6 +7,8 @@ import '../models/account_dossier_360_models.dart';
 import '../models/permission_key.dart';
 import '../services/account_dossier_360_service.dart';
 import '../services/permission_service.dart';
+import '../services/realtime_event_bus.dart';
+import '../utils/realtime_screen_mixin.dart';
 import '../utils/app_theme.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
@@ -36,7 +38,10 @@ class AccountDossier360Screen extends ConsumerStatefulWidget {
 }
 
 class _AccountDossier360ScreenState
-    extends ConsumerState<AccountDossier360Screen> {
+    extends ConsumerState<AccountDossier360Screen>
+    with RealtimeScreenMixin<AccountDossier360Screen> {
+  int _request = 0;
+  bool _deleted = false;
   AccountDossier360Response? _data;
   bool _loading = true;
   bool _enriching = false;
@@ -49,9 +54,50 @@ class _AccountDossier360ScreenState
     super.initState();
     _tabIndex = widget.initialTab.clamp(0, 2);
     _load();
+    subscribeRealtime(
+      const {
+        'account', 'resident', 'resident_profile', 'resident_document',
+        'legal_case', 'incident', 'gis_appeal', 'payment_document',
+        'cashier_operation', 'payment_promise', 'whatsapp_dialog',
+        'whatsapp_campaign', 'debt_notice', 'receipt_reconcile',
+      },
+      where: (event) {
+        if (event.isSystemReload) return true;
+        if (event.entityType == 'account') return event.affectsId(widget.accountId);
+        final owner = event.entityData?['account_id'] ?? event.changes?['account_id'] ??
+            (event.parentType == 'account' ? event.parentId : null);
+        return owner == null || owner.toString() == widget.accountId.toString();
+      },
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((event) => event.entityType == 'account' &&
+            event.action == RealtimeAction.delete && event.affectsId(widget.accountId))) {
+          _handleDeleted();
+          return;
+        }
+        _load(silent: true);
+      },
+    );
+  }
+
+  void _handleDeleted() {
+    if (_deleted || !mounted) return;
+    _deleted = true;
+    ++_request;
+    setState(() {
+      _data = null;
+      _loading = false;
+      _error = 'Лицевой счёт удалён на другом устройстве';
+    });
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isFirst && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    }
   }
 
   Future<void> _load({bool silent = false}) async {
+    if (_deleted) return;
+    final request = ++_request;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -62,17 +108,21 @@ class _AccountDossier360ScreenState
       final resp = await ref
           .read(accountDossier360ServiceProvider)
           .fetchDossier360(widget.accountId);
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _data = resp;
         _loading = false;
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
+      if (e is DioException && e.response?.statusCode == 404) {
+        _handleDeleted();
+        return;
+      }
       setState(() {
         _loading = false;
-        _error = _errMsg(e);
+        if (!silent || _data == null) _error = _errMsg(e);
       });
     }
   }

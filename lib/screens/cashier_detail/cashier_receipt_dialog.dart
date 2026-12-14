@@ -10,6 +10,8 @@ import '../../services/file_export_helper.dart';
 import '../../services/offline_cache_store.dart';
 import '../../services/print_service.dart';
 import '../../services/receipt_pdf_generator.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
@@ -52,7 +54,10 @@ class CashierReceiptDialog extends ConsumerStatefulWidget {
       _CashierReceiptDialogState();
 }
 
-class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
+class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
+    with RealtimeScreenMixin<CashierReceiptDialog> {
+  int _request = 0;
+  bool _removed = false;
   ReceiptDataModel? _data;
   bool _loading = true;
   String? _error;
@@ -100,6 +105,34 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     // Режим конкретной операции открывается только при явном выборе операции.
     _scopeMode = _hasExplicitOperation ? 'operation' : 'document';
     _init();
+    subscribeRealtime(
+      const {'payment_document', 'cashier_operation', 'receipt_reconcile',
+        'org_requisites', 'organization', 'account', 'saved_location', 'receipt_template'},
+      where: (event) {
+        if (event.isBulkReload) return true;
+        if (event.entityType == 'payment_document') return event.affectsId(widget.docId);
+        final account = widget.fallbackDetails?.accountId;
+        if (event.entityType == 'account' && account != null) return event.affectsId(account);
+        final doc = event.entityData?['payment_document_id'] ?? event.changes?['payment_document_id'] ??
+            (event.parentType == 'payment_document' ? event.parentId : null);
+        return doc == null || doc.toString() == widget.docId.toString();
+      },
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((e) => e.action == RealtimeAction.delete &&
+            e.entityType == 'payment_document' && e.affectsId(widget.docId))) {
+          ++_request;
+          setState(() {
+            _removed = true;
+            _loading = false;
+            _data = null;
+            _error = 'Документ удалён на другом устройстве. Печать недоступна.';
+          });
+        } else if (!_removed) {
+          _loadReceipt(remote: true);
+        }
+      },
+    );
   }
 
   @override
@@ -165,7 +198,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     );
   }
 
-  Future<void> _loadReceipt() async {
+  Future<void> _loadReceipt({bool remote = false}) async {
+    if (_removed) return;
+    final request = ++_request;
     setState(() {
       _loading = true;
       _error = null;
@@ -179,7 +214,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
     if (widget.fallbackDetails != null &&
         (isOffline || (widget.hasPendingOfflinePayments && !useOp))) {
       final local = await _buildOfflineReceiptFallback();
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _data = local;
           _loading = false;
@@ -194,16 +229,16 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
             txGroupId: useOp ? _activeTxGroupId : null,
             operationId: useOp ? _activeOperationId : null,
           );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _data = data;
           _loading = false;
         });
       }
     } catch (e) {
-      if (isNetworkError(e) && widget.fallbackDetails != null) {
+      if (!remote && isNetworkError(e) && widget.fallbackDetails != null) {
         final local = await _buildOfflineReceiptFallback();
-        if (mounted) {
+        if (mounted && request == _request) {
           setState(() {
             _data = local;
             _loading = false;
@@ -211,8 +246,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
         }
         return;
       }
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
+          _data = null;
           _error = ErrorMessageMapper.map(e);
           _loading = false;
         });
@@ -227,7 +263,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
 
   Future<void> _handlePrint() async {
     final activeData = _effectiveData;
-    if (_busy || activeData == null) return;
+    if (_busy || _loading || activeData == null) return;
     setState(() {
       _busy = true;
       _busyAction = 'print';
@@ -300,7 +336,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
 
   Future<void> _handleSavePdf() async {
     final activeData = _effectiveData;
-    if (_busy || activeData == null) return;
+    if (_busy || _loading || activeData == null) return;
     setState(() {
       _busy = true;
       _busyAction = 'save';
@@ -497,7 +533,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                 children: [
                   OutlinedButton.icon(
                     key: const Key('receipt_save_pdf_btn'),
-                    onPressed: (_busy || _data == null) ? null : _handleSavePdf,
+                    onPressed: (_busy || _loading || _data == null) ? null : _handleSavePdf,
                     icon: _busy && _busyAction == 'save'
                         ? const SizedBox(
                             width: 16,
@@ -510,7 +546,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                   const Spacer(),
                   FilledButton.icon(
                     key: const Key('receipt_print_btn'),
-                    onPressed: (_busy || _data == null) ? null : _handlePrint,
+                    onPressed: (_busy || _loading || _data == null) ? null : _handlePrint,
                     style: FilledButton.styleFrom(
                       backgroundColor: AppTheme.green(context),
                       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
@@ -824,7 +860,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                   Expanded(
                     child: OutlinedButton.icon(
                       key: const Key('receipt_save_pdf_btn'),
-                      onPressed: (_busy || activeData == null) ? null : _handleSavePdf,
+                      onPressed: (_busy || _loading || activeData == null) ? null : _handleSavePdf,
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
@@ -846,7 +882,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog> {
                   Expanded(
                     child: FilledButton.icon(
                       key: const Key('receipt_print_btn'),
-                      onPressed: (_busy || activeData == null) ? null : _handlePrint,
+                      onPressed: (_busy || _loading || activeData == null) ? null : _handlePrint,
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.green(context),
                         padding: const EdgeInsets.symmetric(vertical: 12),

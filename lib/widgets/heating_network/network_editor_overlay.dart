@@ -28,6 +28,7 @@ import '../ios_ui.dart';
 List<Widget> buildNetworkEditorMapLayers({
   required NetworkEditorState editorState,
   required MapController mapController,
+  NetworkEditorController? editorController,
   required void Function(int index, LatLng pos) onMoveVertex,
   required void Function(int afterIndex, LatLng pos) onInsertVertex,
   required void Function(int index) onRemoveVertex,
@@ -39,12 +40,93 @@ List<Widget> buildNetworkEditorMapLayers({
 }) {
   if (!editorState.isActive) return const [];
   final layers = <Widget>[];
+
+  Marker vertexHandle(List<LatLng> points, int index, {bool draft = false}) {
+    final id = draft ? 'draft' : 'pipe';
+    return Marker(
+      key: ValueKey('${id}_v_$index'),
+      point: points[index],
+      width: 44,
+      height: 44,
+      child: _Interactive3DHandle(
+        key: ValueKey('${id}_vh_$index'),
+        editorController: editorController,
+        tooltip: 'Потяните поворот • Удержание удалит',
+        normalDiameter: 26,
+        hoverDiameter: 34,
+        dragDiameter: 36,
+        normalColor: HeatingNetworkPalette.selectionGlowLight,
+        hoverColor: const Color(0xFFFDE047),
+        dragColor: const Color(0xFF2DD4BF),
+        borderColor: const Color(0xFF0F172A),
+        glowColor: const Color(0xFF2DD4BF),
+        onDragDelta: (delta) {
+          final camera = mapController.camera;
+          final p = camera.latLngToScreenPoint(points[index]);
+          onMoveVertex(index, camera.offsetToCrs(Offset(p.x, p.y) + delta));
+        },
+        onLongPressAction: () {
+          HapticFeedback.mediumImpact();
+          onRemoveVertex(index);
+        },
+        onInteractionChanged: onHandleInteractionChanged,
+        child: draft
+            ? Text(
+                '${index + 1}',
+                style: const TextStyle(
+                  color: Color(0xFF0F172A),
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                ),
+              )
+            : const Icon(Icons.open_with_rounded, size: 15, color: Color(0xFF0F172A)),
+      ),
+    );
+  }
+
+  // Угол — изменение направления трассы, в отличие от азимута в бейдже длины.
+  List<Marker> turnLabels(List<LatLng> points) {
+    final labels = <Marker>[];
+    for (var i = 1; i + 1 < points.length; i++) {
+      final angle = pipeTurnAngleDeg(points[i - 1], points[i], points[i + 1]);
+      if (angle == null || angle < 0.5) continue;
+      labels.add(
+        Marker(
+          point: points[i],
+          width: 52,
+          height: 82,
+          rotate: true,
+          child: IgnorePointer(
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xE60F172A),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '${angle.round()}°',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return labels;
+  }
+
   final brushColor = editorState.activeBrush.previewColor;
   final brushWidth = editorState.activeBrush.previewStrokeWidth;
 
   // 1. Preview рисуемого участка (проложенные точки + живая «резиновая» линия к курсору/прицелу)
-  if (editorState.tool == NetworkEditorTool.drawSegment &&
-      editorState.draftPoints.isNotEmpty) {
+  if (editorState.tool == NetworkEditorTool.drawSegment && editorState.draftPoints.isNotEmpty) {
     final committed = editorState.draftPoints;
     final rubberPts = <LatLng>[];
     if (editorState.aimCoordinate != null &&
@@ -77,36 +159,33 @@ List<Widget> buildNetworkEditorMapLayers({
     final isPendingStartTee =
         editorState.startNode == null && editorState.startSnap?.kind == SnapTargetKind.segmentEdge;
     final vertexMarkers = <Marker>[
-      for (int i = 0; i < committed.length; i++)
-        Marker(
-          point: committed[i],
-          width: i == 0 && isPendingStartTee ? 28 : 24,
-          height: i == 0 && isPendingStartTee ? 28 : 24,
-          child: Container(
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: i == 0
-                  ? (isPendingStartTee
-                      ? HeatingNetworkPalette.pexFlex
-                      : HeatingNetworkPalette.ageNew)
-                  : brushColor,
-              border: Border.all(color: Colors.white, width: 2.2),
-              boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
-            ),
-            child: Center(
-              child: i == 0 && isPendingStartTee
-                  ? const Icon(Icons.call_split_rounded, size: 14, color: Colors.white)
-                  : Text(
-                      '${i + 1}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                      ),
+      ...turnLabels([...committed, if (rubberPts.isNotEmpty) rubberPts.last]),
+      Marker(
+        point: committed.first,
+        width: isPendingStartTee ? 28 : 24,
+        height: isPendingStartTee ? 28 : 24,
+        child: Container(
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: isPendingStartTee ? HeatingNetworkPalette.pexFlex : HeatingNetworkPalette.ageNew,
+            border: Border.all(color: Colors.white, width: 2.2),
+            boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+          ),
+          child: Center(
+            child: isPendingStartTee
+                ? const Icon(Icons.call_split_rounded, size: 14, color: Colors.white)
+                : const Text(
+                    '1',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
                     ),
-            ),
+                  ),
           ),
         ),
+      ),
+      for (int i = 1; i < committed.length; i++) vertexHandle(committed, i, draft: true),
     ];
 
     // Живой бейдж длины текущего «резинового» отрезка + суммарной длины участка
@@ -215,48 +294,25 @@ List<Widget> buildNetworkEditorMapLayers({
       );
     }
 
+    handles.addAll(turnLabels(verts));
     for (int i = 0; i < verts.length; i++) {
-      final isEndpoint = i == 0 || i == verts.length - 1;
+      if (i > 0 && i < verts.length - 1) {
+        handles.add(vertexHandle(verts, i));
+        continue;
+      }
       handles.add(
         Marker(
           key: ValueKey('pipe_v_$i'),
           point: verts[i],
-          width: isEndpoint ? 22 : 44,
-          height: isEndpoint ? 22 : 44,
-          child: isEndpoint
-              ? Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: const Color(0xFF0F172A),
-                    border: Border.all(color: Colors.white, width: 2),
-                  ),
-                )
-              : _Interactive3DHandle(
-                  key: ValueKey('pipe_vh_$i'),
-                  tooltip: 'Потяните поворот • Удержание удалит',
-                  normalDiameter: 26,
-                  hoverDiameter: 34,
-                  dragDiameter: 36,
-                  normalColor: HeatingNetworkPalette.selectionGlowLight,
-                  hoverColor: const Color(0xFFFDE047),
-                  dragColor: const Color(0xFF2DD4BF),
-                  borderColor: const Color(0xFF0F172A),
-                  glowColor: const Color(0xFF2DD4BF),
-                  onDragDelta: (delta) {
-                    final camera = mapController.camera;
-                    final curPt = camera.latLngToScreenPoint(verts[i]);
-                    final moved = camera.offsetToCrs(
-                      Offset(curPt.x + delta.dx, curPt.y + delta.dy),
-                    );
-                    onMoveVertex(i, moved);
-                  },
-                  onLongPressAction: () {
-                    HapticFeedback.mediumImpact();
-                    onRemoveVertex(i);
-                  },
-                  onInteractionChanged: onHandleInteractionChanged,
-                  child: const Icon(Icons.open_with_rounded, size: 15, color: Color(0xFF0F172A)),
-                ),
+          width: 22,
+          height: 22,
+          child: Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: const Color(0xFF0F172A),
+              border: Border.all(color: Colors.white, width: 2),
+            ),
+          ),
         ),
       );
     }
@@ -335,15 +391,34 @@ List<Widget> buildNetworkEditorMapLayers({
             point: mid,
             width: 34,
             height: 34,
-            child: _InteractiveMidpointHandle(
+            child: _Interactive3DHandle(
               key: ValueKey('b3d_mid_h_$i'),
-              tooltip: 'Нажмите, чтобы добавить угол на стене',
-              accentColor: HeatingNetworkPalette.boiler3dNormal,
+              editorController: editorController,
+              tooltip: 'Потяните для сдвига стены • Нажмите для вставки угла',
+              normalDiameter: 22,
+              hoverDiameter: 28,
+              dragDiameter: 32,
+              normalColor: Colors.white,
+              hoverColor: const Color(0xFFA7F3D0),
+              dragColor: const Color(0xFF2DD4BF),
+              borderColor: HeatingNetworkPalette.boiler3dNormal,
+              glowColor: const Color(0xFF2DD4BF),
+              onDragDelta: (delta) {
+                final camera = mapController.camera;
+                final start = camera.latLngToScreenPoint(mid);
+                final end = camera.offsetToCrs(Offset(start.x, start.y) + delta);
+                editorController?.slideWall(
+                  i,
+                  end.latitude - mid.latitude,
+                  end.longitude - mid.longitude,
+                );
+              },
               onTap: () {
                 HapticFeedback.selectionClick();
                 onInsertBuildingVertex(i, mid);
               },
               onInteractionChanged: onHandleInteractionChanged,
+              child: const Icon(Icons.add, size: 15, color: Color(0xFF0F172A)),
             ),
           ),
         );
@@ -361,6 +436,8 @@ List<Widget> buildNetworkEditorMapLayers({
           height: 48,
           child: _Interactive3DHandle(
             key: const ValueKey('b3d_move_h'),
+            editorController: editorController,
+            incremental: true,
             tooltip: 'Зажмите и потяните, чтобы сдвинуть здание целиком',
             normalDiameter: 34,
             hoverDiameter: 42,
@@ -373,9 +450,7 @@ List<Widget> buildNetworkEditorMapLayers({
             onDragDelta: (delta) {
               final camera = mapController.camera;
               final curPt = camera.latLngToScreenPoint(centroid);
-              final moved = camera.offsetToCrs(
-                Offset(curPt.x + delta.dx, curPt.y + delta.dy),
-              );
+              final moved = camera.offsetToCrs(Offset(curPt.x + delta.dx, curPt.y + delta.dy));
               onTranslateBuilding(
                 moved.latitude - centroid.latitude,
                 moved.longitude - centroid.longitude,
@@ -399,6 +474,7 @@ List<Widget> buildNetworkEditorMapLayers({
           height: 44,
           child: _Interactive3DHandle(
             key: ValueKey('b3d_vh_$i'),
+            editorController: editorController,
             tooltip: pts.length > 3
                 ? 'Угол ${i + 1}: потяните для правки • Удержание удалит'
                 : 'Угол ${i + 1}: зажмите и потяните для правки',
@@ -413,9 +489,7 @@ List<Widget> buildNetworkEditorMapLayers({
             onDragDelta: (delta) {
               final camera = mapController.camera;
               final curPt = camera.latLngToScreenPoint(pts[i]);
-              final moved = camera.offsetToCrs(
-                Offset(curPt.x + delta.dx, curPt.y + delta.dy),
-              );
+              final moved = camera.offsetToCrs(Offset(curPt.x + delta.dx, curPt.y + delta.dy));
               onMoveBuildingVertex(i, moved);
             },
             onLongPressAction: onRemoveBuildingVertex != null && pts.length > 3
@@ -441,6 +515,87 @@ List<Widget> buildNetworkEditorMapLayers({
     }
 
     layers.add(MarkerLayer(markers: handles));
+    if (editorController != null) {
+      layers.add(
+        Builder(
+          builder: (context) {
+            final camera = MapCamera.of(context);
+            Offset screen(LatLng p) {
+              final point = camera.latLngToScreenPoint(p);
+              return Offset(point.x, point.y);
+            }
+
+            final corners = pts.map(screen).toList();
+            final wall = longestBuildingWallIndex(pts);
+            final a = corners[wall];
+            final b = corners[(wall + 1) % corners.length];
+            if ((b - a).distance < 1) return const SizedBox.shrink();
+            var signed = 0.0;
+            for (var i = 0; i < corners.length; i++) {
+              final p = corners[i];
+              final q = corners[(i + 1) % corners.length];
+              signed += p.dx * q.dy - p.dy * q.dx;
+            }
+            final normal = Offset(b.dy - a.dy, a.dx - b.dx) / (b - a).distance;
+            final mid = (a + b) / 2;
+            final handle = mid + normal * (signed >= 0 ? 68 : -68);
+            final vector = handle - screen(polygonCentroid(pts));
+            return Stack(
+              children: [
+                IgnorePointer(
+                  child: PolylineLayer(
+                    polylines: [
+                      Polyline(
+                        points: [camera.offsetToCrs(mid), camera.offsetToCrs(handle)],
+                        strokeWidth: 1.5,
+                        color: const Color(0xCF0D9488),
+                        pattern: StrokePattern.dashed(segments: const [3, 4]),
+                      ),
+                    ],
+                  ),
+                ),
+                MarkerLayer(
+                  markers: [
+                    Marker(
+                      point: camera.offsetToCrs(handle),
+                      width: 44,
+                      height: 44,
+                      rotate: true,
+                      child: _Interactive3DHandle(
+                        key: const ValueKey('b3d_rotate_h'),
+                        editorController: editorController,
+                        tooltip: 'Потяните для поворота здания',
+                        normalDiameter: 31,
+                        hoverDiameter: 36,
+                        dragDiameter: 40,
+                        normalColor: const Color(0xFF0D9488),
+                        hoverColor: const Color(0xFF0F766E),
+                        dragColor: const Color(0xFF0F766E),
+                        borderColor: Colors.white,
+                        glowColor: const Color(0xFF2DD4BF),
+                        onDragDelta: (delta) {
+                          // На экране ось Y направлена вниз, в локальной плоскости — на север.
+                          if ((vector + delta).distance < 2) return;
+                          editorController.rotateBuilding(
+                            vector.direction - (vector + delta).direction,
+                          );
+                        },
+                        onInteractionChanged: onHandleInteractionChanged,
+                        child: const Icon(
+                          Icons.rotate_right_rounded,
+                          size: 19,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      );
+    }
   }
 
   // 4. Пульсирующее кольцо магнитного прилипания (Snapping 20 pt) + контекстный бейдж действия
@@ -568,6 +723,10 @@ class _SnapPulseRingState extends State<_SnapPulseRing> with SingleTickerProvide
 /// и нижняя панель с селектором текущей трубы и кнопкой «Стык (сменить трубу)».
 class NetworkEditorOverlay extends StatelessWidget {
   final NetworkEditorState state;
+  final NetworkEditorController? editorController;
+  final bool canEditNetwork;
+  final bool canEditHouses;
+  final bool canEditBoilers;
   final VoidCallback onExit;
   final ValueChanged<NetworkEditorTool> onSelectTool;
   final VoidCallback onToggleAimMode;
@@ -593,6 +752,10 @@ class NetworkEditorOverlay extends StatelessWidget {
   const NetworkEditorOverlay({
     super.key,
     required this.state,
+    this.editorController,
+    this.canEditNetwork = true,
+    this.canEditHouses = true,
+    this.canEditBoilers = true,
     required this.onExit,
     required this.onSelectTool,
     required this.onToggleAimMode,
@@ -651,20 +814,26 @@ class NetworkEditorOverlay extends StatelessWidget {
             ? state.editingBuildingHouseTitle
             : state.editingBuildingBoilerHouseTitle;
         final pts = state.draftBuildingPoints.length;
-        if (pts == 0) {
-          final prefix = targetTitle != null ? 'Контур для «$targetTitle»: ' : '';
-          final objWord = isHouse ? 'дома (${state.draftHouseKind.label})' : 'здания котельной';
-          return state.aimMode == AimInputMode.directTap
-              ? '$prefixКликайте углы $objWord на карте (минимум 3 угла)'
-              : '$prefixНаведите прицел на первый угол $objWord → «Угол»';
+        if (pts > NetworkEditorState.maxBuildingWalls) {
+          return 'Удалите лишние углы. Максимум ${NetworkEditorState.maxBuildingWalls} стен.';
         }
-        if (pts < 3) {
-          return 'Отмечено углов: $pts/3 — ставьте углы по форме здания на карте';
+        if (state.hasInvalidBuildingEdges) {
+          return 'Стены пересекаются или совпадают. Исправьте отмеченные рёбра.';
         }
-        if (!state.isBuildingContourClosed) {
-          return 'Углов: $pts — ставьте следующие углы по форме дома, нажмите угол 1 или «Сохранить»';
+        if (state.isBuildingContourClosed) {
+          return 'Тяните «+» для сдвига стены, нажмите для вставки угла. Крест перемещает здание.';
         }
-        return 'Тяните жёлтые углы, «+» на стенах, центр-крест (сдвиг) и высоту 1-в-1';
+        final target = targetTitle == null ? '' : '«$targetTitle» · ';
+        if (state.isDraftRectangle) {
+          return switch (pts) {
+            0 => '$targetОтметьте первый угол фасада',
+            1 => 'Укажите второй угол фасада вдоль улицы',
+            _ => 'Третья точка задаёт глубину здания перпендикулярно фасаду',
+          };
+        }
+        return pts < 3
+            ? '$targetОтмечайте углы по контуру здания · $pts из 3'
+            : 'Добавьте углы или замкните контур для подгонки стен';
       case NetworkEditorTool.idle:
         return 'Выберите «Участок», «ТК», «Ножницы» или «3D-котельная» в верхней панели';
     }
@@ -680,7 +849,7 @@ class NetworkEditorOverlay extends StatelessWidget {
         (state.tool == NetworkEditorTool.drawSegment ||
             state.tool == NetworkEditorTool.placeChamber ||
             state.tool == NetworkEditorTool.splitScissors ||
-            state.isDrawingAny3DBuilding);
+            (state.isDrawingAny3DBuilding && !state.isBuildingContourClosed));
     final isNarrow = MediaQuery.sizeOf(context).width < 560;
 
     return Stack(
@@ -730,50 +899,55 @@ class NetworkEditorOverlay extends StatelessWidget {
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    _IosSegmentTab(
-                                      icon: Icons.timeline_rounded,
-                                      label: 'Участок',
-                                      selected: state.tool == NetworkEditorTool.drawSegment,
-                                      isDark: isDark,
-                                      compact: isNarrow,
-                                      onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
-                                    ),
-                                    _IosSegmentTab(
-                                      icon: Icons.crop_square_rounded,
-                                      label: 'ТК',
-                                      selected: state.tool == NetworkEditorTool.placeChamber,
-                                      isDark: isDark,
-                                      compact: isNarrow,
-                                      onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
-                                    ),
-                                    _IosSegmentTab(
-                                      icon: Icons.content_cut_rounded,
-                                      label: 'Ножницы',
-                                      selected: state.tool == NetworkEditorTool.splitScissors,
-                                      isDark: isDark,
-                                      compact: isNarrow,
-                                      onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
-                                    ),
-                                    _IosSegmentTab(
-                                      key: const ValueKey('editor_tool_3d_boiler_tab'),
-                                      icon: Icons.view_in_ar_rounded,
-                                      label: '3D-котельная',
-                                      selected: state.tool == NetworkEditorTool.drawBoilerBuilding,
-                                      isDark: isDark,
-                                      compact: isNarrow,
-                                      onTap: () =>
-                                          onSelectTool(NetworkEditorTool.drawBoilerBuilding),
-                                    ),
-                                    _IosSegmentTab(
-                                      key: const ValueKey('editor_tool_3d_house_tab'),
-                                      icon: Icons.home_work_rounded,
-                                      label: '3D-дом',
-                                      selected: state.tool == NetworkEditorTool.drawHouseBuilding,
-                                      isDark: isDark,
-                                      compact: isNarrow,
-                                      onTap: () =>
-                                          onSelectTool(NetworkEditorTool.drawHouseBuilding),
-                                    ),
+                                    if (canEditNetwork) ...[
+                                      _IosSegmentTab(
+                                        icon: Icons.timeline_rounded,
+                                        label: 'Участок',
+                                        selected: state.tool == NetworkEditorTool.drawSegment,
+                                        isDark: isDark,
+                                        compact: isNarrow,
+                                        onTap: () => onSelectTool(NetworkEditorTool.drawSegment),
+                                      ),
+                                      _IosSegmentTab(
+                                        icon: Icons.crop_square_rounded,
+                                        label: 'ТК',
+                                        selected: state.tool == NetworkEditorTool.placeChamber,
+                                        isDark: isDark,
+                                        compact: isNarrow,
+                                        onTap: () => onSelectTool(NetworkEditorTool.placeChamber),
+                                      ),
+                                      _IosSegmentTab(
+                                        icon: Icons.content_cut_rounded,
+                                        label: 'Ножницы',
+                                        selected: state.tool == NetworkEditorTool.splitScissors,
+                                        isDark: isDark,
+                                        compact: isNarrow,
+                                        onTap: () => onSelectTool(NetworkEditorTool.splitScissors),
+                                      ),
+                                    ],
+                                    if (canEditBoilers)
+                                      _IosSegmentTab(
+                                        key: const ValueKey('editor_tool_3d_boiler_tab'),
+                                        icon: Icons.view_in_ar_rounded,
+                                        label: '3D-котельная',
+                                        selected:
+                                            state.tool == NetworkEditorTool.drawBoilerBuilding,
+                                        isDark: isDark,
+                                        compact: isNarrow,
+                                        onTap: () =>
+                                            onSelectTool(NetworkEditorTool.drawBoilerBuilding),
+                                      ),
+                                    if (canEditHouses)
+                                      _IosSegmentTab(
+                                        key: const ValueKey('editor_tool_3d_house_tab'),
+                                        icon: Icons.home_work_rounded,
+                                        label: '3D-дом',
+                                        selected: state.tool == NetworkEditorTool.drawHouseBuilding,
+                                        isDark: isDark,
+                                        compact: isNarrow,
+                                        onTap: () =>
+                                            onSelectTool(NetworkEditorTool.drawHouseBuilding),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -783,7 +957,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                       ),
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: 'Как проложить теплотрассу',
+                        message: 'Как работать с трассами и 3D-зданиями',
                         child: IosMapLiquidGlass(
                           borderRadius: BorderRadius.circular(19),
                           inkWellKey: const ValueKey('editor_help_btn'),
@@ -860,17 +1034,21 @@ class NetworkEditorOverlay extends StatelessWidget {
                               onTap: onToggleOrthoSnap ?? () {},
                             ),
                             _HairlineDivider(onSurface: onSurface),
-                            _IosMiniToggle(
-                              key: const ValueKey('editor_hide_schematic_btn'),
-                              icon: state.hideSchematicLines
-                                  ? Icons.visibility_off_rounded
-                                  : Icons.visibility_outlined,
-                              label: state.hideSchematicLines ? 'Пунктиры скрыты' : 'Скрыть пунктиры',
-                              active: state.hideSchematicLines,
-                              accent: accent,
-                              onTap: onToggleHideSchematicLines,
-                            ),
-                            _HairlineDivider(onSurface: onSurface),
+                            if (canEditNetwork) ...[
+                              _IosMiniToggle(
+                                key: const ValueKey('editor_hide_schematic_btn'),
+                                icon: state.hideSchematicLines
+                                    ? Icons.visibility_off_rounded
+                                    : Icons.visibility_outlined,
+                                label: state.hideSchematicLines
+                                    ? 'Пунктиры скрыты'
+                                    : 'Скрыть пунктиры',
+                                active: state.hideSchematicLines,
+                                accent: accent,
+                                onTap: onToggleHideSchematicLines,
+                              ),
+                              _HairlineDivider(onSurface: onSurface),
+                            ],
                             _IosMiniToggle(
                               icon: state.aimMode == AimInputMode.directTap
                                   ? Icons.mouse_rounded
@@ -979,6 +1157,155 @@ class NetworkEditorOverlay extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  List<Widget> _historyButtons() {
+    final scope = state.isDrawingAny3DBuilding ? '3d' : 'bottom';
+    return [
+      if (state.canUndo) ...[
+        const SizedBox(width: 6),
+        _IosDockIconButton(
+          key: ValueKey('editor_${scope}_undo_btn'),
+          tooltip: 'Отменить (Ctrl/⌘ + Z)',
+          icon: Icons.undo_rounded,
+          onTap: onUndo,
+        ),
+      ],
+      if (state.canRedo && editorController != null) ...[
+        const SizedBox(width: 6),
+        _IosDockIconButton(
+          key: ValueKey('editor_${scope}_redo_btn'),
+          tooltip: 'Повторить (Ctrl/⌘ + Shift + Z)',
+          icon: Icons.redo_rounded,
+          onTap: editorController!.redoLastStep,
+        ),
+      ],
+    ];
+  }
+
+  Widget _buildingTools(BuildContext context) {
+    final ctrl = editorController!;
+    final points = state.draftBuildingPoints;
+    final canRepair = points.length == 4 && state.hasInvalidBuildingEdges &&
+        detectPolygonSelfIntersections(normalizePolygonWinding(points)).isEmpty &&
+        points.toSet().length == 4;
+    final canClose = !state.isBuildingContourClosed && state.draftBuildingPoints.length >= 3;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final accent = canRepair ? AppTheme.orange(context) : AppTheme.accent(context);
+    return Row(
+      children: [
+        if (state.isBuildingContourClosed || canRepair || canClose)
+          Expanded(
+            child: Tooltip(
+              message: canRepair
+                  ? 'Развернуть перекрещённые стены'
+                  : canClose
+                  ? 'Перейти к подгонке стен'
+                  : 'Выровнять по самой длинной стене (Q)',
+              child: _IosDockButton(
+                key: ValueKey(
+                  canRepair
+                      ? 'editor_3d_repair'
+                      : canClose
+                      ? 'editor_3d_close'
+                      : 'editor_3d_square',
+                ),
+                icon: canRepair
+                    ? Icons.auto_fix_high_rounded
+                    : canClose
+                    ? Icons.polyline_outlined
+                    : Icons.crop_rotate_rounded,
+                label: canRepair
+                    ? 'Исправить контур'
+                    : canClose
+                    ? 'Замкнуть'
+                    : 'Выровнять 90°',
+                backgroundColor: accent.withValues(alpha: 0.14),
+                foregroundColor: accent,
+                onTap: canRepair
+                    ? ctrl.repairCrossedQuadrilateral
+                    : canClose
+                    ? ctrl.closeBuildingContour
+                    : ctrl.orthogonalizeBuilding,
+              ),
+            ),
+          )
+        else
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final mode in BuildingDrawingMode.values)
+                    _IosSegmentTab(
+                      key: ValueKey('editor_3d_mode_${mode.name}'),
+                      icon: mode == BuildingDrawingMode.rectangle
+                          ? Icons.crop_landscape_rounded
+                          : Icons.polyline_outlined,
+                      label: mode == BuildingDrawingMode.rectangle
+                          ? 'Прямоугольник (3 клика)'
+                          : 'Многоугольник',
+                      selected: state.buildingMode == mode,
+                      isDark: isDark,
+                      compact: true,
+                      onTap: () => ctrl.setBuildingMode(mode),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ..._historyButtons(),
+        if (state.draftBuildingPoints.isNotEmpty) ...[
+          const SizedBox(width: 6),
+          _IosDockIconButton(
+            tooltip: 'Сбросить контур',
+            icon: Icons.close_rounded,
+            onTap: onCancelChain,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _floorStepper(BuildContext context) {
+    final count = state.draftHouseFloors;
+    Widget step(int delta) => IconButton(
+      key: ValueKey(delta > 0 ? 'editor_floor_plus' : 'editor_floor_minus'),
+      tooltip: delta > 0 ? 'Добавить этаж' : 'Убрать этаж',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 34, height: 36),
+      iconSize: 18,
+      icon: Icon(delta > 0 ? Icons.add_rounded : Icons.remove_rounded),
+      onPressed: count + delta < 1 || count + delta > 25
+          ? null
+          : () => editorController!.setHouseFloors(count + delta),
+    );
+    return SizedBox(
+      width: 148,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: AppTheme.accent(context).withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: [
+            SizedBox(width: 36, child: step(-1)),
+            Expanded(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Этажей $count',
+                  style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+            SizedBox(width: 36, child: step(1)),
+          ],
+        ),
+      ),
     );
   }
 
@@ -1110,6 +1437,9 @@ class NetworkEditorOverlay extends StatelessWidget {
               ),
             ],
 
+            if (!hasStart && state.canRedo)
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: _historyButtons()),
+
             // Раскрываемая iOS-панель быстрого выбора трубы
             if (state.showBrushPicker) ...[
               const SizedBox(height: 8),
@@ -1145,15 +1475,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                             onTap: onAddPointAtCrosshair,
                           ),
                         ),
-                        if (state.canUndo) ...[
-                          const SizedBox(width: 6),
-                          _IosDockIconButton(
-                            key: const ValueKey('editor_bottom_undo_btn'),
-                            tooltip: 'Шаг назад',
-                            icon: Icons.undo_rounded,
-                            onTap: onUndo,
-                          ),
-                        ],
+                        ..._historyButtons(),
                         const SizedBox(width: 6),
                         _IosDockIconButton(
                           tooltip: 'Сбросить линию',
@@ -1244,15 +1566,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (state.canUndo) ...[
-                      const SizedBox(width: 6),
-                      _IosDockIconButton(
-                        key: const ValueKey('editor_bottom_undo_btn'),
-                        tooltip: 'Шаг назад',
-                        icon: Icons.undo_rounded,
-                        onTap: onUndo,
-                      ),
-                    ],
+                    ..._historyButtons(),
                     const SizedBox(width: 6),
                     _IosDockIconButton(
                       tooltip: 'Сбросить линию',
@@ -1304,6 +1618,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                 ),
               ),
             ),
+            ..._historyButtons(),
             const SizedBox(width: 8),
             _IosDockButton(
               icon: Icons.check_rounded,
@@ -1370,6 +1685,7 @@ class NetworkEditorOverlay extends StatelessWidget {
                       onTap: state.isSaving ? null : onExecuteScissorsSplit,
                     ),
                   ),
+                ..._historyButtons(),
               ],
             ),
           ],
@@ -1387,7 +1703,11 @@ class NetworkEditorOverlay extends StatelessWidget {
         final heightOptions = isHouse && state.draftHouseKind == HouseBuildingKind.privateHouse
             ? const <double>[4.0, 6.0, 8.0, 10.0]
             : const <double>[6.0, 9.0, 12.0, 16.0];
-        final clampedH = state.draftBuildingHeightM.clamp(3.0, 30.0);
+        final rectangle = state.previewRectangle;
+        final dimensions = rectangle == null
+            ? null
+            : '${rectangle.widthM.toStringAsFixed(1)} × ${rectangle.depthM.toStringAsFixed(1)} м · ${areaM2.round()} м²';
+        final clampedH = state.draftBuildingHeightM.clamp(3.0, state.maxBuildingHeightM);
         final hLabel = clampedH % 1 == 0
             ? '${clampedH.toStringAsFixed(0)} м'
             : '${clampedH.toStringAsFixed(1)} м';
@@ -1396,6 +1716,7 @@ class NetworkEditorOverlay extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            if (editorController != null) ...[_buildingTools(context), const SizedBox(height: 6)],
             if (isHouse) ...[
               Row(
                 children: [
@@ -1418,8 +1739,8 @@ class NetworkEditorOverlay extends StatelessWidget {
                             decoration: BoxDecoration(
                               color: state.draftHouseKind == kind
                                   ? (kind == HouseBuildingKind.privateHouse
-                                      ? const Color(0xFFD97706)
-                                      : const Color(0xFF059669))
+                                        ? const Color(0xFFD97706)
+                                        : const Color(0xFF059669))
                                   : onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
                               borderRadius: BorderRadius.circular(12),
                             ),
@@ -1475,26 +1796,27 @@ class NetworkEditorOverlay extends StatelessWidget {
                         Icon(
                           isHouse
                               ? (state.draftHouseKind == HouseBuildingKind.privateHouse
-                                  ? Icons.cottage_rounded
-                                  : Icons.apartment_rounded)
+                                    ? Icons.cottage_rounded
+                                    : Icons.apartment_rounded)
                               : Icons.view_in_ar_rounded,
                           size: 16,
                           color: isHouse
                               ? (state.draftHouseKind == HouseBuildingKind.privateHouse
-                                  ? const Color(0xFFD97706)
-                                  : const Color(0xFF059669))
+                                    ? const Color(0xFFD97706)
+                                    : const Color(0xFF059669))
                               : HeatingNetworkPalette.boiler3dNormal,
                         ),
                         const SizedBox(width: 7),
                         Expanded(
                           child: Text(
-                            pts.isEmpty
-                                ? (isUpdatingExisting
-                                    ? 'Обведите 3D-контур здания'
-                                    : (isHouse
-                                        ? 'Нажмите на дом или расставьте углы'
-                                        : 'Нажмите на котельную или расставьте углы'))
-                                : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}',
+                            dimensions ??
+                                (pts.isEmpty
+                                    ? (isUpdatingExisting
+                                          ? 'Обведите 3D-контур здания'
+                                          : (isHouse
+                                                ? 'Нажмите на дом или расставьте углы'
+                                                : 'Нажмите на котельную или расставьте углы'))
+                                    : 'Углов: ${pts.length}${areaM2 >= 1 ? ' · ${areaM2.round()} м²' : ''}'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1509,51 +1831,58 @@ class NetworkEditorOverlay extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 6),
-                for (final h in heightOptions) ...[
-                  Padding(
-                    padding: const EdgeInsets.only(left: 2.5),
-                    child: InkWell(
-                      key: ValueKey('editor_3d_height_${h.round()}'),
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        onSelectBuildingHeight?.call(h);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: (state.draftBuildingHeightM - h).abs() < 0.75
-                              ? HeatingNetworkPalette.boiler3dNormal
-                              : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '${h.round()}м',
-                          style: TextStyle(
-                            fontSize: 11.0,
-                            fontWeight: FontWeight.w700,
+                if (dimensions == null)
+                  for (final h in heightOptions) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(left: 2.5),
+                      child: InkWell(
+                        key: ValueKey('editor_3d_height_${h.round()}'),
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          onSelectBuildingHeight?.call(h);
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 6),
+                          decoration: BoxDecoration(
                             color: (state.draftBuildingHeightM - h).abs() < 0.75
-                                ? Colors.white
-                                : onSurface.withValues(alpha: 0.78),
+                                ? HeatingNetworkPalette.boiler3dNormal
+                                : onSurface.withValues(alpha: isDark ? 0.09 : 0.06),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '${h.round()}м',
+                            style: TextStyle(
+                              fontSize: 11.0,
+                              fontWeight: FontWeight.w700,
+                              color: (state.draftBuildingHeightM - h).abs() < 0.75
+                                  ? Colors.white
+                                  : onSurface.withValues(alpha: 0.78),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
               ],
             ),
-            if (pts.length >= 3) ...[
+            if (pts.length >= 3 || isHouse) ...[
               const SizedBox(height: 4),
               Row(
                 children: [
-                  Text(
-                    'Высота: $hLabel',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: onSurface.withValues(alpha: 0.8),
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: isNarrow && isHouse ? 54 : 128),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        isNarrow && isHouse ? hLabel : 'Высота: $hLabel',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: onSurface.withValues(alpha: 0.8),
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1568,13 +1897,16 @@ class NetworkEditorOverlay extends StatelessWidget {
                         key: const ValueKey('editor_3d_height_slider'),
                         value: clampedH,
                         min: 3.0,
-                        max: 30.0,
-                        divisions: 54,
+                        max: state.maxBuildingHeightM,
+                        divisions: ((state.maxBuildingHeightM - 3) * 2).round(),
+                        onChangeStart: (_) => editorController?.beginInteractiveDrag(),
+                        onChangeEnd: (_) => editorController?.endInteractiveDrag(),
                         activeColor: HeatingNetworkPalette.boiler3dNormal,
                         onChanged: (v) => onSelectBuildingHeight?.call(v),
                       ),
                     ),
                   ),
+                  if (isHouse && editorController != null) _floorStepper(context),
                 ],
               ),
             ],
@@ -1585,7 +1917,8 @@ class NetworkEditorOverlay extends StatelessWidget {
                   Expanded(
                     flex: 4,
                     child: Tooltip(
-                      message: 'Подобрать точный контур дома с карты (OSM) в точке прицела / котельной',
+                      message:
+                          'Подобрать точный контур дома с карты (OSM) в точке прицела / котельной',
                       child: _IosDockButton(
                         key: const ValueKey('editor_auto_detect_3d_btn'),
                         icon: isAutoDetectingBuilding
@@ -1594,8 +1927,9 @@ class NetworkEditorOverlay extends StatelessWidget {
                         label: isAutoDetectingBuilding
                             ? 'Поиск…'
                             : (isNarrow ? 'Авто' : 'По контуру дома'),
-                        backgroundColor: HeatingNetworkPalette.boiler3dNormal
-                            .withValues(alpha: isDark ? 0.24 : 0.14),
+                        backgroundColor: HeatingNetworkPalette.boiler3dNormal.withValues(
+                          alpha: isDark ? 0.24 : 0.14,
+                        ),
                         foregroundColor: isDark
                             ? const Color(0xFF5EEAD4)
                             : HeatingNetworkPalette.boiler3dNormal,
@@ -1606,12 +1940,16 @@ class NetworkEditorOverlay extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                 ],
-                if (state.aimMode == AimInputMode.centerCrosshair) ...[
+                if (state.aimMode == AimInputMode.centerCrosshair &&
+                    !state.isBuildingContourClosed) ...[
                   Expanded(
                     flex: 4,
                     child: _IosDockButton(
+                      key: const ValueKey('editor_add_building_point'),
                       icon: Icons.add_location_alt_outlined,
-                      label: 'Угол ${pts.length + 1}',
+                      label: state.isDraftRectangle && pts.length == 2
+                          ? 'Глубина'
+                          : 'Угол ${pts.length + 1}',
                       backgroundColor: accent,
                       foregroundColor: Colors.white,
                       onTap: onAddPointAtCrosshair,
@@ -1627,30 +1965,14 @@ class NetworkEditorOverlay extends StatelessWidget {
                     label: isUpdatingExisting
                         ? (isNarrow ? 'Сохранить' : 'Сохранить 3D-контур')
                         : (isHouse
-                            ? (isNarrow ? 'Создать' : 'Создать 3D-дом')
-                            : (isNarrow ? 'Создать' : 'Создать 3D-котельную')),
+                              ? (isNarrow ? 'Создать' : 'Создать 3D-дом')
+                              : (isNarrow ? 'Создать' : 'Создать 3D-котельную')),
                     backgroundColor: green,
                     foregroundColor: Colors.white,
-                    onTap: (pts.length >= 3 && !state.isSaving) ? onFinishBoilerBuilding : null,
+                    onTap: state.canSaveBuilding ? onFinishBoilerBuilding : null,
                   ),
                 ),
-                if (state.canUndo) ...[
-                  const SizedBox(width: 6),
-                  _IosDockIconButton(
-                    key: const ValueKey('editor_3d_undo_btn'),
-                    tooltip: 'Убрать угол',
-                    icon: Icons.undo_rounded,
-                    onTap: onUndo,
-                  ),
-                ],
-                if (pts.isNotEmpty) ...[
-                  const SizedBox(width: 6),
-                  _IosDockIconButton(
-                    tooltip: 'Сбросить контур',
-                    icon: Icons.close_rounded,
-                    onTap: onCancelChain,
-                  ),
-                ],
+                if (editorController == null) ..._historyButtons(),
               ],
             ),
           ],
@@ -2110,6 +2432,24 @@ Future<void> showNetworkDrawingHelpSheet(BuildContext context) {
                       title: '4. Точная длина (150 → 152 м)',
                       body:
                           'В карточке любого участка сразу наверху можно поправить длину вручную (кнопками ±м или с клавиатуры), а также подвинуть углы или разрезать трубу «Ножницами».',
+                    ),
+                    SizedBox(height: 10),
+                    _HelpStepCard(
+                      color: HeatingNetworkPalette.boiler3dNormal,
+                      icon: Icons.view_in_ar_rounded,
+                      title: '5. Контуры домов и котельных',
+                      body: 'Отметьте концы фасада и глубину или обведите многоугольник. '
+                          'Тяните «+» для сдвига стены, нажмите для вставки угла. '
+                          'Круговая стрелка поворачивает здание, Q выравнивает углы. '
+                          'Трасса привязывается к ближайшей стене.',
+                    ),
+                    SizedBox(height: 10),
+                    _HelpStepCard(
+                      color: HeatingNetworkPalette.pexFlex,
+                      icon: Icons.undo_rounded,
+                      title: '6. Отмена и повтор',
+                      body: 'Тяните повороты трассы даже до сохранения. '
+                          'Ctrl или ⌘ + Z отменяет действие, с Shift повторяет его.',
                     ),
                   ],
                 ),
@@ -2574,6 +2914,9 @@ class _Interactive3DHandle extends StatefulWidget {
   final Color borderColor;
   final Color glowColor;
   final ValueChanged<Offset> onDragDelta;
+  final NetworkEditorController? editorController;
+  final VoidCallback? onTap;
+  final bool incremental;
   final VoidCallback? onLongPressAction;
   final ValueChanged<bool>? onInteractionChanged;
   final Widget child;
@@ -2590,6 +2933,9 @@ class _Interactive3DHandle extends StatefulWidget {
     required this.borderColor,
     required this.glowColor,
     required this.onDragDelta,
+    this.editorController,
+    this.onTap,
+    this.incremental = false,
     this.onLongPressAction,
     this.onInteractionChanged,
     required this.child,
@@ -2603,7 +2949,9 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
   bool _hovered = false;
   bool _dragging = false;
   int? _activePointerId;
-  double _dragDistancePx = 0.0;
+  Offset _dragOffset = Offset.zero;
+  ValueChanged<Offset>? _initialMove;
+  bool _moved = false;
   Timer? _longPressTimer;
 
   void _notifyInteraction() {
@@ -2618,6 +2966,7 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
   @override
   void dispose() {
     _cancelLongPress();
+    if (_dragging) widget.editorController?.endInteractiveDrag();
     if (_hovered || _dragging) {
       final cb = widget.onInteractionChanged;
       WidgetsBinding.instance.addPostFrameCallback((_) => cb?.call(false));
@@ -2631,9 +2980,7 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
     final diameter = _dragging
         ? widget.dragDiameter
         : (_hovered ? widget.hoverDiameter : widget.normalDiameter);
-    final fill = _dragging
-        ? widget.dragColor
-        : (_hovered ? widget.hoverColor : widget.normalColor);
+    final fill = _dragging ? widget.dragColor : (_hovered ? widget.hoverColor : widget.normalColor);
 
     return Tooltip(
       message: widget.tooltip,
@@ -2657,18 +3004,22 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
           onPointerDown: (event) {
             if (_activePointerId != null) return;
             _activePointerId = event.pointer;
-            _dragDistancePx = 0.0;
+            _dragOffset = Offset.zero;
+            _moved = false;
+            _initialMove = widget.onDragDelta;
+            widget.editorController?.beginInteractiveDrag();
             HapticFeedback.selectionClick();
             setState(() => _dragging = true);
             _notifyInteraction();
             _cancelLongPress();
             if (widget.onLongPressAction != null) {
               _longPressTimer = Timer(const Duration(milliseconds: 550), () {
-                if (mounted && _dragging && _dragDistancePx < 6.0) {
+                if (mounted && _dragging && !_moved) {
                   _activePointerId = null;
                   setState(() => _dragging = false);
                   _notifyInteraction();
                   widget.onLongPressAction?.call();
+                  widget.editorController?.endInteractiveDrag();
                 }
               });
             }
@@ -2677,16 +3028,20 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
             if (event.pointer != _activePointerId) return;
             final delta = event.delta;
             if (delta == Offset.zero) return;
-            _dragDistancePx += delta.distance;
-            if (_dragDistancePx >= 5.0) {
-              _cancelLongPress();
-            }
-            widget.onDragDelta(delta);
+            _dragOffset += delta;
+            if (!_moved && _dragOffset.distance < 3.0) return;
+            _cancelLongPress();
+            // На высокой частоте указателя несколько событий приходят до
+            // следующего build. Считаем сдвиг от захвата, без потери событий.
+            _initialMove?.call(widget.incremental && _moved ? delta : _dragOffset);
+            _moved = true;
           },
           onPointerUp: (event) {
             if (event.pointer != _activePointerId) return;
             _cancelLongPress();
             _activePointerId = null;
+            if (!_moved) widget.onTap?.call();
+            widget.editorController?.endInteractiveDrag();
             if (_dragging) {
               setState(() => _dragging = false);
               _notifyInteraction();
@@ -2696,6 +3051,7 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
             if (event.pointer != _activePointerId) return;
             _cancelLongPress();
             _activePointerId = null;
+            widget.editorController?.endInteractiveDrag();
             if (_dragging) {
               setState(() => _dragging = false);
               _notifyInteraction();
@@ -2716,107 +3072,13 @@ class _Interactive3DHandleState extends State<_Interactive3DHandle> {
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: active
-                        ? widget.glowColor.withValues(alpha: 0.72)
-                        : Colors.black38,
+                    color: active ? widget.glowColor.withValues(alpha: 0.72) : Colors.black38,
                     blurRadius: active ? 12 : 5,
                     spreadRadius: active ? 2.5 : 0,
                   ),
                 ],
               ),
               child: Center(child: widget.child),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Кнопка «+» на середине стены 3D-здания с подсветкой при наведении и широкой зоной клика.
-class _InteractiveMidpointHandle extends StatefulWidget {
-  final String tooltip;
-  final Color accentColor;
-  final VoidCallback onTap;
-  final ValueChanged<bool>? onInteractionChanged;
-
-  const _InteractiveMidpointHandle({
-    super.key,
-    required this.tooltip,
-    required this.accentColor,
-    required this.onTap,
-    this.onInteractionChanged,
-  });
-
-  @override
-  State<_InteractiveMidpointHandle> createState() => _InteractiveMidpointHandleState();
-}
-
-class _InteractiveMidpointHandleState extends State<_InteractiveMidpointHandle> {
-  bool _hovered = false;
-
-  @override
-  void dispose() {
-    if (_hovered) {
-      final cb = widget.onInteractionChanged;
-      WidgetsBinding.instance.addPostFrameCallback((_) => cb?.call(false));
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final size = _hovered ? 28.0 : 21.0;
-    return Tooltip(
-      message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 400),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) {
-          if (!_hovered) {
-            setState(() => _hovered = true);
-            widget.onInteractionChanged?.call(true);
-          }
-        },
-        onExit: (_) {
-          if (_hovered) {
-            setState(() => _hovered = false);
-            widget.onInteractionChanged?.call(false);
-          }
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 110),
-              curve: Curves.easeOutCubic,
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: _hovered
-                    ? widget.accentColor
-                    : Colors.white.withValues(alpha: 0.94),
-                border: Border.all(
-                  color: _hovered ? Colors.white : widget.accentColor,
-                  width: _hovered ? 2.2 : 1.6,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: _hovered
-                        ? widget.accentColor.withValues(alpha: 0.65)
-                        : Colors.black26,
-                    blurRadius: _hovered ? 10 : 3,
-                    spreadRadius: _hovered ? 1.5 : 0,
-                  ),
-                ],
-              ),
-              child: Icon(
-                Icons.add,
-                size: _hovered ? 16 : 13,
-                color: _hovered ? Colors.white : widget.accentColor,
-              ),
             ),
           ),
         ),

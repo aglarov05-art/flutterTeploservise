@@ -787,7 +787,7 @@ class TwinDesktopSummaryPanel extends StatelessWidget {
                       ? 'ТРЕВОГА'
                       : (latest.gasTempC != null
                           ? '${TelemetryFormat.numRu(latest.gasTempC)}°'
-                          : (latest.gasValveOpen == false ? 'Закрыт' : 'Норма')),
+                          : switch (latest.gasValveOpen) { true => 'Открыт', false => 'Закрыт', null => '—' }),
                   m3Unit: isGasAlarm ? 'CH₄/CO' : (latest.gasTempC != null ? 'T газа' : 'ГРУ'),
                   m3Highlight: isGasAlarm ? red : null,
                   onTap: () => _openContour('pipe_gas', 'Газовый контур (ГРУ)'),

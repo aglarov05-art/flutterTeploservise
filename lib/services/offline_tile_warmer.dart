@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:math' as math;
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -118,8 +120,6 @@ class OfflineTileWarmer {
     }
     final prefs = await SharedPreferences.getInstance();
     if (!force) {
-      final last = DateTime.tryParse(prefs.getString(_lastWarmKey) ?? '');
-      if (last != null && DateTime.now().difference(last) < minInterval) return;
       final net = await Connectivity().checkConnectivity();
       final unmetered = net.contains(ConnectivityResult.wifi) ||
           net.contains(ConnectivityResult.ethernet);
@@ -132,8 +132,19 @@ class OfflineTileWarmer {
     if (_isOffline() || !_isBackgroundAllowed()) return;
     final points = await _objectPoints();
     if (points.isEmpty) return;
-    final tiles = tilesFor(points, maxTiles: maxTiles);
     final config = _tileConfig();
+    final tiles = tilesFor(points, maxTiles: maxTiles)
+        .where((t) => t.z <= config.maxNativeZoom).toList();
+    if (tiles.isEmpty || _isOffline() || !_isBackgroundAllowed() || isRunning) return;
+    // Смена источника карты, организации или координат не должна оставлять
+    // карту пустой до конца недели. Не записываем адреса или URL в настройки.
+    final signature = sha256.convert(utf8.encode([
+      config.urlTemplate, ...config.subdomains,
+      for (final t in tiles) '${t.z}/${t.x}/${t.y}',
+    ].join('|')));
+    final warmKey = '$_lastWarmKey:$signature';
+    final last = DateTime.tryParse(prefs.getString(warmKey) ?? '');
+    if (!force && last != null && DateTime.now().difference(last) < minInterval) return;
 
     _cancelled = false;
     _setProgress(TileWarmProgress(total: tiles.length, running: true));
@@ -142,6 +153,7 @@ class OfflineTileWarmer {
     var done = 0;
     var index = 0;
     var failuresInRow = 0;
+    var failed = false;
     final prefetchFn = _prefetchTileOverride ?? CachedTileProviderManager.instance.prefetchTile;
     Future<void> worker() async {
       while (!_shouldStop && index < tiles.length) {
@@ -153,6 +165,7 @@ class OfflineTileWarmer {
         }
         // Сервер тайлов недоступен (Wi-Fi без интернета, блокировка) —
         // не перебираем тысячи тайлов по таймауту каждый.
+        failed = failed || !ok;
         failuresInRow = ok ? 0 : failuresInRow + 1;
         if (failuresInRow >= _maxFailuresInRow) {
           logDebug('🗺️ [TileWarm] Aborted: $failuresInRow failures in a row');
@@ -167,8 +180,8 @@ class OfflineTileWarmer {
 
     try {
       await Future.wait(List.generate(_concurrency, (_) => worker()));
-      if (!_shouldStop) {
-        await prefs.setString(_lastWarmKey, DateTime.now().toIso8601String());
+      if (!_shouldStop && !failed && done == tiles.length) {
+        await prefs.setString(warmKey, DateTime.now().toIso8601String());
       }
     } finally {
       _setProgress(TileWarmProgress(done: done, total: tiles.length, running: false));
@@ -180,15 +193,18 @@ class OfflineTileWarmer {
     final db = _db();
     final boilers = await db.select(db.boilerHouses).get();
     final houses = await (db.select(db.savedLocations)
-          ..where((t) => t.boilerHouseId.isNotNull()))
+          ..where((t) => t.isStub.equals(false)))
         .get();
+    final nodes = await (db.select(db.networkNodes)..where((t) => t.isDeleted.equals(false))).get();
     bool valid(double? lat, double? lon) =>
-        lat != null && lon != null && lat != 0 && lon != 0 && lat.abs() < 85;
+        lat != null && lon != null && lat != 0 && lon != 0 && lat.abs() < 85 && lon.abs() < 180;
     return [
       for (final b in boilers)
         if (valid(b.latitude, b.longitude)) (b.latitude!, b.longitude!, true),
       for (final h in houses)
         if (valid(h.latitude, h.longitude)) (h.latitude!, h.longitude!, false),
+      for (final n in nodes)
+        if (valid(n.latitude, n.longitude)) (n.latitude, n.longitude, false),
     ];
   }
 
@@ -219,9 +235,12 @@ class OfflineTileWarmer {
     List<(double, double, bool)> points, {
     int maxTiles = OfflineTileWarmer.maxTiles,
   }) {
+    if (points.isEmpty || maxTiles <= 0) return const [];
     final result = <TileXYZ>[];
     final seen = <TileXYZ>{};
     void add(TileXYZ t) {
+      final n = 1 << t.z;
+      if (t.x < 0 || t.y < 0 || t.x >= n || t.y >= n) return;
       if (result.length < maxTiles && seen.add(t)) result.add(t);
     }
 
@@ -234,7 +253,16 @@ class OfflineTileWarmer {
     for (var z = 10; z <= 12; z++) {
       final x0 = lonToX(minLon, z), x1 = lonToX(maxLon, z);
       final y0 = latToY(maxLat, z), y1 = latToY(minLat, z);
-      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) break;
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 400) {
+        // Для удалённых посёлков оставляем обзор самих объектов, без
+        // загрузки всей территории между ними.
+        final start = result.length;
+        for (final (lat, lon, _) in points) {
+          add(TileXYZ(lonToX(lon, z), latToY(lat, z), z));
+          if (result.length == maxTiles || result.length - start >= 400) break;
+        }
+        continue;
+      }
       for (var x = x0; x <= x1; x++) {
         for (var y = y0; y <= y1; y++) {
           add(TileXYZ(x, y, z));
@@ -245,8 +273,12 @@ class OfflineTileWarmer {
     // Окрестности объектов: z13–16.
     for (var z = 13; z <= 16; z++) {
       for (final (lat, lon, isBoiler) in points) {
+        if (result.length == maxTiles) return result;
         final cx = lonToX(lon, z), cy = latToY(lat, z);
-        final r = (isBoiler && z <= 15) ? 1 : 0;
+        // Начальный экран z13 должен покрывать окно карты целиком.
+        final r = z == 13 && (isBoiler || (lat, lon, isBoiler) == points.first)
+            ? 3
+            : (isBoiler && z <= 15) ? 1 : 0;
         for (var dx = -r; dx <= r; dx++) {
           for (var dy = -r; dy <= r; dy++) {
             add(TileXYZ(cx + dx, cy + dy, z));

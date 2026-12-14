@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,7 +12,14 @@ import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
 import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
+import 'offline_billing.dart';
 import 'offline_cache_interceptor.dart';
+import 'offline_media_cache.dart';
+import 'offline_mutation_router.dart';
+import 'offline_document_files.dart';
+import 'permission_service.dart';
+import 'retry_interceptor.dart';
+import '../providers/offline_edit_permission.dart';
 
 /// Состояние работы фонового синхронизатора `OutboxSyncService`.
 class OutboxSyncActivity {
@@ -34,6 +41,14 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     actorScope: () => ref.read(outboxActorScopeProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
     syncRepository: ref.watch(syncRepositoryProvider),
+    allowMutation: (payload) {
+      final rights = ref.read(permissionStateProvider);
+      if (!rights.isLoaded) return null;
+      return ref.read(canEditOfflineProvider) &&
+          (payload['report'] == true && rights.hasReportAccess ||
+           rights.hasPermission(payload['permission'] as String) ||
+           rights.hasPermission(payload['alternative'] as String? ?? ''));
+    },
   );
   ref.onDispose(service.dispose);
   return service;
@@ -58,11 +73,19 @@ class OutboxSyncService {
   final OutboxActorScope Function() _actorScope;
   final bool Function() _isServerUnreachable;
   final SyncRepository? _syncRepository;
+  final bool? Function(Map<String, dynamic>)? _allowMutation;
 
   static const periodicInterval = Duration(seconds: 30);
   static const maxServer500Retries = 10;
 
   bool _isSyncing = false;
+  Completer<void>? _idle;
+  Future<void>? _startup;
+  bool _interrupted = false;
+
+  /// При возврате сети предыдущий запрос ещё может завершаться с ошибкой.
+  Future<void> get whenIdle => _idle?.future ?? Future<void>.value();
+  bool get interruptedByNetwork => _interrupted;
   bool _rerunRequested = false;
   bool _disposed = false;
   Timer? _timer;
@@ -74,19 +97,21 @@ class OutboxSyncService {
     required OutboxActorScope Function() actorScope,
     required bool Function() isServerUnreachable,
     SyncRepository? syncRepository,
+    bool? Function(Map<String, dynamic>)? allowMutation,
   })  : _repository = repository,
         _dio = dio,
         _actorScope = actorScope,
         _isServerUnreachable = isServerUnreachable,
+        _allowMutation = allowMutation,
         _syncRepository = syncRepository;
 
   Stream<OutboxSyncActivity> get activity => _activityController.stream;
 
-  void start() {
+  void start({bool syncImmediately = true}) {
+    if (_disposed) return;
     logDebug('🚀 [OutboxSync] Starting...');
-    _repository.resetStuckSyncing().catchError((Object e) {
+    _startup ??= _repository.resetStuckSyncing().then<void>((_) {}).catchError((Object e) {
       logDebug('⚠️ [OutboxSync] resetStuckSyncing failed: $e');
-      return 0;
     });
 
     _timer?.cancel();
@@ -96,7 +121,7 @@ class OutboxSyncService {
       }
     });
 
-    syncPending();
+    if (syncImmediately) syncPending();
   }
 
   void stop() {
@@ -136,12 +161,19 @@ class OutboxSyncService {
     }
 
     _isSyncing = true;
+    _idle = Completer<void>();
+    _interrupted = false;
     var syncedCount = 0;
 
     try {
+      // Восстановить зависшие операции до чтения очереди даже при ручной
+      // отправке в момент открытия базы.
+      if (_startup != null) await _startup;
+      if (_disposed) return 0;
       do {
         _rerunRequested = false;
         final scope = _actorScope();
+        if (scope.userId <= 0) break;
         final items = await _repository.getDuePending(
           organizationId: scope.organizationId,
           userId: scope.userId,
@@ -149,15 +181,19 @@ class OutboxSyncService {
         );
         if (items.isEmpty) break;
 
-        logDebug('🔄 [OutboxSync] Processing ${items.length} cashier outbox items');
+        logDebug('🔄 [OutboxSync] Processing ${items.length} outbox items');
         _emitActivity(
           OutboxSyncActivity(isSyncing: true, lastSyncedCount: syncedCount),
         );
 
         for (final listed in items) {
+          if (_disposed) break;
           final item = await _repository.getById(listed.id);
+          if (_disposed) break;
           if (item == null || item.status != OutboxStatus.pending) continue;
 
+          if (await _repository.isBlocked(item)) continue;
+          if (!_current(item)) break;
           final outcome = await _sendOne(item, bypassOffline: bypassOfflineCheck);
           if (outcome == _OutboxOutcome.synced) {
             syncedCount++;
@@ -169,11 +205,13 @@ class OutboxSyncService {
           // При Poison Pill (_OutboxOutcome.failedNeedsReview) или
           // временной задержке (deferred) — ПРОДОЛЖАЕМ остальные записи!
         }
-      } while (_rerunRequested);
+      } while (!_disposed && _rerunRequested);
     } catch (e) {
       logDebug('❌ [OutboxSync] Loop error: $e');
     } finally {
       _isSyncing = false;
+      _idle?.complete();
+      _idle = null;
       _emitActivity(
         OutboxSyncActivity(
           isSyncing: false,
@@ -186,33 +224,133 @@ class OutboxSyncService {
     return syncedCount;
   }
 
+  bool _current(OfflineOutboxDb item) {
+    if (_disposed) return false;
+    final current = _actorScope();
+    return current.userId == item.userId && current.organizationId == item.organizationId;
+  }
+
   Future<_OutboxOutcome> _sendOne(
     OfflineOutboxDb item, {
     required bool bypassOffline,
   }) async {
     try {
-      await _repository.markSyncing(item.id);
-
       final payload = OfflineOutboxRepository.decodePayload(item);
+      final mutation = OutboxOperationType.isMutation(item.operationType);
+      final fileImport = item.operationType == OutboxOperationType.fileImport;
+      final templates = item.operationType == OutboxOperationType.templateUpload;
+      final upload = fileImport || templates;
+      final billing = item.operationType == OfflineBilling.operation;
+      if ((mutation || upload || billing) && _allowMutation != null) {
+        final permitted = _allowMutation(payload);
+        if (permitted == null) return _OutboxOutcome.deferred;
+        if (!permitted) {
+          await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+            lastErrorRu: 'Изменились права доступа. Проверьте операцию перед повтором.');
+          return _OutboxOutcome.failedNeedsReview;
+        }
+      }
+      final cashier = OutboxOperationType.isCashierOperation(item.operationType);
+      if (billing) {
+        final revision = payload['billing_revision'];
+        final outstanding = await _repository.getUnsyncedForOrganization(
+            item.organizationId, userId: item.userId);
+        if (revision is! String || revision.isEmpty ||
+            !const {OfflineBilling.charge, OfflineBilling.close}.contains(item.endpoint) ||
+            outstanding.any((row) => row.id != item.id && OfflineBilling.blocksBilling(row.operationType))) {
+          await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+            lastErrorRu: 'Перед расчётом проверьте данные и отправьте остальные изменения.');
+          return _OutboxOutcome.failedNeedsReview;
+        }
+      }
+      final requestBody = mutation || upload || billing
+          ? payload['multipart'] == null ? payload['body']
+              : await _repository.staging.restore(payload['multipart'] as Map<String, dynamic>)
+          : cashier
+              ? (Map<String, dynamic>.of(payload)
+                  ..remove('_cashier_version')
+                  ..remove('_cashier_base')
+                  ..remove('_server_conflict'))
+              : payload;
+      if (!await _repository.claim(item.id)) return _OutboxOutcome.deferred;
+      if (!_current(item)) {
+        await _repository.markPendingRetry(
+          item.id,
+          retryCount: item.retryCount,
+          lastErrorRu: item.lastErrorRu,
+          nextRetryAt: item.nextRetryAt,
+        );
+        return _OutboxOutcome.deferred;
+      }
+
       if (item.operationType == OutboxOperationType.incidentChatMessage) {
         return await _sendChatMessage(item, payload, bypassOffline: bypassOffline);
       }
 
-      await _dio.request<dynamic>(
+      final response = await _dio.request<dynamic>(
         item.endpoint,
-        data: payload,
+        data: requestBody,
+        queryParameters: mutation || upload ? payload['query'] as Map<String, dynamic>? : null,
         options: Options(
           method: item.method,
+          receiveTimeout: billing || upload || item.operationType == 'server_backup'
+              ? const Duration(minutes: 10) : null,
+          sendTimeout: upload ? const Duration(minutes: 5) : null,
           headers: {
             'Idempotency-Key': item.idempotencyKey,
+            'X-Offline-Write': '1',
+            if (billing) 'X-Offline-Billing-Revision': payload['billing_revision'],
+            if (cashier && payload['_cashier_version'] != null)
+              'If-Unmodified-Since': payload['_cashier_version'],
+            if (mutation && payload['version'] != null) 'If-Unmodified-Since': payload['version'],
           },
           extra: {
+            offlineReplayExtraKey: true,
+            retrySkipExtraKey: true,
             if (bypassOffline) offlineBypassExtraKey: true,
           },
         ),
       );
 
-      await _repository.markSynced(item.id);
+      if (templates) {
+        final result = response.data;
+        final saved = result is Map ? result['saved'] : null;
+        final total = result is Map ? result['total'] : null;
+        if (saved is! int || total is! int || saved <= 0 || saved != total) {
+          await _repository.markFailedNeedsReview(
+            item.id,
+            retryCount: item.retryCount,
+            lastErrorRu: 'Шаблонов принято: ${saved ?? "?"} из ${total ?? "?"}. Проверьте файлы и привязку к домам в ГИС.',
+          );
+          return _OutboxOutcome.failedNeedsReview;
+        }
+      }
+      if (mutation) {
+        await OfflineDocumentFiles.cacheUpload(_repository, item, payload, response);
+        await _repository.acceptMutation(item, response.data);
+      } else {
+        await _repository.transaction(() async {
+          if (cashier && payload['_cashier_version'] != null && response.data is Map) {
+            final version = response.data['updated_at']?.toString();
+            if (version != null && DateTime.tryParse(version) != null) {
+              await _repository.rebaseCashier(item, payload['_cashier_version'], version);
+            }
+          }
+          if (templates) await _repository.staging.discard(payload);
+          if (fileImport) {
+            // A successful preflight does not apply the uploaded changes.
+            // Keep the source until the operator reviews or removes the draft.
+            final result = response.data;
+            if (result is! Map) throw const FormatException('Нет результата проверки файла');
+            payload['preview'] = {
+              for (final field in ['created','updated','skipped','warnings','errors','statistics'])
+                if (result[field] != null) field: result[field],
+            };
+            await _repository.writePayload(item.id, payload);
+          }
+          await _repository.markSynced(item.id);
+        });
+      }
       logDebug(
         '✅ [OutboxSync] Synced #${item.id} (${item.operationType}) key=${item.idempotencyKey}',
       );
@@ -239,9 +377,10 @@ class OutboxSyncService {
     final attachmentName = payload['attachment_name'] as String?;
 
     final Response<dynamic> resp;
-    if (localPath != null && localPath.isNotEmpty) {
-      final file = File(localPath);
-      if (!await file.exists()) {
+    final blobKey = payload['attachment_blob'] as String?;
+    if (blobKey != null || localPath != null && localPath.isNotEmpty) {
+      final blob = blobKey == null ? null : await _repository.blobs.get(blobKey);
+      if (blob == null && (localPath == null || !await File(localPath).exists())) {
         await _repository.markFailedNeedsReview(
           item.id,
           retryCount: item.retryCount + 1,
@@ -249,10 +388,12 @@ class OutboxSyncService {
         );
         return _OutboxOutcome.failedNeedsReview;
       }
-      final fileName = attachmentName ??
-          localPath.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
+      final fileName = attachmentName ?? blob?.name ??
+          localPath!.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).last;
       final formData = FormData.fromMap({
-        'file': await MultipartFile.fromFile(localPath, filename: fileName),
+        'file': blob != null
+            ? MultipartFile.fromBytes(blob.bytes, filename: fileName)
+            : await MultipartFile.fromFile(localPath!, filename: fileName),
         'text': text,
         'client_message_id': clientMsgId,
       });
@@ -261,7 +402,7 @@ class OutboxSyncService {
         data: formData,
         options: Options(
           method: 'POST',
-          headers: {'Idempotency-Key': item.idempotencyKey},
+          headers: {'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write':'1'},
           extra: {if (bypassOffline) offlineBypassExtraKey: true},
         ),
       );
@@ -274,12 +415,13 @@ class OutboxSyncService {
         },
         options: Options(
           method: 'POST',
-          headers: {'Idempotency-Key': item.idempotencyKey},
+          headers: {'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write':'1'},
           extra: {if (bypassOffline) offlineBypassExtraKey: true},
         ),
       );
     }
 
+    await cacheUploadedMedia(_repository.blobs, resp);
     if (resp.data is Map) {
       try {
         final real = IncidentComment.fromJson(
@@ -298,7 +440,10 @@ class OutboxSyncService {
       } catch (_) {}
     }
 
-    await _repository.markSynced(item.id);
+    await _repository.transaction(() async {
+      if (blobKey != null) await _repository.staging.discard(payload);
+      await _repository.markSynced(item.id);
+    });
     logDebug(
       '✅ [OutboxSync] Synced chat #${item.id} key=${item.idempotencyKey}',
     );
@@ -312,6 +457,7 @@ class OutboxSyncService {
 
     // 1. Нет сети / таймаут / 502-504 / 408 → оставляем в pending без перевода в ошибку.
     if (isNetworkError(error) || status == 408) {
+      _interrupted = true;
       await _repository.markPendingRetry(
         item.id,
         retryCount: item.retryCount,
@@ -345,6 +491,15 @@ class OutboxSyncService {
       }
     }
 
+    if ((status == 409 || status == 412) && error is DioException &&
+        (OutboxOperationType.isMutation(item.operationType) ||
+         OutboxOperationType.isCashierOperation(item.operationType) &&
+           error.response?.data is Map && error.response?.data['code'] == 'conflict')) {
+      final payload = OfflineOutboxRepository.decodePayload(item);
+      final server = error.response?.data;
+      payload['_server_conflict'] = server is Map ? server : {'detail': messageRu};
+      await _repository.writePayload(item.id, payload);
+    }
     final nextRetryCount = item.retryCount + 1;
 
     // 4. Poison Pill: бизнес-ошибка сервера (400 / 403 / 404 / 422 / 409 без Retry-After)
@@ -353,6 +508,7 @@ class OutboxSyncService {
         status == 403 ||
         status == 404 ||
         status == 409 ||
+        status == 412 ||
         status == 422 ||
         error is FormatException) {
       await _repository.markFailedNeedsReview(

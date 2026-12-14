@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -1068,24 +1070,70 @@ class IosAmbientBackdrop extends StatelessWidget {
             stops: [0.0, 0.52, 1.0],
           );
 
-    return DecoratedBox(
-      decoration: BoxDecoration(gradient: baseGradient),
-      child: Stack(
-        fit: StackFit.passthrough,
-        children: [
-          Positioned.fill(
-            child: IgnorePointer(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: _IosAmbientGlowPainter(isDark: isDark),
-                ),
-              ),
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: RepaintBoundary(
+              child: _AmbientLayer(gradient: baseGradient, isDark: isDark),
             ),
           ),
-          child,
-        ],
-      ),
+        ),
+        child,
+      ],
     );
+  }
+}
+
+// The backdrop contains only soft gradients. Render those once at a
+// bounded resolution, leaving text, controls and list rows at native DPR.
+class _AmbientLayer extends StatefulWidget {
+  const _AmbientLayer({required this.gradient, required this.isDark});
+  final LinearGradient gradient;
+  final bool isDark;
+
+  @override
+  State<_AmbientLayer> createState() => _AmbientLayerState();
+}
+
+class _AmbientLayerState extends State<_AmbientLayer> {
+  ui.Image? _image;
+  bool? _dark;
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (_, constraints) {
+      final size = constraints.biggest;
+      if (size.isEmpty || !size.isFinite) return const SizedBox.shrink();
+      final scale = math.min(1.0, 384 / size.longestSide);
+      final width = math.max(1, (size.width * scale).round());
+      final height = math.max(1, (size.height * scale).round());
+      if (_dark != widget.isDark || _image?.width != width || _image?.height != height) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        final pixels = Size(width.toDouble(), height.toDouble());
+        final rect = Offset.zero & pixels;
+        canvas.drawRect(rect, Paint()..shader = widget.gradient.createShader(rect));
+        _IosAmbientGlowPainter(isDark: widget.isDark).paint(canvas, pixels);
+        final picture = recorder.endRecording();
+        try {
+          final next = picture.toImageSync(width, height);
+          _image?.dispose();
+          _image = next;
+          _dark = widget.isDark;
+        } finally {
+          picture.dispose();
+        }
+      }
+      return RawImage(image: _image, fit: BoxFit.fill, filterQuality: FilterQuality.none);
+    });
   }
 }
 

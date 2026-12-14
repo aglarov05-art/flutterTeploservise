@@ -154,17 +154,22 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
         ? Colors.white
         : Theme.of(context).colorScheme.onSurface;
 
+    void toggle() {
+      HapticFeedback.selectionClick();
+      widget.onToggle();
+    }
+
     return Semantics(
+      container: true,
+      excludeSemantics: true,
       button: true,
+      onTap: toggle,
       label: widget.isOpen ? 'Закрыть меню' : 'Открыть меню',
       child: IosMapLiquidGlass(
         borderRadius: BorderRadius.circular(22),
         solidColor: widget.isOpen ? activeBlue : null,
         inkWellKey: const ValueKey('map_floating_menu_button'),
-        onTap: () {
-          HapticFeedback.selectionClick();
-          widget.onToggle();
-        },
+        onTap: toggle,
         child: SizedBox(
           width: 44,
           height: 44,

@@ -12,6 +12,7 @@ import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
+import 'pending_conflict_dialog.dart';
 
 final _syncCenterPendingChangesProvider =
     StreamProvider.autoDispose<List<PendingChangeDb>>((ref) {
@@ -55,8 +56,9 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
           );
       await ref.read(syncRepositoryProvider).retryAllFailed();
 
-      final syncedOutbox = await ref.read(outboxSyncServiceProvider).syncNow();
       final syncedLegacy = await ref.read(syncWorkerProvider).syncNow();
+      if (!mounted) return;
+      final syncedOutbox = await ref.read(outboxSyncServiceProvider).syncNow();
       final totalSynced = syncedOutbox + syncedLegacy;
 
       if (!mounted) return;
@@ -73,14 +75,11 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     }
   }
 
-  Future<void> _retryOutboxItem(OfflineOutboxDb item) async {
-    await ref.read(offlineOutboxRepositoryProvider).retryItem(item.id);
-    await ref.read(outboxSyncServiceProvider).syncNow();
-  }
-
   Future<void> _retryPendingChange(PendingChangeDb change) async {
-    await ref.read(syncRepositoryProvider).retryPendingChange(change.id);
-    await ref.read(syncWorkerProvider).syncNow();
+    final worker = ref.read(syncWorkerProvider);
+    if (await retryWithConflictReview(context, ref, change)) {
+      await worker.syncNow();
+    }
   }
 
   /// Подтверждение локальной отмены/удаления записи `offline_outbox`.
@@ -91,15 +90,17 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     final isSyncing = item.status == OutboxStatus.syncing;
 
     if (!isCashier) {
+      final isChat = OutboxOperationType.isChatOperation(item.operationType);
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Удалить сообщение из очереди?'),
+          title: Text(isChat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
           content: Text(
             isSyncing
                 ? 'Сообщение сейчас отправляется на сервер. Если оно уже успело '
                     'доставиться, удаление уберёт его только из локальной очереди.'
-                : 'Сообщение «${item.title}» не будет отправлено на сервер.',
+                : isChat ? 'Сообщение «${item.title}» не будет отправлено на сервер.'
+                : '«${item.title}» будет отменено. Локальные вложения этой операции удалятся.',
             style: const TextStyle(fontSize: 13.5, height: 1.4),
           ),
           actions: [
@@ -116,8 +117,14 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
           ],
         ),
       );
-      if (ok != true) return;
-      await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+      if (!mounted || ok != true) return;
+      try {
+        await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+      } on StateError catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+        }
+      }
       return;
     }
 
@@ -438,7 +445,10 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     final String statusLabel = isFailed
         ? 'Ошибка отправки'
         : (isSyncing ? 'Отправляется...' : 'Ожидает отправки');
-    final String categoryLabel = isChat ? 'Чат' : 'Касса';
+    final String categoryLabel = isChat ? 'Чат'
+        : OutboxOperationType.isCashierOperation(item.operationType) ? 'Касса'
+        : item.operationType == OutboxOperationType.fileImport ? 'Импорт' : 'Правка';
+    final conflict = isFailed && OfflineOutboxRepository.decodePayload(item)['_server_conflict'] != null;
 
     return IosGlassCard(
       tintColor: isFailed ? color : null,
@@ -521,9 +531,9 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                 Expanded(
                   child: FilledButton.tonalIcon(
                     key: Key('outbox_retry_${item.id}'),
-                    onPressed: () => _retryOutboxItem(item),
+                    onPressed: () => retryOutboxWithReview(context, ref, item),
                     icon: const Icon(Icons.refresh_rounded, size: 16),
-                    label: const Text('Повторить'),
+                    label: Text(conflict ? 'Сравнить' : 'Повторить'),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -535,7 +545,8 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   foregroundColor: AppTheme.red(context),
                   side: BorderSide(color: AppTheme.red(context).withAlpha(110)),
                 ),
-                onPressed: () => _deleteOutboxItem(item),
+                onPressed: isSyncing && !isChat && !OutboxOperationType.isCashierOperation(item.operationType)
+                    ? null : () => _deleteOutboxItem(item),
                 icon: const Icon(Icons.delete_outline_rounded, size: 16),
                 label: Text(isFailed ? 'Удалить' : 'Отменить'),
               ),
@@ -675,7 +686,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                       icon: const Icon(Icons.refresh_rounded, size: 16),
                       label: Text(
                         change.syncStatus == 'conflict'
-                            ? 'Применить мою правку'
+                            ? 'Сравнить правки'
                             : 'Повторить',
                       ),
                     ),

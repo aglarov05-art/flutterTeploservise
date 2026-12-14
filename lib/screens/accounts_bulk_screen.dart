@@ -16,6 +16,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/upload_file.dart';
+import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
@@ -97,6 +98,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
     subscribeRealtime(
       const {'gis_entrance', 'saved_location'},
       where: (e) => e.isBulkReload || e.locationId == widget.locationId || e.affectsId(widget.locationId),
+      readsFromServer: true,
       onEvents: (events) {
         final houseDeleted = events.any(
           (e) =>
@@ -243,7 +245,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           ],
         ),
       );
-      if (confirmed != true) return;
+      if (confirmed != true || !mounted) return;
     }
 
     setState(() {
@@ -252,7 +254,6 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
       _result = null;
     });
     try {
-      final dio = ref.read(dioProvider);
       // ФАЙЛ ОТПРАВЛЯЕМ ЦЕЛИКОМ, а не строки предпросмотра.
       //
       // Предпросмотр отдаёт первые 100 строк — оператор больше глазами
@@ -284,9 +285,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
               updatePolicy: replace ? null : _updatePolicy,
             );
       } else {
-        final response = await dio.post(
-          '/accounts/bulk-generate',
-          data: {
+        data = await ref.read(accountsBulkServiceProvider).generate({
             'location_id': widget.locationId,
             if (_source == _Source.range)
               'range_from': int.tryParse(_from.text.trim()),
@@ -309,12 +308,13 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
               'area':
                   double.tryParse(_area.text.trim().replaceAll(',', '.')),
             'dry_run': dryRun,
-          },
-          options: Options(receiveTimeout: const Duration(minutes: 5)),
-        );
-        data = (response.data as Map).cast<String, dynamic>();
+        });
       }
-      if (mounted) setState(() => _result = data);
+      if (!mounted) return;
+      setState(() => _result = data);
+      if (data['offline_queued'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text(offlineSavedMessage)));
+      }
     } catch (e) {
       if (mounted) setState(() => _error = _errorText(e));
     } finally {
@@ -749,7 +749,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
     );
     final pf = picked?.files.single;
     final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
-    if (upload == null) return;
+    if (upload == null || !mounted) return;
 
     setState(() {
       _busy = true;
@@ -763,12 +763,14 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
       final form = FormData.fromMap({
         'file': await upload.toMultipartFile(),
       });
+      if (!mounted) return;
       final response = await ref.read(dioProvider).post(
             '/accounts/import-apartments/preview',
             data: form,
             options: Options(receiveTimeout: const Duration(minutes: 3)),
           );
       final data = (response.data as Map).cast<String, dynamic>();
+      if (!mounted) return;
       setState(() {
         _fileRows = ((data['rows'] as List?) ?? const [])
             .map((e) => (e as Map).cast<String, dynamic>())
@@ -784,6 +786,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
         _fileWarnings = warns;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _error = _errorText(e);
         _fileRows = const [];

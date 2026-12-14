@@ -98,7 +98,7 @@ class _OrganizationFormScreenState
           'organization_function': _organizationFunction.apiValue,
           'is_active': _isActive,
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
       _conflictCtrl!.addListener(_onConflictChanged);
 
       _nameController.addListener(() {

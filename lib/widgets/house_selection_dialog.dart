@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
 import '../services/location_service.dart';
+import '../services/tenant_service.dart';
 import '../database/database.dart';
 import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
@@ -135,11 +136,14 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   Future<void> _loadFromLocalDb() async {
     try {
       final db = ref.read(databaseProvider);
+      final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
       final rawLocal = await db.select(db.savedLocations).get();
       final allLocal = rawLocal.where((loc) {
         if (loc.isStub) return false;
-        if (widget.unassignedOnly && loc.boilerHouseId != null) return false;
-        return true;
+        if (widget.unassignedOnly) {
+          return (loc.boilerHouseId ?? 0) == 0 && (hasRso || !loc.isOffBalance);
+        }
+        return !loc.isOffBalance && !requiresBoilerAssignment(loc.boilerHouseId, hasRso: hasRso);
       }).toList();
 
       List<SavedLocationDb> filtered;
@@ -178,7 +182,15 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
               totalArea: loc.totalArea,
               yearBuilt: loc.yearBuilt,
               residentsCount: loc.residentsCount,
-              managementCompanyName: loc.managementCompany,
+              managementCompanyId: loc.managementCompany,
+              managementCompanyName: loc.managementCompanyName,
+              boilerHouseId: loc.boilerHouseId,
+              accountsCount: loc.accounts,
+              isOffBalance: loc.isOffBalance,
+              offBalanceReason: loc.offBalanceReason,
+              offBalanceManual: loc.offBalanceManual,
+              offBalanceSince: loc.offBalanceSince,
+              updatedAt: loc.updatedAt?.toUtc().toIso8601String(),
               createdAt: loc.updatedAt?.toIso8601String() ?? '',
             ),
           )
@@ -443,6 +455,15 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                       letterSpacing: -0.15,
                     ),
                   ),
+                  if (widget.unassignedOnly && house.isOffBalance == true) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      house.offBalanceReason == noBoilerBalanceReason && house.offBalanceManual != true
+                          ? 'Вернётся на баланс после привязки'
+                          : 'Останется снятым с баланса после привязки',
+                      style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+                    ),
+                  ],
                   if (mcName != null && mcName.isNotEmpty) ...[
                     const SizedBox(height: 3),
                     Row(

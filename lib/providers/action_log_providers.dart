@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/action_log_models.dart';
 import '../services/action_log_service.dart';
+import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 
 /// Provider that fetches action logs from the server.
@@ -9,6 +10,10 @@ final actionLogListProvider = FutureProvider.autoDispose
     .family<List<ActionLogEntry>, ActionLogFilter>((ref, filter) async {
   // Перезапрашивать журнал при смене организации (multi-tenancy)
   ref.watch(currentOrganizationProvider);
+  final sub = ref.watch(realtimeEventBusProvider)
+      .onEntitiesCoalesced(const {'action_log', 'user'}, readsFromServer: true)
+      .listen((_) { if (ref.mounted) ref.invalidateSelf(); });
+  ref.onDispose(sub.cancel);
   final service = ref.watch(actionLogServiceProvider);
   return service.getActionLogs(
     limit: filter.limit,

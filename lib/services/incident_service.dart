@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'offline_media_cache.dart';
 import 'device_id_service.dart';
 import '../utils/offline_write.dart';
 
@@ -22,41 +24,60 @@ class IncidentService {
   IncidentService(this._dio, this._syncRepository, this._deviceIdService);
 
   Future<List<IncidentResponse>> getAllIncidents() async {
-    final response = await _dio.get('/incidents/');
-    final rawList = response.data as List;
-    final hasLastCommentField = rawList.isNotEmpty &&
-        rawList.first is Map &&
-        (rawList.first as Map).containsKey('last_comment');
-    final incidents = rawList
-        .map((e) => IncidentResponse.fromJson(e))
-        .toList();
-    
-    // Cache to local DB
-    await _syncRepository.upsertIncidents(
-      incidents,
-      reconcileLastComments: hasLastCommentField,
-    );
-    
-    // Remove local incidents that no longer exist on the server
-    await _syncRepository.reconcileIncidents(incidents.map((i) => i.id).toList());
-    
+    final version = _syncRepository.snapshotVersion('incident');
+    final incidents = <IncidentResponse>[];
+    final ids = <int>{};
+    const limit = 1000;
+    var haveLastComment = true;
+    for (var skip = 0; ; skip += limit) {
+      final response = await _dio.get('/incidents/', queryParameters: {
+        'skip': skip,
+        'limit': limit,
+      });
+      if (response.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Offline response is not an authoritative snapshot');
+      }
+      final batch = response.data as List;
+      for (final raw in batch) {
+        final incident = IncidentResponse.fromJson(raw);
+        if (!ids.add(incident.id)) {
+          throw const FormatException('Incident pagination changed during refresh');
+        }
+        if (!(raw as Map).containsKey('last_comment')) haveLastComment = false;
+        incidents.add(incident);
+      }
+      if (batch.length < limit) break;
+    }
+    await _syncRepository.applySnapshotIfCurrent('incident', version, () async {
+      await _syncRepository.upsertIncidents(
+        incidents,
+        reconcileLastComments: haveLastComment,
+      );
+      await _syncRepository.reconcileIncidents(ids.toList());
+    });
     return incidents;
   }
 
-  Future<IncidentResponse> getIncident(int id) async {
+  Future<IncidentResponse> getIncident(int id, {bool requireServer = false}) async {
+    final version = _syncRepository.snapshotVersion('incident');
     try {
       final response = await _dio.get('/incidents/$id');
       final incident = IncidentResponse.fromJson(response.data);
-
-      // Cache to local DB
-      await _syncRepository.upsertIncidents([incident]);
-
+      if (incident.id != id) throw const FormatException('Unexpected incident id');
+      if (response.extra[offlineCacheExtraKey] == true) {
+        if (!requireServer) return incident;
+        throw StateError('Offline response is not an authoritative snapshot');
+      }
+      await _syncRepository.applySnapshotIfCurrent('incident', version,
+          () => _syncRepository.upsertIncidents([incident]));
       return incident;
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
-        // Инцидент удалён на сервере — удаляем из локальной БД, чтобы watchIncidentById
-        // немедленно эмитил null и экран деталей закрылся.
-        await _syncRepository.deleteIncident(id);
+        await _syncRepository.applySnapshotIfCurrent('incident', version, () async {
+          if (!(await _syncRepository.pendingIds('incident')).contains(id)) {
+            await _syncRepository.deleteIncident(id);
+          }
+        });
       }
       rethrow;
     }
@@ -66,9 +87,17 @@ class IncidentService {
   /// Повтор с тем же ключом сервер не выполняет второй раз (см.
   /// app/core/idempotency.py на бэкенде).
   Future<IncidentResponse> createIncident(IncidentCreate incident, {String? idempotencyKey}) async {
+    // Omitted fields let the API apply its creation defaults. Explicit null
+    // is invalid for these lists/booleans and strands older offline drafts.
+    // Keep all other fields stable for the original idempotency key.
+    final body = incident.toJson()
+      ..removeWhere((key, value) => value == null && const {
+        'status', 'affected_house_ids', 'affected_house_details',
+        'is_temporary_repair', 'boiler_stopped',
+      }.contains(key));
     final response = await _dio.post(
       '/incidents/',
-      data: incident.toJson(),
+      data: body,
       options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     final res = IncidentResponse.fromJson(response.data);
@@ -212,6 +241,7 @@ class IncidentService {
         // 1. Немедленно вставляем фото из ответа сервера в локальную БД
         //    чтобы UI загрузчика обновился сразу через Drift stream.
         final photoInfo = PhotoInfo.fromJson(response.data);
+        await cacheUploadedMedia(_syncRepository.photoBlobs, response);
         await _syncRepository.upsertIncidentPhotos(incidentId, [photoInfo]);
         debugPrint('[Service] Local DB updated with new photo (id=${photoInfo.id})');
 

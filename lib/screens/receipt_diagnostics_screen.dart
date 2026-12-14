@@ -5,13 +5,14 @@ import '../models/receipt_reconcile_models.dart';
 import '../services/permission_service.dart';
 import '../services/receipt_reconcile_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/money_format.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/receipt_reconcile_sheet.dart';
 import 'cashier_detail_screen.dart';
 import 'receipt_reconcile_screen.dart';
 
-/// Метаданные 5 классов аномалий базы (`app/services/receipt_diagnostics_service.py`).
+/// Категории диагностики (`app/services/receipt_diagnostics_service.py`).
 class _AnomalyClassMeta {
   final String code;
   final String title;
@@ -45,17 +46,31 @@ final List<_AnomalyClassMeta> _kAnomalyClasses = [
   ),
   _AnomalyClassMeta(
     code: 'service_months_mismatch',
-    title: 'Рассинхрон месяцев ТО vs ОДН',
-    shortTitle: 'ТО vs ОДН',
+    title: 'Входящее сальдо ТО и ОДН',
+    shortTitle: 'Оценка ТО и ОДН',
     icon: Icons.compare_arrows_rounded,
     colorOf: (_) => AppTheme.systemPurple,
   ),
   _AnomalyClassMeta(
     code: 'false_overpayment_or_advance',
-    title: 'Ложная переплата / аванс',
-    shortTitle: 'Ложный аванс',
+    title: 'Сальдо лицевого счёта и услуг',
+    shortTitle: 'Сальдо ЛС и услуг',
     icon: Icons.account_balance_wallet_outlined,
     colorOf: (_) => AppTheme.systemIndigo,
+  ),
+  _AnomalyClassMeta(
+    code: 'balance_formula_mismatch',
+    title: 'Сальдо в документе расходится с расчётом',
+    shortTitle: 'Формула сальдо',
+    icon: Icons.calculate_outlined,
+    colorOf: (c) => AppTheme.red(c),
+  ),
+  _AnomalyClassMeta(
+    code: 'declared_period_mismatch',
+    title: 'Назначение и зачёт платежа',
+    shortTitle: 'Период платежа',
+    icon: Icons.event_note_rounded,
+    colorOf: (c) => AppTheme.orange(c),
   ),
   _AnomalyClassMeta(
     code: 'single_service_advance_dump',
@@ -77,6 +92,110 @@ _AnomalyClassMeta _metaForAnomaly(String code) {
     icon: Icons.warning_amber_rounded,
     colorOf: (c) => AppTheme.orange(c),
   );
+}
+
+String _paymentPeriodDetails(OrgAnomalyItem item) {
+  final data = item.details;
+  String range(String prefix) {
+    final from = data['${prefix}_from']?.toString();
+    final to = data['${prefix}_to']?.toString();
+    if (from == null || from.isEmpty || to == null || to.isEmpty) {
+      return 'нет данных';
+    }
+    if (from == to) return formatPeriodRu(from);
+    return '${formatPeriodRu(from)} — ${formatPeriodRu(to)}';
+  }
+
+  final amount = parseMoneyInput(data['amount']?.toString() ?? '');
+  final ids = data['operation_ids'];
+  return [
+    if (amount != null) 'Платёж ${formatRub(amount)}',
+    'В назначении · ${range('declared')}',
+    'Зачёт по расчёту · ${range('calculated')}',
+    if (ids is List && ids.isNotEmpty) 'Операции № ${ids.join(', ')}',
+    if (item.explanation.trim().isNotEmpty) item.explanation.trim(),
+  ].join('\n');
+}
+
+String? _diagnosticDetails(OrgAnomalyItem item) {
+  if (item.anomalyType == 'declared_period_mismatch') {
+    return _paymentPeriodDetails(item);
+  }
+  // В старых ответах по сальдо label и explanation содержат оценочные
+  // выводы. Для этих трёх кодов показываем исходные суммы из details.
+  final data = item.details;
+  final stage = switch (item.anomalyType) {
+    'service_months_mismatch' => 'start',
+    'false_overpayment_or_advance' || 'balance_formula_mismatch' => 'end',
+    _ => null,
+  };
+  if (stage == null) return null;
+  final start = (data['balance_stage'] ?? stage) == 'start';
+  final month = DateTime.tryParse(item.periodDate ?? '');
+  final period = month == null
+      ? '(месяц не указан)'
+      : '${month.month.toString().padLeft(2, '0')}.${month.year}';
+  final lines = ['На ${start ? 'начало' : 'конец'} периода $period'];
+  double? number(Object? value) {
+    final n = double.tryParse(value?.toString().replaceAll(',', '.') ?? '');
+    return n != null && n.isFinite ? n : null;
+  }
+
+  String signed(Object? value) {
+    final n = number(value);
+    return n == null ? '—' : formatRub(n, showSign: true);
+  }
+
+  switch (item.anomalyType) {
+    case 'service_months_mismatch':
+      for (final (name, service, key) in const [
+        ('ТО', 'maintenance', 'maintenance_months'),
+        ('ОДН', 'odn_electricity', 'odn_months'),
+      ]) {
+        final balance = data['debt_${service}_start'];
+        final charge = number(data['charged_$service']);
+        final months = number(data[key]);
+        if (balance == null && months == null) continue;
+        lines.add([
+          '$name ${signed(balance)}',
+          if (charge != null) 'начислено ${formatRub(charge)}',
+          if (months != null) 'оценка ${formatMoneyNumber(months, showSign: true)} мес.',
+        ].join(' · '));
+      }
+      lines.add('Оценка в месяцах равна сальдо, делённому на начисление за период. '
+          'Фактические периоды уточняйте по истории платежей и начислений.');
+    case 'false_overpayment_or_advance':
+      final total = number(data['total_debt_end']);
+      final label = switch (total ?? 0.0) {
+        < 0 => 'Переплата по ЛС',
+        > 0 => 'Долг по ЛС',
+        _ => 'Сальдо ЛС',
+      };
+      lines.add('$label ${signed(total)}');
+      for (final key in ['negative_services', 'positive_services']) {
+        final balances = data[key];
+        if (balances is! Map) continue;
+        for (final row in balances.entries) {
+          lines.add('${receiptServiceLabelRu(row.key.toString())} ${signed(row.value)}');
+        }
+      }
+    case 'balance_formula_mismatch':
+      lines.add('Расчёт = входящее сальдо + начисления + перерасчёт − оплата.');
+      final services = data['services'];
+      if (services is List) {
+        for (final row in services.whereType<Map>()) {
+          final name = receiptServiceLabelRu(row['service']?.toString() ?? 'Услуга');
+          lines.add('$name · по расчёту ${signed(row['expected_end'])} · '
+              'в документе ${signed(row['actual_end'])} · '
+              'разница ${signed(row['delta'])}');
+          final correctionId = int.tryParse(row['manual_correction_id']?.toString() ?? '');
+          if (correctionId != null && correctionId > 0) {
+            lines.add('Ручная корректировка № $correctionId');
+          }
+        }
+      }
+  }
+  return lines.join('\n');
 }
 
 /// Экран / вкладка «Диагностика аномалий базы» + безопасный 2-шаговый инструмент
@@ -102,6 +221,7 @@ class _ReceiptDiagnosticsScreenState
     with RealtimeScreenMixin<ReceiptDiagnosticsScreen> {
   OrgDiagnosticsReport? _report;
   bool _loading = true;
+  int _request = 0;
   String? _error;
 
   String? _selectedAnomalyType;
@@ -114,8 +234,8 @@ class _ReceiptDiagnosticsScreenState
     _selectedLocationId = widget.initialLocationId;
     _loadDiagnostics();
     subscribeRealtime(
-      const {'receipt_reconcile', 'payment_document', 'tariff'},
-      window: const Duration(milliseconds: 250),
+      const {'receipt_reconcile', 'payment_document', 'tariff', 'account', 'cashier_operation', 'saved_location'},
+      readsFromServer: true,
       onEvents: (_) => _loadDiagnostics(silent: true),
     );
   }
@@ -127,6 +247,7 @@ class _ReceiptDiagnosticsScreenState
   }
 
   Future<void> _loadDiagnostics({bool silent = false}) async {
+    final request = ++_request;
     final perms = ref.read(permissionStateProvider);
     if (!perms.hasPermission(PermissionKey.receiptReconcileRead)) {
       if (mounted) setState(() => _loading = false);
@@ -145,14 +266,14 @@ class _ReceiptDiagnosticsScreenState
         locationId: _selectedLocationId,
         periodDate: widget.initialPeriodDate,
       );
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _report = report;
         _loading = false;
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _loading = false;
         if (!silent) {
@@ -185,13 +306,15 @@ class _ReceiptDiagnosticsScreenState
         return false;
       }
       if (q.isEmpty) return true;
+      final details = _diagnosticDetails(it);
       final hay = [
         it.accountNumber ?? '',
         it.fio ?? '',
         it.address ?? '',
         it.locationName ?? '',
-        it.label,
-        it.explanation,
+        details == null ? it.label : _metaForAnomaly(it.anomalyType).title,
+        _subReasonHumanLabel(it) ?? '',
+        details ?? it.explanation,
       ].join(' ').toLowerCase();
       return hay.contains(q);
     }).toList();
@@ -237,13 +360,28 @@ class _ReceiptDiagnosticsScreenState
   }
 
   String? _subReasonHumanLabel(OrgAnomalyItem item) {
+    if (item.anomalyType == 'declared_period_mismatch') {
+      return 'Требуется сверка с исходным чеком';
+    }
     final sr = (item.subReason ?? '').trim().toLowerCase();
     if (sr.isEmpty) return null;
-    if (sr == 'historical_odn_tariff_change') {
-      return 'Смена исторического тарифа ОДН (1,00 → 2,00 ₽/м²)';
+    if (item.anomalyType == 'service_months_mismatch') {
+      return switch (sr) {
+        'historical_odn_tariff_change' when item.details['balance_stage'] == 'start' =>
+          'Оценка согласуется с историей тарифов ОДН',
+        'historical_odn_tariff_change' || 'unconfirmed_tariff_change' =>
+          'Сверьте историю тарифов ОДН',
+        'opposite_service_balances' => 'Сальдо услуг разного знака',
+        'different_advances' => 'Разные авансы по услугам',
+        'one_service_balance' => 'Остаток по одной услуге',
+        'partial_maintenance' => 'Остаток ТО не кратен начислению',
+        'missing_or_extra_month' => 'Сверьте периоды по услугам',
+        _ => null,
+      };
     }
-    if (sr == 'missing_or_extra_month') {
-      return 'Пропущенный / лишний месяц входящего долга';
+    if (item.anomalyType == 'false_overpayment_or_advance' ||
+        item.anomalyType == 'balance_formula_mismatch') {
+      return null;
     }
     if (sr.startsWith('dumped_into_')) {
       final svc = sr.substring('dumped_into_'.length);
@@ -332,6 +470,8 @@ class _ReceiptDiagnosticsScreenState
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final locations = _collectLocations(report);
     final items = _filteredItems(report);
+    final checks = report.items.where((item) => item.severity != 'low').length;
+    final informational = report.items.length - checks;
     final hasPeriodShift = (report.summary['period_shift_import'] ?? 0) > 0;
 
     return RefreshIndicator(
@@ -358,9 +498,15 @@ class _ReceiptDiagnosticsScreenState
               ),
               _summaryKpiTile(
                 context,
-                label: 'Всего аномалий',
-                value: '${report.totalAllAnomalies}',
-                color: report.totalAllAnomalies > 0
+                label: 'Справочно',
+                value: '$informational',
+                color: AppTheme.accent(context),
+              ),
+              _summaryKpiTile(
+                context,
+                label: 'Для проверки',
+                value: '$checks',
+                color: checks > 0
                     ? AppTheme.red(context)
                     : AppTheme.green(context),
               ),
@@ -427,7 +573,7 @@ class _ReceiptDiagnosticsScreenState
             ),
           ],
 
-          // KPI-чипы всех 5 классов аномалий
+          // Фильтры категорий диагностики
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -649,6 +795,10 @@ class _ReceiptDiagnosticsScreenState
     final meta = _metaForAnomaly(item.anomalyType);
     final color = meta.colorOf(context);
     final subLabel = _subReasonHumanLabel(item);
+    final details = _diagnosticDetails(item);
+    final explanation = details ?? item.explanation;
+    final reviewOnly = item.anomalyType == 'declared_period_mismatch' ||
+        item.details['review_only'] == true;
 
     return Container(
       key: Key(
@@ -669,7 +819,7 @@ class _ReceiptDiagnosticsScreenState
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  item.label,
+                  details == null ? item.label : meta.title,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
@@ -677,7 +827,7 @@ class _ReceiptDiagnosticsScreenState
                   ),
                 ),
               ),
-              if (item.periodDate != null)
+              if (details == null && item.periodDate != null)
                 Text(
                   item.periodDate!,
                   style: TextStyle(
@@ -715,22 +865,22 @@ class _ReceiptDiagnosticsScreenState
             ].join(' · '),
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
           ),
-          if (item.explanation.isNotEmpty) ...[
+          if (explanation.isNotEmpty) ...[
             const SizedBox(height: 4),
             Text(
-              item.explanation,
+              explanation,
               style: TextStyle(
                 fontSize: 12.5,
                 color: cs.onSurface.withAlpha(190),
               ),
             ),
           ],
-          const SizedBox(height: 10),
+          if (!reviewOnly) const SizedBox(height: 10),
           Wrap(
             spacing: 8,
             runSpacing: 6,
             children: [
-              if (item.paymentDocumentId != null)
+              if (!reviewOnly && item.paymentDocumentId != null)
                 OutlinedButton.icon(
                   key: Key('diag_open_cashier_${item.paymentDocumentId}'),
                   onPressed: () => Navigator.of(context).push(
@@ -742,7 +892,7 @@ class _ReceiptDiagnosticsScreenState
                   icon: const Icon(Icons.point_of_sale_rounded, size: 16),
                   label: const Text('Открыть кассу / ЛС'),
                 ),
-              if (item.accountId != null && (canScan || canRead))
+              if (!reviewOnly && item.accountId != null && (canScan || canRead))
                 FilledButton.tonalIcon(
                   key: Key('diag_reconcile_${item.accountId}'),
                   onPressed: () async {
@@ -787,7 +937,9 @@ class OrgPeriodShiftDialog extends ConsumerStatefulWidget {
       _OrgPeriodShiftDialogState();
 }
 
-class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog> {
+class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog>
+    with RealtimeScreenMixin<OrgPeriodShiftDialog> {
+  int _previewRequest = 0;
   late final TextEditingController _fromCtrl;
   late final TextEditingController _toCtrl;
   bool _deactivateBundledTariffs = true;
@@ -804,6 +956,20 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog> {
     super.initState();
     _fromCtrl = TextEditingController(text: widget.initialFromPeriodDate);
     _toCtrl = TextEditingController(text: widget.initialToPeriodDate);
+    subscribeRealtime(
+      const {'receipt_reconcile', 'payment_document', 'tariff', 'cashier_operation', 'account'},
+      where: (e) => widget.locationId == null || e.locationId == null || e.locationId == widget.locationId,
+      readsFromServer: true,
+      onEvents: (_) {
+        if (_applying || _result != null || (_preview == null && !_loadingPreview)) return;
+        setState(() {
+          ++_previewRequest;
+          _loadingPreview = false;
+          _preview = null;
+          _error = 'Исходные данные изменились. Повторите предварительный расчёт.';
+        });
+      },
+    );
   }
 
   @override
@@ -815,6 +981,7 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog> {
 
   Future<void> _runPreview() async {
     if (_loadingPreview || _applying) return;
+    final request = ++_previewRequest;
     setState(() {
       _loadingPreview = true;
       _error = null;
@@ -829,13 +996,13 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog> {
         deactivateBundledTariffs: _deactivateBundledTariffs,
         rebuildBackfill: _rebuildBackfill,
       );
-      if (!mounted) return;
+      if (!mounted || request != _previewRequest) return;
       setState(() {
         _preview = preview;
         _loadingPreview = false;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _previewRequest) return;
       setState(() {
         _loadingPreview = false;
         _error = ReceiptReconcileService.extractErrorMessage(e);
@@ -865,7 +1032,7 @@ class _OrgPeriodShiftDialogState extends ConsumerState<OrgPeriodShiftDialog> {
       isDestructive: true,
       icon: Icons.date_range_rounded,
     );
-    if (!ok || !mounted) return;
+    if (!ok || !mounted || !identical(preview, _preview)) return;
 
     setState(() {
       _applying = true;

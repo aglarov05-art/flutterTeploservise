@@ -43,6 +43,9 @@ class ErrorMessageMapper {
 
   /// Преобразует любую ошибку в понятное русское сообщение для UI.
   static String map(Object error, {String? fallback}) {
+    if (error is DioException && error.message == missingOfflineDataMessage) {
+      return missingOfflineDataMessage;
+    }
     if (error is OfflineWriteNotPermitted) {
       return offlineNotPermittedMessage;
     }
@@ -157,19 +160,22 @@ class ErrorMessageMapper {
     return msg.isNotEmpty ? msg : null;
   }
 
+  static String? _validationMessage(Object? errors) {
+    if (errors is! List) return null;
+    for (final error in errors) {
+      // Наш обработчик 400 использует field/message, FastAPI — loc/msg.
+      final raw = error is Map ? error['message'] ?? error['msg'] : error;
+      if (raw is! String) continue;
+      final message = _cleanValidationMsg(raw);
+      if (message != null && !_looksTechnical(message)) return message;
+    }
+    return null;
+  }
+
   static String? _extractServerDetail(Object? data) {
     if (data is Map) {
-      // Кастомный RequestValidationError бэкенда: {"detail": "Validation Error", "errors": [{"msg": "..."}]}
-      final errors = data['errors'];
-      if (errors is List && errors.isNotEmpty) {
-        final first = errors.first;
-        if (first is Map && first['msg'] != null) {
-          final cleaned = _cleanValidationMsg(first['msg'].toString());
-          if (cleaned != null && !_looksTechnical(cleaned)) {
-            return cleaned;
-          }
-        }
-      }
+      final validation = _validationMessage(data['errors']);
+      if (validation != null) return validation;
 
       final detail = data['detail'] ?? data['message'] ?? data['error'];
       if (detail is String && detail.trim().isNotEmpty) {
@@ -181,14 +187,7 @@ class ErrorMessageMapper {
           return nestedMsg.trim();
         }
       }
-      if (detail is List && detail.isNotEmpty) {
-        final first = detail.first;
-        if (first is Map && first['msg'] != null) {
-          return _cleanValidationMsg(first['msg'].toString()) ??
-              first['msg'].toString().trim();
-        }
-        return first.toString().trim();
-      }
+      if (detail is List) return _validationMessage(detail);
     }
     return null;
   }

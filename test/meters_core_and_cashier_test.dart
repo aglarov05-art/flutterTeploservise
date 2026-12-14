@@ -643,6 +643,70 @@ void main() {
       expect(find.byKey(const Key('cashier_meter_actions_101')), findsOneWidget);
     });
 
+    testWidgets('Исправление месяца считается от предыдущего периода', (tester) async {
+      final now = DateTime.now();
+      final month = MeterUiHelper.toIsoDate(DateTime(now.year, now.month));
+      final last = MeterUiHelper.toIsoDate(DateTime(now.year, now.month - 1));
+      final json = _sampleMeterJson(latestT1: '120');
+      final resource = json['resources'].first;
+      resource['latest_value']['period'] = month;
+      resource['base_value_t1'] = '50';
+      resource['previous_for_period'] = month;
+      resource['previous_value'] = {
+        'meter_resource_id': 1010,
+        'period': last,
+        'reading_date': last,
+        'value_t1': '100',
+        'reading_type': 'control',
+      };
+      final meter = MeterModel.fromJson(json);
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(body: MeterReadingSheet(meter: meter)),
+        ),
+      ));
+      final field = find.byKey(const Key('meter_reading_t1_field'));
+      await tester.enterText(field, '125');
+      await tester.pump();
+      expect(find.textContaining('25 м³'), findsOneWidget);
+      await tester.enterText(field, '115');
+      await tester.pump();
+      expect(find.textContaining('15 м³'), findsOneWidget);
+      expect(find.byKey(const Key('meter_reading_error_banner')), findsNothing);
+      final first = MeterResourceModel.fromJson({
+        ...Map<String, dynamic>.from(resource),
+        'previous_value': null,
+        'effective_unit_code': '112',
+        'effective_unit_label': null,
+      });
+      expect(first.previousReading(now).t1, isNull);
+      expect(first.shortUnit, 'л');
+    });
+
+    test('Прошлый месяц выбирается с учётом контрольного, базы и ресурса', () {
+      final json = _sampleMeterJson();
+      final raw = json['resources'].first;
+      raw['base_reading_date'] = '2026-08-10';
+      raw['previous_for_period'] = '2026-12-01';
+      final res = MeterModel.fromJson(json).primaryResource!;
+      final rows = [
+        for (final (type, value, id) in [
+          ('control', '250', 222),
+          ('current', '130', 1010),
+          ('control', '125', 1010),
+        ])
+          MeterValueModel.fromJson({
+            'meter_resource_id': id,
+            'period': '2026-09-01',
+            'reading_type': type,
+            'value_t1': value,
+          }),
+      ];
+      expect(res.previousReading(DateTime(2026, 10), history: rows).t1, '125');
+      expect(res.previousReading(DateTime(2026, 8), history: rows).t1, '100');
+      expect(res.previousReading(DateTime(2026, 7), history: rows).t1, isNull);
+    });
+
     testWidgets('MeterReadingSheet calculates live Δ, blocks decrease, unlocks via rollover and sends payload', (tester) async {
       final adapter = _MockAdapter();
       Map<String, dynamic>? postedBody;

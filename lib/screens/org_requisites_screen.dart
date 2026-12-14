@@ -6,7 +6,9 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/base_api_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -32,11 +34,15 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     _load();
     subscribeRealtime(
       {'org_requisites'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
 
+  int _liveRequest = 0;
+
   Future<void> _load({bool silent = false}) async {
+    final load = ++_liveRequest;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -48,7 +54,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.get('/org-requisites/');
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (resp.statusCode == 200 && resp.data is List) {
         final rawList = resp.data as List;
         setState(() {
@@ -67,7 +73,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
         });
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       final message = _formatApiError(e);
       if (_items.isNotEmpty) {
         setState(() => _isLoading = false);
@@ -108,10 +114,14 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
     }
   }
 
-  Future<void> _setDefault(int id) async {
+  Future<void> _setDefault(Map<String, dynamic> item) async {
     try {
       final dio = ref.read(dioProvider);
-      await dio.put('/org-requisites/$id', data: {'is_default': 1});
+      await dio.put(
+        '/org-requisites/${item['id']}',
+        data: {'is_default': 1},
+        options: offlineWriteOptions(ifUnmodifiedSince: serverVersionOf(item)),
+      );
       if (!mounted) return;
       _showSnackBar('Установлены реквизиты по умолчанию');
       _load();
@@ -509,7 +519,7 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                 onSelected: (action) {
                   if (action == 'edit') _openForm(item);
                   if (action == 'default' && item['id'] is int) {
-                    _setDefault(item['id'] as int);
+                    _setDefault(item);
                   }
                   if (action == 'copy') _copyRequisites(item);
                   if (action == 'delete') _delete(item);
@@ -964,15 +974,21 @@ class _OrgRequisitesFormDialogState
     if (!_isNew && e?['id'] != null) {
       _conflictCtrl = LiveConflictController(
         entityType: 'org_requisites',
+        reloadSnapshot: () async {
+          final response = await ref.read(dioProvider).get('/org-requisites/');
+          final row = (response.data as List).whereType<Map>()
+              .where((row) => row['id'] == e['id']).firstOrNull;
+          return row == null ? null : Map<String, dynamic>.from(row);
+        },
         entityId: e!['id'],
-        initialVersion: e['updated_at']?.toString(),
+        initialVersion: serverVersionOf(e),
         onSilentPatchCleanField: _applyCleanField,
         onAcceptServerData: _applyServerData,
         readCurrentValues: () => {
           for (final entry in _fieldControllers.entries)
             entry.key: entry.value.text,
         },
-      )..attach(ref.read(realtimeEventBusProvider));
+      )..attach(ref.read(realtimeEventBusProvider), ref: ref);
       _conflictCtrl!.addListener(_onConflictChanged);
     }
   }
@@ -1113,16 +1129,14 @@ class _OrgRequisitesFormDialogState
       if (!mounted) return;
       Navigator.of(context).pop(true);
     } catch (e) {
+      if (!mounted) return;
       if (_conflictCtrl != null && _conflictCtrl!.handleHttpConflict(e)) {
-        if (mounted) {
-          setState(() {
-            _isSaving = false;
-            _submitError = null;
-          });
-        }
+        setState(() {
+          _isSaving = false;
+          _submitError = null;
+        });
         return;
       }
-      if (!mounted) return;
       setState(() {
         _isSaving = false;
         _submitError = _formatApiError(e);
@@ -2017,14 +2031,5 @@ String _formatApiError(Object error) {
   if (isNetworkError(error)) {
     return 'Нет связи с сервером. Проверьте подключение к сети.';
   }
-  if (error is DioException) {
-    final data = error.response?.data;
-    if (data is Map && data['detail'] != null) {
-      return '${data['detail']}';
-    }
-    if (error.response?.statusCode != null) {
-      return 'Ошибка сервера (код ${error.response!.statusCode})';
-    }
-  }
-  return 'Не удалось выполнить запрос: $error';
+  return ErrorMessageMapper.map(error);
 }

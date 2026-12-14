@@ -14,6 +14,9 @@ import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 
+export 'building_cad.dart';
+export 'roof_geometry.dart';
+
 const double kEarthRadiusM = 6371008.8;
 const double kDefaultSegmentHitRadiusPt = 26.0;
 const double kDefaultNodeHitRadiusPt = 22.0;
@@ -70,6 +73,7 @@ enum SnapTargetKind { node, boilerHouse, location, segmentEdge }
 
 class SnapTarget {
   final SnapTargetKind kind;
+  final bool isWallEntry;
   final LatLng point;
   final double distancePx;
   final String label;
@@ -79,6 +83,7 @@ class SnapTarget {
   final PipeSegmentModel? segment;
 
   const SnapTarget({
+    this.isWallEntry = false,
     required this.kind,
     required this.point,
     required this.distancePx,
@@ -311,7 +316,7 @@ List<NetworkHitCandidate> hitTestNetworkAtScreenPoint({
 }
 
 /// Магнитное прилипание (Snapping) в радиусе `20 pt`:
-/// Приоритет: существующий узел -> котельная -> дом -> (опционально) ребро существующей трубы.
+/// На видимой грани приоритет у стены, вне здания — у существующих узлов.
 SnapTarget? findSnapTargetAtScreenPoint({
   required Offset cursorScreenPoint,
   required Offset Function(LatLng) project,
@@ -320,6 +325,11 @@ SnapTarget? findSnapTargetAtScreenPoint({
   required List<BoilerHouseResponse> boilerHouses,
   required List<SavedLocationResponse> locations,
   List<PipeSegmentModel> segments = const [],
+  Map<int, List<LatLng>> boilerPolygons = const {},
+  Map<int, List<LatLng>> housePolygons = const {},
+  int? hitBoilerId,
+  int? hitHouseId,
+  double roofLiftPx = 0,
   bool allowSnapToSegmentEdge = false,
   double snapRadiusPt = kDefaultSnapRadiusPt,
 }) {
@@ -337,41 +347,65 @@ SnapTarget? findSnapTargetAtScreenPoint({
       );
     }
   }
-  if (bestNode != null) return bestNode;
+  final hitBuilding = hitHouseId != null || hitBoilerId != null;
+  if (bestNode != null && !hitBuilding) return bestNode;
 
-  SnapTarget? bestBh;
+  // Полигон имеет приоритет над его геометкой. Для крыши сначала
+  // опускаем курсор в плоскость основания, не меняя координаты стены.
+  SnapTarget? bestBuilding;
+  void consider(LatLng center, List<LatLng>? ring, bool hit,
+      {BoilerHouseResponse? boiler, SavedLocationResponse? house}) {
+    if (center.latitude == 0 && center.longitude == 0) return;
+    if (!hit && (hitHouseId != null || hitBoilerId != null)) return;
+    final wall = ring != null && ring.length >= 3;
+    LatLng point = center;
+    double distance;
+    if (wall) {
+      final cursor = cursorScreenPoint + Offset(0, hit ? roofLiftPx : 0);
+      final screen = ring.map(project).toList(growable: false);
+      double nearest = double.infinity;
+      for (int i = 0; i < screen.length; i++) {
+        final a = screen[i];
+        final j = (i + 1) % ring.length;
+        final delta = screen[j] - a;
+        final v = cursor - a;
+        final t = delta.distanceSquared < 1e-9 ? 0.0 :
+            ((v.dx * delta.dx + v.dy * delta.dy) / delta.distanceSquared).clamp(0.0, 1.0);
+        final d = (v - delta * t).distance;
+        if (d < nearest) {
+          nearest = d;
+          point = LatLng(ring[i].latitude + (ring[j].latitude - ring[i].latitude) * t,
+              ring[i].longitude + (ring[j].longitude - ring[i].longitude) * t);
+        }
+      }
+      distance = hit || pointInScreenPolygon(cursor, screen) ? 0 : nearest;
+    } else {
+      distance = hit ? 0 : (cursorScreenPoint - project(center)).distance;
+    }
+    if (distance > snapRadiusPt || distance >= (bestBuilding?.distancePx ?? double.infinity)) return;
+    bestBuilding = SnapTarget(
+      kind: boiler != null ? SnapTargetKind.boilerHouse : SnapTargetKind.location,
+      isWallEntry: wall,
+      point: point,
+      distancePx: distance,
+      label: boiler?.address ?? house!.name,
+      boilerHouse: boiler,
+      location: house,
+    );
+  }
   for (final bh in boilerHouses) {
-    if (bh.latitude == 0 && bh.longitude == 0) continue;
-    final pt = LatLng(bh.latitude, bh.longitude);
-    final d = (cursorScreenPoint - project(pt)).distance;
-    if (d <= snapRadiusPt && (bestBh == null || d < bestBh.distancePx)) {
-      bestBh = SnapTarget(
-        kind: SnapTargetKind.boilerHouse,
-        point: pt,
-        distancePx: d,
-        label: bh.address,
-        boilerHouse: bh,
-      );
-    }
+    consider(LatLng(bh.latitude, bh.longitude),
+        cachedBuildingPolygon(bh.additionalData) ?? boilerPolygons[bh.id],
+        hitBoilerId == bh.id, boiler: bh);
   }
-  if (bestBh != null) return bestBh;
-
-  SnapTarget? bestLoc;
   for (final loc in locations) {
-    if (loc.latitude == 0 && loc.longitude == 0) continue;
-    final pt = LatLng(loc.latitude, loc.longitude);
-    final d = (cursorScreenPoint - project(pt)).distance;
-    if (d <= snapRadiusPt && (bestLoc == null || d < bestLoc.distancePx)) {
-      bestLoc = SnapTarget(
-        kind: SnapTargetKind.location,
-        point: pt,
-        distancePx: d,
-        label: loc.name,
-        location: loc,
-      );
-    }
+    consider(LatLng(loc.latitude, loc.longitude),
+        cachedBuildingPolygon(loc.additionalData) ?? housePolygons[loc.id],
+        hitHouseId == loc.id, house: loc);
   }
-  if (bestLoc != null) return bestLoc;
+  if (bestBuilding?.isWallEntry == true) return bestBuilding;
+  if (bestNode != null) return bestNode;
+  if (bestBuilding != null) return bestBuilding;
 
   if (allowSnapToSegmentEdge && segments.isNotEmpty) {
     final cursorGeo = unproject(cursorScreenPoint);
@@ -880,39 +914,43 @@ List<LatLng> offsetPolylineMeters(
     }
   }
 
-  final shifted = <LatLng>[];
-  for (int i = 0; i < local.length; i++) {
-    Offset shift;
-    if (i == 0) {
-      shift = normals.first * offsetMeters;
-    } else if (i == local.length - 1) {
-      shift = normals.last * offsetMeters;
+  final shifted = <Offset>[local.first + normals.first * offsetMeters];
+  double cross(Offset a, Offset b) => a.dx * b.dy - a.dy * b.dx;
+  for (int i = 1; i < local.length - 1; i++) {
+    final prev = normals[i - 1], next = normals[i];
+    final sum = prev + next;
+    final cosine = sum.distance * .5;
+    final inner = cross(prev, next) * offsetMeters > 0;
+    final sharp = cosine < math.sin(25 * math.pi / 180) || cosine * miterLimit < 1;
+    if (sharp && !inner) {
+      // Фаска на внешней стороне вместо длинного острия.
+      shifted.add(local[i] + prev * offsetMeters);
+      shifted.add(local[i] + next * offsetMeters);
     } else {
-      final nPrev = normals[i - 1];
-      final nNext = normals[i];
-      final miter = Offset(nPrev.dx + nNext.dx, nPrev.dy + nNext.dy);
-      final miterLen = miter.distance;
-      if (miterLen < 1e-4) {
-        shift = nNext * offsetMeters;
-      } else {
-        final unitMiter = Offset(miter.dx / miterLen, miter.dy / miterLen);
-        final dot = (unitMiter.dx * nNext.dx + unitMiter.dy * nNext.dy).abs();
-        final scale = dot < 1e-3 ? miterLimit : (1.0 / dot).clamp(1.0, miterLimit);
-        shift = unitMiter * (offsetMeters * scale);
-      }
+      // На внутренней стороне отрезаем петлю в точке пересечения.
+      // Если отрезок слишком короткий, сужаем зазор локально.
+      final shortest = math.min((local[i] - local[i-1]).distance,
+          (local[i+1] - local[i]).distance);
+      final limit = inner ? shortest * .48 : double.infinity;
+      final length = math.min(offsetMeters.abs() / math.max(cosine, 1e-6), limit);
+      shifted.add(local[i] + sum * (offsetMeters.sign * length / math.max(sum.distance, 1e-6)));
     }
-
-    final x = local[i].dx + shift.dx;
-    final y = local[i].dy + shift.dy;
-    shifted.add(
-      LatLng(
-        origin.latitude + y / mPerLat,
-        origin.longitude + x / mPerLon,
-      ),
-    );
   }
+  shifted.add(local.last + normals.last * offsetMeters);
+  return [
+    for (final p in shifted)
+      LatLng(origin.latitude + p.dy / mPerLat, origin.longitude + p.dx / mPerLon),
+  ];
+}
 
-  return shifted;
+// Ключ — неизменяемый список координат ответа. После замены данных
+// Drift запись освобождается вместе со старым списком.
+final _parsedBuildingRings = Expando<List<LatLng>>('building_polygon');
+
+List<LatLng>? cachedBuildingPolygon(Map<String, dynamic>? data) {
+  final raw = data?[kBoilerBuildingPolygonKey];
+  if (raw is! List) return null;
+  return _parsedBuildingRings[raw] ??= parseBoilerBuildingPolygon(data);
 }
 
 /// Читает полигон контура 3D-здания котельной из `additionalData['building_polygon']`.
@@ -955,15 +993,15 @@ List<LatLng>? parseBoilerBuildingPolygon(Map<String, dynamic>? additionalData) {
 }
 
 /// Читает высоту 3D-здания котельной (в метрах) из `additionalData['building_height_m']`.
-double parseBoilerBuildingHeightM(Map<String, dynamic>? additionalData) {
+double parseBoilerBuildingHeightM(Map<String, dynamic>? additionalData, {double maxHeightM = 35.0}) {
   final raw = additionalData?[kBoilerBuildingHeightMKey];
   if (raw is num && raw.isFinite) {
-    return raw.toDouble().clamp(3.0, 35.0);
+    return raw.toDouble().clamp(3.0, maxHeightM);
   }
   if (raw is String) {
     final parsed = double.tryParse(raw.replaceAll(',', '.'));
     if (parsed != null && parsed.isFinite) {
-      return parsed.clamp(3.0, 35.0);
+      return parsed.clamp(3.0, maxHeightM);
     }
   }
   return kDefaultBoilerBuildingHeightM;
@@ -1272,4 +1310,115 @@ OsmBuildingMatch? parseOsmMapBuildingsJson(
   }
 
   return best;
+}
+
+/// Переносим только ввод на стене или внутри прежнего здания.
+/// Отдельно вынесенный на улицу узел сохраняет заданное инженером положение.
+LatLng? relocatedBuildingEntry({
+  required LatLng entry,
+  required LatLng oldCenter,
+  required List<LatLng>? oldRing,
+  required List<LatLng> newRing,
+}) {
+  if (newRing.length < 3) return null;
+  var target = entry;
+  if (oldRing != null && oldRing.length >= 3) {
+    if (minDistanceToGeoRingM(entry, oldRing) > .25) return null;
+    final a = polygonCentroid(oldRing), b = polygonCentroid(newRing);
+    target = LatLng(entry.latitude + b.latitude - a.latitude,
+        entry.longitude + b.longitude - a.longitude);
+  } else if (haversineDistanceM(entry, oldCenter) > 1.5 &&
+      minDistanceToGeoRingM(entry, newRing) > .25) {
+    return null;
+  }
+  return projectPointOntoPolyline(target, [...newRing, newRing.first]).point;
+}
+
+/// Мягкая привязка к оси предыдущего участка или ближайшей стене.
+/// Углы сравниваются в проекции камеры, радиус поиска задаётся в метрах.
+OrthoSnapResult? snapToParallelWallOrSegment({
+  required LatLng anchor,
+  LatLng? previous,
+  LatLng? cursorPoint,
+  required Offset cursor,
+  required Offset Function(LatLng) project,
+  required Iterable<List<LatLng>> rings,
+  double radiusM = 30,
+  double toleranceDeg = 8,
+}) {
+  final start = project(anchor);
+  final direction = cursor - start;
+  if (direction.distance < 1) return null;
+  double? reference;
+  double nearest = radiusM;
+  final (x, y) = _toLocalMeters(cursorPoint ?? anchor, anchor);
+  final end = Offset(x, y);
+  for (final ring in rings) {
+    for (int i = 0; i < ring.length; i++) {
+      final a = ring[i], b = ring[(i + 1) % ring.length];
+      final (ax, ay) = _toLocalMeters(a, anchor);
+      final (bx, by) = _toLocalMeters(b, anchor);
+      final u = Offset(ax, ay), v = Offset(bx, by);
+      final distance = math.min(distancePointToSegmentPx(Offset.zero, u, v),
+          distancePointToSegmentPx(end, u, v));
+      if (distance > nearest || (ax == bx && ay == by)) continue;
+      nearest = distance;
+      reference = (project(b) - project(a)).direction;
+    }
+  }
+  OrthoSnapResult? best;
+  var error = toleranceDeg * math.pi / 180;
+  for (final angle in [
+    ?reference,
+    if (previous != null && previous != anchor) (start - project(previous)).direction,
+  ]) {
+    final delta = direction.direction - angle;
+    final deviation = (delta - (delta / (math.pi / 2)).round() * math.pi / 2).abs();
+    if (deviation > error) continue;
+    error = deviation;
+    best = snapScreenPointToOrthoAngles(anchorScreenPoint: start,
+        rawScreenPoint: cursor, stepDegrees: 90, referenceAngleRad: angle);
+  }
+  return best;
+}
+
+/// Многоточечный BFS. Участки без источника и перемычки одного ранга
+/// не получают стрелок, так как направление для них неизвестно.
+Map<String, bool> segmentReversedByFlow({
+  required List<NetworkNodeModel> nodes,
+  required List<PipeSegmentModel> segments,
+}) {
+  final ids = {for (final n in nodes)
+    if (!n.isDeleted && n.backendId != null) n.backendId!: n.localUuid};
+  final rank = <String, int>{
+    for (final n in nodes)
+      if (!n.isDeleted && n.nodeType == NetworkNodeType.boilerHouse && n.localUuid.isNotEmpty)
+        n.localUuid: 0,
+  };
+  if (rank.isEmpty) return const {};
+  final adjacent = <String, List<String>>{};
+  final endpoints = <String, (String, String)>{};
+  for (final s in segments) {
+    if (s.isDeleted || s.coordinates.length < 2) continue;
+    final a = s.startNodeLocalUuid.isNotEmpty ? s.startNodeLocalUuid : ids[s.startNodeId];
+    final b = s.endNodeLocalUuid.isNotEmpty ? s.endNodeLocalUuid : ids[s.endNodeId];
+    if (a == null || b == null || a.isEmpty || b.isEmpty || a == b) continue;
+    (adjacent[a] ??= []).add(b);
+    (adjacent[b] ??= []).add(a);
+    endpoints[s.localUuid] = (a, b);
+  }
+  final queue = Queue.of(rank.keys);
+  while (queue.isNotEmpty) {
+    final current = queue.removeFirst();
+    for (final next in adjacent[current] ?? const <String>[]) {
+      if (rank.containsKey(next)) continue;
+      rank[next] = rank[current]! + 1;
+      queue.addLast(next);
+    }
+  }
+  return {
+    for (final e in endpoints.entries)
+      if (rank[e.value.$1] != rank[e.value.$2])
+        e.key: rank[e.value.$1]! > rank[e.value.$2]!,
+  };
 }

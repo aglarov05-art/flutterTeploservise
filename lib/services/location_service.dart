@@ -1,3 +1,5 @@
+import 'package:latlong2/latlong.dart';
+import '../utils/heating_network_geometry.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,29 +7,42 @@ import '../models/location_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'offline_media_cache.dart';
+import 'tenant_service.dart';
+import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 import '../utils/single_flight_cache.dart';
 
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
   final syncRepository = ref.watch(syncRepositoryProvider);
-  return LocationService(dio, syncRepository);
+  return LocationService(
+    dio,
+    syncRepository,
+    hasRso: ref.watch(currentOrganizationFunctionProvider).hasRso,
+  );
 });
 
 class LocationService {
   final Dio _dio;
   final SyncRepository _syncRepository;
+  final bool _hasRso;
   final SingleFlightCache<List<SavedLocationResponse>> _allLocationsFlight;
 
   LocationService(
     this._dio,
     this._syncRepository, {
+    bool? hasRso,
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
-  }) : _allLocationsFlight = SingleFlightCache<List<SavedLocationResponse>>(
+  }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
+       _allLocationsFlight = SingleFlightCache<List<SavedLocationResponse>>(
           ttl: singleFlightTtl,
           clock: clock,
         );
+
+  int _lastSnapshotVersion = 0;
 
   void invalidateAllLocationsCache() => _allLocationsFlight.invalidate();
 
@@ -35,13 +50,20 @@ class LocationService {
 
   Future<int> countSavedLocations({bool useCache = true}) async {
     final response = await _dio.get('/locations/count', queryParameters: {'use_cache': useCache});
-    return response.data as int;
+    return parseApiCount(response.data);
   }
 
   Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) {
+    final current = _syncRepository.snapshotVersion('saved_location');
+    if (_lastSnapshotVersion != current) {
+      _allLocationsFlight.invalidate();
+      _lastSnapshotVersion = current;
+    }
     return _allLocationsFlight.run(
       () async {
+        final version = _syncRepository.snapshotVersion('saved_location');
         final allLocations = <SavedLocationResponse>[];
+        final ids = <int>{};
         int skip = 0;
         const int limit = 500;
 
@@ -49,22 +71,33 @@ class LocationService {
           final response = await _dio.get('/locations/', queryParameters: {
             'skip': skip,
             'limit': limit,
+            // Reconcile сверяет весь справочник. Снятые дома и их данные
+            // должны оставаться в Drift для просмотра без сети.
+            'off_balance': 'all',
             if (forceRefresh) 'force_refresh': true,
           });
+          if (response.extra[offlineCacheExtraKey] == true) {
+            throw StateError('Offline page is not an authoritative snapshot');
+          }
           final batch = (response.data as List)
               .map((e) => SavedLocationResponse.fromJson(e))
               .toList();
+          if (batch.any((row) => !ids.add(row.id))) {
+            throw const FormatException('Pagination changed during refresh');
+          }
           allLocations.addAll(batch);
 
           if (batch.length < limit) break; // Last page
           skip += limit;
         }
 
-        // Cache to local DB
-        await _syncRepository.upsertSavedLocations(allLocations);
+        await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
+          // Cache to local DB
+          await _syncRepository.upsertSavedLocations(allLocations);
 
-        // Remove local locations that no longer exist on the server
-        await _syncRepository.reconcileSavedLocations(allLocations.map((l) => l.id).toList());
+          // Remove local locations that no longer exist on the server
+          await _syncRepository.reconcileSavedLocations(allLocations.map((l) => l.id).toList());
+        });
 
         return allLocations;
       },
@@ -83,6 +116,10 @@ class LocationService {
       'limit': limit,
       if (q != null && q.isNotEmpty) 'q': q,
       'unassigned_only': unassignedOnly,
+      // Только при выборе источника для привязки к котельной нужны
+      // снятые дома. Фильтруем на сервере до пагинации.
+      'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
+      if (_hasRso && !unassignedOnly) 'assigned_only': true,
     });
     
     final locations = (response.data as List)
@@ -92,18 +129,22 @@ class LocationService {
     return locations;
   }
 
-  Future<SavedLocationResponse> getSavedLocation(int id) async {
+  Future<SavedLocationResponse> getSavedLocation(int id, {bool requireServer = false}) async {
+    final version = _syncRepository.snapshotVersion('saved_location');
     final response = await _dio.get('/locations/$id');
-    final location = SavedLocationResponse.fromJson(response.data);
-    
-    // Cache to local DB
-    await _syncRepository.upsertSavedLocations([location]);
-    
-    return location;
+    final result = SavedLocationResponse.fromJson(response.data);
+    if (result.id != id) throw const FormatException('Unexpected saved_location id');
+    if (response.extra[offlineCacheExtraKey] == true) {
+      if (!requireServer) return result;
+      throw StateError('Offline response is not an authoritative snapshot');
+    }
+    await _syncRepository.applySnapshotIfCurrent('saved_location', version,
+        () => _syncRepository.upsertSavedLocations([result]));
+    return result;
   }
 
   Future<SavedLocationResponse> getSavedLocationByUUID(String uuid) async {
-    final response = await _dio.get('/locations/uuid/$uuid');
+    final response = await _dio.get('/locations/by-uuid/$uuid');
     return SavedLocationResponse.fromJson(response.data);
   }
 
@@ -116,6 +157,27 @@ class LocationService {
     invalidateAllLocationsCache();
     
     return result;
+  }
+
+  Future<void> _storeBuildingUpdate(
+    SavedLocationResponse result, {
+    required bool geometryChanged,
+    Object? networkVersions,
+  }) async {
+    await _syncRepository.transaction(() async {
+      if (geometryChanged && result.additionalData?[kBoilerBuildingPolygonKey] != null) {
+        await _syncRepository.applyBuildingFootprint(
+          isHouse: true,
+          id: result.id,
+          additionalData: result.additionalData!,
+          center: LatLng(result.latitude, result.longitude),
+          updatedAt: result.updatedAt,
+          networkVersions: networkVersions,
+        );
+        await _syncRepository.acceptBuildingNetworkVersions(networkVersions);
+      }
+      await _syncRepository.upsertSavedLocations([result]);
+    });
   }
 
   Future<SavedLocationResponse> updateSavedLocation(
@@ -134,8 +196,11 @@ class LocationService {
     );
     final result = SavedLocationResponse.fromJson(response.data);
     
-    // Cache to local DB so map UI updates immediately on this device
-    await _syncRepository.upsertSavedLocations([result]);
+    await _storeBuildingUpdate(
+      result,
+      geometryChanged: update.additionalData?[kBoilerBuildingPolygonKey] != null,
+      networkVersions: response.data['network_versions'],
+    );
     invalidateAllLocationsCache();
     
     return result;
@@ -153,9 +218,30 @@ class LocationService {
     final updated = SavedLocationResponse.fromJson(
       Map<String, dynamic>.from(response.data as Map),
     );
-    await _syncRepository.upsertSavedLocations([updated]);
+    await _storeBuildingUpdate(updated, geometryChanged: true);
     invalidateAllLocationsCache();
     return updated;
+  }
+
+  /// Меняет только привязку. Состояние баланса и его причину определяет
+  /// сервер, чтобы ручное снятие не отменялось при выборе котельной.
+  Future<SavedLocationResponse> assignBoilerHouse(
+    int id, {
+    required int boilerHouseId,
+    String? ifUnmodifiedSince,
+  }) async {
+    final response = await _dio.patch(
+      '/locations/$id/boiler-house',
+      data: {'boiler_house_id': boilerHouseId},
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
+    );
+    final result = SavedLocationResponse.fromJson(response.data);
+    if (result.id != id || result.boilerHouseId != boilerHouseId) {
+      throw const FormatException('Unexpected boiler house assignment');
+    }
+    await _syncRepository.upsertSavedLocations([result]);
+    invalidateAllLocationsCache();
+    return result;
   }
 
   /// Переносит дом в «Снятые с баланса» или возвращает на баланс (ручной режим).
@@ -333,6 +419,8 @@ class LocationService {
       data: formData,
     );
     final photo = PhotoInfo.fromJson(response.data);
+    if (response.extra['offline_queued'] == true) return photo;
+    await cacheUploadedMedia(_syncRepository.photoBlobs, response);
     
     // Немедленно записываем фото в Drift HousePhotos для мгновенного watchHousePhotos
     await _syncRepository.upsertLocationPhotos(locationId, [photo]);
@@ -357,10 +445,10 @@ class LocationService {
 
   Future<int> countAccounts({int? locationId, bool useCache = true}) async {
     final response = await _dio.get('/accounts/count', queryParameters: {
-      'location_id': locationId,
+      'location_id': ?locationId,
       'use_cache': useCache,
     });
-    return response.data as int;
+    return parseApiCount(response.data);
   }
 
   Future<AccountResponse?> lookupAccount(int locationId, String accountNumber) async {
@@ -422,22 +510,6 @@ class LocationService {
   }
 
   // MARK: - Batch Methods
-
-  Future<List<SavedLocationResponse>> batchUpdateSavedLocations(List<SavedLocationUpdate> updates) async {
-    final response = await _dio.post(
-      '/locations/batch-update',
-      data: updates.map((e) => e.toJson()).toList(),
-    );
-    final results = (response.data as List)
-        .map((e) => SavedLocationResponse.fromJson(e))
-        .toList();
-    
-    // Cache to local DB
-    await _syncRepository.upsertSavedLocations(results);
-    invalidateAllLocationsCache();
-    
-    return results;
-  }
 
   Future<List<SavedLocationResponse>> batchCreateSavedLocations(List<SavedLocationCreate> locations) async {
     final response = await _dio.post(

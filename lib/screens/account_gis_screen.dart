@@ -144,11 +144,12 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
       readCurrentValues: _readCurrentAndSyncDirty,
       onSilentPatchCleanField: _applySilentPatchField,
       onAcceptServerData: _applyFullServerData,
-    )..attach(ref.read(realtimeEventBusProvider));
+    )..attach(ref.read(realtimeEventBusProvider), ref: ref, initialValues: _baselineValues);
     _loadEntrances();
     if (a.locationId != null) {
       subscribeRealtime(
         {'gis_entrance'},
+        readsFromServer: true,
         onEvents: (_) => _loadEntrances(),
         where: (e) =>
             e.action == RealtimeAction.reload ||

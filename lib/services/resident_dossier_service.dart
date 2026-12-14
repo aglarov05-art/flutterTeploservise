@@ -134,7 +134,7 @@ final pendingDossiersCountProvider = FutureProvider.autoDispose<int>((ref) async
   final sub = bus
       .onEntitiesCoalesced(
         {'resident_profile', 'resident_document', 'resident'},
-        window: const Duration(milliseconds: 200),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);

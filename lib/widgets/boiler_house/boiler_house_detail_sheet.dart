@@ -5,6 +5,7 @@
 /// список обслуживаемых домов и инцидентов, а также RBAC-защищённые действия.
 library;
 
+import '../offline_photo_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,6 +19,9 @@ import '../../models/permission_key.dart';
 import '../../models/telemetry_models.dart';
 import '../../providers/boiler_digital_twin_provider.dart';
 import '../../providers/map_providers.dart';
+import '../../repositories/sync_repository.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../screens/boiler_digital_twin_screen.dart';
 import '../../services/equipment_service.dart';
 import '../../services/file_export_helper.dart';
@@ -114,7 +118,24 @@ class BoilerHouseDetailSheet extends ConsumerStatefulWidget {
 }
 
 class _BoilerHouseDetailSheetState
-    extends ConsumerState<BoilerHouseDetailSheet> {
+    extends ConsumerState<BoilerHouseDetailSheet>
+    with RealtimeScreenMixin<BoilerHouseDetailSheet> {
+  @override
+  void initState() {
+    super.initState();
+    subscribeRealtimeEntity(
+      'boiler_house',
+      entityId: widget.initialBoilerHouse.id,
+      onEvent: (event) {
+        if (event.entityType != 'boiler_house' || event.action != RealtimeAction.delete) return;
+        final route = ModalRoute.of(context);
+        if (route != null && route.isActive && !route.isFirst) {
+          Navigator.of(context).removeRoute(route);
+        }
+      },
+    );
+  }
+
   String _houseQuery = '';
   bool _showAllHouses = false;
   bool _exportingPassport = false;
@@ -239,7 +260,7 @@ class _BoilerHouseDetailSheetState
         : const AsyncValue<BoilerHouseEquipmentSummaryModel>.loading();
     final eqSummary = eqSummaryAsync.asData?.value;
     final liveOverview = canReadEquipment
-        ? ref.watch(telemetryOverviewProvider)[bh.id]
+        ? ref.watch(telemetryOverviewProvider.select((items) => items[bh.id]))
         : null;
 
     final theme = Theme.of(context);
@@ -472,7 +493,7 @@ class _BoilerHouseDetailSheetState
                                     children: [
                                       const Flexible(
                                         child: Text(
-                                          'Цифровой двойник · Live',
+                                          'Цифровой двойник',
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
@@ -489,7 +510,7 @@ class _BoilerHouseDetailSheetState
                                             liveOverview!.overallStatus,
                                             theme.brightness,
                                           ),
-                                          label: 'ONLINE',
+                                          label: liveOverview.sourceLabel,
                                         ),
                                       ],
                                     ],
@@ -498,6 +519,7 @@ class _BoilerHouseDetailSheetState
                                   Text(
                                     liveOverview != null
                                         ? [
+                                            if (!liveOverview.isOnline) liveOverview.sourceLabel,
                                             if (liveOverview.supplyTempC != null)
                                               'Подача ${TelemetryFormat.numRu(liveOverview.supplyTempC)}°C',
                                             if (liveOverview.returnTempC != null)
@@ -694,10 +716,12 @@ class _BoilerHouseDetailSheetState
                                       : p.url;
                                   return GestureDetector(
                                     onTap: () {
+                                      final changes = ref.read(syncRepositoryProvider).watchBoilerPhotos(bh.id);
                                       Navigator.of(context).push(
                                         MaterialPageRoute(
                                           builder: (_) => FullscreenImageViewer(
                                             photos: bhPhotos,
+                                            changes: changes,
                                             initialIndex: idx,
                                             title: boilerHouseDisplayTitle(bh),
                                           ),
@@ -706,7 +730,7 @@ class _BoilerHouseDetailSheetState
                                     },
                                     child: ClipRRect(
                                       borderRadius: BorderRadius.circular(10),
-                                      child: Image.network(
+                                      child: OfflinePhotoImage(
                                         thumb,
                                         width: 76,
                                         height: 76,

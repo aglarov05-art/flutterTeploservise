@@ -105,13 +105,13 @@ class ChannelsReconciliationBlock extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     final pdTotal = (rec['pd_total_paid'] as num?)?.toDouble() ?? 0.0;
     final cashierTotal = (rec['cashier_total'] as num?)?.toDouble() ?? 0.0;
-    final cashierCount = (rec['cashier_count'] as num?)?.toInt() ?? 0;
+    final cashierCount = ((rec['cashier_tx_count'] ?? rec['cashier_count']) as num?)?.toInt() ?? 0;
     final xlsTotal = (rec['xls_registry_total'] as num?)?.toDouble() ?? 0.0;
     final xlsCount = (rec['xls_registry_count'] as num?)?.toInt() ?? 0;
     final manualTotal = (rec['manual_corrections_total'] as num?)?.toDouble() ?? 0.0;
     final manualCount = (rec['manual_corrections_count'] as num?)?.toInt() ?? 0;
     final diff = (rec['unattributed_diff'] as num?)?.toDouble() ?? 0.0;
-    final isExact = diff.abs() <= 0.01;
+    final isExact = (diff * 100).round() == 0;
 
     return IosGlassCard(
       padding: const EdgeInsets.all(10),
@@ -151,7 +151,9 @@ class ChannelsReconciliationBlock extends StatelessWidget {
           ),
           _row(
             context,
-            cashierCount > 0 ? 'Касса Pulse ($cashierCount оп.)' : 'Касса Pulse (операции кассира)',
+            rec.containsKey('cashier_tx_count')
+                ? 'Касса Pulse (чеков $cashierCount)'
+                : cashierCount > 0 ? 'Касса Pulse ($cashierCount оп.)' : 'Касса Pulse (операции кассира)',
             fmtRub(cashierTotal),
             color: AppTheme.green(context),
           ),

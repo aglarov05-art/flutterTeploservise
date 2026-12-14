@@ -569,11 +569,11 @@ class _IncidentListItem extends ConsumerWidget {
                     ? 'Закрыт'
                     : 'Решён');
 
-    final sevRaw = incident.severity?.trim().toLowerCase();
-    final (String, Color)? severityBadge = switch (sevRaw) {
-      '1' || 'critical' => ('Критическая', red),
-      '2' || 'high' => ('Высокая', orange),
-      '3' || 'normal' || 'medium' => ('Обычная', accent),
+    final (String, Color)? severityBadge = switch (incidentSeverityCode(incident.severity)) {
+      1 => ('Критическая', red),
+      2 => ('Высокая', orange),
+      3 => ('Обычная', accent),
+      4 => ('Низкая', accent),
       _ => null,
     };
 

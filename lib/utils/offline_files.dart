@@ -1,4 +1,5 @@
-import 'dart:io';
+import '../database/offline_identity.dart';
+import 'package:universal_io/universal_io.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -8,5 +9,5 @@ import 'package:path_provider/path_provider.dart';
 /// камеры ОС вправе удалить до того, как появится связь.
 Future<Directory> pendingPhotosDirectory() async {
   final docs = await getApplicationDocumentsDirectory();
-  return Directory(p.join(docs.path, 'pending_photos'));
+  return Directory(p.join(docs.path, 'pending_photos', OfflineIdentityNotifier.attachmentScope));
 }

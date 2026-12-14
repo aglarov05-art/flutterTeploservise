@@ -48,7 +48,8 @@ class _ResidentsManagementScreenState
     _statusFilter = widget.initialStatusFilter;
     _load();
     subscribeRealtime(
-      {'resident', 'resident_profile', 'payment_promise', 'account', 'legal_case'},
+      {'resident', 'resident_profile', 'resident_document', 'payment_promise', 'account', 'legal_case'},
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }
@@ -61,7 +62,10 @@ class _ResidentsManagementScreenState
     super.dispose();
   }
 
+  int _liveRequest = 0;
+
   Future<void> _load({bool silent = false}) async {
+    final load = ++_liveRequest;
     final savedOffset =
         (silent && _scrollCtrl.hasClients) ? _scrollCtrl.offset : null;
     if (!silent) {
@@ -80,7 +84,7 @@ class _ResidentsManagementScreenState
       if (_onlyCourtDecision) params['has_court_decision'] = true;
 
       final resp = await dio.get('/residents', queryParameters: params);
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (resp.statusCode == 200) {
         setState(() {
           _residents = (resp.data as List)
@@ -92,7 +96,7 @@ class _ResidentsManagementScreenState
         });
         if (savedOffset != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_scrollCtrl.hasClients) {
+            if (mounted && load == _liveRequest && _scrollCtrl.hasClients) {
               _scrollCtrl.jumpTo(
                 savedOffset.clamp(0.0, _scrollCtrl.position.maxScrollExtent),
               );
@@ -101,7 +105,7 @@ class _ResidentsManagementScreenState
         }
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || load != _liveRequest) return;
       if (!silent || _residents.isEmpty) {
         setState(() {
           _error = formatRegisterError(e);

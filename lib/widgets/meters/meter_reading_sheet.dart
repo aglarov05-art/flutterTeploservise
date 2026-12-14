@@ -9,6 +9,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/meter_models.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
+import '../../services/realtime_event_bus.dart';
+import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import 'meter_help_sheet.dart';
@@ -54,7 +56,14 @@ class MeterReadingSheet extends ConsumerStatefulWidget {
   ConsumerState<MeterReadingSheet> createState() => _MeterReadingSheetState();
 }
 
-class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
+class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
+    with RealtimeScreenMixin<MeterReadingSheet> {
+  late MeterModel _meter;
+  int _generation = 0;
+  bool _refreshing = false;
+  bool _removed = false;
+  String? _remoteWarning;
+  bool _resourceChanged = false;
   late MeterResourceModel _selectedResource;
   final _t1Ctrl = TextEditingController();
   final _t2Ctrl = TextEditingController();
@@ -64,6 +73,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
   final _noteCtrl = TextEditingController();
 
   DateTime _readingDate = DateTime.now();
+  List<MeterValueModel>? _history;
+  bool _loadingHistory = false;
   String _readingType = 'current';
   bool _isRollover = false;
   bool _confirmExpired = false;
@@ -73,20 +84,86 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
   @override
   void initState() {
     super.initState();
+    _meter = widget.meter;
     _selectedResource = widget.initialResource ??
-        widget.meter.primaryResource ??
+        _meter.primaryResource ??
         const MeterResourceModel(
           id: 0,
           resource: 'cold_water',
           resourceLabel: 'Холодная вода',
         );
-    if (widget.meter.digitCapacity != null) {
-      _digitsCtrl.text = widget.meter.digitCapacity.toString();
+    if (_meter.digitCapacity != null) {
+      _digitsCtrl.text = _meter.digitCapacity.toString();
     }
     _t1Ctrl.addListener(_onInputChanged);
     _t2Ctrl.addListener(_onInputChanged);
     _t3Ctrl.addListener(_onInputChanged);
     _digitsCtrl.addListener(_onInputChanged);
+    subscribeRealtime(
+      const {'meter', 'meter_value', 'meter_settings'},
+      where: (e) => e.entityType == 'meter_settings' || affectsMeter(e, _meter.id),
+      readsFromServer: true,
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'meter' &&
+            e.action == RealtimeAction.delete && e.affectsId(_meter.id))) {
+          ++_generation;
+          setState(() {
+            _removed = true;
+            _resourceChanged = false;
+            _refreshing = false;
+            _remoteWarning = 'Прибор удалён. Передача показания недоступна.';
+          });
+        } else if (!_removed) {
+          _refresh();
+        }
+      },
+    );
+  }
+
+  Future<List<MeterValueModel>> _readHistory() async {
+    final service = ref.read(meterServiceProvider);
+    final values = <MeterValueModel>[];
+    const limit = 500;
+    while (mounted) {
+      final page = await service.listValues(_meter.id, limit: limit, offset: values.length);
+      values.addAll(page);
+      if (page.length < limit) break;
+    }
+    return values;
+  }
+
+  Future<void> _refresh() async {
+    final generation = ++_generation;
+    setState(() => _refreshing = true);
+    try {
+      final meter = await ref.read(meterServiceProvider).getMeter(_meter.id);
+      if (!mounted || generation != _generation) return;
+      final history = _history == null && !_loadingHistory ? null : await _readHistory();
+      if (!mounted || generation != _generation) return;
+      final selected = meter.resources.where((r) => r.id == _selectedResource.id &&
+          r.resource == _selectedResource.resource).firstOrNull;
+      setState(() {
+        final digits = _meter.digitCapacity?.toString() ?? '';
+        if (_digitsCtrl.text == digits) _digitsCtrl.text = meter.digitCapacity?.toString() ?? '';
+        _meter = meter;
+        _history = history;
+        _refreshing = false;
+        _confirmExpired = false;
+        if (selected != null) _selectedResource = selected;
+        _resourceChanged = selected == null && meter.isActive;
+        _remoteWarning = !meter.isActive ? 'Прибор переведён в архив.' :
+            selected == null ? 'Состав ресурсов прибора изменён. Проверьте выбранный ресурс.' : null;
+      });
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _refreshing = false;
+        final failure = extractMeterError(error);
+        _resourceChanged = false;
+        _removed = failure.statusCode == 404 || failure.statusCode == 410;
+        _remoteWarning = _removed ? 'Прибор больше недоступен.' : failure.message;
+      });
+    }
   }
 
   @override
@@ -108,11 +185,11 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
     }
   }
 
-  int get _tariffCount => widget.meter.effectiveTariffCountFor(_selectedResource);
+  int get _tariffCount => _meter.effectiveTariffCountFor(_selectedResource);
 
   MeterNumber? get _coeff =>
       _selectedResource.resource == 'electricity'
-          ? MeterNumber.tryParse(widget.meter.transformationCoeff, maxFrac: 2)
+          ? MeterNumber.tryParse(_meter.transformationCoeff, maxFrac: 2)
           : null;
 
   int? get _digitCapacity => int.tryParse(_digitsCtrl.text.trim());
@@ -142,7 +219,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
         previous: prev,
         current: parsed,
         coeff: _coeff,
-        volumeMode: widget.meter.autoCalcVolume,
+        volumeMode: _meter.autoCalcVolume,
         rollover: _isRollover,
         digitCapacity: _digitCapacity,
       );
@@ -156,17 +233,17 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
     }
   }
 
-  _LiveComputation _compute() {
+  _LiveComputation _compute(MeterPreviousReading previous) {
     final e1 = _evaluateTariff(
       raw: _t1Ctrl.text,
-      prevRaw: _selectedResource.lastKnownT1,
+      prevRaw: previous.t1,
       requiredField: true,
       label: _tariffCount > 1 ? 'Т1' : 'Показание',
     );
     final e2 = _tariffCount >= 2
         ? _evaluateTariff(
             raw: _t2Ctrl.text,
-            prevRaw: _selectedResource.lastKnownT2,
+            prevRaw: previous.t2,
             requiredField: true,
             label: 'Т2',
           )
@@ -174,7 +251,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
     final e3 = _tariffCount >= 3
         ? _evaluateTariff(
             raw: _t3Ctrl.text,
-            prevRaw: _selectedResource.lastKnownT3,
+            prevRaw: previous.t3,
             requiredField: true,
             label: 'Т3',
           )
@@ -202,7 +279,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
 
     // Проверка подозрительного скачка (если в прошлом месяце была известна дельта > 0).
     String? spikeWarning;
-    final prevDelta = _selectedResource.latestValue?.totalDelta;
+    final prevDelta = previous.delta;
     if (totalDelta != null &&
         prevDelta != null &&
         prevDelta.isPositive &&
@@ -212,8 +289,9 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
           '(${prevDelta.toDisplayString()}). Проверьте правильность ввода.';
     }
 
-    final expiredBlocked = widget.meter.isVerificationExpired && !_confirmExpired;
-    final canSubmit = !_submitting &&
+    final expiredBlocked = _meter.isVerificationExpired && !_confirmExpired;
+    final canSubmit = !_submitting && !_loadingHistory && !_refreshing &&
+        _remoteWarning == null && _meter.isActive &&
         !missingRequired &&
         errors.isEmpty &&
         !expiredBlocked;
@@ -237,13 +315,34 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
       firstDate: DateTime(2010),
       lastDate: DateTime.now().add(const Duration(days: 31)),
     );
-    if (picked != null && mounted) {
-      setState(() => _readingDate = picked);
+    if (!mounted || picked == null) return;
+    if (!DateUtils.isSameMonth(picked, _readingDate) &&
+        _history == null && !_meter.autoCalcVolume) {
+      setState(() => _loadingHistory = true);
+      try {
+        final generation = _generation;
+        final history = await _readHistory();
+        if (!mounted) return;
+        if (generation == _generation) _history = history;
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _loadingHistory = false;
+            _submitError = 'Дата не изменена. ${extractMeterError(e).message}';
+          });
+        }
+        return;
+      }
     }
+    setState(() {
+      _loadingHistory = false;
+      _readingDate = picked;
+      _submitError = null;
+    });
   }
 
   Future<void> _submit(_LiveComputation calc) async {
-    if (!calc.canSubmit || calc.t1.parsed == null) return;
+    if (!calc.canSubmit || calc.t1.parsed == null || _refreshing || _remoteWarning != null) return;
     setState(() {
       _submitting = true;
       _submitError = null;
@@ -251,7 +350,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
     try {
       final service = ref.read(meterServiceProvider);
       final saved = await service.addValue(
-        widget.meter.id,
+        _meter.id,
         meterResourceId: _selectedResource.id > 0 ? _selectedResource.id : null,
         resource: _selectedResource.resource,
         readingDate: _readingDate,
@@ -286,7 +385,11 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
-    final calc = _compute();
+    final previous = _selectedResource.previousReading(
+      _readingDate,
+      history: _history ?? const [],
+    );
+    final calc = _compute(previous);
     final unit = _selectedResource.shortUnit;
     final resColor = MeterUiHelper.resourceColor(_selectedResource.resource);
 
@@ -341,7 +444,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         ),
                       ),
                       Text(
-                        '№ ${widget.meter.serialNumber} (${widget.meter.brand} ${widget.meter.model})',
+                        '№ ${_meter.serialNumber} (${_meter.brand} ${_meter.model})',
                         style: TextStyle(
                           fontSize: 12.5,
                           color: cs.onSurface.withAlpha(155),
@@ -362,19 +465,21 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
             ),
 
             // ── Выбор ресурса для мульти-ресурсного ПУ ──
-            if (widget.meter.resources.length > 1) ...[
+            if (_meter.resources.length > 1 || _resourceChanged) ...[
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
                 children: [
-                  for (final r in widget.meter.resources)
+                  for (final r in _meter.resources)
                     ChoiceChip(
                       label: Text(MeterUiHelper.resourceShortLabel(r.resource)),
-                      selected: r.id == _selectedResource.id,
+                      selected: !_resourceChanged && r.id == _selectedResource.id,
                       onSelected: (_) {
                         setState(() {
                           _selectedResource = r;
+                          if (_resourceChanged) _remoteWarning = null;
+                          _resourceChanged = false;
                           _submitError = null;
                         });
                       },
@@ -401,11 +506,11 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       MeterVerificationBadge(
-                        status: widget.meter.verificationStatus,
-                        daysLeft: widget.meter.daysUntilVerification,
-                        nextVerificationDate: widget.meter.nextVerificationDate,
+                        status: _meter.verificationStatus,
+                        daysLeft: _meter.daysUntilVerification,
+                        nextVerificationDate: _meter.nextVerificationDate,
                       ),
-                      if (widget.meter.autoCalcVolume)
+                      if (_meter.autoCalcVolume)
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 8,
@@ -426,7 +531,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         ),
                       if (_coeff != null)
                         Text(
-                          'K трансф. = ${MeterUiHelper.displayNumber(widget.meter.transformationCoeff)}',
+                          'K трансф. = ${MeterUiHelper.displayNumber(_meter.transformationCoeff)}',
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
@@ -436,7 +541,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  if (widget.meter.autoCalcVolume)
+                  if (_meter.autoCalcVolume)
                     Text(
                       'Вводится непосредственно объём потребления за период ($unit).',
                       style: TextStyle(
@@ -444,16 +549,16 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         color: cs.onSurface.withAlpha(175),
                       ),
                     )
-                  else if (_selectedResource.lastKnownT1 != null)
+                  else if (previous.t1 != null)
                     Text(
                       _tariffCount > 1
-                          ? 'Предыдущее (${MeterUiHelper.formatIsoDateRu(_selectedResource.lastKnownDate)}): '
-                              'Т1 ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT1)}'
-                              '${_selectedResource.lastKnownT2 != null ? ' · Т2 ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT2)}' : ''}'
-                              '${_tariffCount >= 3 && _selectedResource.lastKnownT3 != null ? ' · Т3 ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT3)}' : ''}'
+                          ? 'Предыдущее (${MeterUiHelper.formatIsoDateRu(previous.date)}): '
+                              'Т1 ${MeterUiHelper.displayNumber(previous.t1)}'
+                              '${previous.t2 != null ? ' · Т2 ${MeterUiHelper.displayNumber(previous.t2)}' : ''}'
+                              '${_tariffCount >= 3 && previous.t3 != null ? ' · Т3 ${MeterUiHelper.displayNumber(previous.t3)}' : ''}'
                               ' $unit'
-                          : 'Предыдущее (${MeterUiHelper.formatIsoDateRu(_selectedResource.lastKnownDate)}): '
-                              '${MeterUiHelper.displayNumber(_selectedResource.lastKnownT1)} $unit',
+                          : 'Предыдущее (${MeterUiHelper.formatIsoDateRu(previous.date)}): '
+                              '${MeterUiHelper.displayNumber(previous.t1)} $unit',
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
@@ -472,7 +577,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
             ),
 
             // ── Баннер просроченной поверки + подтверждение ──
-            if (widget.meter.isVerificationExpired) ...[
+            if (_meter.isVerificationExpired) ...[
               const SizedBox(height: 10),
               Container(
                 padding: const EdgeInsets.all(10),
@@ -490,7 +595,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Срок поверки истёк (${MeterUiHelper.formatIsoDateRu(widget.meter.nextVerificationDate)}). '
+                            'Срок поверки истёк (${MeterUiHelper.formatIsoDateRu(_meter.nextVerificationDate)}). '
                             'Показание будет отмечено флагом просроченной поверки.',
                             style: TextStyle(
                               fontSize: 12,
@@ -533,13 +638,13 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                   const TextInputType.numberWithOptions(decimal: true),
               autofocus: true,
               decoration: InputDecoration(
-                labelText: widget.meter.autoCalcVolume
+                labelText: _meter.autoCalcVolume
                     ? 'Объём ($unit)'
                     : (_tariffCount > 1
                         ? 'Показание Т1 (день), $unit'
                         : 'Новое показание ($unit)'),
-                hintText: _selectedResource.lastKnownT1 != null
-                    ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT1)}'
+                hintText: previous.t1 != null
+                    ? 'Не меньше ${MeterUiHelper.displayNumber(previous.t1)}'
                     : 'Например, 124,5',
                 helperText: _tariffCount == 1
                     ? 'Можно через запятую или точку (до 7 знаков после запятой); расход Δ посчитается сразу ниже'
@@ -561,8 +666,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
                   labelText: 'Показание Т2 (ночь), $unit',
-                  hintText: _selectedResource.lastKnownT2 != null
-                      ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT2)}'
+                  hintText: previous.t2 != null
+                      ? 'Не меньше ${MeterUiHelper.displayNumber(previous.t2)}'
                       : 'Обязательно для $_tariffCount-тарифного ПУ',
                   helperText: 'Ночной тариф Т2 — обязателен для многотарифного счётчика',
                   helperMaxLines: 2,
@@ -584,8 +689,8 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                     const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
                   labelText: 'Показание Т3 (полупик), $unit',
-                  hintText: _selectedResource.lastKnownT3 != null
-                      ? 'Не меньше ${MeterUiHelper.displayNumber(_selectedResource.lastKnownT3)}'
+                  hintText: previous.t3 != null
+                      ? 'Не меньше ${MeterUiHelper.displayNumber(previous.t3)}'
                       : 'Обязательно для 3-тарифного ПУ',
                   helperText: 'Полупиковый тариф Т3 — обязателен для 3-тарифного счётчика',
                   helperMaxLines: 2,
@@ -682,7 +787,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                           color: red,
                         ),
                       ),
-                    if (calc.hasDecrease && !widget.meter.autoCalcVolume)
+                    if (calc.hasDecrease && !_meter.autoCalcVolume)
                       Padding(
                         padding: const EdgeInsets.only(top: 4),
                         child: Text(
@@ -699,7 +804,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
             ],
 
             // ── Переход через 0 (rollover для сотрудников) ──
-            if (!widget.meter.autoCalcVolume) ...[
+            if (!_meter.autoCalcVolume) ...[
               const SizedBox(height: 6),
               CheckboxListTile(
                 key: const Key('meter_reading_rollover_checkbox'),
@@ -766,7 +871,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
               children: [
                 Expanded(
                   child: InkWell(
-                    onTap: _pickDate,
+                    onTap: _loadingHistory || _submitting ? null : _pickDate,
                     borderRadius: BorderRadius.circular(12),
                     child: InputDecorator(
                       decoration: InputDecoration(
@@ -778,7 +883,13 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.calendar_today_rounded, size: 15),
+                          if (_loadingHistory)
+                            const SizedBox.square(
+                              dimension: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          else
+                            const Icon(Icons.calendar_today_rounded, size: 15),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -847,6 +958,12 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet> {
               ),
             ),
 
+            if (_refreshing) const LinearProgressIndicator(),
+            if (_remoteWarning != null) ...[
+              Text(_remoteWarning!, style: TextStyle(color: red)),
+              if (!_removed)
+                TextButton(onPressed: _refreshing ? null : _refresh, child: const Text('Обновить прибор')),
+            ],
             if (_submitError != null) ...[
               const SizedBox(height: 10),
               Text(

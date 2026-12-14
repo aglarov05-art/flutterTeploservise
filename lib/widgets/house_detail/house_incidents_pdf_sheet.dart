@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 
 import 'package:flutter/foundation.dart' show kIsWeb, setEquals;
 import 'package:flutter/material.dart';
@@ -261,7 +261,7 @@ class _HouseIncidentsPdfSheetState extends State<_HouseIncidentsPdfSheet> {
       SnackBar(
         content: Text('$prefix: $savedName'),
         backgroundColor: AppTheme.green(context),
-        action: SnackBarAction(
+        action: kIsWeb ? null : SnackBarAction(
           label: 'Открыть',
           textColor: colorScheme.onPrimary,
           onPressed: () => launchUrl(Uri.file(savedPath)),

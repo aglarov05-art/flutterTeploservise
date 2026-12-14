@@ -153,7 +153,7 @@ class MapData extends _$MapData {
   MapDataState build() {
     _disposed = false;
     _uiCoalescer?.dispose();
-    final coalescer = UIUpdateCoalescer();
+    final coalescer = UIUpdateCoalescer(window: Duration.zero);
     _uiCoalescer = coalescer;
     _pendingUpdater = null;
     // КРИТИЧНО сбросить флаг загрузки.
@@ -167,6 +167,7 @@ class MapData extends _$MapData {
     _isFetching = false;
     _fetchRetryCount = 0;
     final syncRepo = ref.watch(syncRepositoryProvider);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso));
     
     // 1. Subscribe to local DB streams for reactive updates
     final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
@@ -178,9 +179,9 @@ class MapData extends _$MapData {
     });
     
     final locSub = syncRepo.watchAllLocations().listen((locs) {
-      // Дома, снятые с баланса, не показываем на главном экране и карте —
-      // они перенесены в отдельный раздел «Снятые с баланса».
-      final activeLocs = locs.where((l) => l.isOffBalance != true).toList();
+      // До поиска и отбора по графу, чтобы ни один слой карты не включал
+      // снятые дома, в том числе из кэша до миграции.
+      final activeLocs = locs.where((l) => !l.isOffBalanceFor(hasRso: hasRso)).toList();
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(locations: activeLocs, isLoading: false),
       ));
@@ -197,7 +198,7 @@ class MapData extends _$MapData {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
 
-    // 2.5. Подписка на граф тепловых сетей (с тем же 200ms UIUpdateCoalescer)
+    // 2.5. Подписка на граф тепловых сетей (в одном такте с домами и котельными)
     final netNodesSub = syncRepo.watchActiveNetworkNodes().listen((nodes) {
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(
@@ -248,7 +249,7 @@ class MapData extends _$MapData {
     }
   }
 
-  /// Коалесинг обновлений карты (200ms, паритет с iOS Pulse UIUpdateCoalescer):
+  /// Объединяем обновления карты одного такта.
   /// - при первом кадре (`isLoading`) или офлайн-режиме применяем немедленно
   ///   (мгновенный отклик локальных правок из SQLite/Drift);
   /// - при серии онлайн-обновлений (WS / синк) схлопываем в один перерендер.
@@ -257,7 +258,7 @@ class MapData extends _$MapData {
     final prev = _pendingUpdater;
     _pendingUpdater = prev == null ? updater : (s) => updater(prev(s));
 
-    final coalescer = _uiCoalescer ??= UIUpdateCoalescer();
+    final coalescer = _uiCoalescer ??= UIUpdateCoalescer(window: Duration.zero);
     final shouldFlushImmediately = state.isLoading || _isOfflineSafe();
     coalescer.schedule(() {
       if (_disposed) return;

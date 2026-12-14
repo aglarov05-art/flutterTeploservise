@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/import_policy_models.dart';
+import '../../providers/connectivity_provider.dart';
+import '../../services/offline_mutation_router.dart';
+import 'offline_import_checks.dart';
 import '../../models/permission_key.dart';
 import '../../services/account_dossier_360_service.dart';
 import '../../services/accounts_bulk_service.dart';
@@ -179,7 +182,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           _loadBoilerHouses();
         }
       },
-      window: const Duration(milliseconds: 350),
+      readsFromServer: true,
     );
   }
 
@@ -564,6 +567,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }
 
   Future<void> _loadDumpPreview(UploadFile file) async {
+    if (ref.read(isOfflineProvider)) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -711,6 +715,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       !(_scenario == ImportScenario.gisExtraTemplates &&
           _gisExtraKind == 'appeals');
 
+  void _showQueuedCheck() {
+    setState(() {
+      _busy = _busyDryRun = false;
+      _invalidatePreview();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Файлы сохранены. После подключения проверка запустится автоматически. Результат появится здесь.'),
+    ));
+  }
+
   Future<ImportExecutionResult?> _run({
     required bool dryRun,
     bool reconcileOnly = false,
@@ -820,6 +834,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           isReconcileOnly: false,
         );
         if (!mounted) return null;
+        if (preflight.raw[offlineQueuedExtraKey] == true) {
+          _showQueuedCheck();
+          return null;
+        }
         setState(() {
           _result = preflight;
           _lastDryRunSignature = runSignature;
@@ -894,6 +912,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         isReconcileOnly: reconcileOnly,
       );
       if (!mounted) return result;
+      if (result.raw[offlineQueuedExtraKey] == true) {
+        _showQueuedCheck();
+        return null;
+      }
       setState(() {
         _result = result;
         if (dryRun && !reconcileOnly) {
@@ -1643,6 +1665,23 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               ],
               _scenarioIntroCard(cs, accent),
               const SizedBox(height: 12),
+              if (!_busy)
+                OfflineImportChecks(
+                  scenario: _scenario, kind: _gisExtraKind,
+                  lockedLocationId: widget.lockedLocationId,
+                  onOpen: (files, second, period) {
+                    setState(() {
+                      _files
+                        ..clear()
+                        ..addEntries(files.map((f) => MapEntry(f.key, f)));
+                      _xlsFile2 = second;
+                      if (period != null) _selectedPeriod = period;
+                      _dumpPreview = null;
+                      _error = null;
+                      _invalidatePreview();
+                    });
+                  },
+                ),
               _filePickerCard(cs, accent),
               if (_scenario == ImportScenario.billingXls) ...[
                 const SizedBox(height: 12),
@@ -2622,6 +2661,23 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   }
 
   Widget _actionButtons(ColorScheme cs, Color accent) {
+    if (ref.watch(isOfflineProvider)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (_supportsDryRun)
+            FilledButton.icon(
+              key: const ValueKey('import_offline_check_btn'),
+              icon: const Icon(Icons.schedule_send_outlined),
+              onPressed: _busy ? null : () => _run(dryRun: true),
+              label: const Text('Поставить проверку в очередь'),
+            ),
+          Text(_supportsDryRun
+              ? 'Файлы сохранятся на устройстве и автоматически отправятся на проверку при подключении. Для записи изменений откройте результат и подтвердите импорт.'
+              : 'Сервер не поддерживает предварительную проверку обращений. Загрузка будет доступна после подключения.'),
+        ],
+      );
+    }
     final isBundle = _scenario == ImportScenario.gisPortalBundle;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

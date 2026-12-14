@@ -14,7 +14,7 @@ final pendingResidentRegistrationsCountProvider =
   final sub = bus
       .onEntitiesCoalesced(
         const {'resident'},
-        window: const Duration(milliseconds: 200),
+        readsFromServer: true,
       )
       .listen((_) => ref.invalidateSelf());
   ref.onDispose(sub.cancel);

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -415,6 +415,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   DateTime? _cachedAt;
   int _totalCount = 0;
   int _loadRequestId = 0;
+  bool _windowLoading = false;
+  int _statisticsRequest = 0;
+  int _periodsRequest = 0;
+  int _locationsRequest = 0;
 
   // Поиск и фильтры
   final _searchController = TextEditingController();
@@ -492,17 +496,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   // Debounce таймеры
   Timer? _searchDebounce;
-  Timer? _statsDebounce;
   ProviderSubscription<ServerReachability>? _reachabilitySub;
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   bool _wasOffline = false;
-
-  void _scheduleStatisticsRefresh() {
-    _statsDebounce?.cancel();
-    _statsDebounce = Timer(const Duration(milliseconds: 250), () {
-      if (mounted) _loadStatistics();
-    });
-  }
 
   bool _matchesDocFilters(Map<String, dynamic> doc) {
     if (widget.accountId != null && doc['account_id'] != widget.accountId) {
@@ -610,7 +606,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   bool _tryPatchDocumentsInPlace(List<RealtimeDomainEvent> events) {
-    if (events.isEmpty || events.any((e) => e.isBulkReload)) return false;
+    if (_windowLoading || _isLoadingMore || events.isEmpty ||
+        events.any((e) => e.isBulkReload)) {
+      return false;
+    }
     final hasOtherTypes = events.any((e) =>
         e.entityType != 'payment_document' &&
         e.entityType != 'cashier_operation' &&
@@ -652,6 +651,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     var current = List<Map<String, dynamic>>.from(_documents);
     for (final ev in pdEvents) {
+      if (!RealtimeListPatcher.canPatchWindow(ev, _loadedDocIds)) return false;
+      if (ev.action == RealtimeAction.update) {
+        if (const {'debt_end', 'total_paid', 'total_charged'}.contains(_sortBy)) return false;
+        final before = current.where((m) => m['id'].toString() == ev.entityId).firstOrNull;
+        final data = ev.entityData!;
+        if (before == null || const ['account_id', 'location_id', 'period_date',
+            'address', 'account_number', 'fio'].any((key) =>
+            data.containsKey(key) && data[key] != before[key])) {
+          return false;
+        }
+      }
       final patched = RealtimeListPatcher.applyMaps(
         current,
         ev,
@@ -694,6 +704,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
 
     final delta = current.length - _documents.length;
+    if (_hasMore && delta != 0) return false;
     setState(() {
       _documents = current;
       _syncLoadedDocIds();
@@ -759,7 +770,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _loadPeriods();
     _loadLocations();
     _loadDocuments();
-    _loadStatistics();
 
     // При возврате интернета или отправке офлайн-платежей автоматически
     // перечитываем свежие данные с сервера (в т.ч. изменения других пользователей).
@@ -792,7 +802,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     // Мгновенная синхронизация ПД, кассовых операций, смены кассира, ЛС, тарифов,
     // льгот, субсидий и доп. услуг: in-place патч строк без сброса скролла/фильтров
-    // + дебаунс-обновление сводной статистики и периодов.
+    // + один запрос сводки для всего пакета событий.
     subscribeRealtime(
       const {
         'payment_document',
@@ -805,12 +815,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         'benefit',
         'extra_service',
         'extra_service_subscriber',
+        'account_extra_service',
+        'billing_period',
+        'gis_pd_payment_notice',
+        'gis_pd_energy',
+        'gis_pd_requisite',
+        'gis_pd_service_status',
         'gis_pd_penalty',
         'gis_pd_debt',
         'legal_case',
         'receipt_reconcile',
       },
-      window: const Duration(milliseconds: 150),
+      readsFromServer: true,
       onEvents: (events) {
         if (events.any((e) =>
             e.isBulkReload ||
@@ -824,11 +840,10 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           }
         }
         if (_tryPatchDocumentsInPlace(events)) {
-          _scheduleStatisticsRefresh();
+          _loadStatistics();
           return;
         }
         _loadDocuments(preserveScroll: true);
-        _scheduleStatisticsRefresh();
       },
     );
   }
@@ -838,7 +853,6 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     _reachabilitySub?.close();
     _outboxSyncSub?.close();
     _searchDebounce?.cancel();
-    _statsDebounce?.cancel();
     _searchController.dispose();
     _listScrollController.removeListener(_onListScroll);
     _listScrollController.dispose();
@@ -860,9 +874,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       );
 
   Future<void> _loadPeriods() async {
+    final request = ++_periodsRequest;
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/periods');
+      if (!mounted || request != _periodsRequest) return;
       if (response.statusCode == 200 && response.data is List && mounted) {
         setState(() => _periods = (response.data as List).map((e) => e.toString()).toList());
       }
@@ -872,9 +888,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadLocations() async {
+    final request = ++_locationsRequest;
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/locations');
+      if (!mounted || request != _locationsRequest) return;
       if (response.statusCode == 200 && response.data is List) {
         final items = (response.data as List)
             .whereType<Map>()
@@ -888,9 +906,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadStatistics() async {
+    final request = ++_statisticsRequest;
     try {
       final dio = ref.read(dioProvider);
       final response = await dio.get('/payment-documents/statistics', queryParameters: _buildQueryParams());
+      if (!mounted || request != _statisticsRequest) return;
       if (response.statusCode == 200 && response.data is Map) {
         if (mounted) {
           setState(() => _stats = Map<String, dynamic>.from(response.data as Map));
@@ -903,6 +923,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _loadDocuments({bool preserveScroll = false}) async {
     final requestId = ++_loadRequestId;
+    _windowLoading = true;
+    ++_statisticsRequest;
     final savedOffset =
         (preserveScroll && _listScrollController.hasClients) ? _listScrollController.offset : null;
     final fetchLimit = (preserveScroll && _documents.length > _pageSize)
@@ -981,7 +1003,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         }
         if (savedOffset != null) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_listScrollController.hasClients) {
+            if (mounted && requestId == _loadRequestId && _listScrollController.hasClients) {
               final maxExtent = _listScrollController.position.maxScrollExtent;
               _listScrollController.jumpTo(savedOffset.clamp(0.0, maxExtent));
             }
@@ -1010,6 +1032,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
 
     if (mounted && requestId == _loadRequestId) {
+      _windowLoading = false;
       _loadStatistics();
     }
   }
@@ -1017,7 +1040,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   /// Догружает следующую страницу документов по `skip`/`limit` без сброса скролла
   /// и с защитой от дублей и устаревших запросов.
   Future<void> _loadMoreDocuments() async {
-    if (_isLoading || _isLoadingMore || !_hasMore) return;
+    if (_windowLoading || _isLoading || _isLoadingMore || !_hasMore) return;
     final requestId = _loadRequestId;
     final skip = _nextSkip;
 
@@ -1103,13 +1126,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     if (isDosudebnoye) {
       final result = await _showDosudebSettings(format);
-      if (result == null) return;
+      if (result == null || !mounted) return;
       extraParams = result;
     }
 
     if (isCourtOrder) {
       final result = await _showCourtOrderSettings();
-      if (result == null) return;
+      if (result == null || !mounted) return;
       extraParams = result;
     }
 
@@ -1141,14 +1164,15 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final params = _buildQueryParams();
       params.addAll(extraParams);
 
-      if (kIsWeb) {
+      final localPdf = format == 'pdf' && ref.read(isOfflineProvider);
+      if (kIsWeb || localPdf) {
         final response = await dio.get<List<int>>(
           '/payment-documents/export/$format',
           queryParameters: params,
           options: Options(
             responseType: ResponseType.bytes,
             receiveTimeout: const Duration(minutes: 30),
-            extra: const {offlineBypassExtraKey: true},
+            extra: localPdf ? null : const {offlineBypassExtraKey: true},
             validateStatus: (code) => code != null && code != 401,
           ),
           onReceiveProgress: (received, _) {
@@ -1581,7 +1605,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                           };
                                           try {
                                             if (existing != null && existing['id'] != null) {
-                                              await dio.put('/org-requisites/${existing['id']}', data: body);
+                                              await dio.put(
+                                                '/org-requisites/${existing['id']}',
+                                                data: body,
+                                                options: offlineWriteOptions(
+                                                  ifUnmodifiedSince: serverVersionOf(existing),
+                                                ),
+                                              );
                                             } else {
                                               await dio.post('/org-requisites/', data: body);
                                             }
@@ -1593,7 +1623,20 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                             }
                                             if (formCtx.mounted) Navigator.pop(formCtx, body);
                                           } catch (e) {
-                                            debugPrint('❌ Save org error: $e');
+                                            if (!formCtx.mounted) return;
+                                            await showDialog<void>(
+                                              context: formCtx,
+                                              builder: (errorCtx) => AlertDialog(
+                                                title: const Text('Не удалось сохранить реквизиты'),
+                                                content: Text(ErrorMessageMapper.map(e)),
+                                                actions: [
+                                                  TextButton(
+                                                    onPressed: () => Navigator.pop(errorCtx),
+                                                    child: const Text('Закрыть'),
+                                                  ),
+                                                ],
+                                              ),
+                                            );
                                           }
                                         },
                                         child: Text(existing != null ? 'Сохранить' : 'Создать'),
@@ -1601,7 +1644,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                                     ],
                                   ),
                                 );
-                                if (saved != null) {
+                                if (saved != null && dialogCtx.mounted) {
                                   setSearchState(() {});
                                 }
                               }
@@ -1666,7 +1709,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           );
                         },
                       );
-                      if (selected != null) {
+                      if (selected != null && ctx.mounted) {
                         setDialogState(() {
                           selectedReqId = selected['id']?.toString();
                           orgNameCtrl.text = sanitizeExportField(selected['org_name']?.toString());
@@ -3695,7 +3738,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
     if (!mounted) return;
 
-    Future<void> loadHouseAccounts(int locId, StateSetter setDlg) async {
+    var initialLoad = selectedLocId != null && widget.accountId == null;
+    var accountRequest = 0;
+    Future<void> loadHouseAccounts(BuildContext ctx, int locId, StateSetter setDlg) async {
+      if (!ctx.mounted) return;
+      final request = ++accountRequest;
       setDlg(() {
         loadingAccounts = true;
         accounts = [];
@@ -3703,6 +3750,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       });
       try {
         final r = await dio.get('/accounts/', queryParameters: {'location_id': locId, 'limit': 1000});
+        if (!ctx.mounted || request != accountRequest) return;
         final list = (r.data is List ? r.data as List : const [])
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
@@ -3712,6 +3760,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           loadingAccounts = false;
         });
       } catch (_) {
+        if (!ctx.mounted || request != accountRequest) return;
         setDlg(() => loadingAccounts = false);
       }
     }
@@ -3720,8 +3769,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlg) {
-          if (selectedLocId != null && accounts.isEmpty && !loadingAccounts && widget.accountId == null) {
-            Future.microtask(() => loadHouseAccounts(selectedLocId!, setDlg));
+          if (initialLoad) {
+            initialLoad = false;
+            Future.microtask(() {
+              if (ctx.mounted) loadHouseAccounts(ctx, selectedLocId!, setDlg);
+            });
           }
           final periodStr = '${periodDate.year}-${periodDate.month.toString().padLeft(2, '0')}-01';
           return AlertDialog(
@@ -3749,7 +3801,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         onChanged: (v) {
                           if (v != null) {
                             setDlg(() => selectedLocId = v);
-                            loadHouseAccounts(v, setDlg);
+                            loadHouseAccounts(ctx, v, setDlg);
                           }
                         },
                       ),
@@ -3796,7 +3848,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                           lastYear: 2035,
                           title: 'Расчётный период',
                         );
-                        if (picked != null) {
+                        if (picked != null && ctx.mounted) {
                           setDlg(() => periodDate = DateTime(picked.year, picked.month, 1));
                         }
                       },
@@ -3873,8 +3925,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                             if (mounted) _loadDocuments();
                           }
                         } catch (e) {
-                          setDlg(() => saving = false);
                           if (ctx.mounted) {
+                            setDlg(() => saving = false);
                             ScaffoldMessenger.of(ctx).showSnackBar(
                               SnackBar(
                                 content: Text(ErrorMessageMapper.map(e)),

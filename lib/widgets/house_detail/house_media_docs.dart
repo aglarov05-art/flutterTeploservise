@@ -1,5 +1,6 @@
+import '../offline_photo_image.dart';
 import 'dart:async';
-import 'dart:io';
+import 'package:universal_io/universal_io.dart';
 import 'dart:ui';
 
 import 'package:dio/dio.dart';
@@ -14,6 +15,7 @@ import '../../models/incident_models.dart';
 import '../../models/location_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/map_providers.dart';
+import '../../repositories/sync_repository.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
 import '../../services/location_service.dart';
@@ -120,14 +122,15 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
       setState(() => _uploading = true);
 
       final locationService = ref.read(locationServiceProvider);
+      final PhotoInfo saved;
       if (upload.hasBytes) {
-        await locationService.uploadLocationPhotoBytes(
+        saved = await locationService.uploadLocationPhotoBytes(
           widget.location.id,
           upload.bytes!,
           filename: upload.name,
         );
       } else {
-        await locationService.uploadLocationPhoto(
+        saved = await locationService.uploadLocationPhoto(
           widget.location.id,
           upload.path!,
         );
@@ -136,7 +139,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Фотография загружена'),
+            content: Text(saved.id < 0 ? 'Фотография сохранена на устройстве' : 'Фотография загружена'),
             backgroundColor: AppTheme.green(context),
           ),
         );
@@ -197,6 +200,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
     List<PhotoInfo> photos,
     int index,
   ) {
+    final changes = ref.read(syncRepositoryProvider).watchHousePhotos(widget.location.id);
     Navigator.push(
       context,
       PageRouteBuilder<void>(
@@ -204,6 +208,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
         reverseTransitionDuration: const Duration(milliseconds: 180),
         pageBuilder: (_, _, _) => FullscreenImageViewer(
           photos: photos,
+          changes: changes,
           initialIndex: index,
           title: widget.location.name,
         ),
@@ -467,7 +472,7 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
                       fit: BoxFit.cover,
                       errorBuilder: (ctx, _, _) => _brokenImagePlaceholder(ctx),
                     )
-                  : Image.network(
+                  : OfflinePhotoImage(
                       imageUrl,
                       fit: BoxFit.cover,
                       loadingBuilder: (ctx, child, loadingProgress) {
@@ -665,6 +670,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
 
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
+      withData: kIsWeb,
       allowedExtensions: [
         'pdf',
         'doc',
@@ -679,7 +685,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
     if (result == null || result.files.isEmpty) return;
 
     final file = result.files.first;
-    if (file.path == null || !mounted) return;
+    if ((kIsWeb ? file.bytes == null : file.path == null) || !mounted) return;
 
     final dio = ref.read(dioProvider);
     final meta = await showHouseDocumentUploadDialog(
@@ -703,13 +709,15 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
         formMap['description'] = meta['description'];
       }
       final formData = FormData.fromMap(formMap);
-      await dio.post('/house-documents/upload', data: formData);
+      final saved = await dio.post('/house-documents/upload', data: formData);
       await _loadDocuments();
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Документ загружен'),
+            content: Text(saved.extra['offline_queued'] == true
+                ? 'Документ сохранён и будет отправлен при появлении связи'
+                : 'Документ загружен'),
             backgroundColor: AppTheme.green(context),
           ),
         );

@@ -15,6 +15,8 @@ import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/boiler_thermal_math.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/boiler_house_mini_card.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_digital_twin_canvas.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_3d_scene_layouts.dart';
+import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_node_popover.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/ios_telemetry_trend_sheet.dart';
 import 'package:teploservice_flutter/widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
@@ -260,6 +262,50 @@ void main() {
     expect(find.text('49,4°C'), findsOneWidget);
     expect(find.text('4,90 кгс/см²'), findsOneWidget);
     expect(find.text('234,5 т/ч'), findsOneWidget);
+  });
+
+  test('Подача, газ и обратка не анимируют отключённые котлы', () {
+    for (var i = 1; i <= 4; i++) {
+      final boilers = _sampleLatest(boilersCount: i).boilers;
+      final layout = Boiler3DSceneLayout.forBoilerCount(i);
+      final paths = layout.activePaths(boilers, online: true);
+      for (final kind in [TwinPipeKind.supply, TwinPipeKind.gas, TwinPipeKind.returnPipe]) {
+        final stopped = layout.boilerSlots.last;
+        final points = (paths[kind] ?? []).expand((e) => e);
+        expect(points, isNot(contains(stopped.supplyDrop.last)));
+        expect(points, isNot(contains(stopped.gasDrop.last)));
+        expect(points, isNot(contains(stopped.returnBranch.first)));
+      }
+      expect(layout.activePaths(boilers, online: false), isEmpty);
+      for (final (index, slot) in layout.boilerSlots.indexed) {
+        expect(layout.boilerAt(slot.drumCenter), index);
+        expect(layout.boilerAt(slot.burnerCenter), index);
+      }
+    }
+  });
+
+  testWidgets('Семь котлов на телефоне разбиты на группы 4+3 с правильными номерами', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme,
+      home: Scaffold(body: SingleChildScrollView(child: BoilerDigitalTwinCanvas(
+        latest: _sampleLatest(boilersCount: 7),
+        config: const BoilerTelemetryConfigModel(boilerHouseId: 14),
+        activeEvents: const [],
+      )))));
+    expect(find.byKey(const ValueKey('boiler_twin_3d_scene_v4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_boiler_7')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('twin_boiler_group_1')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('boiler_twin_3d_scene_v3')), findsOneWidget);
+    expect(find.byKey(const ValueKey('twin_pin_boiler_1')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('twin_pin_boiler_7')));
+    await tester.pump();
+    expect(find.byType(TwinNodePopoverCard), findsOneWidget);
+    expect(tester.widget<TwinNodePopoverCard>(find.byType(TwinNodePopoverCard)).unit.boilerNumber, 7);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('BoilerDigitalTwinCanvas selects 1/2/3/4 3D cutaway assets, keeps alert unclipped, and toggles 3D/Schematic',
@@ -774,6 +820,15 @@ void main() {
     expect(elAvr.input1.powerKw, 0.0);
     expect(elAvr.input2.isActiveLoad, isTrue);
     expect(elAvr.input2.powerKw, 65.0);
+
+    final partial = BoilerThermalMath.computeElectricalBalance(input2CurrentA: 19.5);
+    expect(partial.hasData, isTrue);
+    expect(partial.input2.currentA, 19.5);
+    expect(partial.input1.currentA, isNull);
+    expect(partial.input1.powerKw, isNull);
+    expect(partial.totalPowerKw, isNull);
+    expect(partial.frequencyHz, isNull);
+    expect(partial.cosPhi, isNull);
 
     final elEmpty = BoilerThermalMath.computeElectricalBalance();
     expect(elEmpty.hasData, isFalse);
@@ -1761,6 +1816,63 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Учебный ответ из архива нельзя использовать для ГИС или скопировать', (tester) async {
+    tester.view.physicalSize = const Size(375, 812);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const training = IncidentTelemetryVerificationModel(
+      id: 90,
+      incidentId: 501,
+      verdict: 'confirmed',
+      telemetryEvidence: {'include_simulator': true},
+      draftResidentReply: 'Устаревший учебный ответ',
+    );
+    final appeals = BoilerHouseAppealsModel(
+      boilerHouseId: 14,
+      total: 1,
+      insufficientCount: 1,
+      items: [
+        AppealVerificationItemModel(
+          incidentId: 501,
+          title: 'Проверка режима',
+          status: 'open',
+          createdAt: DateTime.utc(2026, 12, 13),
+          isGisAppeal: true,
+          verification: training,
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  TwinAppealsTab(boilerHouseId: 14, canWrite: true, initialAppeals: appeals),
+                  const IncidentTelemetryVerificationCard(
+                    incidentId: 501,
+                    isGisAppeal: true,
+                    canEdit: true,
+                    initialVerification: training,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Тренажёр'), findsNWidgets(2));
+    expect(find.text('Перепроверить'), findsNWidgets(2));
+    expect(find.text('Подставить в ГИС'), findsNothing);
+    expect(find.text('Копировать ответ'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'Phase 5: TwinAppealsTab and IncidentTelemetryVerificationCard render verdicts, disclaimer, recovery and filters without overflow',
       (tester) async {
@@ -1871,6 +1983,8 @@ void main() {
     expect(find.byKey(const ValueKey('appeal_card_502')), findsOneWidget);
     expect(find.byKey(const ValueKey('incident_telemetry_verification_card')), findsOneWidget);
     expect(find.textContaining('Восстановление подтверждено'), findsWidgets);
+    expect(find.text('Подставить в ГИС'), findsNWidgets(2));
+    expect(find.text('Копировать ответ'), findsNWidgets(2));
 
     // Фильтр «Подтверждено данными» оставляет только #501
     await tester.tap(find.byKey(const ValueKey('appeals_cnt_confirmed')));

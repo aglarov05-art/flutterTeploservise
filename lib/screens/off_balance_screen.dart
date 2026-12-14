@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/location_models.dart';
 import '../models/permission_key.dart';
+import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
+import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
+import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
@@ -39,6 +45,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   late String _activeTab;
   bool _loadingSummary = true;
   bool _detecting = false;
+  int? _assigningHouseId;
+  int _summaryRequest = 0;
   String? _error;
 
   Map<String, dynamic> _summary = {};
@@ -71,7 +79,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     _loadAll();
     subscribeRealtime(
       const {'saved_location', 'account', 'payment_document', 'cashier_operation'},
-      window: const Duration(milliseconds: 350),
+      readsFromServer: true,
       onEvents: (_) => _loadAll(silent: true),
     );
   }
@@ -85,15 +93,18 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   Future<void> _loadAll({bool silent = false}) async {
     await _loadSummary(silent: silent);
+    if (!mounted) return;
     if (_activeTab == 'accounts' || _accountsLoaded) {
       await _loadAccounts(silent: silent);
     }
+    if (!mounted) return;
     if (_activeTab == 'documents' || _docsLoaded) {
       await _loadDocuments(silent: silent);
     }
   }
 
   Future<void> _loadSummary({bool silent = false}) async {
+    final request = ++_summaryRequest;
     if (!silent) {
       setState(() {
         _loadingSummary = true;
@@ -109,7 +120,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      if (!mounted) return;
+      if (!mounted || request != _summaryRequest) return;
       setState(() {
         _summary = data;
         _houses = parsedHouses;
@@ -122,7 +133,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _summaryRequest) return;
       setState(() {
         _loadingSummary = false;
         if (!silent || _houses.isEmpty) {
@@ -262,10 +273,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     if (confirmed != true || !mounted) return;
 
     try {
-      final dio = ref.read(dioProvider);
-      await dio.post(
-        '/locations/$locationId/off-balance',
-        data: {'is_off_balance': targetOffBalance},
+      await ref.read(locationServiceProvider).setOffBalance(
+        locationId,
+        isOffBalance: targetOffBalance,
       );
       if (!mounted) return;
       _toast(
@@ -274,11 +284,115 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
             : 'Дом «$name» возвращён на баланс',
         AppTheme.green(context),
       );
-      _refreshMainScreenLocationsCache();
       await _loadAll();
     } catch (e) {
       if (!mounted) return;
       _toast('Ошибка: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+      if (e is DioException && e.response?.statusCode == 409) {
+        await _loadAll(silent: true);
+      }
+    }
+  }
+
+  Future<void> _assignBoilerHouse(Map<String, dynamic> house) async {
+    if (_assigningHouseId != null) return;
+    if (ref.read(isOfflineProvider)) {
+      _toast('Для назначения котельной нужно подключение к серверу.', AppTheme.orange(context));
+      return;
+    }
+    final id = (house['id'] as num).toInt();
+    final name = house['name'].toString().trim();
+    final autoRestore = house['off_balance_reason'] == noBoilerBalanceReason &&
+        house['off_balance_manual'] != true;
+    setState(() => _assigningHouseId = id);
+    try {
+      final service = ref.read(locationServiceProvider);
+      final boilers = (await ref.read(boilerHouseServiceProvider).getAllBoilerHouses())
+          .where((b) => b.id > 0)
+          .toList()
+        ..sort((a, b) => a.address.compareTo(b.address));
+      if (!mounted) return;
+      if (boilers.isEmpty) {
+        _toast('Нет доступных котельных для привязки.', AppTheme.orange(context));
+        return;
+      }
+      int? selected;
+      final boilerId = await showDialog<int>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, update) => AlertDialog(
+            title: const Text('Назначить котельную'),
+            scrollable: true,
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name, style: Theme.of(ctx).textTheme.titleMedium),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<int>(
+                    key: const Key('balance_boiler_picker'),
+                    isExpanded: true,
+                    initialValue: selected,
+                    decoration: const InputDecoration(
+                      labelText: 'Котельная',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final b in boilers)
+                        DropdownMenuItem(
+                          value: b.id,
+                          child: Text(
+                            '${b.address} · №${b.id}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) => update(() => selected = value),
+                  ),
+                  const SizedBox(height: 14),
+                  Text(autoRestore
+                      ? 'Дом вернётся на баланс. Его лицевые счета снова войдут в расчёты и отчёты.'
+                      : 'Дом останется снятым с баланса. После назначения котельной его можно вернуть на баланс отдельно.'),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              FilledButton(
+                onPressed: selected == null ? null : () => Navigator.pop(ctx, selected),
+                child: Text(autoRestore ? 'Назначить и вернуть на баланс' : 'Назначить'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted || boilerId == null) return;
+      // Не отправлять выбор из предыдущей организации при смене сессии.
+      if (!identical(service, ref.read(locationServiceProvider))) return;
+      final result = await service.assignBoilerHouse(
+        id,
+        boilerHouseId: boilerId,
+        ifUnmodifiedSince: serverVersionOf(house),
+      );
+      if (!mounted) return;
+      _toast(
+        result.isOffBalance == true
+            ? 'Котельная назначена. Дом «$name» остаётся снятым с баланса.'
+            : 'Котельная назначена. Дом «$name» возвращён на баланс.',
+        AppTheme.green(context),
+      );
+      await _loadAll();
+    } catch (e) {
+      if (!mounted) return;
+      _toast('Не удалось назначить котельную. ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
+      if (e is DioException && e.response?.statusCode == 409) {
+        await _loadAll(silent: true);
+      }
+    } finally {
+      if (mounted) setState(() => _assigningHouseId = null);
     }
   }
 
@@ -442,6 +556,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   String _reasonLabel(String? reason, bool manual) {
     final trimmed = reason?.trim() ?? '';
+    if (trimmed == noBoilerBalanceReason) return 'Нет привязки к котельной';
     if (trimmed == 'auto_name') return 'Авто: по названию';
     if (trimmed == 'auto_zero_charges') return 'Авто: 0 ₽ начислений';
     if (trimmed.isNotEmpty && trimmed != 'manual') {
@@ -460,6 +575,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     final orange = AppTheme.orange(context);
     final perms = ref.watch(permissionStateProvider);
     final canManage = perms.hasPermission(PermissionKey.savedLocationUpdate);
+    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
+    final canAssign = canManage && perms.hasPermission(PermissionKey.boilerHouseRead);
 
     final housesCount = (_summary['houses_count'] as num?)?.toInt() ?? _houses.length;
     final accountsCount = (_summary['accounts_count'] as num?)?.toInt() ?? _accounts.length;
@@ -506,20 +623,10 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       ),
       body: _loadingSummary && _houses.isEmpty
           ? const Center(child: CircularProgressIndicator())
-          : _error != null && _houses.isEmpty
-              ? IosEmptyState(
-                  icon: Icons.error_outline_rounded,
-                  iconColor: red,
-                  title: 'Не удалось загрузить данные',
-                  subtitle: _error!,
-                  action: FilledButton.tonal(
-                    onPressed: _loadAll,
-                    child: const Text('Повторить'),
-                  ),
-                )
-              : Column(
+          : Column(
                   children: [
-                    // ── Сводка KPI ──
+                    // Сводку нельзя заменять нулевыми итогами при неполном снимке.
+                    if (_error == null || _houses.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
                       child: Row(
@@ -668,10 +775,23 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
                     // ── Контент активной вкладки ──
                     Expanded(
-                      child: switch (_activeTab) {
+                      child: _error != null && _houses.isEmpty &&
+                              !(_activeTab == 'accounts' && _accountsLoaded) &&
+                              !(_activeTab == 'documents' && _docsLoaded)
+                          ? IosEmptyState(
+                              icon: Icons.cloud_off_rounded,
+                              iconColor: orange,
+                              title: 'Сводка пока недоступна',
+                              subtitle: _error!,
+                              action: FilledButton.tonal(
+                                onPressed: _loadAll,
+                                child: const Text('Повторить'),
+                              ),
+                            )
+                          : switch (_activeTab) {
                         'accounts' => _buildAccountsTab(cs, accent),
                         'documents' => _buildDocumentsTab(cs, red, green, orange),
-                        _ => _buildHousesTab(cs, accent, red, orange, canManage),
+                        _ => _buildHousesTab(cs, accent, red, orange, canManage, hasRso, canAssign),
                       },
                     ),
                   ],
@@ -732,6 +852,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     Color red,
     Color orange,
     bool canManage,
+    bool hasRso,
+    bool canAssign,
   ) {
     final q = _searchCtrl.text.trim().toLowerCase();
     final filtered = q.isEmpty
@@ -769,6 +891,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         final grossDebt = (h['gross_debt'] as num?)?.toDouble() ?? 0.0;
         final reason = h['off_balance_reason']?.toString();
         final manual = h['off_balance_manual'] == true;
+        final needsBoiler = (h.containsKey('boiler_house_id') || reason == noBoilerBalanceReason) &&
+            requiresBoilerAssignment((h['boiler_house_id'] as num?)?.toInt(), hasRso: hasRso);
         final since = h['off_balance_since']?.toString();
         final lastChg = h['last_charged_period']?.toString();
 
@@ -862,7 +986,20 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                     label: const Text('Платёжные документы'),
                     style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                   ),
-                  if (canManage)
+                  if (needsBoiler && canAssign)
+                    TextButton.icon(
+                      key: ValueKey('balance_assign_$locId'),
+                      onPressed: _assigningHouseId == null ? () => _assignBoilerHouse(h) : null,
+                      icon: Icon(
+                        _assigningHouseId == locId ? Icons.hourglass_top : Icons.local_fire_department_outlined,
+                        size: 16,
+                      ),
+                      label: const Text('Назначить котельную'),
+                      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    )
+                  else if (needsBoiler && canManage)
+                    const Text('Для возврата дома на баланс нужен доступ к списку котельных.')
+                  else if (canManage)
                     TextButton.icon(
                       onPressed: () => _toggleHouseOffBalance(
                         locationId: locId,

@@ -4,8 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/whatsapp_drafts.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/realtime_screen_mixin.dart';
+import '../services/realtime_transport.dart';
 import '../utils/network_errors.dart';
 import 'resident_dossier_screen.dart';
 
@@ -14,7 +18,7 @@ const Color _kDialogWaDarkGreen = Color(0xFF128C7E);
 
 /// Модальный чат диалога WhatsApp (история сообщений жильца, бота и оператора + ручной ответ
 /// + кнопка 1-клик «Подставить в Л/С» для извлечённого номера собственника).
-class WhatsappDialogChatSheet extends StatefulWidget {
+class WhatsappDialogChatSheet extends ConsumerStatefulWidget {
   final WidgetRef ref;
   final int conversationId;
   final WhatsappDialogItem? initialDialog;
@@ -31,11 +35,30 @@ class WhatsappDialogChatSheet extends StatefulWidget {
   });
 
   @override
-  State<WhatsappDialogChatSheet> createState() =>
+  ConsumerState<WhatsappDialogChatSheet> createState() =>
       _WhatsappDialogChatSheetState();
 }
 
-class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
+class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatSheet>
+    with RealtimeScreenMixin<WhatsappDialogChatSheet> {
+  bool _pendingUpdate = false;
+  bool _opening = false;
+  int _dialogRevision = 0;
+
+  void _updated() {
+    _pendingUpdate = true;
+    _flushUpdates();
+  }
+
+  void _flushUpdates() {
+    if (!_pendingUpdate || !mounted || _opening || _loading ||
+        _sending || _busyAction || _silentRefreshing) {
+      return;
+    }
+    _pendingUpdate = false;
+    _refreshSilent();
+  }
+
   final TextEditingController _replyCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
 
@@ -51,10 +74,20 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
   void initState() {
     super.initState();
     _dialog = widget.initialDialog;
+    if (widget.canCreate) _restoreReplyDraft();
     _load();
+    subscribeRealtime(
+      const {'whatsapp_dialog', 'whatsapp_settings', 'account'},
+      readsFromServer: true,
+      onEvents: (_) => _updated(),
+    );
     _pollTimer = Timer.periodic(
       const Duration(seconds: 5),
-      (_) => _refreshSilent(),
+      (_) {
+        if (mounted && !ref.read(realtimeTransportProvider).replayActive) {
+          _refreshSilent();
+        }
+      },
     );
   }
 
@@ -75,15 +108,16 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
   }
 
   Future<void> _refreshSilent() async {
-    if (!mounted || _loading || _sending || _busyAction || _silentRefreshing) {
+    if (!mounted || _opening || _loading || _sending || _busyAction || _silentRefreshing) {
       return;
     }
+    final revision = _dialogRevision;
     _silentRefreshing = true;
     try {
       final det = await widget.ref
           .read(whatsappBroadcastServiceProvider)
           .getDialogDetail(widget.conversationId);
-      if (!mounted) return;
+      if (!mounted || revision != _dialogRevision) return;
       final prev = _dialog;
       if (_dialogSignature(prev) != _dialogSignature(det)) {
         final hasNewMessages = det.messages.length > (prev?.messages.length ?? 0);
@@ -100,10 +134,13 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
       // Тихое фоновое обновление — не перекрываем чат баннером ошибки
     } finally {
       _silentRefreshing = false;
+      _flushUpdates();
     }
   }
 
   Future<void> _load() async {
+    final revision = ++_dialogRevision;
+    _opening = true;
     setState(() {
       _loading = _dialog == null;
       _error = null;
@@ -112,7 +149,7 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
       final det = await widget.ref
           .read(whatsappBroadcastServiceProvider)
           .getDialogDetail(widget.conversationId);
-      if (!mounted) return;
+      if (!mounted || revision != _dialogRevision) return;
       setState(() {
         _dialog = det;
         _loading = false;
@@ -125,6 +162,9 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
         _error = humanizeError(e);
         _loading = false;
       });
+    } finally {
+      _opening = false;
+      _flushUpdates();
     }
   }
 
@@ -140,15 +180,55 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
     });
   }
 
+  Future<void> _restoreReplyDraft() async {
+    final owner = ref.read(whatsappDraftsProvider);
+    if (owner == null) return;
+    try {
+      final draft = await owner.read(dialogId: widget.conversationId);
+      if (mounted && ref.read(whatsappDraftsProvider) == owner &&
+          draft != null && _replyCtrl.text.isEmpty) {
+        _replyCtrl.text = draft.message;
+      }
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Не удалось открыть черновик ответа');
+    }
+  }
+
+  Future<void> _saveReplyDraft() async {
+    final owner = ref.read(whatsappDraftsProvider);
+    if (owner == null || !widget.canCreate || _sending) return;
+    try {
+      await owner.save(_replyCtrl.text, dialogId: widget.conversationId);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Ответ сохранён на устройстве без отправки')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Проверьте текст ответа и свободное место на устройстве')),
+        );
+      }
+    }
+  }
+
   Future<void> _sendReply() async {
+    if (ref.read(isOfflineProvider)) return _saveReplyDraft();
     final text = _replyCtrl.text.trim();
     if (text.isEmpty || _sending) return;
+    ++_dialogRevision;
+    if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _sending = true);
     try {
       final updated = await widget.ref
           .read(whatsappBroadcastServiceProvider)
           .replyDialog(widget.conversationId, text);
       if (!mounted) return;
+      final owner = ref.read(whatsappDraftsProvider);
+      if (owner != null) {
+        unawaited(owner.removeSent(text, dialogId: widget.conversationId).catchError((Object _) {}));
+      }
       _replyCtrl.clear();
       setState(() {
         _dialog = updated;
@@ -165,12 +245,16 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      _flushUpdates();
     }
   }
 
   Future<void> _toggleBotPaused() async {
     final d = _dialog;
     if (d == null || _busyAction) return;
+    ++_dialogRevision;
+    if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
     try {
       final updated = await widget.ref
@@ -194,11 +278,15 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      _flushUpdates();
     }
   }
 
   Future<void> _closeDialog() async {
     if (_busyAction) return;
+    ++_dialogRevision;
+    if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
     try {
       final updated = await widget.ref
@@ -219,12 +307,16 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      _flushUpdates();
     }
   }
 
   Future<void> _applyOwnerPhone() async {
     final d = _dialog;
     if (d == null || !d.hasPendingOwnerPhone || _busyAction) return;
+    ++_dialogRevision;
+    if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
     try {
       final res = await widget.ref
@@ -258,12 +350,16 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      _flushUpdates();
     }
   }
 
   Future<void> _revertOwnerPhone() async {
     final d = _dialog;
     if (d == null || !d.ownerPhoneApplied || _busyAction) return;
+    ++_dialogRevision;
+    if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _busyAction = true);
     try {
       final res = await widget.ref
@@ -296,6 +392,8 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      _flushUpdates();
     }
   }
 
@@ -332,6 +430,8 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final mq = MediaQuery.of(context);
     final d = _dialog;
+    final offline = ref.watch(isOfflineProvider);
+    final canDraft = widget.canCreate && ref.watch(whatsappDraftsProvider) != null;
     final maxH = (mq.size.height - mq.viewInsets.bottom) * 0.88;
 
     return Padding(
@@ -802,7 +902,14 @@ class _WhatsappDialogChatSheetState extends State<WhatsappDialogChatSheet> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        FilledButton(
+                        if (canDraft)
+                          IconButton(
+                            key: const Key('wa_reply_draft_btn'),
+                            tooltip: 'Сохранить черновик ответа',
+                            onPressed: _sending ? null : _saveReplyDraft,
+                            icon: const Icon(Icons.save_outlined),
+                          ),
+                        if (!offline) FilledButton(
                           key: const Key('wa_dialog_reply_send_btn'),
                           onPressed: _sending ? null : _sendReply,
                           style: FilledButton.styleFrom(

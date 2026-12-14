@@ -252,7 +252,7 @@ class BoilerThermalMath {
     double? supplyTempTargetC,
     double? returnTempTargetC,
     String curveCode = '95_70',
-    double warnLimitC = 3.5,
+    double warnLimitC = 3.0,
   }) {
     final (calcSupply, calcReturn) = computeTargetTemperatures(
       outdoorTempC,
@@ -467,33 +467,18 @@ class BoilerThermalMath {
     final effectiveCosPhi = (cosPhi != null && cosPhi > 0.1 && cosPhi <= 1.0)
         ? cosPhi
         : defaultCosPhi;
-    final effectiveFreq = gridFrequencyHz ?? gridFrequencyHz;
-    final hasPerInputMeters = input1PowerKw != null || input2PowerKw != null;
-    final power = electricPowerKw ??
-        (hasPerInputMeters ? ((input1PowerKw ?? 0.0) + (input2PowerKw ?? 0.0)) : null) ??
-        electricalUnit?.powerKw;
-    final voltage = gridVoltageV ??
-        (avrOnReserve ? input2VoltageV : input1VoltageV) ??
-        electricalUnit?.voltageV;
     final onReserve = avrOnReserve || electricalUnit?.inputSource == 'reserve_avr';
     final isOff = electricalUnit?.inputSource == 'off';
-
-    if (power == null && voltage == null) {
-      return ElectricalBalanceResult(
-        hasData: false,
-        avrOnReserve: onReserve,
-        input1: const ElectricalInputMetrics(
-          title: 'Ввод 1',
-          statusLabel: 'Нет данных',
-          isActiveLoad: false,
-        ),
-        input2: const ElectricalInputMetrics(
-          title: 'Ввод 2',
-          statusLabel: 'Нет данных',
-          isActiveLoad: false,
-        ),
-      );
-    }
+    final hasPerInputMeters = input1PowerKw != null || input2PowerKw != null ||
+        input1CurrentA != null || input2CurrentA != null ||
+        input1VoltageV != null || input2VoltageV != null;
+    final power = electricPowerKw ?? electricalUnit?.powerKw ??
+        (input1PowerKw != null && input2PowerKw != null ? input1PowerKw + input2PowerKw : null);
+    final voltage = gridVoltageV ??
+        (onReserve ? input2VoltageV : input1VoltageV) ??
+        electricalUnit?.voltageV;
+    final hasData = isOff || hasPerInputMeters || power != null || voltage != null ||
+        cosPhi != null || gridFrequencyHz != null;
 
     double? totalCurrent;
     if (input1CurrentA != null && input2CurrentA != null) {
@@ -504,48 +489,24 @@ class BoilerThermalMath {
       totalCurrent = 0.0;
     }
 
-    if (isOff) {
-      return ElectricalBalanceResult(
-        hasData: true,
-        avrOnReserve: false,
-        input1: const ElectricalInputMetrics(
-          title: 'Ввод 1',
-          statusLabel: 'Обесточен',
-          isActiveLoad: false,
-          isFault: true,
-          voltageV: 0.0,
-          currentA: 0.0,
-          powerKw: 0.0,
-        ),
-        input2: const ElectricalInputMetrics(
-          title: 'Ввод 2',
-          statusLabel: 'Обесточен',
-          isActiveLoad: false,
-          isFault: true,
-          voltageV: 0.0,
-          currentA: 0.0,
-          powerKw: 0.0,
-        ),
-        totalPowerKw: 0.0,
-        totalCurrentA: 0.0,
-        gridVoltageV: 0.0,
-        frequencyHz: 0.0,
-        cosPhi: effectiveCosPhi,
+    // При раздельном учёте пропуск канала не равен нулевому показанию.
+    ElectricalInputMetrics measuredInput(int number, double? volts, double? amps, double? kw) {
+      final active = (kw != null && kw > 0.1) || (amps != null && amps > 0.1);
+      final missing = volts == null && amps == null && kw == null;
+      return ElectricalInputMetrics(
+        title: 'Ввод $number',
+        statusLabel: isOff ? 'Обесточен' : missing ? 'Нет данных' : active ? 'В работе' : 'Нет данных о нагрузке',
+        isActiveLoad: active && !isOff,
+        isFault: isOff || (number == 1 && onReserve && volts != null && volts < 50),
+        voltageV: volts,
+        currentA: amps,
+        powerKw: kw,
       );
     }
 
-    final input1 = hasPerInputMeters
-        ? ElectricalInputMetrics(
-            title: 'Ввод 1',
-            statusLabel: (input1PowerKw ?? 0) > 0.1
-                ? 'Основной · в работе'
-                : (onReserve ? 'Отключён (АВР)' : 'Резерв'),
-            isActiveLoad: (input1PowerKw ?? 0) > 0.1,
-            isFault: onReserve && (input1VoltageV ?? 0) < 50.0,
-            voltageV: input1VoltageV ?? (onReserve ? 0.0 : voltage),
-            currentA: input1CurrentA ?? (onReserve ? 0.0 : totalCurrent),
-            powerKw: input1PowerKw ?? 0.0,
-          )
+    final useMeasurements = hasPerInputMeters || isOff || (power == null && voltage == null);
+    final input1 = useMeasurements
+        ? measuredInput(1, input1VoltageV, input1CurrentA, input1PowerKw)
         : (onReserve
             ? const ElectricalInputMetrics(
                 title: 'Ввод 1',
@@ -565,17 +526,8 @@ class BoilerThermalMath {
                 powerKw: power,
               ));
 
-    final input2 = hasPerInputMeters
-        ? ElectricalInputMetrics(
-            title: 'Ввод 2',
-            statusLabel: (input2PowerKw ?? 0) > 0.1
-                ? (onReserve ? 'Резерв АВР · в работе' : 'Параллельно · в работе')
-                : 'Резерв АВР (дежурный)',
-            isActiveLoad: (input2PowerKw ?? 0) > 0.1,
-            voltageV: input2VoltageV ?? voltage,
-            currentA: input2CurrentA ?? 0.0,
-            powerKw: input2PowerKw ?? 0.0,
-          )
+    final input2 = useMeasurements
+        ? measuredInput(2, input2VoltageV, input2CurrentA, input2PowerKw)
         : (onReserve
             ? ElectricalInputMetrics(
                 title: 'Ввод 2',
@@ -595,15 +547,15 @@ class BoilerThermalMath {
               ));
 
     return ElectricalBalanceResult(
-      hasData: true,
-      avrOnReserve: onReserve,
+      hasData: hasData,
+      avrOnReserve: onReserve && !isOff,
       input1: input1,
       input2: input2,
       totalPowerKw: power,
       totalCurrentA: totalCurrent,
       gridVoltageV: voltage,
-      frequencyHz: effectiveFreq ?? gridFrequencyHz ?? BoilerThermalMath.gridFrequencyHz,
-      cosPhi: effectiveCosPhi,
+      frequencyHz: gridFrequencyHz,
+      cosPhi: cosPhi,
     );
   }
 

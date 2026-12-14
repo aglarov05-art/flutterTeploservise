@@ -105,6 +105,18 @@ class MeterUiHelper {
         _ => '',
       };
 
+  static String unitLabel(String resource, String? unitCode) => switch (unitCode) {
+        '112' => 'л',
+        '113' => 'м³',
+        '233' => 'Гкал',
+        '245' => 'кВт·ч',
+        '246' => 'МВт·ч',
+        '271' => 'Дж',
+        'A056' => 'ГДж',
+        'A058' => 'МДж',
+        _ => defaultUnitLabel(resource),
+      };
+
   static IconData resourceIcon(String code) => switch (code) {
         'cold_water' => Icons.water_drop_rounded,
         'hot_water' => Icons.hot_tub_rounded,
@@ -384,6 +396,14 @@ class MeterValueModel {
 
 // ─────────────────────────── Дочерние сущности ПУ ───────────────────────────
 
+typedef MeterPreviousReading = ({
+  String? date,
+  String? t1,
+  String? t2,
+  String? t3,
+  MeterNumber? delta,
+});
+
 class MeterResourceModel {
   final int id;
   final String resource;
@@ -398,6 +418,8 @@ class MeterResourceModel {
   final String? baseValueT3;
   final String? baseReadingDate;
   final MeterValueModel? latestValue;
+  final MeterValueModel? previousValue;
+  final String? previousForPeriod;
 
   const MeterResourceModel({
     required this.id,
@@ -413,11 +435,14 @@ class MeterResourceModel {
     this.baseValueT3,
     this.baseReadingDate,
     this.latestValue,
+    this.previousValue,
+    this.previousForPeriod,
   });
 
   factory MeterResourceModel.fromJson(Map<String, dynamic> json) {
     final res = _asStr(json['resource']) ?? 'cold_water';
     final latestRaw = json['latest_value'];
+    final previousRaw = json['previous_value'];
     return MeterResourceModel(
       id: _asInt(json['id']) ?? 0,
       resource: res,
@@ -426,7 +451,9 @@ class MeterResourceModel {
       unitCode: _asStr(json['unit_code']),
       effectiveUnitCode: _asStr(json['effective_unit_code']),
       effectiveUnitLabel: _asStr(json['effective_unit_label']) ??
-          MeterUiHelper.defaultUnitLabel(res),
+          MeterUiHelper.unitLabel(
+            res, _asStr(json['effective_unit_code']) ?? _asStr(json['unit_code']),
+          ),
       isPrimary: _asBool(json['is_primary']),
       sortOrder: _asInt(json['sort_order']) ?? 0,
       baseValueT1: _asNumStr(json['base_value_t1']),
@@ -436,6 +463,58 @@ class MeterResourceModel {
       latestValue: latestRaw is Map<String, dynamic>
           ? MeterValueModel.fromJson(latestRaw)
           : null,
+      previousValue: previousRaw is Map<String, dynamic>
+          ? MeterValueModel.fromJson(previousRaw)
+          : null,
+      previousForPeriod: _asStr(json['previous_for_period']),
+    );
+  }
+
+  /// При исправлении текущего месяца расход считается от предыдущего
+  /// периода. Пустой ответ сервера тоже значим — это первое показание.
+  MeterPreviousReading previousReading(
+    DateTime date, {
+    Iterable<MeterValueModel> history = const [],
+  }) {
+    final period = DateTime(date.year, date.month);
+    final serverPeriod = DateTime.tryParse(previousForPeriod ?? '');
+    final useServer = serverPeriod == period;
+    MeterValueModel? value;
+    if (useServer) {
+      value = previousValue;
+    } else {
+      // История приходит по убыванию периода, даты и ID. Внутри
+      // одного месяца контрольное приоритетнее текущего.
+      const priority = ['base', 'verification', 'current', 'control'];
+      DateTime? bestMonth;
+      MeterValueModel? sameMonthBase;
+      for (final v in [?latestValue, ...history]) {
+        if (v.meterResourceId != id || v.status != 'active') continue;
+        final d = DateTime.tryParse(v.period ?? v.readingDate ?? '');
+        if (d == null) continue;
+        final month = DateTime(d.year, d.month);
+        if (month == period && v.readingType == 'base') sameMonthBase ??= v;
+        if (!month.isBefore(period)) continue;
+        if (bestMonth == null ||
+            month.isAfter(bestMonth) ||
+            (month == bestMonth &&
+                priority.indexOf(v.readingType) >
+                    priority.indexOf(value!.readingType))) {
+          value = v;
+          bestMonth = month;
+        }
+      }
+      value ??= sameMonthBase;
+    }
+    final base = DateTime.tryParse(baseReadingDate ?? '');
+    final useBase = !useServer && value == null &&
+        (base == null || !DateTime(base.year, base.month).isAfter(period));
+    return (
+      date: useBase ? baseReadingDate : value?.readingDate,
+      t1: useBase ? baseValueT1 : value?.valueT1,
+      t2: useBase ? baseValueT2 : value?.valueT2,
+      t3: useBase ? baseValueT3 : value?.valueT3,
+      delta: value?.totalDelta,
     );
   }
 
@@ -456,7 +535,7 @@ class MeterResourceModel {
       if (l.contains('литр')) return 'л';
       return effectiveUnitLabel;
     }
-    return MeterUiHelper.defaultUnitLabel(resource);
+    return MeterUiHelper.unitLabel(resource, effectiveUnitCode ?? unitCode);
   }
 }
 

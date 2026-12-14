@@ -31,7 +31,7 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
     _load();
     subscribeRealtime(
       const {'payment_document', 'cashier_operation', 'tariff', 'system'},
-      window: const Duration(milliseconds: 300),
+      readsFromServer: true,
       onEvents: (_) => _load(silent: true),
     );
   }

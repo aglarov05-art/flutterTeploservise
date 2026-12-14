@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/pending_count_provider.dart';
+import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/server_reachability_service.dart';
@@ -17,8 +18,7 @@ import 'sync_center_sheet.dart';
 /// - Нестабильная связь (`reconnecting`) → полупрозрачная с тёплым жёлтым оттенком:
 ///   `Плохая связь · переподключаемся...`
 /// - Без интернета (`offline`) → полупрозрачная с тёплым жёлто-янтарным оттенком:
-///   `Нет интернета · работаем автономно` + подзаголовок «Сервер недоступен: правки
-///   сохраняются в очередь» + кликабельный чип `В очереди: N` / кнопка `Повторить`.
+///   Доступ к правкам зависит от профиля. По нажатию открывается очередь.
 /// - Восстановление связи → короткое полупрозрачное зелёное уведомление на 3с.
 class ConnectivityBanner extends ConsumerStatefulWidget {
   final bool includeTopPadding;
@@ -41,7 +41,7 @@ class ConnectivityBanner extends ConsumerStatefulWidget {
 class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
   final GlobalKey _bannerKey = GlobalKey();
   bool _showRecovered = false;
-  int _recoveredPaymentsCount = 0;
+  int _sentCount = 0;
   Timer? _recoveredTimer;
   double _lastReportedHeight = 0;
 
@@ -76,15 +76,13 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
     _recoveredTimer?.cancel();
     setState(() {
       _showRecovered = true;
-      _recoveredPaymentsCount = _showRecovered
-          ? _recoveredPaymentsCount + sentCount
-          : sentCount;
+      _sentCount += sentCount;
     });
     _recoveredTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) {
         setState(() {
           _showRecovered = false;
-          _recoveredPaymentsCount = 0;
+          _sentCount = 0;
         });
       }
     });
@@ -117,7 +115,11 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
 
     // Переход offline → online → зелёная плашка на 3 сек.
     ref.listen<ConnectionStatus>(effectiveConnectionStatusProvider, (prev, next) {
-      if (prev == ConnectionStatus.offline && next == ConnectionStatus.online) {
+      if (next == ConnectionStatus.offline) {
+        _recoveredTimer?.cancel();
+        _showRecovered = false;
+        _sentCount = 0;
+      } else if (prev == ConnectionStatus.offline && next == ConnectionStatus.online) {
         _flashRecovered();
       }
     });
@@ -145,24 +147,26 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
       tintColor = const Color(0xFFFFB300);
       icon = Icons.wifi_off_rounded;
       title = 'Нет интернета · работаем автономно';
-      subtitle = totalPending > 0
-          ? 'В очереди $totalPending опер. — отправятся при появлении сети'
-          : 'Сервер недоступен: правки сохраняются в очередь';
+      subtitle = !ref.watch(canEditOfflineProvider)
+          ? 'Сохранённые данные доступны только для чтения'
+          : totalPending > 0
+              ? 'Изменения отправятся после подключения'
+              : 'Правки сохраняются на устройстве';
     } else if (status == ConnectionStatus.reconnecting) {
       accentColor = const Color(0xFFFFB300);
       tintColor = const Color(0xFFFFC107);
       icon = Icons.wifi_tethering_error_rounded;
       title = 'Плохая связь · переподключаемся...';
       subtitle = 'Проверяем соединение с сервером';
-    } else if (_showRecovered) {
+    } else if (_showRecovered && totalQueued == 0 && !outboxSyncing && !genericSyncing) {
       accentColor = const Color(0xFF4CAF50);
       tintColor = const Color(0xFF2E7D32);
       icon = Icons.cloud_done_rounded;
-      title = _recoveredPaymentsCount > 0
-          ? 'Связь восстановлена · отправлено операций: $_recoveredPaymentsCount'
+      title = _sentCount > 0
+          ? 'Связь восстановлена · отправлено операций: $_sentCount'
           : 'Связь восстановлена';
       subtitle = null;
-    } else if (outboxSyncing || (genericSyncing && totalPending > 0)) {
+    } else if (outboxSyncing || genericSyncing) {
       accentColor = const Color(0xFF42A5F5);
       tintColor = const Color(0xFF1565C0);
       icon = Icons.sync_rounded;
@@ -280,7 +284,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                 spacing: 6,
                 runSpacing: 4,
                 children: [
-                  if (totalPending > 0 && status != ConnectionStatus.online)
+                  if (totalPending > 0 && totalFailed == 0 && status != ConnectionStatus.online)
                     _StatusChip(
                       key: const Key('banner_queue_chip'),
                       label: 'В очереди: $totalPending',
@@ -288,10 +292,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                       isDark: isDark,
                       onTap: () => _openQueue(context),
                     ),
-                  if (totalFailed > 0 && status != ConnectionStatus.online ||
-                      (totalFailed > 0 &&
-                          totalQueued > 0 &&
-                          status == ConnectionStatus.online))
+                  if (totalFailed > 0)
                     _StatusChip(
                       key: const Key('banner_failed_chip'),
                       label: 'Ошибка отправки: $totalFailed',
@@ -299,9 +300,7 @@ class _ConnectivityBannerState extends ConsumerState<ConnectivityBanner> {
                       isDark: isDark,
                       onTap: () => _openQueue(context),
                     )
-                  else if (totalPending > 0 &&
-                      status == ConnectionStatus.online &&
-                      !_showRecovered)
+                  else if (totalPending > 0 && status == ConnectionStatus.online)
                     _StatusChip(
                       key: const Key('banner_queue_chip'),
                       label: 'Открыть',
