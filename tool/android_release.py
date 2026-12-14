@@ -16,6 +16,22 @@ FIREBASE_FIELDS = (
     'FIREBASE_PROJECT_ID',
 )
 APPLICATION_ID = 'com.example.teploservice_flutter'
+# Android Build-Tools <=36 print "Signer #1 certificate SHA-256 digest: <hex>".
+# Build-Tools 37+ prefix scheme/colon labels (e.g. "V3.0 Signer: certificate SHA-256 digest: <hex>",
+# "Signer: certificate SHA-256 digest: <hex>"). Source Stamp lines stay excluded.
+SIGNER_CERT_SHA256_RE = re.compile(
+    r'^(?:V\d+(?:\.\d+)?(?:\s+Hybrid\s+\w+)?\s+)?'
+    r'Signer(?:\s+#(?P<num>\d+))?:?(?:\s*\([^\n]*\))?'
+    r'\s+certificate SHA-256 digest:\s+(?P<digest>[a-fA-F0-9]{64})$',
+    re.M,
+)
+
+
+def parse_signer_digests(report):
+    return [
+        (match.group('num'), match.group('digest').lower())
+        for match in SIGNER_CERT_SHA256_RE.finditer(report)
+    ]
 
 
 def firebase_defines(env):
@@ -48,12 +64,10 @@ def verify_apk(sdk, apk, env):
     report = subprocess.check_output([
         build_tools(sdk) / 'apksigner', 'verify', '--print-certs', apk,
     ], env=env, text=True)
-    signers = re.findall(
-        r'^Signer #(\d+) certificate SHA-256 digest: ([a-fA-F0-9]{64})$', report, re.M,
-    )
-    if not cert or len(signers) != 1 or signers[0][0] != '1':
+    signers = parse_signer_digests(report)
+    if not cert or len(signers) != 1 or signers[0][0] not in (None, '1'):
         raise ValueError('Expected exactly one APK signing certificate')
-    if signers[0][1].lower() != expected:
+    if signers[0][1] != expected:
         raise ValueError('APK certificate does not match ANDROID_KEY_ALIAS')
     return expected
 

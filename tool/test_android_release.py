@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from android_release import FIREBASE_FIELDS, build_tools, check_manifest
+from android_release import FIREBASE_FIELDS, build_tools, check_manifest, parse_signer_digests
 
 
 SCRIPT = Path(__file__).with_name('android_release.py').resolve()
@@ -74,6 +74,61 @@ class ManifestTest(unittest.TestCase):
         for spec in ('', self.spec * 2):
             with self.assertRaisesRegex(ValueError, 'exactly one version'):
                 check_manifest(self.release, spec, False)
+
+
+class SignerDigestParserTest(unittest.TestCase):
+    digest_a = 'a' * 64
+    digest_b = 'b' * 64
+    stamp = 'c' * 64
+
+    def test_legacy_build_tools_format(self):
+        report = (
+            'Signer #1 certificate DN: CN=release\n'
+            f'Signer #1 certificate SHA-256 digest: {self.digest_a.upper()}\n'
+            f'Signer #1 public key SHA-256 digest: {self.digest_b}\n'
+            f'Source Stamp Signer certificate SHA-256 digest: {self.stamp}\n'
+        )
+        self.assertEqual(parse_signer_digests(report), [('1', self.digest_a)])
+
+    def test_build_tools_37_v3_and_plain_signer_formats(self):
+        for prefix in (
+            'V3.0 Signer:',
+            'Signer:',
+            'Signer #1:',
+            'V3.0 Signer: (minSdkVersion=24, maxSdkVersion=2147483647)',
+            'V3.1 Signer: (minSdkVersion=33 (dev release=true), maxSdkVersion=2147483647)',
+        ):
+            with self.subTest(prefix=prefix):
+                report = (
+                    f'{prefix} certificate DN: CN=release\n'
+                    f'{prefix} certificate SHA-256 digest: {self.digest_a}\n'
+                    f'Source Stamp Signer: certificate SHA-256 digest: {self.stamp}\n'
+                )
+                parsed = parse_signer_digests(report)
+                self.assertEqual(len(parsed), 1)
+                self.assertIn(parsed[0][0], (None, '1'))
+                self.assertEqual(parsed[0][1], self.digest_a)
+
+    def test_multiple_signers_and_non_first_signer_detected(self):
+        multi = (
+            f'Signer #1 certificate SHA-256 digest: {self.digest_a}\n'
+            f'Signer #2 certificate SHA-256 digest: {self.digest_b}\n'
+        )
+        self.assertEqual(
+            parse_signer_digests(multi),
+            [('1', self.digest_a), ('2', self.digest_b)],
+        )
+        hybrid = (
+            f'V3.2 Hybrid Classical Signer: certificate SHA-256 digest: {self.digest_a}\n'
+            f'V3.2 Hybrid PQC Signer: certificate SHA-256 digest: {self.digest_b}\n'
+        )
+        self.assertEqual(
+            parse_signer_digests(hybrid),
+            [(None, self.digest_a), (None, self.digest_b)],
+        )
+        only_second = f'Signer #2 certificate SHA-256 digest: {self.digest_a}\n'
+        self.assertEqual(parse_signer_digests(only_second), [('2', self.digest_a)])
+        self.assertEqual(parse_signer_digests(''), [])
 
 
 class SignedApkTest(unittest.TestCase):

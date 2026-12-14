@@ -48,6 +48,8 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Build Windows Release
+        env:
+          CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         run: flutter build windows --release --no-pub
 
       - name: Create MSIX package
