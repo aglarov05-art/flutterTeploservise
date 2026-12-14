@@ -115,6 +115,7 @@ class _Api implements HttpClientAdapter {
   final gigachatKeyWrites = <int>[];
   bool fallback = false;
   String draft = _draft;
+  List<String> alternatives = const [];
   bool cancelled = false;
   final requests = <RequestOptions>[];
 
@@ -182,11 +183,13 @@ class _Api implements HttpClientAdapter {
     }
     final data = options.data as Map;
     final next = data['force_regenerate'] == true;
+    final text = next ? _nextDraft : draft;
     final choice = data['provider'] ?? settings['default_provider'];
     final order = settings['fallback_order'] as List;
     final selected = choice == 'auto' ? order[fallback ? 1 : 0] : choice;
     return json({
-      'draft_text': next ? _nextDraft : draft,
+      'draft_text': text,
+      'draft_variants': alternatives.isEmpty ? [] : [text, ...alternatives],
       'provider_used': selected,
       'model_used': switch (selected) {
         'gemini_api' => settings['gemini_model'],
@@ -228,6 +231,7 @@ Future<_Api> _open(
   String text = '',
   bool offline = false,
   double width = 390,
+  ThemeData? theme,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final api = server ?? _Api();
@@ -254,6 +258,7 @@ Future<_Api> _open(
         chatFreshnessProvider(21).overrideWith((_) async => null),
       ],
       child: MaterialApp(
+        theme: theme,
         home:
             page ??
             Scaffold(
@@ -775,6 +780,46 @@ void main() {
         expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
         expect(request.extra[retrySkipExtraKey], isTrue);
       }
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'ГИС на 320 px требует явный выбор, сбрасывает его и вставляет только выбранный ответ',
+    (tester) async {
+      const second = 'Здравствуйте!\n\nУточните, пожалуйста, адрес дома.';
+      final api = _Api()..alternatives = [second];
+      await _open(
+        tester,
+        server: api,
+        text: _initialText,
+        width: 320,
+        theme: ThemeData.dark(),
+      );
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      final insert = find.widgetWithText(FilledButton, 'Вставить');
+      expect(find.text('Выберите вариант ответа'), findsOneWidget);
+      expect(find.text('Вариант 1'), findsOneWidget);
+      expect(find.text('Вариант 2'), findsOneWidget);
+      expect(find.text(_draft), findsOneWidget);
+      expect(find.text(second), findsOneWidget);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      await _tap(tester, second);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNotNull);
+      expect(_text(tester), _initialText);
+      await _tap(tester, 'Новый вариант');
+      expect(find.text(_draft), findsNothing);
+      expect(find.text(_nextDraft), findsOneWidget);
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      await _tap(tester, 'Вариант 1');
+      await _tap(tester, second);
+      await _tap(tester, 'Вставить');
+      expect(_text(tester), _initialText);
+      await _tap(tester, 'Заменить');
+      expect(_text(tester), second);
+      expect(_autoSend(tester), isFalse);
+      expect(api.requests.map((r) => r.method), ['GET', 'POST', 'POST']);
       expect(tester.takeException(), isNull);
     },
   );

@@ -48,6 +48,7 @@ class _Api implements HttpClientAdapter {
     {..._incoming(11, 'Отменено'), 'delivery_status': 'superseded'},
   ];
   bool allowOverride = true;
+  List<String>? variants;
   bool verifyGoogle = false;
   bool conflict = false;
   Completer<void>? wait;
@@ -94,6 +95,7 @@ class _Api implements HttpClientAdapter {
         }
         return json({
           'draft_text': _answer,
+          'draft_variants': ?variants,
           'provider_used': (options.data as Map)['provider'] ?? 'gigachat',
         });
       default:
@@ -237,6 +239,34 @@ void main() {
       expect(api.sent.single.method, 'POST');
       expect(api.sent.single.data, {'text': 'Изменённый ответ'});
       expect(_text(tester), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WhatsApp сбрасывает выбор при смене сервиса и добавляет только один ответ без отправки',
+    (tester) async {
+      const second = 'Пришлите фото счётчика, пожалуйста.';
+      final api = _Api()..variants = [_answer, second];
+      await _open(tester, api);
+      await tester.enterText(find.byKey(_field), 'Здравствуйте!');
+      await _tap(tester, _button);
+      await _tap(tester, 'Сформировать');
+      final insert = find.widgetWithText(FilledButton, 'Вставить');
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      await _tap(tester, 'Вариант 2');
+      expect(tester.widget<FilledButton>(insert).onPressed, isNotNull);
+      expect(_text(tester), 'Здравствуйте!');
+      await _tap(tester, 'Groq');
+      expect(find.text(second), findsNothing);
+      expect(insert, findsNothing);
+      await _tap(tester, 'Сформировать');
+      expect(tester.widget<FilledButton>(insert).onPressed, isNull);
+      await _tap(tester, _answer);
+      await _tap(tester, 'Вставить');
+      await _tap(tester, 'Добавить ниже');
+      expect(_text(tester), 'Здравствуйте!\n\n$_answer');
+      expect(api.sent, isEmpty);
       expect(tester.takeException(), isNull);
     },
   );

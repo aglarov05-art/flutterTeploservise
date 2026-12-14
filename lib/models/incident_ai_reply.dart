@@ -162,6 +162,7 @@ class IncidentAiSettings {
 
 class IncidentAiDraft {
   final String text;
+  final List<String> variants;
   final String providerUsed;
   final String modelUsed;
   final bool cached;
@@ -172,6 +173,12 @@ class IncidentAiDraft {
 
   IncidentAiDraft.fromJson(Map<String, dynamic> json)
     : text = (json['draft_text'] as String).trim(),
+      variants = (json['draft_variants'] as List? ?? [])
+          .whereType<String>()
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty)
+          .toSet()
+          .toList(growable: false),
       providerUsed = json['provider_used'] as String,
       modelUsed = json['model_used'] as String? ?? '',
       cached = json['cached'] == true,
@@ -183,6 +190,8 @@ class IncidentAiDraft {
           .toList() {
     if (text.isEmpty) throw const FormatException();
   }
+
+  bool get hasVariants => variants.length > 1;
 
   String providerLabel(IncidentAiSettings settings) {
     final engine = IncidentAiEngine.parse(providerUsed);

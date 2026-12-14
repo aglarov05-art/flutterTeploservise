@@ -263,6 +263,7 @@ class _IncidentAiReplySheetState
   late IncidentAiEngine _engine;
   late IncidentAiTone _tone;
   IncidentAiDraft? _draft;
+  String? _selectedVariant;
   IncidentAiVerificationFrame? _verification;
   String? _reason;
 
@@ -311,6 +312,7 @@ class _IncidentAiReplySheetState
 
   void _reset() {
     _draft = null;
+    _selectedVariant = null;
     _reason = null;
     error = null;
   }
@@ -324,6 +326,7 @@ class _IncidentAiReplySheetState
     }
     FocusScope.of(context).unfocus();
     _reason = null;
+    _selectedVariant = null;
     final source = widget.source;
     final provider = config.allowUserOverride ? _engine : null;
     final verify = config.usesBrowser(_engine) ? _showVerification : null;
@@ -366,6 +369,10 @@ class _IncidentAiReplySheetState
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final draft = _draft;
+    final text = draft != null && draft.hasVariants
+        ? _selectedVariant
+        : draft?.text;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -411,7 +418,7 @@ class _IncidentAiReplySheetState
                               ),
                             ),
                           if (settings != null && !busy) ...[
-                            if (_draft == null)
+                            if (draft == null)
                               FilledButton(
                                 onPressed: settings!.available(_engine)
                                     ? _generate
@@ -424,13 +431,15 @@ class _IncidentAiReplySheetState
                                 child: const Text('Новый вариант'),
                               ),
                               FilledButton(
-                                onPressed: () =>
-                                    Navigator.pop<_ChosenDraft>(context, (
-                                      text: _draft!.text,
-                                      provider: _draft!.providerLabel(
-                                        settings!,
-                                      ),
-                                    )),
+                                onPressed: text == null
+                                    ? null
+                                    : () =>
+                                          Navigator.pop<_ChosenDraft>(context, (
+                                            text: text,
+                                            provider: draft.providerLabel(
+                                              settings!,
+                                            ),
+                                          )),
                                 child: const Text('Вставить'),
                               ),
                             ],
@@ -571,7 +580,10 @@ class _IncidentAiReplySheetState
         for (final warning in draft.warnings)
           Text(warning, style: TextStyle(color: AppTheme.orange(context))),
         const SizedBox(height: 8),
-        SelectableText(draft.text),
+        if (draft.hasVariants)
+          _variantPicker(theme, draft.variants)
+        else
+          SelectableText(draft.text),
         const SizedBox(height: 8),
         Text(
           'Проверьте факты. Черновик не отправится автоматически.',
@@ -579,6 +591,46 @@ class _IncidentAiReplySheetState
         ),
       ],
     ];
+  }
+
+  Widget _variantPicker(ThemeData theme, List<String> variants) {
+    final colors = theme.colorScheme;
+    return RadioGroup<String>(
+      groupValue: _selectedVariant,
+      onChanged: (value) => setState(() => _selectedVariant = value),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          Text('Выберите вариант ответа', style: theme.textTheme.titleMedium),
+          for (final (index, text) in variants.indexed)
+            RadioListTile<String>(
+              value: text,
+              enabled: !busy,
+              selected: text == _selectedVariant,
+              activeColor: colors.primary,
+              selectedTileColor: colors.primary.withValues(alpha: 0.08),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: text == _selectedVariant
+                      ? colors.primary
+                      : colors.outline,
+                ),
+              ),
+              titleAlignment: ListTileTitleAlignment.top,
+              contentPadding: const EdgeInsets.only(left: 4, right: 12),
+              horizontalTitleGap: 4,
+              minVerticalPadding: 12,
+              title: Text(
+                'Вариант ${index + 1}',
+                style: theme.textTheme.titleSmall,
+              ),
+              subtitle: Text(text, style: theme.textTheme.bodyMedium),
+            ),
+        ],
+      ),
+    );
   }
 }
 
