@@ -26,6 +26,22 @@ class _ReadPermissions extends PermissionStateNotifier {
   );
 }
 
+Future<void> _tapAndWait(WidgetTester tester, String title) async {
+  await tester.runAsync(() => tester.tap(find.text(title)));
+  await tester.pump();
+  for (
+    var i = 0;
+    i < 150 && find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
+    i++
+  ) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 20)),
+    );
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
+}
+
 void main() {
   test(
     'CSV UTF-8 и CP1251, кавычки, строки с переносами и отдельная квартира',
@@ -73,14 +89,15 @@ void main() {
       ..addFile(
         ArchiveFile.string(
           'xl/sharedStrings.xml',
-          '<sst><si><t>Адрес</t></si></sst>',
+          '<sst><si><t>Адрес</t></si><si><t>№ квартиры</t></si></sst>',
         ),
       )
       ..addFile(
         ArchiveFile.string(
           'xl/worksheets/sheet2.xml',
-          '<worksheet><sheetData><row><c t="s" r="C1"><v>0</v></c></row>'
-              '<row><c r="A2"><v>15</v></c><c r="C2" t="inlineStr"><is><t>Мира, 17</t></is></c></row>'
+          '<worksheet><sheetData><row><c t="s" r="C1"><v>0</v></c><c t="s" r="D1"><v>1</v></c></row>'
+              '<row><c r="A2"><v>15</v></c><c r="C2" t="inlineStr"><is><t>Мира, 17</t></is></c>'
+              '<c r="D2"><v>5.0</v></c></row>'
               '</sheetData></worksheet>',
         ),
       );
@@ -90,6 +107,13 @@ void main() {
     ));
     expect(parsed.column, 2);
     expect(parsed.addresses(false), ['Мира, 17']);
+    final matches = compareLocalAddresses((
+      parsed.addresses(true),
+      ['Мира 17 кв.50', 'Мира 17 кв.005'],
+      true,
+    ));
+    expect(matches.single.status, AddressMatch.equal);
+    expect(matches.single.reference, 'Мира 17 кв.005');
   });
 
   test('Одноколоночная выгрузка без заголовка и пробелов после сокращений', () {
@@ -126,6 +150,97 @@ void main() {
     expect(csv, contains('Несколько совпадений'));
     expect(csv, contains("'=1+1"));
   });
+
+  testWidgets('Два файла можно повторно сверить по домам и по квартирам', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final contents = [
+      'Улица;Дом;Кв.\nМира;10;05-А\nМира;11;9',
+      'Адрес\nул. Мира 10 кв.5А\nул. Мира 11 кв.19',
+    ];
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [permissionStateProvider.overrideWith(_ReadPermissions.new)],
+        child: MaterialApp(
+          home: LocalAddressCompareScreen(
+            compareApartments: true,
+            filePickerOverride: () async {
+              final bytes = utf8.encode(contents.removeAt(0));
+              return PlatformFile(
+                name: 'файл.csv',
+                size: bytes.length,
+                bytes: bytes,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await _tapAndWait(tester, 'Выбрать список');
+    await _tapAndWait(tester, 'Выбрать эталон');
+    await _tapAndWait(tester, 'Дома на устройстве');
+    await _tapAndWait(tester, 'Второй файл');
+    await _tapAndWait(tester, 'Сверить адреса');
+    expect(find.text('Совпало 1 из 2'), findsOneWidget);
+    await _tapAndWait(tester, 'Учитывать номер квартиры');
+    expect(find.text('Совпало 1 из 2'), findsNothing);
+    await _tapAndWait(tester, 'Сверить адреса');
+    expect(find.text('Совпало 2 из 2'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Поквартирная сверка показывает обе строки с общим ЛС как спорные',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 1300);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final contents = [
+        'Адрес\nМира 10 кв. 1\nМира 11 кв. 1',
+        'ЛС;Адрес\n007;ул. Мира 10 кв. 1\n007;ул. Мира 11 кв. 1',
+      ];
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            permissionStateProvider.overrideWith(_ReadPermissions.new),
+          ],
+          child: MaterialApp(
+            home: LocalAddressCompareScreen(
+              compareApartments: true,
+              filePickerOverride: () async {
+                final bytes = utf8.encode(contents.removeAt(0));
+                return PlatformFile(
+                  name: 'файл.csv',
+                  size: bytes.length,
+                  bytes: bytes,
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      for (final title in [
+        'Выбрать список',
+        'Выбрать эталон',
+        'Сверить адреса',
+      ]) {
+        await _tapAndWait(tester, title);
+      }
+      expect(find.text('Совпало 0 из 2'), findsOneWidget);
+      expect(find.text('Требуют проверки · 2'), findsOneWidget);
+      expect(
+        find.text('Несколько строк претендуют на одну запись'),
+        findsNWidgets(2),
+      );
+      await _tapAndWait(tester, 'Учитывать номер квартиры');
+      await _tapAndWait(tester, 'Сверить адреса');
+      expect(find.text('Совпало 2 из 2'), findsOneWidget);
+    },
+  );
 
   testWidgets('Сверка без HTTP по локальным домам пропускает заглушки', (
     tester,
@@ -166,19 +281,7 @@ void main() {
     await tester.tap(find.text('Дома на устройстве'));
     await tester.pumpAndSettle();
     for (final title in ['Выбрать список', 'Сверить адреса']) {
-      await tester.runAsync(() => tester.tap(find.text(title)));
-      await tester.pump();
-      for (
-        var i = 0;
-        i < 150 && find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
-        i++
-      ) {
-        await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 20)),
-        );
-        await tester.pump();
-      }
-      await tester.pumpAndSettle();
+      await _tapAndWait(tester, title);
     }
     expect(find.text('Совпало 1 из 2'), findsOneWidget);
     expect(find.text('Сохранить все строки в CSV'), findsOneWidget);

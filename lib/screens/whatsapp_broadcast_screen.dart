@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,7 @@ import 'whatsapp_draft_editor.dart';
 import '../models/whatsapp_broadcast_models.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_transport.dart';
+import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
@@ -21,6 +23,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/whatsapp_groups_widgets.dart';
+import '../widgets/whatsapp_subscription_link.dart';
 import 'whatsapp_dialog_chat_sheet.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
@@ -76,6 +79,8 @@ class WhatsappBroadcastScreen extends ConsumerStatefulWidget {
   ConsumerState<WhatsappBroadcastScreen> createState() =>
       _WhatsappBroadcastScreenState();
 }
+
+typedef _GisPolicy = ({bool enabled, int? version});
 
 class _WhatsappBroadcastScreenState
     extends ConsumerState<WhatsappBroadcastScreen>
@@ -146,6 +151,35 @@ class _WhatsappBroadcastScreenState
   Timer? _dialogsSearchDebounce;
   Timer? _dialogsPollTimer;
   bool _togglingBot = false;
+  bool _togglingGisDirect = false;
+
+  final _sessionGeneration = TenantService.sessionGeneration;
+  final _gisPolicy = ValueNotifier<_GisPolicy>((enabled: false, version: null));
+
+  // GET настроек и список диалогов могут прийти уже после успешного PATCH.
+  void _acceptBotSummary(WhatsappBotSummary next) {
+    final version = _gisPolicy.value.version;
+    if (version != null && (next.gisPolicyVersion ?? -1) < version) return;
+    final prior = DateTime.tryParse(_botSummary.updatedAt ?? '');
+    final updated = DateTime.tryParse(next.updatedAt ?? '');
+    if (prior != null && (updated == null || updated.isBefore(prior))) return;
+    _botSummary = next;
+    if (updated != null || next.gisPolicyVersion != null) {
+      _gisPolicy.value = (
+        enabled: next.allowGisOwnerMatchWithoutConsent,
+        version: next.gisPolicyVersion,
+      );
+    }
+  }
+
+  Future<void> _refreshGisPolicy() async {
+    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
+    await Future.wait([
+      _loadBotSummarySilent(),
+      _loadRecipients(silent: true),
+      if (_activeTab == 'monthly') _loadMonthlyReport(silent: true),
+    ]);
+  }
 
   // ── Групповые чаты WhatsApp (мониторинг 24/7) ──
   WhatsappGroupsPage? _groupsPage;
@@ -204,11 +238,14 @@ class _WhatsappBroadcastScreenState
             changed('boiler_house')) {
           _loadScopeDictionaries();
         }
-        if (campaign) {
-          _loadCampaigns(silent: true);
-          if (_activeTab == 'monthly') _loadMonthlyReport(silent: true);
+        if (campaign) _loadCampaigns(silent: true);
+        if (_activeTab == 'monthly' && (campaign || changed('whatsapp_settings'))) {
+          _loadMonthlyReport(silent: true);
         }
-        if (campaign || changed('account') || changed('payment_document')) {
+        if (campaign ||
+            changed('whatsapp_settings') ||
+            changed('account') ||
+            changed('payment_document')) {
           _loadRecipients(silent: true);
         }
         if (campaign || settings || changed('whatsapp_dialog') ||
@@ -225,6 +262,7 @@ class _WhatsappBroadcastScreenState
 
   @override
   void dispose() {
+    _gisPolicy.dispose();
     _searchDebounce?.cancel();
     _monthlySearchDebounce?.cancel();
     _dialogsSearchDebounce?.cancel();
@@ -261,7 +299,7 @@ class _WhatsappBroadcastScreenState
           .read(whatsappBroadcastServiceProvider)
           .getBotSettings(residentsOnly: _onlyResidents);
       if (!mounted || version != _versionBotSummarySilent) return;
-      setState(() => _botSummary = sum);
+      setState(() => _acceptBotSummary(sum));
     } catch (_) {
       // Не блокируем основной экран при отсутствии данных бота
     }
@@ -287,7 +325,7 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionDialogs) return;
       setState(() {
         _dialogsPage = page;
-        _botSummary = page.summary;
+        _acceptBotSummary(page.summary);
         _dialogsLoading = false;
       });
     } catch (e) {
@@ -331,11 +369,12 @@ class _WhatsappBroadcastScreenState
           .read(whatsappBroadcastServiceProvider)
           .updateBotSettings(
             botEnabled: nextVal,
+            ifUnmodifiedSince: _botSummary.updatedAt,
             residentsOnly: _onlyResidents,
           );
       if (!mounted) return;
       setState(() {
-        _botSummary = sum;
+        _acceptBotSummary(sum);
         _togglingBot = false;
       });
       ScaffoldMessenger.of(context).showSnackBar(
@@ -356,6 +395,89 @@ class _WhatsappBroadcastScreenState
           content: Text(_formatWaNetworkError(e, prefix: 'Ошибка настройки бота')),
           backgroundColor: AppTheme.red(context),
         ),
+      );
+    }
+  }
+
+  Future<void> _toggleGisOwnerMatchDirect(bool nextVal) async {
+    bool canEdit() {
+      final rights = ref.read(permissionStateProvider);
+      return rights.isAdmin &&
+          rights.hasPermission(PermissionKey.announcementCreate) &&
+          !ref.read(isOfflineProvider) &&
+          _sessionGeneration == TenantService.sessionGeneration;
+    }
+    if (_togglingGisDirect || !canEdit()) return;
+    final prior = _gisPolicy.value;
+    final updatedAt = _botSummary.updatedAt;
+    final policyMessage = nextVal
+        ? 'Во всех новых рассылках сотрудники по умолчанию смогут отправлять сообщения без согласия и ответа жильца при совпадении адреса квартиры и ФИО собственника. Совпадение не подтверждает принадлежность номера.'
+        : 'В новых рассылках для номеров ГИС по умолчанию потребуется явное согласие жильца.';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Изменить настройку для всей организации?'),
+        scrollable: true,
+        content: Text(
+          '$policyMessage'
+          '\n\nДля отдельной новой рассылки можно выбрать другой режим. При отключении общей настройки номера ГИС без согласия в уже созданных очередях будут пропущены, даже если позже её снова включить. Отписанные номера исключаются.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            key: const Key('wa_confirm_gis_policy'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(nextVal ? 'Включить для всех' : 'Выключить для всех'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !canEdit()) return;
+    if (prior != _gisPolicy.value) {
+      _toast('Настройка уже изменилась. Проверьте её ещё раз.', AppTheme.orange(context));
+      return;
+    }
+    setState(() => _togglingGisDirect = true);
+    try {
+      final sum = await ref
+          .read(whatsappBroadcastServiceProvider)
+          .updateBotSettings(
+            allowGisOwnerMatchWithoutConsent: nextVal,
+            expectedGisPolicyVersion: prior.version,
+            ifUnmodifiedSince: prior.version == null ? updatedAt : null,
+            residentsOnly: _onlyResidents,
+          );
+      if (!mounted) return;
+      setState(() {
+        _acceptBotSummary(sum);
+        _togglingGisDirect = false;
+        _recipientsPage = null;
+        _monthlyReport = null;
+      });
+      await _loadRecipients();
+      if (!mounted) return;
+      if (_gisPolicy.value.enabled != nextVal) {
+        _toast('Сервер не подтвердил изменение настройки.', AppTheme.orange(context));
+        return;
+      }
+      _toast(
+        nextVal
+            ? 'Для новых рассылок организации включена прямая отправка по ГИС. Отписанные исключаются.'
+            : 'Для новых рассылок по умолчанию нужно согласие. Номера ГИС без согласия в текущих очередях будут пропущены.',
+        nextVal ? _kWaDarkGreen : AppTheme.orange(context),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _togglingGisDirect = false);
+      if (e is DioException && {409, 412}.contains(e.response?.statusCode)) {
+        unawaited(_refreshGisPolicy());
+      }
+      _toast(
+        _formatWaNetworkError(e, prefix: 'Ошибка настройки отправки ГИС'),
+        AppTheme.red(context),
       );
     }
   }
@@ -536,6 +658,13 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionRecipients) return;
       setState(() {
         _recipientsPage = page;
+        if ((_botSummary.updatedAt == null && _gisPolicy.value.version == null) ||
+            (page.gisPolicyVersion ?? -1) > (_gisPolicy.value.version ?? -1)) {
+          _gisPolicy.value = (
+            enabled: page.allowGisOwnerMatchWithoutConsent,
+            version: page.gisPolicyVersion,
+          );
+        }
         _recipientsLoading = false;
         _recipientsError = null;
         if (review != null) {
@@ -760,17 +889,21 @@ class _WhatsappBroadcastScreenState
   }
 
   Future<void> _editRecipientPhone(WhatsappRecipientItem item) async {
+    // При пустом основном номере сервер может подобрать дополнительный
+    // контакт для рассылки. Не переносим его в поле основного при правке.
+    final primary = item.rawAccountPhone ??
+        (item.phoneSource == 'extra_phone' ? null : item.phone);
     final res = await showAccountPhoneDialog(
       context: context,
       ref: ref,
       accountId: item.accountId,
-      currentPhone: item.rawAccountPhone ?? item.phone,
+      currentPhone: primary,
       accountLabel:
           'Л/С ${item.accountNumber ?? '—'} · ${item.fio ?? item.address ?? ''}',
     );
     if (res == null || !mounted) return;
     final hasPrimary = res.phone != null && res.phone!.isNotEmpty;
-    final primaryWasEmpty = (item.rawAccountPhone ?? item.phone ?? '').trim().isEmpty;
+    final primaryWasEmpty = (primary ?? '').trim().isEmpty;
     _toast(
       res.extraPhonesChanged && !hasPrimary && primaryWasEmpty
           ? 'Дополнительные номера обновлены'
@@ -896,6 +1029,9 @@ class _WhatsappBroadcastScreenState
         ref: ref,
         session: _session,
         onRequestConnectQr: _openQrConnectSheet,
+        gisPolicy: _gisPolicy,
+        refreshPolicy: _refreshGisPolicy,
+        sessionGeneration: _sessionGeneration,
         initialTitle: 'Доотправка за $monthLabel (${accountIds.length} абон.)',
         initialMessage: _draftMessage,
         initialInstantMode: false,
@@ -905,7 +1041,6 @@ class _WhatsappBroadcastScreenState
         expectedRecipientsCount: accountIds.length,
         filterDescription:
             'Не получали в $monthLabel (${accountIds.length} Л/С)',
-        localPreviewCandidates: const [],
       ),
     );
     if (created != null && mounted) {
@@ -955,22 +1090,6 @@ class _WhatsappBroadcastScreenState
             instantMode: instantMode,
           );
 
-    final loadedItems = _recipientsPage?.items ?? const <WhatsappRecipientItem>[];
-    final localCandidates = selective
-        ? loadedItems
-            .where(
-              (it) =>
-                  it.hasPhone &&
-                  !it.waUnsubscribed &&
-                  _selectedAccountIds.contains(it.accountId),
-            )
-            .take(3)
-            .toList()
-        : loadedItems
-            .where((it) => it.hasPhone && !it.waUnsubscribed)
-            .take(3)
-            .toList();
-
     final created = await showModalBottomSheet<WhatsappCampaignItem>(
       context: context,
       isScrollControlled: true,
@@ -979,6 +1098,9 @@ class _WhatsappBroadcastScreenState
         ref: ref,
         session: _session,
         onRequestConnectQr: _openQrConnectSheet,
+        gisPolicy: _gisPolicy,
+        refreshPolicy: _refreshGisPolicy,
+        sessionGeneration: _sessionGeneration,
         initialTitle: defaultTitle,
         initialMessage: _draftMessage,
         initialInstantMode: instantMode,
@@ -993,7 +1115,6 @@ class _WhatsappBroadcastScreenState
         search: selective ? null : _searchCtrl.text.trim(),
         expectedRecipientsCount: expectedCount,
         filterDescription: _buildFilterSummary(selective: selective),
-        localPreviewCandidates: localCandidates,
       ),
     );
 
@@ -1348,6 +1469,14 @@ class _WhatsappBroadcastScreenState
                     color: cs.onSurface.withAlpha(170),
                   ),
                 ),
+                if (canCreate && st != null && st.isReady)
+                  WhatsappSubscriptionLink(
+                    session: st,
+                    refresh: () async {
+                      await _loadSessionStatus(silent: true);
+                      return mounted ? _session : null;
+                    },
+                  ),
                 if (st?.proxy != null) ...[
                   const SizedBox(height: 4),
                   InkWell(
@@ -1674,6 +1803,12 @@ class _WhatsappBroadcastScreenState
                               icon: Icons.verified_user_rounded,
                               color: successClr,
                             ),
+                          if (page.gisOwnerMatchCount > 0)
+                            IosStatusPill(
+                              label: 'ГИС без согласия: ${page.gisOwnerMatchCount}',
+                              icon: Icons.info_outline_rounded,
+                              color: AppTheme.orange(context),
+                            ),
                           if (page.coldCount > 0)
                             IosStatusPill(
                               label: 'Новых: ${page.coldCount}',
@@ -1788,7 +1923,7 @@ class _WhatsappBroadcastScreenState
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                   child: Text(
-                    'Показано ${items.length} из ${page.total}. Массовая отправка «Всем по фильтру» охватит все ${page.withPhoneCount} абонентов с телефоном.',
+                    'Показано ${items.length} из ${page.total}. С телефоном по фильтру — ${page.withPhoneCount}. Число получателей после проверки номеров видно в предпросмотре.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12,
@@ -2161,6 +2296,48 @@ class _WhatsappBroadcastScreenState
                   _loadRecipients();
                 },
               ),
+              Builder(
+                builder: (context) {
+                  final rights = ref.watch(permissionStateProvider);
+                  final canEdit = rights.isAdmin &&
+                      rights.hasPermission(PermissionKey.announcementCreate);
+                  final isOffline = ref.watch(isOfflineProvider);
+                  final enabled = _gisPolicy.value.enabled;
+                  return Tooltip(
+                    message:
+                        'Настройка администратора для новых рассылок всей организации. Прямая отправка без согласия и ответа жильца при совпадении квартиры и ФИО собственника. Отписанные исключаются.',
+                    child: FilterChip(
+                      key: const Key('wa_gis_owner_match_direct_switch'),
+                      label: Text(
+                        'ГИС без согласия · вся организация',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: enabled ? successClr : cs.onSurface,
+                        ),
+                      ),
+                      avatar: Icon(
+                        Icons.verified_rounded,
+                        size: 15,
+                        color: enabled
+                            ? successClr
+                            : cs.onSurface.withAlpha(170),
+                      ),
+                      selected: enabled,
+                      selectedColor: _kWaGreen.withAlpha(32),
+                      showCheckmark: false,
+                      side: BorderSide(
+                        color: enabled
+                            ? _kWaGreen.withAlpha(120)
+                            : cs.onSurface.withAlpha(35),
+                      ),
+                      onSelected: (!canEdit || isOffline || _togglingGisDirect)
+                          ? null
+                          : _toggleGisOwnerMatchDirect,
+                    ),
+                  );
+                },
+              ),
             ],
           ),
         ],
@@ -2516,11 +2693,18 @@ class _WhatsappBroadcastScreenState
                                     _buildMonthlyReceivedBadge(item) != null)
                                   _buildMonthlyReceivedBadge(item)!,
                                 if (item.phoneSource == 'resident' ||
-                                    item.phoneSource == 'dossier')
+                                    item.phoneSource == 'dossier' ||
+                                    item.phoneSource == 'extra_phone')
                                   Text(
-                                    item.phoneSource == 'dossier'
-                                        ? 'из досье'
-                                        : 'из кабинета',
+                                    switch (item.phoneSource) {
+                                      'extra_phone' => item.extraPhones.any((ep) =>
+                                              ep.isGisOwnerMatch &&
+                                              formatRuPhoneDisplay(ep.phone) == formatRuPhoneDisplay(item.phone))
+                                          ? 'доп. номер из ГИС ЖКХ'
+                                          : 'доп. номер',
+                                      'dossier' => 'из досье',
+                                      _ => 'из кабинета',
+                                    },
                                     style: TextStyle(
                                       fontSize: 11,
                                       color: cs.onSurface.withAlpha(135),
@@ -2656,8 +2840,12 @@ class _WhatsappBroadcastScreenState
       icon = Icons.block_rounded;
     } else if (item.waOptedIn) {
       color = _waSuccessColor(context);
-      label = 'Подтверждён';
+      label = item.phoneSource == 'extra_phone' ? 'Есть согласие' : 'Подтверждён';
       icon = Icons.verified_user_rounded;
+    } else if (item.gisOwnerMatchDirect) {
+      color = _waSuccessColor(context);
+      label = 'ГИС · адрес и ФИО';
+      icon = Icons.verified_rounded;
     } else {
       color = _waInfoColor(context);
       label = 'Новый · 2 шага';
@@ -3489,7 +3677,7 @@ class _WhatsappBroadcastScreenState
     try {
       final updated = await ref
           .read(whatsappBroadcastServiceProvider)
-          .updateGroupSettings(g.id, monitoringEnabled: nextVal);
+          .updateGroupSettings(g.id, monitoringEnabled: nextVal, ifUnmodifiedSince: g.updatedAt);
       if (!mounted) return;
       setState(() {
         _togglingGroupIds.remove(g.id);
@@ -5878,6 +6066,9 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final String initialTitle;
   final String? initialMessage;
   final bool initialInstantMode;
+  final ValueListenable<_GisPolicy> gisPolicy;
+  final Future<void> Function() refreshPolicy;
+  final int sessionGeneration;
   final List<int>? accountIds;
   final bool onlyDebtors;
   final bool onlyNotSentThisMonth;
@@ -5889,7 +6080,6 @@ class _WhatsappComposerSheet extends StatefulWidget {
   final String? search;
   final int expectedRecipientsCount;
   final String filterDescription;
-  final List<WhatsappRecipientItem> localPreviewCandidates;
 
   const _WhatsappComposerSheet({
     required this.ref,
@@ -5898,6 +6088,9 @@ class _WhatsappComposerSheet extends StatefulWidget {
     required this.initialTitle,
     this.initialMessage,
     this.initialInstantMode = false,
+    required this.gisPolicy,
+    required this.refreshPolicy,
+    required this.sessionGeneration,
     this.accountIds,
     required this.onlyDebtors,
     this.onlyNotSentThisMonth = false,
@@ -5909,7 +6102,6 @@ class _WhatsappComposerSheet extends StatefulWidget {
     this.search,
     required this.expectedRecipientsCount,
     required this.filterDescription,
-    this.localPreviewCandidates = const [],
   });
 
   @override
@@ -5992,9 +6184,17 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   bool _sendStopConfirmation = false;
   bool _dryRun = false;
   bool _forceGreeting = false;
+  late _GisPolicy _policy;
+  bool? _gisOverride;
+  bool get _allowGisOwnerMatchWithoutConsent => _gisOverride ?? _policy.enabled;
+  bool get _useGreeting => _effectiveSendMode == 'two_step' && _forceGreeting;
+  bool get _sameSession => widget.sessionGeneration == TenantService.sessionGeneration;
+
+  Timer? _previewDebounce;
 
   WhatsappPreviewResponse? _preview;
-  String? _previewCheckedKey;
+  int _previewVersion = 0;
+  Record? _previewCheckedKey;
   bool _previewLoading = false;
   bool _sending = false;
   String? _error;
@@ -6092,16 +6292,26 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     ('{{missing_dossier_fields}}', 'Недостающие поля досье'),
   ];
 
-  static final _serverComputedVarRe = RegExp(
-    r'\{\{\s*(fio_dat|fio_gen|salutation|full_address|sum_words|notice_date|deadline|period_ru|creditor_phrase|creditor_verb_init|enforcement_fee_text|requisites|requisites_block|org_signature|state_duty|state_duty_words|total_court_sum|total_court_sum_words|missing_dossier_fields)\s*\}\}',
+  Record get _currentPreviewKey => (
+    _campaignPurpose,
+    _effectiveSendMode,
+    _useGreeting,
+    _includeExtraPhones,
+    _gisOverride,
+    _msgCtrl.text.trim(),
+    _effectiveSendMode == 'two_step' ? _greetingCtrl.text.trim() : null,
+    _campaignPurpose == 'collect_dossier' ? _collectFields.join(',') : null,
+    _effectiveDelayMinSec,
+    _effectiveDelayMaxSec,
+    _workStartHour,
+    _workEndHour,
+    _skipWeekends,
+    _dailyLimit,
   );
-
-  String get _currentCollectCheckKey =>
-      '$_campaignPurpose|$_effectiveSendMode|${_msgCtrl.text.trim()}|${_greetingCtrl.text.trim()}';
 
   bool get _hasActiveServerCollectWarnings =>
       _campaignPurpose == 'collect_dossier' &&
-      _previewCheckedKey == _currentCollectCheckKey &&
+      _previewCheckedKey == _currentPreviewKey &&
       (_preview?.collectWarnings.isNotEmpty ?? false);
 
   bool get _hasForbiddenCourtWords {
@@ -6139,6 +6349,8 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     super.initState();
     _session = widget.session;
     _instantMode = widget.initialInstantMode;
+    _policy = widget.gisPolicy.value;
+    widget.gisPolicy.addListener(_policyChanged);
     _titleCtrl = TextEditingController(text: widget.initialTitle);
     _msgCtrl = TextEditingController(
       text: widget.initialMessage?.trim().isNotEmpty == true
@@ -6146,7 +6358,6 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
           : _templates.first.$2,
     );
     _greetingCtrl = TextEditingController(text: _defaultGreeting);
-    _preview = _buildLocalPreview(_msgCtrl.text.trim());
     _refreshSessionStatus();
     _loadPreview();
   }
@@ -6160,49 +6371,61 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
     } catch (_) {}
   }
 
-  WhatsappPreviewResponse? _buildLocalPreview(String tpl) {
-    if (tpl.isEmpty || widget.localPreviewCandidates.isEmpty) return null;
-    if (_serverComputedVarRe.hasMatch(tpl)) return null;
-    final samples = widget.localPreviewCandidates.map((r) {
-      final sumStr = r.debtAmount.toStringAsFixed(2).replaceAll('.', ',');
-      final house = r.locationName ?? r.address ?? '';
-      final addrWithApt = (r.addressWithApt != null && r.addressWithApt!.trim().isNotEmpty)
-          ? r.addressWithApt!
-          : (r.address ?? house);
-      final rendered = tpl
-          .replaceAll('{{fio}}', r.fio ?? 'Уважаемый абонент')
-          .replaceAll('{{service_name}}', r.serviceName)
-          .replaceAll('{{service}}', r.serviceName)
-          .replaceAll('{{services}}', r.serviceName)
-          .replaceAll('{{sum}}', sumStr)
-          .replaceAll('{{address_with_apt}}', addrWithApt)
-          .replaceAll('{{address}}', r.address ?? house)
-          .replaceAll('{{house}}', house)
-          .replaceAll('{{apartment}}', r.apartment)
-          .replaceAll('{{period}}', r.periodLabel)
-          .replaceAll('{{account_number}}', r.accountNumber ?? '')
-          .replaceAll('{{org_name}}', _session?.pushname ?? 'Управляющая компания');
-      return WhatsappPreviewSample(
-        accountId: r.accountId,
-        accountNumber: r.accountNumber,
-        fio: r.fio,
-        address: r.address,
-        phone: r.phone ?? '',
-        phoneDisplay: r.phoneDisplay,
-        debtAmount: r.debtAmount,
-        renderedMessage: rendered,
-      );
-    }).toList();
-    return WhatsappPreviewResponse(
-      totalRecipients: widget.expectedRecipientsCount,
-      debtorsCount: samples.where((s) => s.debtAmount > 0.01).length,
-      totalDebt: samples.fold(0.0, (a, b) => a + b.debtAmount),
-      samples: samples,
-    );
+  void _invalidatePreview() {
+    _previewDebounce?.cancel();
+    _previewVersion++;
+    _preview = null;
+    _previewCheckedKey = null;
+    _previewLoading = false;
+  }
+
+  void _policyChanged() {
+    final next = widget.gisPolicy.value;
+    if (!mounted || next == _policy) return;
+    setState(() {
+      _policy = next;
+      // Явный запрет оператора сохраняем даже при смене общей настройки.
+      if (_gisOverride == true) _gisOverride = null;
+      _invalidatePreview();
+      _error = 'Настройка ГИС для организации изменилась. Проверьте режим и обновите предпросмотр.';
+    });
+  }
+
+  void _onTemplateChanged() {
+    setState(() {
+      _invalidatePreview();
+      _error = null;
+      if (_hasPreviewText) {
+        _previewLoading = true;
+        _previewDebounce = Timer(const Duration(milliseconds: 350), _loadPreview);
+      }
+    });
+  }
+
+  bool get _hasPreviewText =>
+      _msgCtrl.text.trim().isNotEmpty &&
+      (_effectiveSendMode != 'two_step' || _greetingCtrl.text.trim().isNotEmpty);
+
+  bool get _canLaunch =>
+      _sameSession && !_sending && !_previewLoading && _hasPreviewText &&
+      (_preview?.activeRecipients ?? 0) > 0 &&
+      _previewCheckedKey == _currentPreviewKey && !_hasForbiddenCourtWords;
+
+  void _handleConflict(Object error) {
+    setState(() {
+      _sending = false;
+      if (_gisOverride == true) _gisOverride = null;
+      _invalidatePreview();
+      final reason = _formatWaNetworkError(error, prefix: 'Рассылка не запущена');
+      _error = '$reason Проверьте настройки и обновите предпросмотр.';
+    });
+    unawaited(widget.refreshPolicy());
   }
 
   @override
   void dispose() {
+    _previewDebounce?.cancel();
+    widget.gisPolicy.removeListener(_policyChanged);
     _titleCtrl.dispose();
     _msgCtrl.dispose();
     _greetingCtrl.dispose();
@@ -6219,22 +6442,25 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
       text: next,
       selection: TextSelection.collapsed(offset: insertAt + token.length),
     );
+    _onTemplateChanged();
   }
 
   Future<void> _loadPreview() async {
     final tpl = _msgCtrl.text.trim();
-    if (tpl.isEmpty) return;
-    final localFallback = _buildLocalPreview(tpl);
     setState(() {
-      if (localFallback != null) {
-        _preview = localFallback;
-        _previewLoading = false;
-      } else {
-        _previewLoading = true;
-      }
-      _error = null;
+      _invalidatePreview();
+      _error = !_sameSession
+          ? 'Сеанс изменился. Откройте рассылку заново.'
+          : !_hasPreviewText
+              ? 'Заполните текст сообщения и приветствие для двух шагов.'
+              : widget.ref.read(isOfflineProvider)
+                  ? 'Нет сети. Обновите предпросмотр после подключения.'
+                  : null;
+      _previewLoading = _error == null;
     });
-    final checkedKey = _currentCollectCheckKey;
+    if (!_previewLoading) return;
+    final version = _previewVersion;
+    final checkedKey = _currentPreviewKey;
     try {
       final resp =
           await widget.ref.read(whatsappBroadcastServiceProvider).previewCampaign(
@@ -6263,18 +6489,35 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 workEndHour: _workEndHour,
                 skipWeekends: _skipWeekends,
                 dailyLimit: _dailyLimit,
-                forceGreeting: _forceGreeting,
+                forceGreeting: _useGreeting,
+                expectedGisPolicyVersion: _policy.version,
+                allowGisOwnerMatchWithoutConsent: _gisOverride,
                 sampleLimit: 3,
               );
-      if (!mounted) return;
+      if (!mounted || version != _previewVersion || !_sameSession) return;
+      // Старый сервер не возвращал ни версию настройки, ни токен.
+      if ((_policy.version != null && resp.gisPolicyVersion != _policy.version) ||
+          (resp.gisPolicyVersion != null && (resp.previewToken?.isEmpty ?? true)) ||
+          (_gisOverride != null && resp.allowGisOwnerMatchWithoutConsent != _gisOverride)) {
+        _handleConflict('Сервер не подтвердил параметры рассылки.');
+        return;
+      }
       setState(() {
+        _policy = (
+          enabled: _gisOverride == null ? resp.allowGisOwnerMatchWithoutConsent : _policy.enabled,
+          version: resp.gisPolicyVersion,
+        );
         _preview = resp;
         _previewCheckedKey = checkedKey;
         _previewLoading = false;
         _error = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || version != _previewVersion) return;
+      if (e is DioException && e.response?.statusCode == 409) {
+        _handleConflict(e);
+        return;
+      }
       setState(() {
         _previewLoading = false;
         _error = _formatWaNetworkError(e, prefix: 'Ошибка предпросмотра');
@@ -6298,8 +6541,20 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   }
 
   Future<void> _launch() async {
+    final preview = _preview;
+    if (!_sameSession) {
+      setState(() {
+        _invalidatePreview();
+        _error = 'Сеанс изменился. Откройте рассылку заново.';
+      });
+      return;
+    }
+    if (preview == null || !_canLaunch) return;
     if (widget.ref.read(isOfflineProvider)) {
-      setState(() => _error = 'Нет сети. Сохраните текст как черновик и проверьте получателей после подключения.');
+      setState(() {
+        _invalidatePreview();
+        _error = 'Нет сети. Сохраните текст как черновик и проверьте получателей после подключения.';
+      });
       return;
     }
     final title = _titleCtrl.text.trim();
@@ -6355,20 +6610,25 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 dailyLimit: _dailyLimit,
                 sendStopConfirmation: _sendStopConfirmation,
                 dryRun: _dryRun,
-                forceGreeting: _forceGreeting,
+                forceGreeting: _useGreeting,
+                expectedGisPolicyVersion: preview.gisPolicyVersion,
+                previewToken: preview.previewToken,
+                allowGisOwnerMatchWithoutConsent: _gisOverride,
                 startImmediately: true,
               );
-      if (!mounted) return;
+      if (!mounted || !_sameSession) return;
       final owner = widget.ref.read(whatsappDraftsProvider);
       if (owner != null && !_dryRun) {
         unawaited(owner.removeSent(msg).catchError((Object _) {}));
       }
       Navigator.pop(context, created);
     } on DioException catch (e) {
+      if (!mounted) return;
       if (e.response?.statusCode == 409) {
         unawaited(_refreshSessionStatus());
+        _handleConflict(e);
+        return;
       }
-      if (!mounted) return;
       setState(() {
         _sending = false;
         _error = _formatWaNetworkError(e, prefix: 'Не удалось запустить рассылку');
@@ -6380,6 +6640,17 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
         _error = _formatWaNetworkError(e, prefix: 'Не удалось запустить рассылку');
       });
     }
+  }
+
+  String _launchLabel(int count) {
+    if (_sending) return 'Запуск...';
+    if (_previewLoading) return 'Проверяем получателей…';
+    if (_preview == null) return 'Обновите предпросмотр';
+    if (count == 0) return 'Нет получателей для отправки';
+    if (_dryRun) return 'Запустить тест Dry-run ($count адр.)';
+    if (_instantMode) return 'Отправить мгновенно ($count адр.)';
+    if (_allowGisOwnerMatchWithoutConsent) return 'Запустить рассылку ($count адр.)';
+    return 'Запустить безопасную рассылку ($count адр.)';
   }
 
   String _formatEstimateFinish(WhatsappScheduleEstimate est) {
@@ -6405,8 +6676,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final totalRecipients =
-        _preview?.totalRecipients ?? widget.expectedRecipientsCount;
+    final totalRecipients = _preview?.activeRecipients ?? 0;
     final isWaReady = _session?.isReady == true;
 
     return DraggableScrollableSheet(
@@ -6447,7 +6717,9 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             ),
                           ),
                           Text(
-                            '${widget.filterDescription} · $totalRecipients адр.',
+                            _preview == null
+                                ? '${widget.filterDescription} · ${widget.expectedRecipientsCount} Л/С'
+                                : '${widget.filterDescription} · $totalRecipients адр.',
                             style: TextStyle(
                               fontSize: 12,
                               color: cs.onSurface.withAlpha(160),
@@ -6705,11 +6977,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       controller: _msgCtrl,
                       maxLines: 10,
                       minLines: 4,
-                      onChanged: (_) {
-                        if (_campaignPurpose == 'collect_dossier') {
-                          setState(() {});
-                        }
-                      },
+                      onChanged: (_) => _onTemplateChanged(),
                       decoration: InputDecoration(
                         labelText:
                             'Основное сообщение (*жирный*, {Вариант 1|Вариант 2})',
@@ -6829,24 +7097,39 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                           ] else ...[
                             const SizedBox(height: 10),
                             IosSegmentedControl<String>(
-                              segments: const {
-                                'two_step': '2 шага (безопасно)',
-                                'opted_in_only': 'Только подтвержд.',
+                              segments: {
+                                'two_step': '2 шага',
+                                'opted_in_only': _allowGisOwnerMatchWithoutConsent
+                                    ? 'Согласие или ГИС'
+                                    : 'Только с согласием',
                               },
                               selected: _safeMode,
                               onChanged: (val) {
-                                setState(() => _safeMode = val);
+                                setState(() {
+                                  _safeMode = val;
+                                  if (val != 'two_step') _forceGreeting = false;
+                                });
                                 _loadPreview();
                               },
                             ),
                             const SizedBox(height: 10),
+                            if (_allowGisOwnerMatchWithoutConsent)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Text(
+                                  _useGreeting
+                                      ? 'Номерам ГИС без согласия сначала уйдёт приветствие. Совпадение квартиры и ФИО не подтверждает принадлежность номера.'
+                                      : 'При совпадении квартиры и ФИО номера ГИС получат основное сообщение без согласия и ответа. Совпадение не подтверждает принадлежность номера.',
+                                  style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+                                ),
+                              ),
                             if (_safeMode == 'two_step') ...[
                               TextField(
                                 key: const Key('wa_greeting_input'),
                                 controller: _greetingCtrl,
                                 maxLines: 5,
                                 minLines: 3,
-                                onChanged: (_) => setState(() {}),
+                                onChanged: (_) => _onTemplateChanged(),
                                 decoration: InputDecoration(
                                   labelText:
                                       'Шаг 1: приветствие для новых (строго без ссылок)',
@@ -7142,25 +7425,49 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             ),
                           ],
 
-                          // Доп. номера родственников
+                          // Дополнительные контакты лицевого счёта.
                           SwitchListTile.adaptive(
                             key: const Key('wa_include_extra_phones_switch'),
                             contentPadding: EdgeInsets.zero,
                             dense: true,
                             title: const Text(
-                              'Включать доп. номера (родственников)',
+                              'Включать дополнительные номера',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                             subtitle: const Text(
-                              'Отправлять также на номера матери, отца, брата и др., привязанные к Л/С',
+                              'В том числе из ГИС ЖКХ при совпадении адреса и ФИО. Если прямая отправка ниже выключена, нужно согласие на конкретный номер в этой организации. Отписанные номера исключаются. '
+                              'Если основного номера нет, один подходящий дополнительный контакт может быть выбран и при выключенной опции.',
                               style: TextStyle(fontSize: 11),
                             ),
                             value: _includeExtraPhones,
                             onChanged: (v) {
                               setState(() => _includeExtraPhones = v);
+                              _loadPreview();
+                            },
+                          ),
+
+                          SwitchListTile.adaptive(
+                            key: const Key('wa_allow_gis_direct_switch'),
+                            contentPadding: EdgeInsets.zero,
+                            dense: true,
+                            title: const Text(
+                              'Без согласия по совпадению ГИС (адрес + ФИО) в этой рассылке',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            subtitle: Text(
+                              '${_gisOverride == null ? 'Применяется настройка организации.' : 'Выбор только для этой рассылки.'} '
+                              'Совпадение не подтверждает принадлежность номера. Отписанные исключаются.',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            value: _allowGisOwnerMatchWithoutConsent,
+                            onChanged: (v) {
+                              setState(() => _gisOverride = v);
                               _loadPreview();
                             },
                           ),
@@ -7185,7 +7492,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             onChanged: (v) => setState(() => _dryRun = v),
                           ),
 
-                          if (_preview?.scheduleEstimate != null) ...[
+                          if (_preview != null) ...[
                             const Divider(height: 14),
                             Container(
                               key: const Key('wa_schedule_estimate_card'),
@@ -7201,17 +7508,19 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'Прогноз завершения: ${_formatEstimateFinish(_preview!.scheduleEstimate!)}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppTheme.accent(context),
+                                  if (_preview!.scheduleEstimate != null)
+                                    Text(
+                                      'Прогноз завершения: ${_formatEstimateFinish(_preview!.scheduleEstimate!)}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.accent(context),
+                                      ),
                                     ),
-                                  ),
                                   const SizedBox(height: 2),
                                   Text(
-                                    'Новых: ${_preview!.coldCount} · Подтверждённых: ${_preview!.optedInCount}'
+                                    'Новых: ${_preview!.coldCount} · С согласием: ${_preview!.optedInCount}'
+                                    '${_preview!.gisOwnerMatchCount > 0 ? ' · По ГИС (адрес+ФИО): ${_preview!.gisOwnerMatchCount}' : ''}'
                                     '${_preview!.unsubscribedCount > 0 ? ' · Отписаны (исключены): ${_preview!.unsubscribedCount}' : ''}',
                                     style: TextStyle(
                                       fontSize: 11.5,
@@ -7230,16 +7539,18 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     // Живой предпросмотр
                     Row(
                       children: [
-                        const Text(
-                          'Предпросмотр сообщений',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
+                        const Expanded(
+                          child: Text(
+                            'Предпросмотр сообщений',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
-                        const Spacer(),
                         TextButton.icon(
-                          onPressed: _previewLoading ? null : _loadPreview,
+                          key: const Key('wa_refresh_preview'),
+                          onPressed: _previewLoading || _sending ? null : _loadPreview,
                           icon: const Icon(Icons.refresh_rounded, size: 16),
                           label: const Text('Обновить'),
                         ),
@@ -7252,6 +7563,14 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       )
                     else if (_preview != null && _preview!.samples.isNotEmpty)
                       ..._preview!.samples.map((s) {
+                        // Старые серверы присылали и исключённые номера.
+                        if (s.waUnsubscribed ||
+                            (_effectiveSendMode == 'opted_in_only' &&
+                                !s.waOptedIn && !s.gisOwnerMatchDirect)) {
+                          return Text(s.waUnsubscribed
+                              ? 'Отписка. Номер исключён из рассылки.'
+                              : 'Нет согласия. Номер исключён из рассылки.');
+                        }
                         final isDark =
                             Theme.of(context).brightness == Brightness.dark;
                         return Container(
@@ -7280,6 +7599,11 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               ),
                               if (s.greetingMessage != null &&
                                   s.greetingMessage!.trim().isNotEmpty) ...[
+                                if (s.gisOwnerMatchDirect && !s.waOptedIn)
+                                  Text(
+                                    'Совпадение ГИС без согласия. Сначала уйдёт приветствие.',
+                                    style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+                                  ),
                                 const SizedBox(height: 6),
                                 Text(
                                   'Шаг 1 (вопрос по адресу):',
@@ -7316,6 +7640,17 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                   ),
                                 ),
                                 const SizedBox(height: 2),
+                              ] else if (s.gisOwnerMatchDirect && !s.waOptedIn) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Совпадение ГИС (адрес + ФИО) — уйдёт сразу основное сообщение без согласия и ответа:',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: isDark ? Colors.white60 : _kWaDarkGreen,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
                               ] else
                                 const SizedBox(height: 4),
                               Text(
@@ -7341,16 +7676,22 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                   ],
                 ),
               ),
+              if ((_preview?.gisOwnerMatchCount ?? 0) > 0)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Номеров ГИС без согласия в рассылке — ${_preview!.gisOwnerMatchCount}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                 child: SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
                     key: const Key('wa_launch_campaign_btn'),
-                    onPressed:
-                        (_sending || totalRecipients <= 0 || _hasForbiddenCourtWords)
-                            ? null
-                            : _launch,
+                    onPressed: _canLaunch ? _launch : null,
                     icon: _sending
                         ? const SizedBox(
                             width: 18,
@@ -7365,15 +7706,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                 ? Icons.bolt_rounded
                                 : Icons.shield_rounded,
                           ),
-                    label: Text(
-                      _sending
-                          ? 'Запуск...'
-                          : (_dryRun
-                              ? 'Запустить тест Dry-run ($totalRecipients адр.)'
-                              : (_instantMode
-                                  ? 'Отправить мгновенно ($totalRecipients адр.)'
-                                  : 'Запустить безопасную рассылку ($totalRecipients адр.)')),
-                    ),
+                    label: Text(_launchLabel(totalRecipients)),
                     style: FilledButton.styleFrom(
                       backgroundColor: (_dryRun || _instantMode)
                           ? AppTheme.orange(context)
@@ -7847,6 +8180,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
   bool _loading = false;
   bool _testing = false;
   bool _saving = false;
+  bool _proxyConflict = false;
   bool _helpExpanded = false;
   String? _testSuccess;
   String? _error;
@@ -8027,6 +8361,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
   }
 
   Future<void> _refreshCurrent() async {
+    if (_loading) return;
     setState(() => _loading = true);
     try {
       final cfg =
@@ -8035,9 +8370,15 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
       setState(() {
         _current = cfg;
         _loading = false;
+        _proxyConflict = false;
+        _error = null;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        if (_proxyConflict) _error = 'Не удалось загрузить актуальные настройки прокси.';
+      });
     }
   }
 
@@ -8086,6 +8427,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
   }
 
   Future<void> _save({bool clear = false}) async {
+    if (_loading || _saving || _testing || _proxyConflict) return;
     final input = clear ? '' : _proxyCtrl.text.trim();
     if (!clear && input.isEmpty) {
       setState(() => _error = 'Вставьте новый прокси (например 170.246.55.161:9084:login:pass)');
@@ -8102,6 +8444,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
             scheme: _scheme,
             testBeforeSave: !clear,
             restartSession: true,
+            ifUnmodifiedSince: _current?.updatedAt,
           );
       if (!mounted) return;
       Navigator.pop(context, true);
@@ -8112,7 +8455,8 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = detail ?? 'Не удалось сохранить прокси: ${e.message}';
+        _proxyConflict = e.response?.statusCode == 409;
+        _error = _proxyConflict ? null : detail ?? 'Не удалось сохранить прокси: ${e.message}';
       });
     } catch (e) {
       if (!mounted) return;
@@ -8856,7 +9200,19 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
+                    if (_proxyConflict) ...[
+                      Text(
+                        'Настройки прокси уже изменены или удалены. Ваши изменения не сохранены. '
+                        'Обновите настройки и проверьте их перед сохранением.',
+                        style: TextStyle(color: AppTheme.red(context)),
+                      ),
+                      TextButton.icon(
+                        key: const Key('wa_proxy_reload_btn'),
+                        onPressed: _loading ? null : _refreshCurrent,
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: const Text('Обновить настройки'),
+                      ),
+                    ] else Row(
                       children: [
                         OutlinedButton.icon(
                           key: const Key('wa_proxy_test_btn'),
@@ -8887,7 +9243,7 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         Expanded(
                           child: FilledButton.icon(
                             key: const Key('wa_proxy_save_btn'),
-                            onPressed: (_testing || _saving) ? null : () => _save(),
+                            onPressed: (_loading || _testing || _saving) ? null : () => _save(),
                             icon: _saving
                                 ? const SizedBox(
                                     width: 16,
@@ -8915,10 +9271,11 @@ class _WhatsappProxySheetState extends State<_WhatsappProxySheet> {
                         ),
                       ],
                     ),
-                    if (isConfigured && _current?.source == 'org') ...[
+                    if (!_proxyConflict && isConfigured && _current?.source == 'org') ...[
                       const SizedBox(height: 6),
                       TextButton.icon(
-                        onPressed: (_testing || _saving)
+                        key: const Key('wa_proxy_clear_btn'),
+                        onPressed: (_loading || _testing || _saving)
                             ? null
                             : () => _save(clear: true),
                         icon: const Icon(Icons.link_off_rounded, size: 16),

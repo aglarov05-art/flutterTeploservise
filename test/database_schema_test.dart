@@ -10,18 +10,14 @@ import 'package:teploservice_flutter/database/database.dart';
 /// геттера нет: код компилировался как обычный неиспользуемый метод, а индексы
 /// в схему не попадали. Тест ловит повторение этой ошибки.
 void main() {
-  late AppDatabase db;
-
-  setUp(() {
-    db = AppDatabase.forTesting(NativeDatabase.memory());
-  });
-
-  tearDown(() async {
-    await db.close();
-  });
+  AppDatabase freshDatabase() {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    return db;
+  }
 
   Future<Set<String>> indexNames() async {
-    final rows = await db
+    final rows = await freshDatabase()
         .customSelect("SELECT name FROM sqlite_master WHERE type = 'index'")
         .get();
     return rows.map((r) => r.read<String>('name')).toSet();
@@ -36,7 +32,7 @@ void main() {
   });
 
   test('индексы зарегистрированы в схеме drift', () {
-    final declared = db.allSchemaEntities.whereType<Index>().map((i) => i.entityName);
+    final declared = freshDatabase().allSchemaEntities.whereType<Index>().map((i) => i.entityName);
     expect(
       declared,
       containsAll(<String>[
@@ -47,7 +43,7 @@ void main() {
   });
 
   test('индекс действительно используется планировщиком', () async {
-    final plan = await db
+    final plan = await freshDatabase()
         .customSelect(
           'EXPLAIN QUERY PLAN '
           'SELECT * FROM incident_photos WHERE incident_id = 1',
@@ -62,7 +58,7 @@ void main() {
   });
 
   test('схема применяется целиком и все таблицы создаются', () async {
-    final rows = await db
+    final rows = await freshDatabase()
         .customSelect("SELECT name FROM sqlite_master WHERE type = 'table'")
         .get();
     final tables = rows.map((r) => r.read<String>('name')).toSet();
@@ -187,8 +183,7 @@ void main() {
   });
 
   test('Incidents accepts nullable boilerHouseId for UK/house-only incidents', () async {
-    final db = AppDatabase.forTesting(NativeDatabase.memory());
-    addTearDown(db.close);
+    final db = freshDatabase();
 
     await db.into(db.incidents).insert(
           IncidentsCompanion.insert(

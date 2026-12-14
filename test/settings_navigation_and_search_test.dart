@@ -222,6 +222,23 @@ void main() {
       expect(find.text('Квитанции'), findsOneWidget);
     });
 
+    testWidgets('поиск общих настроек ИИ для диалогов WhatsApp и инцидентов на 320 px',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+      for (final query in ['WhatsApp', 'ватсап', 'вацап', 'ответы', 'инциденты']) {
+        await tester.enterText(find.byType(TextField), query);
+        await tester.pumpAndSettle();
+        expect(find.text('Ответы с ИИ', findRichText: true), findsWidgets, reason: query);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('живой поиск находит по синонимам и показывает путь категории',
         (tester) async {
       tester.view.physicalSize = const Size(430, 932);

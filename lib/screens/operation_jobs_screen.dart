@@ -70,6 +70,7 @@ class _OperationJobsScreenState extends ConsumerState<OperationJobsScreen>
   }
 
   Future<void> _load({int? offset}) async {
+    if (!mounted) return;
     final generation = ++_generation;
     final start = offset ?? _offset;
     try {

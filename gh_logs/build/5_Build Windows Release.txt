@@ -1,9 +1,0 @@
-﻿2026-03-05T09:56:06.2659489Z ##[group]Run flutter build windows --release
-2026-03-05T09:56:06.2659909Z [36;1mflutter build windows --release[0m
-2026-03-05T09:56:06.2730602Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
-2026-03-05T09:56:06.2730990Z env:
-2026-03-05T09:56:06.2731267Z   FLUTTER_ROOT: C:\hostedtoolcache\windows\flutter\stable-3.41.4-x64
-2026-03-05T09:56:06.2731964Z   PUB_CACHE: C:\Users\runneradmin\AppData\Local\Pub\Cache
-2026-03-05T09:56:06.2732290Z ##[endgroup]
-2026-03-05T09:58:17.6093934Z Building Windows application...                                   129.2s
-2026-03-05T09:58:17.6125353Z √ Built build\windows\x64\runner\Release\teploservice_flutter.exe

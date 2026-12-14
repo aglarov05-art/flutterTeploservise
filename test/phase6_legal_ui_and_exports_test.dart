@@ -137,17 +137,19 @@ void main() {
       expect(text, contains('Корр/с: 30101810400000000602'));
     });
 
-    test('computeDefaultCourtOrderPeriod uses selected period last day and earliest period start', () {
+    test('computeDefaultCourtOrderPeriod closes historical periods on the last day of the month', () {
       final p1 = computeDefaultCourtOrderPeriod(
         selectedPeriodIso: '2026-02-01',
-        availablePeriodsIso: const ['2025-05-01', '2026-02-01', '2025-10-01'],
+        availablePeriodsIso: const ['2025-05-01', '2026-02-01', '2025-10-01', '2026-03-01'],
+        now: DateTime(2026, 4, 8),
       );
       expect(p1.periodFrom, '01.05.2025');
       expect(p1.periodTo, '28.02.2026');
 
       final leap = computeDefaultCourtOrderPeriod(
         selectedPeriodIso: '2024-02-01',
-        availablePeriodsIso: const ['2024-02-01'],
+        availablePeriodsIso: const ['2024-02-01', '2024-03-01'],
+        now: DateTime(2024, 3, 9),
       );
       expect(leap.periodFrom, '01.02.2024');
       expect(leap.periodTo, '29.02.2024');

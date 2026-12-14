@@ -1,4 +1,5 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import '../database/offline_identity.dart';
 import '../models/activity_models.dart';
 import '../services/activity_service.dart';
 import '../services/realtime_service.dart';
@@ -15,6 +16,7 @@ class IncidentActivityFeed extends _$IncidentActivityFeed {
 
   @override
   Future<List<IncidentActivity>> build(int incidentId) async {
+    ref.watch(offlineIdentityProvider);
     final generation = ++_generation;
     final service = ref.watch(activityServiceProvider);
     final realtime = ref.watch(realtimeServiceProvider);

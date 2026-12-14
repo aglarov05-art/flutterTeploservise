@@ -5,6 +5,7 @@ import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -413,7 +414,8 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       }
     }
 
-    await showDialog<bool>(
+    await showControlledDialog<bool>(
+      controllers: [pctCtrl, countCtrl, docNumCtrl, fromCtrl, toCtrl, noteCtrl],
       context: context,
       builder: (ctx) => LiveBillingForm(
         entity: 'benefit',
@@ -583,7 +585,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                             firstDate: DateTime(2000),
                             lastDate: DateTime(2100),
                           );
-                          if (d != null) {
+                          if (ctx.mounted && d != null) {
                             fromCtrl.text = d.toIso8601String().substring(0, 10);
                           }
                         },
@@ -604,7 +606,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                             firstDate: DateTime(2000),
                             lastDate: DateTime(2100),
                           );
-                          if (d != null) {
+                          if (ctx.mounted && d != null) {
                             toCtrl.text = d.toIso8601String().substring(0, 10);
                           }
                         },
@@ -663,7 +665,8 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       final accounts = (resp.data as List).cast<Map<String, dynamic>>();
       final searchCtrl = TextEditingController();
       var filtered = accounts;
-      await showDialog(
+      await showControlledDialog(
+        controllers: [searchCtrl],
         context: ctx,
         builder: (dlg) => StatefulBuilder(
           builder: (dlg, ss) => AlertDialog(
@@ -728,7 +731,7 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     try {
       final dio = ref.read(dioProvider);
       await dio.delete('/benefits/$id');

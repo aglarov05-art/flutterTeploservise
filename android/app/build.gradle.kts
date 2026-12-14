@@ -1,9 +1,48 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Local key.properties uses paths relative to android/app. In CI the
+// workflow supplies an absolute path to a temporary keystore.
+val localKeysFile = rootProject.file("key.properties")
+val localKeys = Properties().apply {
+    if (localKeysFile.isFile) localKeysFile.inputStream().use { load(it) }
+}
+fun signingValue(env: String, key: String): String? =
+    (System.getenv(env) ?: localKeys.getProperty(key))?.takeIf { it.isNotBlank() }
+
+val releaseStore = signingValue("ANDROID_KEYSTORE_PATH", "storeFile")?.let { file(it) }
+val releaseStorePassword = signingValue("ANDROID_STORE_PASSWORD", "storePassword")
+val releaseAlias = signingValue("ANDROID_KEY_ALIAS", "keyAlias")
+val releaseKeyPassword = signingValue("ANDROID_KEY_PASSWORD", "keyPassword")
+val signingValues = listOf(releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword)
+val onCi = !System.getenv("CI").isNullOrEmpty() || !System.getenv("GITHUB_ACTIONS").isNullOrEmpty()
+val localDebugSigning = !onCi && !localKeysFile.exists() && signingValues.all { it == null } &&
+    providers.gradleProperty("allowDebugReleaseSigning").orNull == "true"
+
+// Hook the release variant so IDE sync, debug and unit tests work without
+// production keys. An incomplete release configuration must never fall back.
+val checkReleaseSigning = tasks.register("checkReleaseSigning") {
+    val configured = signingValues.all { it != null } && releaseStore?.isFile == true
+    val localOnly = localDebugSigning
+    doLast {
+        if (localOnly) {
+            logger.warn("Local debug-signed release. Do not distribute this APK.")
+        } else if (!configured) {
+            throw GradleException(
+                "Release signing requires android/key.properties or ANDROID_KEYSTORE_PATH, " +
+                    "ANDROID_STORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD."
+            )
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" || it.name == "validateSigningRelease" }
+    .configureEach { dependsOn(checkReleaseSigning) }
 
 android {
     namespace = "com.example.teploservice_flutter"
@@ -35,7 +74,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // Keep the package name of existing installations and Firebase clients.
         applicationId = "com.example.teploservice_flutter"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -45,11 +84,18 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = releaseStore
+            storePassword = releaseStorePassword
+            keyAlias = releaseAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (localDebugSigning) "debug" else "release")
         }
     }
 }

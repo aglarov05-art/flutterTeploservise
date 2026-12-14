@@ -197,9 +197,12 @@ class RealtimeDomainEvent {
         rawAffectedIds is List ? List<dynamic>.from(rawAffectedIds) : null;
 
     final rawScopes = raw['affected_scopes'] ?? changes?['affected_scopes'];
-    final affectedScopes = rawScopes is List
-        ? rawScopes.map((e) => e.toString().toLowerCase()).toList()
-        : const <String>[];
+    final affectedScopes = <String>{
+      if (rawScopes is List) ...rawScopes.map((e) => e.toString().toLowerCase()),
+      // Ранее журнал переноса телефонов указывал только родительский ЛС.
+      if (entityType == 'account' && action == RealtimeAction.reload &&
+          changes?['source'] == 'gis_contacts') 'account_phone',
+    }.toList();
 
     final orgId = _toInt(raw['organization_id']) ??
         _toInt(entityData?['organization_id']);

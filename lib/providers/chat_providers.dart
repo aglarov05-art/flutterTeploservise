@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
+import '../database/offline_identity.dart';
 import '../database/database.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
@@ -26,7 +27,8 @@ part 'chat_providers.g.dart';
 
 /// Время последней успешной загрузки/догрузки чата инцидента (для бейджа SWR).
 final chatFreshnessProvider =
-    FutureProvider.family<DateTime?, int>((ref, incidentId) async {
+    FutureProvider.autoDispose.family<DateTime?, int>((ref, incidentId) async {
+  ref.watch(offlineIdentityProvider);
   if (incidentId <= 0) return null;
   return ref.watch(syncRepositoryProvider).getChatSyncedAt(incidentId);
 });
@@ -37,6 +39,7 @@ class IncidentChat extends _$IncidentChat {
 
   @override
   Stream<List<IncidentComment>> build(int incidentId) {
+    ref.watch(offlineIdentityProvider);
     final syncRepo = ref.watch(syncRepositoryProvider);
     final outboxRepo = ref.watch(offlineOutboxRepositoryProvider);
     final scope = ref.watch(outboxActorScopeProvider);
@@ -170,9 +173,10 @@ class IncidentChat extends _$IncidentChat {
 
   Future<void> _initialize(int incidentId) async {
     if (incidentId < 0) return;
+    final session = ref;
     try {
       await catchUp(fullIfEmpty: true);
-      if (!ref.read(isOfflineProvider)) {
+      if (session.mounted && !ref.read(isOfflineProvider)) {
         ref.read(realtimeServiceProvider).connect();
       }
     } catch (e) {
@@ -185,6 +189,7 @@ class IncidentChat extends _$IncidentChat {
   /// Возвращает количество новых подгруженных сообщений.
   Future<int> catchUp({bool fullIfEmpty = false}) async {
     if (incidentId < 0 || ref.read(isOfflineProvider)) return 0;
+    final session = ref;
     try {
       final commentService = ref.read(commentServiceProvider);
       final syncRepo = ref.read(syncRepositoryProvider);
@@ -194,6 +199,7 @@ class IncidentChat extends _$IncidentChat {
       // complete chat and must not be used as the initial catch-up cursor.
       final synced = await syncRepo.getChatSyncedAt(incidentId);
       final maxId = synced == null ? null : await syncRepo.getMaxCommentId(incidentId);
+      if (!session.mounted) return 0;
       final List<IncidentComment> fetched;
       if (maxId != null && maxId > 0) {
         fetched = await commentService.getComments(incidentId, afterId: maxId);
@@ -203,7 +209,7 @@ class IncidentChat extends _$IncidentChat {
         fetched = const [];
       }
 
-      if (!ref.mounted) return 0;
+      if (!session.mounted) return 0;
       final saved = await syncRepo.applySnapshotIfCurrent('incident_comment', version, () async {
         if (maxId == null) {
           await syncRepo.replaceChatHistory(incidentId, fetched);
@@ -212,7 +218,7 @@ class IncidentChat extends _$IncidentChat {
           await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
         }
       });
-      if (!saved || !ref.mounted) return 0;
+      if (!saved || !session.mounted) return 0;
       ref.invalidate(chatFreshnessProvider(incidentId));
       return fetched.length;
     } catch (e) {
@@ -246,6 +252,7 @@ class IncidentChat extends _$IncidentChat {
 
     final syncRepo = ref.read(syncRepositoryProvider);
     final me = ref.read(currentUserProvider).value;
+    final session = ref;
     final initialScope = ref.read(outboxActorScopeProvider);
     final outboxRepo = ref.read(offlineOutboxRepositoryProvider);
     final allowOffline = initialScope.organizationId > 0 && initialScope.userId > 0 &&
@@ -323,6 +330,7 @@ class IncidentChat extends _$IncidentChat {
       return WriteOutcome.queued;
     }
 
+    if (!session.mounted) throw StateError('Сессия чата завершена');
     final isOffline = ref.read(isOfflineProvider);
     if (isOffline || incidentId < 0) {
       return enqueueToOutbox();
@@ -360,7 +368,7 @@ class IncidentChat extends _$IncidentChat {
 
       await syncRepo.upsertComments(incidentId, [newComment]);
       await syncRepo.saveChatSyncedAt(incidentId, DateTime.now());
-      ref.invalidate(chatFreshnessProvider(incidentId));
+      if (session.mounted) ref.invalidate(chatFreshnessProvider(incidentId));
 
       // Успешно отправлено — локальная временная копия больше не нужна.
       if (permanentFilePath != null) {

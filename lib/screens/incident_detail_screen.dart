@@ -1034,7 +1034,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         GisAppealCard(incident: incident),
                       ],
                       const SizedBox(height: 14),
-                      IncidentAttachmentsCard(incidentId: widget.incidentId),
+                      IncidentAttachmentsCard(
+                        incidentId: widget.incidentId,
+                        gisPretrialAttachmentId: incident.gisAnswerPretrialAttachmentId,
+                        gisPretrialPdfSha256: incident.gisAnswerPretrialPdfSha256,
+                        gisPretrialStatus: incident.gisAnswerPretrialStatus,
+                      ),
                       const SizedBox(height: 14),
                       IncidentPhotosCard(
                         incidentId: widget.incidentId,

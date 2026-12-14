@@ -191,7 +191,7 @@ class OfflineWhatsapp {
     'sending',
   };
 
-  static Future<_Row> _recipients(
+  static Future<_Row?> _recipients(
     OfflineCacheStore store,
     _Query q, {
     required bool monthly,
@@ -238,9 +238,31 @@ class OfflineWhatsapp {
         cold = 0,
         unsubscribed = 0,
         delivered = 0;
-    for (final row in await store.getRecords(
-      OfflineCollections.whatsappDirectory,
-    )) {
+    final gisNumbers = <String>{};
+    void countGisNumber(Map contact) {
+      if (contact['gis_owner_match_direct'] != true ||
+          contact['wa_unsubscribed'] == true ||
+          contact['wa_opted_in'] == true) {
+        return;
+      }
+      final digits = _phone(contact['canonical_phone'] ?? contact['phone']);
+      if (digits.isNotEmpty) gisNumbers.add(digits);
+    }
+
+    final directory = await store.getRecords(OfflineCollections.whatsappDirectory);
+    final first = directory.firstOrNull;
+    final policyKey = 'allow_gis_owner_match_without_consent';
+    final policyVersion = first?['gis_policy_version'];
+    final policy = first?[policyKey];
+    // В снимке уже выбран резервный телефон. Другую настройку можно
+    // воспроизвести только по точному сохранённому ответу сервера.
+    if (q.containsKey(policyKey) && q[policyKey] != policy?.toString()) {
+      return null;
+    }
+    for (final row in directory) {
+      if (row[policyKey] != policy || row['gis_policy_version'] != policyVersion) {
+        return null;
+      }
       final off = row['is_off_balance'] == true;
       final balance =
           q['off_balance'] ??
@@ -309,8 +331,14 @@ class OfflineWhatsapp {
           unsubscribed++;
         } else if (row['wa_opted_in'] == true) {
           opted++;
-        } else {
+        } else if (row['gis_owner_match_direct'] != true) {
           cold++;
+        }
+        if (!monthly) {
+          countGisNumber(row);
+          for (final phone in (row['extra_phones'] as List? ?? const []).whereType<Map>()) {
+            countGisNumber(phone);
+          }
         }
         if (sent.isNotEmpty) delivered++;
       }
@@ -382,6 +410,9 @@ class OfflineWhatsapp {
         'debtors_count': debtors,
         'total_debt': debt / 100,
         'opted_in_count': opted,
+        'gis_owner_match_count': gisNumbers.length,
+        'gis_policy_version': ?policyVersion,
+        policyKey: policy ?? gisNumbers.isNotEmpty,
         'cold_count': cold,
         'unsubscribed_count': unsubscribed,
         'stats_month': month,

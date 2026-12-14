@@ -1063,13 +1063,14 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                         color: cs.onSurface,
                       ),
                     ),
-                    Text(
-                      'Мать, отец, брат, родственники, квартирант',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(135),
+                    if (!_extraPhones.any((ep) => ep.isGisImport))
+                      Text(
+                        'Мать, отец, брат, родственники, квартирант',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(135),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -1092,6 +1093,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               child: LinearProgressIndicator(minHeight: 2),
             )
           else if (_extraPhones.isNotEmpty) ...[
+            if (_extraPhones.any((ep) => ep.isGisCandidate))
+              Text(gisApplicantPhoneHint, style: Theme.of(context).textTheme.bodySmall),
+            if (_extraPhones.any((ep) => ep.isGisOwnerMatch))
+              Text(gisOwnerMatchHint, style: Theme.of(context).textTheme.bodySmall),
             const SizedBox(height: 8),
             for (final ep in _extraPhones)
               Container(
@@ -1117,7 +1122,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
                                   ),
-                                  overflow: TextOverflow.ellipsis,
+                                  overflow: ep.isGisImport ? TextOverflow.visible : TextOverflow.ellipsis,
                                 ),
                               ),
                               if (ep.isPrimary) ...[
@@ -1150,6 +1155,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                               color: cs.onSurface.withAlpha(195),
                             ),
                           ),
+                          if (ep.gisWhatsappStatus case final status?)
+                            Text(status, style: Theme.of(context).textTheme.labelMedium),
                           if (ep.note != null && ep.note!.trim().isNotEmpty)
                             Text(
                               ep.note!,

@@ -149,13 +149,4 @@ class ImportXlsService {
         .map((e) => XlsHistoryEntry.fromJson(e.cast<String, dynamic>()))
         .toList();
   }
-
-  Future<Map<String, dynamic>> installDependency(String packageName) async {
-    final response = await _dio.post(
-      '/import/install-dependency',
-      data: FormData.fromMap({'package_name': packageName}),
-      options: Options(receiveTimeout: const Duration(seconds: 130)),
-    );
-    return (response.data as Map).cast<String, dynamic>();
-  }
 }

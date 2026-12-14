@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/telemetry_models.dart';
 import '../services/equipment_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -91,11 +92,13 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
     ref.onResume(start);
     ref.onCancel(stop);
     ref.onDispose(stop);
+    final session = ref;
     Future.microtask(() {
-      if (ref.mounted && !ref.isPaused) start();
+      if (session.mounted && !session.isPaused) start();
     });
     _watchChanges(ref, const {'boiler_house', 'telemetry_config', 'telemetry_device',
       'boiler_telemetry_alert', 'telemetry_commissioning'}, refresh);
+    ref.watch(offlineIdentityProvider);
     ref.watch(currentOrganizationProvider);
     final realtime = ref.watch(realtimeServiceProvider);
     _telemetrySub?.cancel();
@@ -108,11 +111,12 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
       _alertSub?.cancel();
     });
 
-    Future.microtask(_initLoad);
+    Future.microtask(() { if (session.mounted) _initLoad(); });
     return const {};
   }
 
   Future<void> _initLoad() async {
+    final session = ref;
     try {
       if (!ref.mounted) return;
       final service = ref.read(telemetryServiceProvider);
@@ -122,7 +126,7 @@ class TelemetryOverviewNotifier extends Notifier<Map<int, TelemetryOverviewModel
         state = {for (final item in cached) item.boilerHouseId: item};
       }
     } catch (_) {}
-    if (!ref.mounted) return;
+    if (!session.mounted) return;
     await refresh();
   }
 
@@ -222,6 +226,7 @@ class IncidentVerificationsSummaryNotifier
   Map<int, IncidentTelemetryVerificationSummaryModel> build() {
     ++_request;
     _watchChanges(ref, const {'telemetry_verification', 'boiler_telemetry_alert', 'incident'}, refresh);
+    ref.watch(offlineIdentityProvider);
     ref.watch(currentOrganizationProvider);
     final realtime = ref.watch(realtimeServiceProvider);
     _alertSub?.cancel();
@@ -230,7 +235,8 @@ class IncidentVerificationsSummaryNotifier
       _alertSub?.cancel();
     });
 
-    Future.microtask(refresh);
+    final session = ref;
+    Future.microtask(() { if (session.mounted) refresh(); });
     return const {};
   }
 
@@ -321,12 +327,15 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
 
   @override
   BoilerDigitalTwinState build() {
+    ref.watch(offlineIdentityProvider);
     ref.watch(currentOrganizationProvider);
     final realtime = ref.watch(realtimeServiceProvider);
     _telemetrySub?.cancel();
     _alertSub?.cancel();
     _simTimer?.cancel();
     _disposed = false;
+    _polling = false;
+    _tickPending = false;
     _lastFrame = null;
     _generation++;
     ref.listen(isOfflineProvider, (before, offline) {
@@ -352,7 +361,8 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
       _simTimer?.cancel();
     });
 
-    Future.microtask(_loadInitial);
+    final session = ref;
+    Future.microtask(() { if (session.mounted) _loadInitial(); });
     return const BoilerDigitalTwinState(isLoading: true);
   }
 
@@ -366,6 +376,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     if (last != null && DateTime.now().difference(last) < const Duration(seconds: 5)) return;
     final generation = _generation;
     final request = _refreshRequest;
+    final session = ref;
     _polling = true;
     try {
       final twin = await ref.read(telemetryServiceProvider).fetchDigitalTwin(boilerHouseId);
@@ -385,7 +396,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
         state = state.copyWith(twin: twin.copyWith(latest: offline));
       }
     } finally {
-      _polling = false;
+      if (session.mounted) _polling = false;
     }
   }
 
@@ -552,6 +563,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
       );
       if (!_disposed && generation == _generation) {
         await refresh();
+        if (_disposed || generation != _generation) return;
         // Обновляем сводку на карте, чтобы убрать старые симуляторные показатели с мини-карточки
         ref.read(telemetryOverviewProvider.notifier).refresh();
       }
@@ -588,6 +600,7 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
         return;
       }
       if (_tickPending || state.isSubmitting || ref.read(isOfflineProvider)) return;
+      final session = ref;
       _tickPending = true;
       final nextTick = (state.simulatorTickIndex % 10000) + 1;
       state = state.copyWith(simulatorTickIndex: nextTick);
@@ -625,30 +638,31 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
           }
         }
       } finally {
-        _tickPending = false;
+        if (session.mounted) _tickPending = false;
       }
     });
   }
 
   Future<bool> submitManualMeasurement(Map<String, dynamic> payload) async {
+    final session = ref;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       await ref.read(telemetryServiceProvider).submitManualMeasurement(
             boilerHouseId,
             payload,
           );
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         await refresh();
-        ref.read(telemetryOverviewProvider.notifier).refresh();
+        if (session.mounted) ref.read(telemetryOverviewProvider.notifier).refresh();
       }
-      return true;
+      return session.mounted;
     } catch (e) {
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         state = state.copyWith(errorMessage: 'Не удалось сохранить замер: $e');
       }
       return false;
     } finally {
-      if (!_disposed) state = state.copyWith(isSubmitting: false);
+      if (session.mounted && !_disposed) state = state.copyWith(isSubmitting: false);
     }
   }
 
@@ -658,61 +672,67 @@ class BoilerDigitalTwinNotifier extends Notifier<BoilerDigitalTwinState> {
     }
   }
 
-  Future<bool> updateConfig(Map<String, dynamic> updates) async {
+  Future<bool> updateConfig(Map<String, dynamic> updates, {String? ifUnmodifiedSince}) async {
+    final session = ref;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
-      await ref.read(telemetryServiceProvider).updateConfig(boilerHouseId, updates);
-      if (!_disposed) await refresh();
-      return true;
+      await ref.read(telemetryServiceProvider).updateConfig(
+        boilerHouseId, updates, ifUnmodifiedSince: ifUnmodifiedSince,
+      );
+      if (session.mounted && !_disposed) await refresh();
+      return session.mounted;
     } catch (e) {
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         state = state.copyWith(errorMessage: 'Ошибка сохранения настроек: $e');
       }
       return false;
     } finally {
-      if (!_disposed) state = state.copyWith(isSubmitting: false);
+      if (session.mounted && !_disposed) state = state.copyWith(isSubmitting: false);
     }
   }
 
   Future<void> acknowledgeEvent(int eventId, {String? comment}) async {
+    final session = ref;
     try {
       await ref
           .read(telemetryServiceProvider)
           .acknowledgeEvent(boilerHouseId, eventId, comment: comment);
-      if (!_disposed) await refresh();
+      if (session.mounted && !_disposed) await refresh();
     } catch (e) {
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         state = state.copyWith(errorMessage: 'Не удалось квитировать событие: $e');
       }
     }
   }
 
   Future<void> escalateEvent(int eventId) async {
+    final session = ref;
     try {
       await ref.read(telemetryServiceProvider).escalateEvent(boilerHouseId, eventId);
-      if (!_disposed) await refresh();
+      if (session.mounted && !_disposed) await refresh();
     } catch (e) {
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         state = state.copyWith(errorMessage: 'Не удалось эскалировать событие: $e');
       }
     }
   }
 
   Future<int?> createIncidentFromEvent(int eventId, {int? eventBoilerHouseId}) async {
+    final session = ref;
     state = state.copyWith(isSubmitting: true, clearError: true);
     try {
       final res = await ref
           .read(telemetryServiceProvider)
           .createIncidentFromEvent(eventBoilerHouseId ?? boilerHouseId, eventId);
-      if (!_disposed) await refresh();
-      return res.incidentId;
+      if (session.mounted && !_disposed) await refresh();
+      return session.mounted ? res.incidentId : null;
     } catch (e) {
-      if (!_disposed) {
+      if (session.mounted && !_disposed) {
         state = state.copyWith(errorMessage: 'Не удалось создать инцидент: $e');
       }
       return null;
     } finally {
-      if (!_disposed) state = state.copyWith(isSubmitting: false);
+      if (session.mounted && !_disposed) state = state.copyWith(isSubmitting: false);
     }
   }
 }

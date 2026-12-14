@@ -1,0 +1,137 @@
+import 'package:dio/dio.dart';
+
+import 'offline_cache_interceptor.dart';
+import 'tenant_service.dart';
+
+/// after_id has priority on current servers. Older servers ignore it and
+/// honour skip, so fallback does not require a duplicate first-page request.
+class SnapshotCursor {
+  final int limit;
+  final bool company;
+  int? _afterId = 0;
+  int _skip = 0;
+
+  SnapshotCursor({this.limit = 500, this.company = false});
+
+  Map<String, int> get parameters => {
+    'after_id': ?_afterId,
+    'skip': _skip,
+    'limit': limit,
+  };
+
+  /// Reject ambiguous snapshots before they can trigger reconciliation.
+  bool advance(List<dynamic> rows) {
+    if (rows.length > limit) {
+      throw const FormatException('Oversized snapshot page');
+    }
+    for (final row in rows) {
+      if (row is! Map) throw const FormatException('Invalid snapshot row');
+      // Companies keep their public UUID. Pre-cursor servers return no
+      // cursor_id, in which case subsequent pages use only skip and limit.
+      if (company && !row.containsKey('cursor_id')) {
+        if (_afterId == 0) _afterId = null;
+        if (_afterId == null) continue;
+      }
+      final id = row[company ? 'cursor_id' : 'id'];
+      if (id is! int || _afterId == null || id <= _afterId!) {
+        throw const FormatException('Invalid or unordered snapshot cursor');
+      }
+      _afterId = id;
+    }
+    _skip += rows.length;
+    return rows.length == limit;
+  }
+}
+
+Future<List<T>> readServerSnapshot<T>(
+  Dio dio,
+  String path, {
+  required void Function() checkCurrent,
+  required T Function(Map<String, dynamic>) decode,
+  Map<String, dynamic> query = const {},
+  int limit = 500,
+}) async {
+  final session = TenantService.sessionGeneration;
+  final cursor = SnapshotCursor(limit: limit);
+  final result = <T>[];
+  while (true) {
+    final response = await dio.get(
+      path,
+      queryParameters: {...query, ...cursor.parameters},
+    );
+    if (session != TenantService.sessionGeneration) {
+      throw StateError('Session changed during snapshot');
+    }
+    checkCurrent();
+    if (response.extra[offlineCacheExtraKey] == true) {
+      throw StateError('Offline page is not an authoritative snapshot');
+    }
+    final page = response.data as List;
+    final more = cursor.advance(page);
+    result.addAll(page.cast<Map<String, dynamic>>().map(decode));
+    if (!more) return result;
+  }
+}
+
+/// Pickers can read a complete directory from Drift, but must never combine
+/// local pages (sorted by display name) with ID-ordered server pages. Unlike
+/// readServerSnapshot, this result must not be used for reconciliation.
+Future<List<Map<String, dynamic>>> readDirectoryRows(
+  Dio dio,
+  String path, {
+  bool Function()? isCurrent,
+  void Function()? onOffline,
+  bool assignedOnly = false,
+}) async {
+  final session = TenantService.sessionGeneration;
+  final company = path == '/management-companies/';
+  final cursor = SnapshotCursor(company: company);
+  final result = <Map<String, dynamic>>[];
+  final ids = <Object>{};
+  bool? offline;
+  while (true) {
+    final response = await dio.get(
+      path,
+      queryParameters: {
+        if (path == '/locations/') 'off_balance': 'exclude',
+        if (path == '/locations/' && assignedOnly) 'assigned_only': true,
+        if (offline == true) ...{
+          'skip': result.length,
+          'limit': cursor.limit,
+        } else
+          ...cursor.parameters,
+      },
+      options: company ? Options(extra: {deferSnapshotSaveKey: true}) : null,
+    );
+    if (TenantService.sessionGeneration != session ||
+        isCurrent?.call() == false) {
+      throw StateError('Stale directory request');
+    }
+    final cached = response.extra[offlineCacheExtraKey] == true;
+    if (offline != null && cached != offline) {
+      throw StateError('Directory source changed during pagination');
+    }
+    offline = cached;
+    final data = response.data;
+    final page =
+        (data is Map
+                ? data['items'] ?? data['locations'] ?? data['boiler_houses']
+                : data)
+            as List;
+    // The company resolver returns the entire local directory in one batch.
+    final more = cached
+        ? !company && page.length == cursor.limit
+        : cursor.advance(page);
+    for (final item in page.cast<Map>()) {
+      final id = item['id'];
+      if (id == null || id == '' || !ids.add(id)) {
+        throw const FormatException('Missing or repeated directory id');
+      }
+      result.add(Map<String, dynamic>.from(item));
+    }
+    if (!more) {
+      if (cached) onOffline?.call();
+      return result;
+    }
+  }
+}

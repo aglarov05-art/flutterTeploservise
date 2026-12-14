@@ -16,6 +16,9 @@ import 'retry_interceptor.dart';
 /// Ответ отдан из офлайн-кэша, а не сервером.
 const offlineCacheExtraKey = 'offline_cache';
 
+/// The caller publishes all pages atomically. Reads from cache are still allowed.
+const deferSnapshotSaveKey = 'defer_snapshot_save';
+
 /// Когда кэшированный ответ был получен с сервера (ISO 8601).
 const offlineCacheSavedAtExtraKey = 'offline_cache_saved_at';
 
@@ -188,6 +191,7 @@ class OfflineCacheInterceptor extends Interceptor {
     if (options.method.toUpperCase() == 'GET' &&
         (response.statusCode ?? 0) >= 200 && (response.statusCode ?? 0) < 300 &&
         response.extra[offlineCacheExtraKey] != true &&
+        options.extra[deferSnapshotSaveKey] != true &&
         options.extra[offlineNoStoreExtraKey] != true &&
         _shouldStore(normalizePath(options))) {
       if (options.responseType == ResponseType.bytes && response.data is List<int> &&
@@ -306,23 +310,26 @@ class OfflineCacheInterceptor extends Interceptor {
       }
       if (options.responseType != ResponseType.json) return null;
 
-      // Для детальной карточки документа и справочников периодов/домов ПД
-      // приоритет у точного HTTP-кэша (в нём полная история / точные периоды),
-      // и лишь при его отсутствии собираем ответ из предзагруженных записей.
-      final preferHttpFirst = OfflineResolver._docDetailsById.hasMatch(path) ||
+      // Сохраняем полную историю карточки, пока в списке ПД не появилась
+      // более новая версия. Время получения HTTP-ответа не задаёт версию ПД.
+      final details = OfflineResolver._docDetailsById.firstMatch(path);
+      final preferHttpFirst = details != null ||
           ((path == '/payment-documents/periods' || path == '/payment-documents/locations') &&
             await store.warmedAt('payment_documents_full') == null);
       if (preferHttpFirst) {
         final exactEntry = await store.getHttp(cacheKey(options));
         if (exactEntry != null) {
-          logDebug('📴 [OfflineCache] Served cached exact: $path (saved ${exactEntry.savedAt})');
           final data = jsonDecode(exactEntry.body);
-          final details = OfflineResolver._docDetailsById.firstMatch(path);
-          if (details != null && data is Map<String, dynamic>) {
-            await OfflineResolverDomains.applyPenalties(store, int.parse(details[1]!), data,
-                savedAt: exactEntry.savedAt);
+          final stale = details != null && data is Map<String, dynamic> &&
+              await _hasNewerPaymentRecord(store, details[1]!, data['updated_at']);
+          if (!stale) {
+            if (details != null && data is Map<String, dynamic>) {
+              await OfflineResolverDomains.applyPenalties(store, int.parse(details[1]!), data,
+                  savedAt: exactEntry.savedAt);
+            }
+            logDebug('📴 [OfflineCache] Served cached exact: $path (saved ${exactEntry.savedAt})');
+            return _response(options, data, exactEntry.savedAt, statusCode: exactEntry.statusCode);
           }
-          return _response(options, data, exactEntry.savedAt, statusCode: exactEntry.statusCode);
         }
       }
 
@@ -336,6 +343,7 @@ class OfflineCacheInterceptor extends Interceptor {
         return _response(options, resolved, savedAt);
       }
 
+      if (preferHttpFirst) return null;
       final entry = await store.getHttp(cacheKey(options));
       if (entry != null) {
         logDebug('📴 [OfflineCache] Served cached: $path (saved ${entry.savedAt})');
@@ -346,6 +354,15 @@ class OfflineCacheInterceptor extends Interceptor {
       logDebug('⚠️ [OfflineCache] lookup failed: $e');
     }
     return null;
+  }
+
+  static Future<bool> _hasNewerPaymentRecord(
+      OfflineCacheStore store, String id, Object? updatedAt) async {
+    final cardVersion = DateTime.tryParse(updatedAt?.toString() ?? '');
+    if (cardVersion == null) return false;
+    final row = await store.getRecord(OfflineCollections.paymentDocument, id);
+    final rowVersion = DateTime.tryParse(row?['updated_at']?.toString() ?? '');
+    return rowVersion != null && rowVersion.isAfter(cardVersion);
   }
 
   Response _response(RequestOptions options, Object? data, DateTime? savedAt,

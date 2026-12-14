@@ -20,6 +20,7 @@ import '../services/secure_storage_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/constants.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/address_matcher_export_widgets.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
@@ -435,7 +436,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       );
       f = picked?.files.singleOrNull;
     }
-    if (f == null) return;
+    if (!mounted || f == null) return;
 
     // Проверка размера ДО отправки на сервер (защита от бессмысленной загрузки > 60 МБ)
     int fileSizeBytes = f.size;
@@ -447,6 +448,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       fileSizeBytes = f.bytes!.length;
     }
 
+    if (!mounted) return;
     if (fileSizeBytes > AddressCompareScreen.maxUploadBytes) {
       final mb = (fileSizeBytes / (1024 * 1024)).toStringAsFixed(1);
       await _showOversizedFileDialog(f.name, mb);
@@ -488,7 +490,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         },
       );
       if (!mounted) return;
-      final updated = _buildSideFromFile(info, kind: 'upload');
+      final updated = MatcherSideState.fromFile(info, kind: 'upload');
       setState(() {
         if (isSource) {
           _source = updated;
@@ -528,8 +530,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       ]);
       if (!mounted) return;
       setState(() {
-        _source = _buildSideFromFile(res[0], kind: 'template');
-        _reference = _buildSideFromFile(res[1], kind: 'template');
+        _source = MatcherSideState.fromFile(res[0], kind: 'template');
+        _reference = MatcherSideState.fromFile(res[1], kind: 'template');
       });
       _showSnack('Открыты шаблоны: сравнение.xlsx ↔ адреса для сравнения.xlsx');
     } catch (e) {
@@ -544,61 +546,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         });
       }
     }
-  }
-
-  MatcherSideState _buildSideFromFile(
-    InspectedFileInfo info, {
-    required String kind,
-  }) {
-    final firstSheet = info.sheets.isNotEmpty ? info.sheets.first : null;
-    final cols = firstSheet?.columns ?? const [];
-    final guessedAddr = _guessColumn(
-          cols,
-          ['полный адрес', 'адрес', 'новый адрес', 'address'],
-        ) ??
-        (cols.isNotEmpty ? cols.first : null);
-    final guessedFias = _guessColumn(cols, ['фиас', 'fias', 'guid']);
-    final guessedCity = _guessColumn(cols, ['город', 'н.п', 'locality']);
-    final guessedStreet = _guessColumn(cols, ['улица', 'street']);
-    final guessedHouse = _guessColumn(cols, ['дом', 'house']);
-    final guessedApt = _guessNonEmptyApartmentColumn(
-      cols,
-      firstSheet?.previewRows ?? const [],
-    );
-    final isMulti =
-        guessedStreet != null && guessedHouse != null && guessedAddr == null;
-
-    return MatcherSideState(
-      kind: kind,
-      fileInfo: info,
-      sheetName: firstSheet?.name,
-      columnMode: isMulti ? 'multi' : 'single',
-      addressColumn: guessedAddr,
-      localityColumn: guessedCity,
-      streetColumn: guessedStreet,
-      houseColumn: guessedHouse,
-      apartmentColumn: guessedApt,
-      fiasColumn: guessedFias,
-    );
-  }
-
-  /// Угадывает колонку с номером квартиры, ТОЛЬКО если в превью там реально есть данные
-  /// (если колонка «номер квартиры» пустая, а квартира внутри «адрес» — оставит Авто).
-  String? _guessNonEmptyApartmentColumn(
-    List<String> cols,
-    List<Map<String, dynamic>> previewRows,
-  ) {
-    final candidate = _guessColumn(
-      cols,
-      ['помещен', 'номер кв', 'кварт', 'кв.', 'apt', 'flat'],
-    );
-    if (candidate == null) return null;
-    if (previewRows.isEmpty) return candidate;
-    final hasValues = previewRows.any((r) {
-      final v = (r[candidate] ?? '').toString().trim();
-      return v.isNotEmpty && v != '-' && v != '—';
-    });
-    return hasValues ? candidate : null;
   }
 
   Future<void> _onMatchModeChanged(String nextMode) async {
@@ -626,23 +573,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         );
         refreshRef = true;
       }
-      // Подставляем угаданную непустую колонку квартиры для уже загруженных файлов
-      if (nextSrc.fileInfo != null && nextSrc.apartmentColumn == null) {
-        final s = nextSrc.currentSheet;
-        final apt = _guessNonEmptyApartmentColumn(
-          s?.columns ?? const [],
-          s?.previewRows ?? const [],
-        );
-        if (apt != null) nextSrc = nextSrc.copyWith(apartmentColumn: apt);
-      }
-      if (nextRef.fileInfo != null && nextRef.apartmentColumn == null) {
-        final s = nextRef.currentSheet;
-        final apt = _guessNonEmptyApartmentColumn(
-          s?.columns ?? const [],
-          s?.previewRows ?? const [],
-        );
-        if (apt != null) nextRef = nextRef.copyWith(apartmentColumn: apt);
-      }
     } else {
       if (nextSrc.kind == 'server_accounts') {
         nextSrc = MatcherSideState(
@@ -669,16 +599,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
     if (refreshSrc) await _refreshServerPreview(isSource: true);
     if (refreshRef) await _refreshServerPreview(isSource: false);
-  }
-
-  String? _guessColumn(List<String> cols, List<String> needles) {
-    for (final c in cols) {
-      final low = c.toLowerCase();
-      for (final n in needles) {
-        if (low.contains(n)) return c;
-      }
-    }
-    return null;
   }
 
   Future<void> _refreshServerPreview({required bool isSource}) async {
@@ -760,7 +680,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             .read(addressMatcherServiceProvider)
             .inspectTemplate(key);
         if (!mounted) return;
-        final built = _buildSideFromFile(info, kind: 'template');
+        final built = MatcherSideState.fromFile(info, kind: 'template');
         setState(() {
           if (isSource) {
             _source = built;
@@ -1178,10 +1098,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     bool loading = true;
     bool linking = false;
 
+    int searchRequest = 0;
     Future<void> runSearch(
+      BuildContext dlgCtx,
       String query,
       void Function(VoidCallback) setDialogState,
     ) async {
+      if (!mounted || !dlgCtx.mounted) return;
+      final request = ++searchRequest;
       setDialogState(() => loading = true);
       try {
         final svc = ref.read(addressMatcherServiceProvider);
@@ -1193,6 +1117,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           offset: 0,
           limit: 30,
         );
+        if (!mounted || !dlgCtx.mounted || request != searchRequest) return;
         var items = page.items;
         if (items.isEmpty && query.trim().isEmpty) {
           final fallback = await svc.getItems(
@@ -1203,23 +1128,28 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           );
           items = fallback.items;
         }
+        if (!mounted || !dlgCtx.mounted || request != searchRequest) return;
         setDialogState(() {
           candidates = items;
           loading = false;
         });
       } catch (_) {
+        if (!mounted || !dlgCtx.mounted || request != searchRequest) return;
         setDialogState(() => loading = false);
       }
     }
 
     bool initialized = false;
-    await showDialog<void>(
+    await showControlledDialog<void>(
+      controllers: [searchCtrl],
       context: context,
       builder: (dlgCtx) => StatefulBuilder(
         builder: (dlgCtx, setDialogState) {
           if (!initialized) {
             initialized = true;
-            Future.microtask(() => runSearch('', setDialogState));
+            Future.microtask(() {
+              if (dlgCtx.mounted) runSearch(dlgCtx, '', setDialogState);
+            });
           }
           return AlertDialog(
             title: Text(
@@ -1259,7 +1189,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       prefixIcon: const Icon(Icons.search_rounded, size: 18),
                       isDense: true,
                     ),
-                    onChanged: (q) => runSearch(q, setDialogState),
+                    onChanged: (q) => runSearch(dlgCtx, q, setDialogState),
                   ),
                   const SizedBox(height: 10),
                   Expanded(
@@ -1312,6 +1242,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                                     .patchRow(
                                                       sessionId: sess.sessionId,
                                                       rowIndex: row.rowIndex,
+                                                      ifUnmodifiedSince: row.updatedAt,
                                                       action: 'PICK_REFERENCE',
                                                       refIndex: unm.refIndex,
                                                     );
@@ -1337,8 +1268,12 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                                   showUndo: true,
                                                 );
                                               } catch (e) {
-                                                setDialogState(
-                                                    () => linking = false);
+                                                if (dlgCtx.mounted) {
+                                                  setDialogState(() => linking = false);
+                                                  if (e is DioException && e.response?.statusCode == 409) {
+                                                    await runSearch(dlgCtx, searchCtrl.text, setDialogState);
+                                                  }
+                                                }
                                                 if (mounted) {
                                                   _showSnack(
                                                     'Ошибка привязки: ${_errText(e)}',
@@ -1366,7 +1301,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         },
       ),
     );
-    searchCtrl.dispose();
+    ++searchRequest;
   }
 
   Future<void> _loadModerationQueue() async {
@@ -1535,13 +1470,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final resp = await ref.read(addressMatcherServiceProvider).patchRow(
             sessionId: sid,
             rowIndex: item.rowIndex,
+            ifUnmodifiedSince: item.updatedAt,
             action: action,
             refIndex: refIndex,
             customText: customText,
             comment: comment,
             applyToStreet: applyToStreet,
           );
-      if (!mounted) return;
+      if (!mounted || sid != _session?.sessionId) return;
       final newStats = MatcherStats.fromJson(
         (resp['stats'] as Map?)?.cast<String, dynamic>() ?? const {},
       );
@@ -1560,7 +1496,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           'Применено к ${autoCnt + 1} адресам улицы',
           showUndo: true,
         );
-        await _loadResultsItems();
       } else {
         final msg = switch (action) {
           'MARK_NOT_FOUND' => 'Строка #${item.rowIndex + 1} отмечена как «Не найдено»',
@@ -1571,6 +1506,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _ => 'Выбор для строки #${item.rowIndex + 1} сохранён',
         };
         _showSnack(msg, showUndo: action != 'COMMENT_ONLY');
+      }
+      // Выбранный счёт мог быть занят другой строкой или освободиться.
+      if (autoCnt > 0 || ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
+        await _loadResultsItems();
       }
       await _loadModerationQueue();
 
@@ -1589,8 +1528,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         }
       }
     } catch (e) {
-      if (mounted) {
-        _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      if (!mounted || sid != _session?.sessionId) return;
+      _showSnack('Ошибка сохранения: ${_errText(e)}', isError: true);
+      if (e is DioException && e.response?.statusCode == 409) {
+        if (_quickEditItem?.rowIndex == item.rowIndex) {
+          setState(() => _quickEditItem = null);
+        }
+        await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
       }
     }
   }
@@ -1615,6 +1559,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           MatcherRowItem.fromJson(
               (resp['item'] as Map).cast<String, dynamic>()),
         );
+      }
+      if (((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
+        await _loadResultsItems();
       }
       await _loadModerationQueue();
       _showSnack('Варианты обновлены по запросу «$queryText»');
@@ -1656,7 +1603,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       }
       setState(() => _selectedRowIds.clear());
       await Future.wait([_loadModerationQueue(), _loadResultsItems()]);
-      _showSnack('Обновлено адресов: $cnt', showUndo: true);
+      final skipped = ids.length - cnt;
+      _showSnack(
+        skipped > 0
+            ? 'Обновлено адресов: $cnt. Требуют отдельной проверки: $skipped.'
+            : 'Обновлено адресов: $cnt',
+        showUndo: cnt > 0,
+      );
     } catch (e) {
       if (mounted) {
         _showSnack('Ошибка массового действия: ${_errText(e)}', isError: true);
@@ -2257,6 +2210,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final stored = await ref
           .read(secureStorageServiceProvider)
           .getAddressMatcherCredentials();
+      if (!mounted) return;
       if (stored.hasLlmKey) _llmKeyCtrl.text = stored.llmApiKey;
     }
 
@@ -2532,14 +2486,23 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _addAbbreviation(String abbr, String exp) async {
+    final key = abbr.trim().toLowerCase().replaceAll('ё', 'е').replaceFirst(RegExp(r'\.+$'), '');
+    final previous = _rulesData?.customAbbreviations
+        .where((item) => item.abbr == key)
+        .firstOrNull;
     try {
       await ref
           .read(addressMatcherServiceProvider)
-          .upsertAbbreviation(abbr, exp);
+          .upsertAbbreviation(abbr, exp, ifUnmodifiedSince: previous?.updatedAt);
       await _loadRules();
+      if (!mounted) return;
       _showSnack('Сокращение «$abbr → $exp» добавлено');
     } catch (e) {
+      if (!mounted) return;
       _showSnack('Ошибка: ${_errText(e)}', isError: true);
+      if (e is DioException && e.response?.statusCode == 409) {
+        await _loadRules();
+      }
     }
   }
 
@@ -3207,7 +3170,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               const SizedBox(height: 6),
               Text(
                 _matchMode == 'apartments'
-                    ? 'Сравниваются конкретные квартиры: улица, дом, корпус + номер квартиры (из отдельной колонки или прямо из текста адреса).'
+                    ? 'Номер квартиры берётся из отдельной колонки или из адреса. Без номера квартира не подтверждается автоматически.'
                     : 'Сравниваются адреса зданий (улица, дом, корпус/литера). Номера квартир игнорируются.',
                 style: TextStyle(
                   fontSize: 11.5,
@@ -3423,7 +3386,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               .read(addressMatcherServiceProvider)
               .inspectTemplate(k);
           if (!mounted) return;
-          final built = _buildSideFromFile(info, kind: 'template');
+          final built = MatcherSideState.fromFile(info, kind: 'template');
           setState(() {
             if (isSource) {
               _source = built;

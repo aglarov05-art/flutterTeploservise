@@ -6,11 +6,15 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci_verify.yml
+
   build:
-    name: Build and Release
+    needs: verify
+    name: Build installers
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,11 +63,15 @@ jobs:
           channel: 'stable'
           flutter-version: '3.41.2'
 
+      - name: Apply release tag to Flutter, MSIX and Inno Setup
+        shell: bash
+        run: python tool/sync_version.py --tag "$GITHUB_REF_NAME"
+
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Build Runner
-        run: dart run build_runner build --delete-conflicting-outputs
+        run: dart run build_runner build
 
       # ПОВТОР СБОРКИ С ЧИСТКОЙ БИТОЙ ЗАГРУЗКИ NDK.
       #
@@ -84,11 +92,34 @@ jobs:
       # несовпадении с версией, которую просят плагины.
       - name: Build Android APK
         if: matrix.platform == 'android'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ vars.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+        shell: bash
         run: |
-          set -uo pipefail
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Missing ANDROID_KEYSTORE_BASE64}"
+          : "${ANDROID_STORE_PASSWORD:?Missing ANDROID_STORE_PASSWORD}"
+          : "${ANDROID_KEY_ALIAS:?Missing ANDROID_KEY_ALIAS}"
+          : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD}"
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/pulse-signing.XXXXXXXX")
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          export ANDROID_KEYSTORE_PATH="$signing_dir/release.keystore"
+          python3 tool/android_release.py firebase > "$signing_dir/firebase.json"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE_PATH"
+          unset ANDROID_KEYSTORE_BASE64
+          test -s "$ANDROID_KEYSTORE_PATH"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           for attempt in 1 2 3; do
-            if flutter build apk --release; then
+            if flutter build apk --release --no-pub --dart-define-from-file="$signing_dir/firebase.json"; then
+              python3 tool/android_release.py verify --sdk "$sdk" --pubspec pubspec.yaml build/app/outputs/flutter-apk/app-release.apk
               exit 0
             fi
             echo "::warning::Сборка APK упала (попытка ${attempt} из 3) — чищу кэш загрузок Android SDK и пробую снова"
@@ -109,11 +140,7 @@ jobs:
         if: matrix.platform == 'windows'
         run: |
           flutter config --enable-windows-desktop
-          flutter build windows --release
-
-      - name: Create MSIX package
-        if: matrix.platform == 'windows'
-        run: flutter pub run msix:create --install-certificate false
+          flutter build windows --release --no-pub
 
       - name: Compile Windows Installer
         if: matrix.platform == 'windows'
@@ -153,22 +180,53 @@ jobs:
             }
           }
 
-      - name: Upload to GitHub Release (Android)
-        if: matrix.platform == 'android'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build/app/outputs/flutter-apk/app-release.apk
-          generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload to GitHub Release (Windows)
+      - name: Create MSIX package
         if: matrix.platform == 'windows'
-        uses: softprops/action-gh-release@v2
+        run: dart run msix:create --install-certificate false --build-windows false
+
+      - name: Stage Android installer
+        if: matrix.platform == 'android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Stage Windows installer
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-setup
+          path: installer/*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Stage Windows MSIX
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-msix
+          path: build/windows/**/runner/Release/*.msix
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pulse-*
+          path: installers
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
         with:
           files: |
-            installer/*.exe
-            build/windows/**/runner/Release/*.msix
+            installers/**/*.apk
+            installers/**/*.exe
+            installers/**/*.msix
+          fail_on_unmatched_files: true
           generate_release_notes: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

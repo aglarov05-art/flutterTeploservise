@@ -23,7 +23,7 @@ final syncRepositoryProvider = Provider<SyncRepository>((ref) {
   final db = ref.watch(databaseProvider);
   final repository = SyncRepository(
     db,
-    hasRso: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso)),
+    isRsoOnly: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly)),
   );
   ref.onDispose(() => repository._retired = true);
   return repository;
@@ -127,10 +127,10 @@ class SnapshotLoader<T extends Object> {
 
 class SyncRepository {
   final AppDatabase _db;
-  final bool _hasRso;
+  final bool _isRsoOnly;
 
-  SyncRepository(this._db, {bool? hasRso})
-      : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso;
+  SyncRepository(this._db, {bool? isRsoOnly})
+      : _isRsoOnly = isRsoOnly ?? TenantService.currentOrganizationFunction.isRsoOnly;
 
   bool _retired = false;
   final _installedSnapshots = <String>{};
@@ -2123,7 +2123,8 @@ class SyncRepository {
   Future<String?> incidentBaseVersion(int id) async {
     final row = await (_db.select(_db.incidents)..where((t) => t.backendId.equals(id)))
         .getSingleOrNull();
-    return row?.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z');
+    return row?.gisServerUpdatedAt ??
+        row?.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z');
   }
 
   /// Влить правку в ещё не отправленное создание той же записи.
@@ -2328,10 +2329,11 @@ class SyncRepository {
       invalidateSnapshot('saved_location');
       // Меняем только связь и автоматический статус. Дата и версия придут
       // с сервера. Ручные причины, фото, ЛС и локальные правки сохраняются.
-      if (_hasRso) {
+      if (_isRsoOnly) {
         await (_db.update(_db.savedLocations)
               ..where((t) =>
                   t.boilerHouseId.equals(boilerHouseBackendId) &
+                  t.offBalanceManual.equals(false) &
                   t.isOffBalance.equals(false)))
             .write(const SavedLocationsCompanion(
               boilerHouseId: Value(null),
@@ -2555,7 +2557,8 @@ class SyncRepository {
       resourceHotWaterStopped: (incident.resourceHotWaterStopped == true) ? 1 : 0,
       resourceHeatingStopped: (incident.resourceHeatingStopped == true) ? 1 : 0,
       createdAt: incident.createdAt?.toIso8601String(),
-      updatedAt: incident.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
+      updatedAt: incident.gisServerUpdatedAt ??
+          incident.lastServerUpdateAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       resolvedAt: incident.resolvedAt?.toIso8601String(),
       startedAt: incident.startedAt?.toIso8601String(),
       finishedAt: incident.finishedAt?.toIso8601String(),
@@ -2621,6 +2624,19 @@ class SyncRepository {
       gisAnswerMarkDone: incident.gisAnswerMarkDone,
       gisAnswerAutoSend: incident.gisAnswerAutoSend,
       gisAnswerAt: incident.gisAnswerAt,
+      accountId: incident.accountId,
+      gisAnswerPretrialEnabled: incident.gisAnswerPretrialEnabled,
+      gisAnswerPretrialAttachmentId: incident.gisAnswerPretrialAttachmentId,
+      gisAnswerPretrialDebtNoticeId: incident.gisAnswerPretrialDebtNoticeId,
+      gisAnswerPretrialDeadline: incident.gisAnswerPretrialDeadline,
+      gisAnswerPretrialAmount: incident.gisAnswerPretrialAmount,
+      gisAnswerPretrialText: incident.gisAnswerPretrialText,
+      gisAnswerPretrialGeneratedAt: incident.gisAnswerPretrialGeneratedAt,
+      gisAnswerFullText: incident.gisAnswerFullText,
+      gisAnswerPretrialIncludeBreakdown: incident.gisAnswerPretrialIncludeBreakdown,
+      gisAnswerPretrialPeriodDate: incident.gisAnswerPretrialPeriodDate,
+      gisAnswerPretrialPdfSha256: incident.gisAnswerPretrialPdfSha256,
+      gisAnswerPretrialStatus: incident.gisAnswerPretrialStatus,
       pipeSegmentId: incident.pipeSegmentId,
       networkNodeId: incident.networkNodeId,
       defectLatitude: incident.defectLatitude,
@@ -2745,6 +2761,14 @@ class SyncRepository {
 
   SavedLocationResponse _mapLocationToResponse(SavedLocationDb loc, {List<HousePhotoDb>? photos}) {
     final baseUrlPrefix = AppConstants.baseUrl.split('/api/v1')[0];
+    final balance = houseBalance(
+      isRsoOnly: _isRsoOnly,
+      boilerHouseId: loc.boilerHouseId,
+      isOffBalance: loc.isOffBalance,
+      manual: loc.offBalanceManual,
+      reason: loc.offBalanceReason,
+      since: loc.offBalanceSince,
+    );
     return SavedLocationResponse(
       id: loc.backendId ?? 0,
       name: loc.name ?? '',
@@ -2787,10 +2811,10 @@ class SyncRepository {
       gisMunicipalProperty: loc.gisMunicipalProperty,
       gisHostelType: loc.gisHostelType,
       gisStatus: loc.gisStatus,
-      isOffBalance: loc.isOffBalance,
-      offBalanceReason: loc.offBalanceReason,
+      isOffBalance: balance.off,
+      offBalanceReason: balance.reason,
       offBalanceManual: loc.offBalanceManual,
-      offBalanceSince: loc.offBalanceSince,
+      offBalanceSince: balance.since,
       gisHouseKind: loc.gisHouseKind,
       additionalData: () {
         final rawJson = loc.additionalDataJson;
@@ -4243,6 +4267,20 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisAnswerMarkDone: Value(incident.gisAnswerMarkDone),
       gisAnswerAutoSend: Value(incident.gisAnswerAutoSend),
       gisAnswerAt: Value(incident.gisAnswerAt),
+      gisServerUpdatedAt: Value(incident.isGisAppeal ? incident.updatedAt : null),
+      accountId: Value(incident.accountId),
+      gisAnswerPretrialEnabled: Value(incident.gisAnswerPretrialEnabled),
+      gisAnswerPretrialAttachmentId: Value(incident.gisAnswerPretrialAttachmentId),
+      gisAnswerPretrialDebtNoticeId: Value(incident.gisAnswerPretrialDebtNoticeId),
+      gisAnswerPretrialDeadline: Value(incident.gisAnswerPretrialDeadline),
+      gisAnswerPretrialAmount: Value(incident.gisAnswerPretrialAmount),
+      gisAnswerPretrialText: Value(incident.gisAnswerPretrialText),
+      gisAnswerPretrialGeneratedAt: Value(incident.gisAnswerPretrialGeneratedAt),
+      gisAnswerFullText: Value(incident.gisAnswerFullText),
+      gisAnswerPretrialIncludeBreakdown: Value(incident.gisAnswerPretrialIncludeBreakdown),
+      gisAnswerPretrialPeriodDate: Value(incident.gisAnswerPretrialPeriodDate),
+      gisAnswerPretrialPdfSha256: Value(incident.gisAnswerPretrialPdfSha256),
+      gisAnswerPretrialStatus: Value(incident.gisAnswerPretrialStatus),
       pipeSegmentId: Value(incident.pipeSegmentId),
       networkNodeId: Value(incident.networkNodeId),
       defectLatitude: Value(incident.defectLatitude),

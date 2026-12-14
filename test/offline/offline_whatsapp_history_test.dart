@@ -104,6 +104,104 @@ void main() {
     });
   });
 
+  test('Офлайн считаются только контакты ГИС из снимка получателей WhatsApp', () async {
+    const extra = {
+      'id': 1,
+      'account_id': 1,
+      'phone': '+79990000001',
+      'relation_type': 'gis_owner_match',
+      'wa_opted_in': true,
+      'wa_unsubscribed': false,
+    };
+    await seed(OfflineCollections.whatsappDelivery, []);
+    await seed(OfflineCollections.whatsappCampaign, []);
+    await seed(OfflineCollections.whatsappDirectory, [
+      {
+        'id': 1,
+        'account_id': 1,
+        'has_phone': true,
+        'phone_source': 'extra_phone',
+        'phone': extra['phone'],
+        'phones_count': 1,
+        'extra_phones': [extra],
+        'wa_opted_in': true,
+        'wa_unsubscribed': false,
+      },
+      {'id': 2, 'account_id': 2, 'has_phone': false, 'phones_count': 0},
+    ]);
+    // Само наличие совпадения в карточке Л/С не меняет список для рассылки.
+    await seed(OfflineCollections.accountPhone, [
+      {...extra, 'id': 2, 'account_id': 2, 'phone': '+79990000002', 'wa_opted_in': false},
+    ]);
+    final page = await service.fetchRecipients();
+    expect(page.withPhoneCount, 1);
+    expect(page.optedInCount, 1);
+    expect(page.coldCount, 0);
+    expect(page.items.single.accountId, 1);
+    expect(page.items.single.phonesCount, 1);
+    expect(page.items.single.extraPhones.single.isGisOwnerMatch, isTrue);
+    expect(page.items.single.phoneSource, 'extra_phone');
+    expect(await db.select(db.offlineOutbox).get(), isEmpty);
+  });
+
+  test('Настройка организации и уникальные номера ГИС в офлайн-снимке', () async {
+    await seed(OfflineCollections.whatsappDelivery, []);
+    await seed(OfflineCollections.whatsappCampaign, []);
+    const direct = {
+      'phone': '+70000000001',
+      'gis_owner_match_direct': true,
+      'relation_type': 'gis_owner_match',
+    };
+    const policy = {
+      'gis_policy_version': 2,
+      'allow_gis_owner_match_without_consent': true,
+    };
+    await seed(OfflineCollections.whatsappDirectory, [
+      {
+        ...policy,
+        'id': 1, 'account_id': 1, 'has_phone': true, 'phone': '+70000000000',
+        'wa_opted_in': true,
+        'extra_phones': [
+          direct,
+          {...direct, 'phone': '+70000000002'},
+          {...direct, 'phone': '+70000000003', 'wa_unsubscribed': true},
+          {...direct, 'phone': '+70000000004', 'wa_opted_in': true},
+        ],
+      },
+      {
+        ...policy,
+        ...direct,
+        'id': 2, 'account_id': 2, 'has_phone': true,
+        'phone': '80000000001', 'extra_phones': [direct],
+      },
+      {
+        ...policy,
+        'id': 3, 'account_id': 3, 'has_phone': true,
+        'phone': '+70000000005', 'wa_unsubscribed': true,
+      },
+    ]);
+    final page = await service.fetchRecipients(limit: 1);
+    expect(page.gisPolicyVersion, 2);
+    expect(page.allowGisOwnerMatchWithoutConsent, isTrue);
+    expect(page.gisOwnerMatchCount, 2);
+    expect(page.optedInCount, 1);
+    expect(page.unsubscribedCount, 1);
+    expect(page.coldCount, 0);
+    expect((await service.fetchMonthlyReport()).notSentAccountIds, [1, 2]);
+    expect(await store.installedProjections({'whatsapp_settings'}, full: false),
+        {OfflineCollections.whatsappDirectory});
+    await expectLater(
+      service.fetchRecipients(allowGisOwnerMatchWithoutConsent: false),
+      throwsA(isA<DioException>()),
+    );
+    await seed(OfflineCollections.whatsappDirectory, [
+      {'id': 3, 'account_id': 3, 'has_phone': true, 'gis_policy_version': 3,
+        'allow_gis_owner_match_without_consent': false},
+    ]);
+    await expectLater(service.fetchRecipients(), throwsA(isA<DioException>()));
+    await expectLater(service.fetchMonthlyReport(), throwsA(isA<DioException>()));
+  });
+
   group('История рассылки', () {
     const month = '2025-09';
     setUp(() async {

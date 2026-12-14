@@ -54,13 +54,13 @@ class SourceSelectorCard extends StatefulWidget {
 }
 
 class _SourceSelectorCardState extends State<SourceSelectorCard> {
-  bool _showMultiCols = false;
+  late bool _showMultiCols = widget.side.columnMode == 'multi';
   bool _showPreview = false;
 
   @override
   void didUpdateWidget(covariant SourceSelectorCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.side.columnMode == 'multi' && !_showMultiCols) {
+    if (widget.side.columnMode == 'multi' && oldWidget.side.columnMode != 'multi') {
       _showMultiCols = true;
     }
   }
@@ -438,14 +438,11 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                     if (sn == null) return;
                     final nextSheet = side.fileInfo!.sheets
                         .firstWhere((s) => s.name == sn);
-                    final nextCols = nextSheet.columns;
                     widget.onSideChanged(
-                      side.copyWith(
-                        sheetName: sn,
-                        addressColumn:
-                            nextCols.isNotEmpty ? nextCols.first : null,
-                        clearApartmentColumn:
-                            !nextCols.contains(side.apartmentColumn),
+                      MatcherSideState.fromFile(
+                        side.fileInfo!,
+                        kind: side.kind,
+                        sheet: nextSheet,
                       ),
                     );
                   },
@@ -591,6 +588,36 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                           houseColumn: c,
                           clearHouseColumn: c == null,
                         ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _columnDropdown(
+                      label: 'Корпус (отдельная колонка)',
+                      value: side.corpusColumn,
+                      columns: cols,
+                      nullable: true,
+                      onChanged: (c) => widget.onSideChanged(
+                        side.copyWith(corpusColumn: c, clearCorpusColumn: c == null),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _columnDropdown(
+                      label: 'Строение (отдельная колонка)',
+                      value: side.buildingColumn,
+                      columns: cols,
+                      nullable: true,
+                      onChanged: (c) => widget.onSideChanged(
+                        side.copyWith(buildingColumn: c, clearBuildingColumn: c == null),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    _columnDropdown(
+                      label: 'Литера (отдельная колонка)',
+                      value: side.letterColumn,
+                      columns: cols,
+                      nullable: true,
+                      onChanged: (c) => widget.onSideChanged(
+                        side.copyWith(letterColumn: c, clearLetterColumn: c == null),
                       ),
                     ),
                     const SizedBox(height: 6),

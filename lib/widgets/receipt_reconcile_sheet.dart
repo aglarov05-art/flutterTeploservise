@@ -392,7 +392,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
       type: FileType.custom,
       allowedExtensions: kReceiptReconcileAllowedExtensions,
     );
-    if (res == null || res.files.isEmpty) return null;
+    if (!mounted || res == null || res.files.isEmpty) return null;
     final picked = <PickedReceiptFile>[];
     for (final f in res.files) {
       final bytes = f.bytes;

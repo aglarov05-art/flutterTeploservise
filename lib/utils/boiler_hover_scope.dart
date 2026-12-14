@@ -57,7 +57,7 @@ BoilerHoverScope computeBoilerHoverScope({
   final houseIds = <int>{};
   for (final loc in locations) {
     locBoilerById[loc.id] = loc.boilerHouseId == 0 ? null : loc.boilerHouseId;
-    if (loc.boilerHouseId == boilerHouseId && !loc.isOffBalanceFor(hasRso: true)) {
+    if (loc.boilerHouseId == boilerHouseId && !loc.isOffBalanceFor(isRsoOnly: true)) {
       houseIds.add(loc.id);
     }
   }

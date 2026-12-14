@@ -138,6 +138,8 @@ class _Balance {
             row['is_off_balance'] = manual;
           } else if (request.method == 'POST') {
             row['is_off_balance'] = false;
+            row['off_balance_manual'] = true;
+            row['off_balance_reason'] = null;
           } else {
             fail('Unexpected request ${request.path}');
           }
@@ -186,7 +188,7 @@ void main() {
       () async {
         final db = AppDatabase.forTesting(NativeDatabase.memory());
         addTearDown(db.close);
-        final repo = SyncRepository(db, hasRso: mode.hasRso);
+        final repo = SyncRepository(db, isRsoOnly: mode.isRsoOnly);
         await db
             .into(db.boilerHouses)
             .insert(const BoilerHousesCompanion(backendId: Value(37)));
@@ -199,14 +201,14 @@ void main() {
               ),
             );
         await repo.upsertSavedLocations([
-          for (final id in [11, 12, 13])
+          for (final id in [11, 12, 13, 14])
             SavedLocationResponse.fromJson({
               ..._house,
               'id': id,
               'boiler_house_id': id == 13 ? 38 : 37,
               'is_off_balance': id == 12,
               'off_balance_reason': id == 12 ? 'manual' : null,
-              'off_balance_manual': id == 12,
+              'off_balance_manual': id == 12 || id == 14,
               'off_balance_since': id == 12 ? '2026-03-01' : null,
               'accounts_count': 3,
               if (id == 11)
@@ -251,12 +253,12 @@ void main() {
           for (final h in await db.select(db.savedLocations).get())
             h.backendId: h,
         };
-        expect(homes, hasLength(3));
+        expect(homes, hasLength(4));
         expect(homes[11]!.boilerHouseId, isNull);
-        expect(homes[11]!.isOffBalance, mode.hasRso);
+        expect(homes[11]!.isOffBalance, mode.isRsoOnly);
         expect(
           homes[11]!.offBalanceReason,
-          mode.hasRso ? noBoilerBalanceReason : null,
+          mode.isRsoOnly ? noBoilerBalanceReason : null,
         );
         expect(homes[11]!.accounts, 3);
         expect(homes[12]!.boilerHouseId, isNull);
@@ -264,6 +266,9 @@ void main() {
         expect(homes[12]!.offBalanceManual, isTrue);
         expect(homes[12]!.offBalanceSince, '2026-03-01');
         expect(homes[13]!.boilerHouseId, 38);
+        expect(homes[14]!.boilerHouseId, isNull);
+        expect(homes[14]!.isOffBalance, isFalse);
+        expect(homes[14]!.offBalanceManual, isTrue);
         expect((await db.select(db.housePhotos).getSingle()).houseId, 11);
         expect(await db.select(db.boilerHouses).get(), isEmpty);
         expect(await db.select(db.incidents).get(), isEmpty);
@@ -274,7 +279,7 @@ void main() {
   test('Loss of boiler read access alone does not detach houses', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(db.close);
-    final repo = SyncRepository(db, hasRso: true);
+    final repo = SyncRepository(db, isRsoOnly: true);
     await db
         .into(db.boilerHouses)
         .insert(const BoilerHousesCompanion(backendId: Value(37)));
@@ -332,7 +337,10 @@ void main() {
       expect(stored.isOffBalance, isTrue);
       expect(stored.offBalanceReason, noBoilerBalanceReason);
       expect((await service.searchHouses()).single.id, 12);
-      expect(requests.last.queryParameters['assigned_only'], true);
+      expect(
+        requests.last.queryParameters.containsKey('assigned_only'),
+        isFalse,
+      );
       expect(requests.last.queryParameters['off_balance'], 'exclude');
       expect((await service.searchHouses(unassignedOnly: true)).single.id, 11);
       final uk = LocationService(dio, repo, hasRso: false);
@@ -352,7 +360,7 @@ void main() {
       final ui = _Balance();
       await ui.show(tester);
       expect(find.text('Нет привязки к котельной'), findsOneWidget);
-      expect(find.text('Вернуть на баланс'), findsNothing);
+      expect(find.text('Вернуть на баланс'), findsOneWidget);
       await ui.assign(tester);
       final request = ui.requests.singleWhere((r) => r.method != 'GET');
       expect(request.method, 'PATCH');
@@ -385,16 +393,31 @@ void main() {
     },
   );
 
-  testWidgets('UK keeps direct return without a boiler', (tester) async {
-    await _Balance().show(
+  for (final mode in OrganizationFunction.values) {
+    testWidgets('Manual return without boiler read access in ${mode.name}', (
       tester,
-      mode: OrganizationFunction.uk,
-      manual: true,
-      readBoilers: false,
-    );
-    expect(find.text('Вернуть на баланс'), findsOneWidget);
-    expect(find.text('Назначить котельную'), findsNothing);
-  });
+    ) async {
+      final ui = _Balance();
+      await ui.show(
+        tester,
+        mode: mode,
+        manual: !mode.isRsoOnly,
+        readBoilers: false,
+      );
+      expect(find.text('Назначить котельную'), findsNothing);
+      await tester.tap(find.text('Вернуть на баланс'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Вернуть на баланс'));
+      await tester.pumpAndSettle();
+      expect(ui.requests.singleWhere((r) => r.method == 'POST').data, {
+        'is_off_balance': false,
+      });
+      final result = ui.repo.lastUpdate!;
+      expect(result.offBalanceManual, isTrue);
+      expect(result.boilerHouseId, isNull);
+      expect(result.isOffBalanceFor(isRsoOnly: mode.isRsoOnly), isFalse);
+    });
+  }
 
   for (final edit in [true, false]) {
     testWidgets(
@@ -402,7 +425,10 @@ void main() {
       (tester) async {
         await _Balance().show(tester, edit: edit, readBoilers: !edit);
         expect(find.text('Назначить котельную'), findsNothing);
-        expect(find.text('Вернуть на баланс'), findsNothing);
+        expect(
+          find.text('Вернуть на баланс'),
+          edit ? findsOneWidget : findsNothing,
+        );
       },
     );
   }

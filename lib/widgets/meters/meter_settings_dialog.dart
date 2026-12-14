@@ -192,7 +192,7 @@ class _MeterSettingsDialogState extends ConsumerState<_MeterSettingsDialog>
         'resident_window_end_day': endDay,
         'resident_submission_enabled': _residentEnabled,
         'block_resident_on_expired_verification': _blockExpired,
-      });
+      }, ifUnmodifiedSince: _conflict.baseVersion);
       if (mounted) Navigator.of(context).pop(updated);
     } catch (e) {
       if (mounted) {

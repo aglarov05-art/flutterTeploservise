@@ -9,6 +9,7 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../services/heating_network_service.dart';
 import '../services/incident_service.dart';
+import '../services/tenant_service.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/connectivity_provider.dart';
@@ -1038,9 +1039,13 @@ class IncidentFormController extends _$IncidentFormController {
         final locById = {for (final l in localLocations) l.id: l};
         // Вводы остаются в графе даже после снятия дома с баланса. В форму
         // инцидента на теплосети включаем только активные дома из списка карты.
-        final activeIds = localRes.houseIds
-            .where((id) => locById[id]?.isOffBalanceFor(hasRso: true) == false)
-            .toList();
+        final isRsoOnly = ref.read(currentOrganizationFunctionProvider).isRsoOnly;
+        final activeIds = localRes.houseIds.where((id) {
+          final house = locById[id];
+          if (house == null || house.isOffBalanceFor(isRsoOnly: isRsoOnly)) return false;
+          // Дом на балансе УК может уже не получать тепло от котельной.
+          return state.boilerHouseId == null || (house.boilerHouseId ?? 0) > 0;
+        }).toList();
         int residents = 0;
         for (final id in activeIds) {
           residents += locById[id]?.residentsCount ?? 0;

@@ -1,0 +1,685 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../database/offline_identity.dart';
+import '../models/incident_ai_reply.dart';
+import '../providers/connectivity_provider.dart';
+import '../services/incident_ai_reply_service.dart';
+import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
+import '../utils/app_theme.dart';
+import 'incident_ai_controls.dart';
+import 'ios_ui.dart';
+
+enum _Insertion { replace, append }
+
+typedef _ChosenDraft = ({String text, String provider});
+typedef WhatsappReplySource = ({
+  int conversationId,
+  int messageId,
+  String text,
+});
+
+const _changedQuestion =
+    'Сообщение жильца изменилось. Откройте подготовку ответа заново.';
+const _changedIncident =
+    'Инцидент изменился. Откройте подготовку ответа заново.';
+
+/// Общий вход из ГИС, комментариев инцидента и диалога WhatsApp.
+/// Намеренно нет ссылки на методы сохранения и отправки сообщений.
+class IncidentAiReplyButton extends ConsumerStatefulWidget {
+  const IncidentAiReplyButton({
+    super.key,
+    required int this.incidentId,
+    required this.controller,
+    this.gis = false,
+    this.enabled = true,
+    this.onInserted,
+  }) : whatsapp = null;
+
+  const IncidentAiReplyButton.whatsapp({
+    super.key,
+    required WhatsappReplySource source,
+    required this.controller,
+    this.enabled = true,
+  }) : whatsapp = source,
+       incidentId = null,
+       gis = false,
+       onInserted = null;
+
+  final int? incidentId;
+  final WhatsappReplySource? whatsapp;
+  final TextEditingController controller;
+  final bool gis;
+  final bool enabled;
+  final VoidCallback? onInserted;
+
+  bool allowed(PermissionSnapshot rights) => whatsapp != null
+      ? rights.canDraftWhatsappReply
+      : rights.canDraftIncidentReply(gis: gis);
+
+  @override
+  ConsumerState<IncidentAiReplyButton> createState() =>
+      _IncidentAiReplyButtonState();
+}
+
+class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
+  bool _opened = false;
+  Completer<void>? _questionChanged;
+
+  void _invalidateQuestion() {
+    _questionChanged?.complete();
+    _questionChanged = null;
+  }
+
+  @override
+  void didUpdateWidget(IncidentAiReplyButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.whatsapp != oldWidget.whatsapp ||
+        widget.incidentId != oldWidget.incidentId ||
+        widget.controller != oldWidget.controller ||
+        widget.gis != oldWidget.gis ||
+        !widget.enabled) {
+      _invalidateQuestion();
+    }
+  }
+
+  @override
+  void dispose() {
+    _invalidateQuestion();
+    super.dispose();
+  }
+
+  Future<void> _open() async {
+    if (_opened || !widget.enabled) return;
+    final source = widget.whatsapp;
+    final gis = widget.gis;
+    if (ref.read(isOfflineProvider) ||
+        (widget.incidentId ?? source!.conversationId) <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            source == null
+                ? 'Для работы с ИИ подключитесь к серверу и синхронизируйте инцидент.'
+                : 'Для подготовки ответа подключитесь к серверу.',
+          ),
+        ),
+      );
+      return;
+    }
+    final id = widget.incidentId;
+    final target = widget.controller;
+    final identity = ref.read(offlineIdentityProvider);
+    final organization = ref.read(currentOrganizationProvider);
+    final service = ref.read(incidentAiReplyServiceProvider);
+    final session = TenantService.sessionGeneration;
+    final changed = Completer<void>();
+    bool valid() =>
+        mounted &&
+        widget.enabled &&
+        widget.incidentId == id &&
+        widget.whatsapp == source &&
+        !changed.isCompleted &&
+        widget.controller == target &&
+        session == TenantService.sessionGeneration &&
+        ref.read(offlineIdentityProvider) == identity &&
+        ref.read(currentOrganizationProvider) == organization &&
+        ref.read(incidentAiReplyServiceProvider) == service &&
+        widget.allowed(ref.read(permissionStateProvider));
+    if (!valid()) return;
+    _opened = true;
+    _questionChanged = changed;
+    try {
+      final result = await showModalBottomSheet<_ChosenDraft>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        constraints: const BoxConstraints(maxWidth: 600),
+        builder: (_) => _IncidentAiReplySheet(
+          incidentId: id,
+          gis: gis,
+          source: source,
+          questionChanged: changed.future,
+        ),
+      );
+      if (result == null || !mounted || !valid()) return;
+      final existing = target.text;
+      var text = result.text;
+      if (existing.trim().isNotEmpty) {
+        final action = await showDialog<_Insertion>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('В поле уже есть текст'),
+            content: const Text('Как вставить черновик?'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Отмена'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, _Insertion.append),
+                child: const Text('Добавить ниже'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, _Insertion.replace),
+                child: const Text('Заменить'),
+              ),
+            ],
+          ),
+        );
+        if (action == null || !mounted) return;
+        if (changed.isCompleted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                source == null ? _changedIncident : _changedQuestion,
+              ),
+            ),
+          );
+          return;
+        }
+        if (!valid()) return;
+        // Пока оператор выбирал действие, поле мог обновить другой сотрудник.
+        if (target.text != existing) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Текст изменился. Проверьте его перед вставкой.'),
+            ),
+          );
+          return;
+        }
+        if (action == _Insertion.append) text = '$existing\n\n$text';
+      }
+
+      widget.onInserted?.call();
+      target.value = TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      );
+      final next = widget.gis ? 'Сохранить ответ' : 'Отправить';
+      final ready = result.provider.contains('(')
+          ? 'Черновик от ${result.provider} готов'
+          : 'Черновик готов (${result.provider})';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$ready — проверьте и нажмите „$next“')),
+      );
+    } finally {
+      _questionChanged = null;
+      _opened = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.allowed(ref.watch(permissionStateProvider))) {
+      return const SizedBox.shrink();
+    }
+    if (widget.whatsapp != null) {
+      return TextButton.icon(
+        key: const ValueKey('wa_dialog_ai_reply_btn'),
+        onPressed: widget.enabled ? _open : null,
+        icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+        label: const Text('Подготовить ответ'),
+        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+      );
+    }
+    return TextButton.icon(
+      key: ValueKey(
+        widget.gis ? 'incident_ai_reply_gis' : 'incident_ai_reply_chat',
+      ),
+      onPressed: widget.enabled ? _open : null,
+      icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+      label: const Text('Сформировать ответ (ИИ)'),
+    );
+  }
+}
+
+class _IncidentAiReplySheet extends ConsumerStatefulWidget {
+  const _IncidentAiReplySheet({
+    required this.incidentId,
+    required this.gis,
+    required this.source,
+    required this.questionChanged,
+  });
+
+  final int? incidentId;
+  final bool gis;
+  final WhatsappReplySource? source;
+  final Future<void> questionChanged;
+
+  @override
+  ConsumerState<_IncidentAiReplySheet> createState() =>
+      _IncidentAiReplySheetState();
+}
+
+class _IncidentAiReplySheetState
+    extends IncidentAiState<_IncidentAiReplySheet> {
+  final _instruction = TextEditingController();
+  final _resultStart = GlobalKey();
+  late IncidentAiEngine _engine;
+  late IncidentAiTone _tone;
+  IncidentAiDraft? _draft;
+  IncidentAiVerificationFrame? _verification;
+  String? _reason;
+
+  @override
+  bool get whatsapp => widget.source != null;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.questionChanged.then((_) {
+      if (mounted) expire(whatsapp ? _changedQuestion : _changedIncident);
+    });
+  }
+
+  @override
+  bool allowed(PermissionSnapshot rights) => whatsapp
+      ? rights.canDraftWhatsappReply
+      : rights.canDraftIncidentReply(gis: widget.gis);
+
+  @override
+  void initialize(IncidentAiSettings value) {
+    _engine = value.defaultProvider;
+    _tone = value.defaultTone;
+  }
+
+  @override
+  void dispose() {
+    _instruction.dispose();
+    super.dispose();
+  }
+
+  void _close() {
+    cancel();
+    Navigator.pop(context);
+  }
+
+  @override
+  void cancel() {
+    _verification = null;
+    super.cancel();
+  }
+
+  void _showVerification(IncidentAiVerificationFrame? frame) {
+    if (mounted && busy) setState(() => _verification = frame);
+  }
+
+  void _reset() {
+    _draft = null;
+    _reason = null;
+    error = null;
+  }
+
+  Future<void> _generate() async {
+    final config = settings!;
+    if (busy || !config.available(_engine)) return;
+    if (_instruction.text.runes.length > 1000) {
+      setState(() => error = 'Сократите указания до 1000 символов.');
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    _reason = null;
+    final source = widget.source;
+    final provider = config.allowUserOverride ? _engine : null;
+    final verify = config.usesBrowser(_engine) ? _showVerification : null;
+    await request<IncidentAiDraft>(
+      (api, token) => source != null
+          ? api.generateWhatsapp(
+              conversationId: source.conversationId,
+              messageId: source.messageId,
+              provider: provider,
+              extraInstruction: _instruction.text,
+              forceRegenerate: _draft != null,
+              cancelToken: token,
+              onVerification: verify,
+            )
+          : api.generate(
+              incidentId: widget.incidentId!,
+              provider: provider,
+              tone: _tone,
+              extraInstruction: _instruction.text,
+              forceRegenerate: _draft != null,
+              cancelToken: token,
+              onVerification: verify,
+            ),
+      (draft) => _draft = draft,
+    );
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final start = _resultStart.currentContext;
+      if (mounted && start != null) {
+        // Длинный ответ начинаем с предупреждений и первой строки.
+        Scrollable.ensureVisible(
+          start,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              IosSheetHeader(
+                title: 'Черновик ответа',
+                icon: Icons.auto_awesome_rounded,
+                onClose: _close,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (initialStatus case final status?)
+                      status
+                    else if (_verification case final frame?)
+                      _GoogleVerificationPane(frame, key: ObjectKey(frame))
+                    else
+                      ..._form(theme, settings!),
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.end,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          TextButton(
+                            onPressed: _close,
+                            child: const Text('Отмена'),
+                          ),
+                          if (busy && settings != null)
+                            const SizedBox.square(
+                              dimension: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                              ),
+                            ),
+                          if (settings != null && !busy) ...[
+                            if (_draft == null)
+                              FilledButton(
+                                onPressed: settings!.available(_engine)
+                                    ? _generate
+                                    : null,
+                                child: const Text('Сформировать'),
+                              )
+                            else ...[
+                              OutlinedButton(
+                                onPressed: _generate,
+                                child: const Text('Новый вариант'),
+                              ),
+                              FilledButton(
+                                onPressed: () =>
+                                    Navigator.pop<_ChosenDraft>(context, (
+                                      text: _draft!.text,
+                                      provider: _draft!.providerLabel(
+                                        settings!,
+                                      ),
+                                    )),
+                                child: const Text('Вставить'),
+                              ),
+                            ],
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _form(ThemeData theme, IncidentAiSettings config) {
+    final note =
+        _reason ?? (config.available(_engine) ? null : config.reason(_engine));
+    final active = config.autoCandidates;
+    final maskPii = whatsapp || config.maskPii;
+    return [
+      if (widget.source case final source?) ...[
+        Text('Последнее сообщение жильца', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Text(
+          source.text,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+          key: const ValueKey('wa_dialog_ai_question'),
+        ),
+        const SizedBox(height: 12),
+      ],
+      Text('Сервис ИИ', style: theme.textTheme.titleSmall),
+      IncidentAiEnginePicker(
+        settings: config,
+        value: _engine,
+        locked: !config.allowUserOverride,
+        onUnavailable: (reason) => setState(() => _reason = reason),
+        onSelected: busy
+            ? null
+            : (engine) => setState(() {
+                _reason = null;
+                if (_engine == engine) return;
+                _engine = engine;
+                _reset();
+              }),
+      ),
+      if (!config.allowUserOverride)
+        Text(
+          'Сервис выбран администратором.',
+          style: theme.textTheme.bodySmall,
+        ),
+      if (note != null)
+        Text(note, style: TextStyle(color: AppTheme.orange(context)))
+      else if (_engine == IncidentAiEngine.auto)
+        Text(
+          active.length == 1
+              ? 'Доступен только ${config.engineTitle(active.first)}'
+              : 'Сначала ${config.engineTitle(active.first)}, при сбое — ${config.engineTitle(active.last)}',
+          style: theme.textTheme.bodySmall,
+        )
+      else if (config.modelFor(_engine) case final model?)
+        Text(model, style: theme.textTheme.bodySmall),
+      if ((_engine == IncidentAiEngine.groq && note == null) ||
+          (_engine == IncidentAiEngine.auto &&
+              active.contains(IncidentAiEngine.groq)))
+        Text(incidentAiGroqNotice, style: theme.textTheme.bodySmall),
+      if (!whatsapp) ...[
+        const SizedBox(height: 10),
+        Text('Стиль', style: theme.textTheme.titleSmall),
+        IncidentAiTonePicker(
+          value: _tone,
+          onSelected: busy
+              ? null
+              : (tone) => setState(() {
+                  _tone = tone;
+                  _reset();
+                }),
+        ),
+      ],
+      const SizedBox(height: 12),
+      TextField(
+        key: ValueKey(
+          whatsapp ? 'wa_dialog_ai_instruction' : 'incident_ai_instruction',
+        ),
+        controller: _instruction,
+        enabled: !busy,
+        minLines: 1,
+        maxLines: 4,
+        maxLength: 1000,
+        decoration: const InputDecoration(
+          labelText: 'Что учесть в ответе?',
+          hintText: 'Необязательно',
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (_) {
+          if (_draft != null || error != null) setState(_reset);
+        },
+      ),
+      Text(
+        maskPii
+            ? 'Сервер маскирует персональные данные. Не добавляйте их в указания.'
+            : 'Маскировка персональных данных отключена. Перед генерацией проверьте, что текст инцидента и указания можно передать сервису ИИ.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: maskPii ? null : AppTheme.orange(context),
+        ),
+      ),
+      if (_engine == IncidentAiEngine.browser ||
+          (_engine == IncidentAiEngine.auto &&
+              config.fallbackOrder.contains(IncidentAiEngine.browser)))
+        Text(
+          incidentAiBrowserNotice(maskPii),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: maskPii ? null : AppTheme.orange(context),
+          ),
+        ),
+      if (config.usesBrowser(_engine))
+        Text(
+          'Проверку Google с флажком или картинками можно пройти в этом окне.',
+          style: theme.textTheme.bodySmall,
+        ),
+      if (busy) const LinearProgressIndicator(),
+      SizedBox(key: _resultStart),
+      if (error != null)
+        Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+      if (_draft case final draft?) ...[
+        const Divider(height: 24),
+        Text(
+          [
+            draft.previewLabel(config),
+            if (draft.cached) 'из кэша',
+            if (draft.fallbackFrom != null) 'резервный сервис',
+          ].join(' · '),
+          style: theme.textTheme.titleSmall,
+        ),
+        for (final warning in draft.warnings)
+          Text(warning, style: TextStyle(color: AppTheme.orange(context))),
+        const SizedBox(height: 8),
+        SelectableText(draft.text),
+        const SizedBox(height: 8),
+        Text(
+          'Проверьте факты. Черновик не отправится автоматически.',
+          style: theme.textTheme.bodySmall,
+        ),
+      ],
+    ];
+  }
+}
+
+class _GoogleVerificationPane extends StatefulWidget {
+  const _GoogleVerificationPane(this.frame, {required super.key});
+
+  final IncidentAiVerificationFrame frame;
+
+  @override
+  State<_GoogleVerificationPane> createState() =>
+      _GoogleVerificationPaneState();
+}
+
+class _GoogleVerificationPaneState extends State<_GoogleVerificationPane> {
+  ui.Image? _image;
+  bool _failed = false;
+  bool _tapped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // Кадр привязан к этому виджету и не попадает в общий ImageCache.
+    decodeImageFromList(widget.frame.image).then(
+      (image) {
+        if (mounted) {
+          setState(() => _image = image);
+        } else {
+          image.dispose();
+        }
+      },
+      onError: (Object _) {
+        if (mounted) setState(() => _failed = true);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
+
+  Widget _buildImage(BuildContext context, BoxConstraints constraints) {
+    final size = constraints.biggest;
+    return MouseRegion(
+      cursor: _tapped ? SystemMouseCursors.wait : SystemMouseCursors.click,
+      child: GestureDetector(
+        key: const Key('incident_ai_verification_image'),
+        onTapUp: (details) {
+          final point = details.localPosition;
+          if (_tapped || !size.contains(point)) return;
+          setState(() => _tapped = true);
+          widget.frame.tap(point.dx / size.width, point.dy / size.height);
+        },
+        child: Opacity(
+          opacity: _tapped ? 0.65 : 1,
+          child: RawImage(image: _image, fit: BoxFit.fill),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final frame = widget.frame;
+    final text = Theme.of(context).textTheme;
+    return Column(
+      children: [
+        Semantics(
+          header: true,
+          liveRegion: true,
+          child: Text('Проверка Google', style: text.titleMedium),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Выполните задание на изображении. Время ограничено. '
+          'Вход в аккаунт Google не требуется.',
+          style: text.bodySmall,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 12),
+        if (_failed)
+          const Text('Не удалось показать задание Google.')
+        else
+          Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: frame.width.toDouble().clamp(0, 400),
+                maxHeight: (MediaQuery.sizeOf(context).height - 230).clamp(
+                  350,
+                  580,
+                ),
+              ),
+              child: AspectRatio(
+                aspectRatio: frame.width / frame.height,
+                child: _image == null
+                    ? const Center(child: CircularProgressIndicator())
+                    : LayoutBuilder(builder: _buildImage),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}

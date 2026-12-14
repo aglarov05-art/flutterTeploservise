@@ -107,18 +107,24 @@ class _LocalAddressCompareScreenState
   }
 
   Future<void> _compare() => _run(() async {
-    final source = _files.first!.$2.addresses(_apartments);
+    // Сверка с домами временно игнорирует квартиры, сохраняя выбор для файлов.
+    final apartments = !_useHouses && _apartments;
+    final source = _files.first!.$2.addresses(apartments);
     final reference = _useHouses
         ? await _houses()
-        : _files.last!.$2.addresses(_apartments);
+        : _files.last!.$2.addresses(apartments);
     if (source.isEmpty || reference.isEmpty) {
       throw const FormatException('В списке нет адресов');
     }
-    final results = await compute(compareLocalAddresses, (
-      source,
-      reference,
-      _apartments,
-    ));
+    final accounts = apartments ? _files.last!.$2.accountNumbers : null;
+    final results = await compute(
+      (input) => compareLocalAddresses((
+        input.$1,
+        input.$2,
+        input.$3,
+      ), referenceAccounts: input.$4),
+      (source, reference, apartments, accounts),
+    );
     if (!mounted) return;
     if (_useHouses &&
         !ref
@@ -217,7 +223,7 @@ class _LocalAddressCompareScreenState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'CSV или первый лист XLSX. Сверка учитывает сокращения и порядок слов. Файлы останутся на устройстве.',
+                          'CSV или первый видимый лист XLSX. В выгрузке ЛС ГИС ЖКХ используется лист «Помещения». Сверка учитывает улицу, дом, литеру, корпус и строение. Файлы останутся на устройстве.',
                         ),
                         const SizedBox(height: 16),
                         Text(
@@ -246,10 +252,7 @@ class _LocalAddressCompareScreenState
                                 selected: _useHouses,
                                 onSelected: _busy
                                     ? null
-                                    : (_) => _change(() {
-                                        _useHouses = true;
-                                        _apartments = false;
-                                      }),
+                                    : (_) => _change(() => _useHouses = true),
                               ),
                           ],
                         ),
@@ -258,6 +261,11 @@ class _LocalAddressCompareScreenState
                           SwitchListTile(
                             contentPadding: EdgeInsets.zero,
                             title: const Text('Учитывать номер квартиры'),
+                            subtitle: _apartments
+                                ? const Text(
+                                    'Укажите номер в обоих файлах в адресе или отдельном столбце.',
+                                  )
+                                : null,
                             value: _apartments,
                             onChanged: _busy
                                 ? null
@@ -324,7 +332,7 @@ class _LocalAddressCompareScreenState
                       ),
                       subtitle: Text(
                         [
-                          row.status.label,
+                          row.label,
                           if (row.reference.isNotEmpty) row.reference,
                         ].join(' · '),
                       ),

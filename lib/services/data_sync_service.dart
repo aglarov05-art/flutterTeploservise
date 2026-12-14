@@ -212,14 +212,12 @@ class DataSyncService {
   }
 
   Future<bool> _applyAction(Map<String, dynamic> actionData) async {
-    final event = RealtimeDomainEvent.fromActionMap(actionData);
+    var event = RealtimeDomainEvent.fromActionMap(actionData);
     final entityType = event.entityType;
-    final actionType = event.rawAction;
-    if (entityType.isEmpty || actionType.isEmpty) return false;
+    if (entityType.isEmpty || event.rawAction.isEmpty) return false;
     final actionId = event.actionLogId;
     final entityIdRaw = actionData['entity_id'];
-    final entityData = event.entityData;
-    final id = event.entityId ?? entityData?['id']?.toString();
+    final id = event.entityId ?? event.entityData?['id']?.toString();
     final durable = actionId != null && actionId > 0;
     final generation = _generation;
     final scope = entityType == 'comment' ? 'incident_comment' : entityType;
@@ -238,8 +236,23 @@ class DataSyncService {
     if (event.isBulkReload) {
       final scopes = {...event.affectedScopes, if (!event.isSystemReload) entityType};
       await _refreshScopes(scopes, recovery: true, entityIds: const {});
+    } else if (entityType == 'incident' &&
+        event.action != RealtimeAction.delete &&
+        event.entityData?['gis_pretrial_refresh'] == true) {
+      // Общий WS-канал не содержит данных о долге. Читаем только эту карточку
+      // с правами подписчика, до начала транзакции Drift. Повтор не требует GET.
+      final incidentId = int.tryParse(id ?? '');
+      if (incidentId == null || incidentId <= 0) return false;
+      if (durable && rowKey != null &&
+          ((await _syncRepo.getSyncCursor(rowKey) ?? 0) >= actionId ||
+              (await _syncRepo.getSyncCursor('realtime:scope:incident') ?? 0) >= actionId)) {
+        return true;
+      }
+      event = await _readGisIncidentAction(incidentId, actionData);
     }
 
+    final actionType = event.rawAction;
+    final entityData = event.entityData;
     final changed = await _syncRepo.transaction(() async {
       if (generation != _generation) throw StateError('Stale session');
       if (durable) {
@@ -315,6 +328,35 @@ class DataSyncService {
       _publishBusEvent(_enrichPublishedEvent(entityType, entityIdRaw, entityData, event));
     }
     return true;
+  }
+
+  Future<RealtimeDomainEvent> _readGisIncidentAction(
+    int id,
+    Map<String, dynamic> action,
+  ) async {
+    try {
+      final response = await _ref.read(dioProvider).get<Map<String, dynamic>>(
+        '/incidents/$id',
+        options: Options(extra: const {offlineNoStoreExtraKey: true}),
+      );
+      final data = response.data;
+      if (response.extra[offlineCacheExtraKey] == true || data == null || data['id'] != id) {
+        throw StateError('Не удалось обновить обращение ГИС ЖКХ');
+      }
+      return RealtimeDomainEvent.fromActionMap({
+        ...action,
+        'entity_data': data,
+        'updated_at': data['updated_at'],
+      });
+    } on DioException catch (e) {
+      // Между рассылкой и чтением карточку могли удалить или закрыть доступ.
+      if (!_unavailable(e) || (await _syncRepo.pendingIds('incident')).contains(id)) rethrow;
+      return RealtimeDomainEvent.fromActionMap({
+        ...action,
+        'action_type': 'delete',
+        'entity_data': {'id': id},
+      });
+    }
   }
 
   Future<void> _applyEntity(
@@ -484,6 +526,11 @@ class DataSyncService {
         await _applyToOfflineRecords(OfflineCollections.houseDocument, actionType, entityIdRaw, entityData);
         await _invalidateHttp('/house-documents');
         break;
+      case 'gis_contacts':
+        // Экспорт оставляет только запись журнала. Импорт приходит отдельным
+        // account.reload, не сохраняем файл или телефоны из журнала в кэш.
+        await _invalidateHttp('/action-logs');
+        break;
       case 'gis_entrance':
       case 'gis_lift':
       case 'gis_room':
@@ -542,6 +589,12 @@ class DataSyncService {
         break;
       case 'whatsapp_campaign':
         await _invalidateHttp('/whatsapp/campaigns');
+        await _invalidateHttp('/whatsapp/recipients');
+        await _invalidateHttp('/whatsapp/monthly-report');
+        break;
+      case 'whatsapp_settings':
+        await _invalidateHttp('/whatsapp/bot/settings');
+        await _invalidateHttp('/whatsapp/dialogs');
         await _invalidateHttp('/whatsapp/recipients');
         await _invalidateHttp('/whatsapp/monthly-report');
         break;

@@ -45,10 +45,11 @@ import 'providers/incident_providers.dart';
 import 'providers/map_providers.dart';
 import 'services/tenant_service.dart';
 import 'utils/app_logger.dart';
+import 'utils/global_snack.dart' show scaffoldMessengerKey;
 import 'widgets/connectivity_banner.dart';
 import 'widgets/auto_dismiss_scaffold_messenger.dart';
 
-final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+export 'utils/global_snack.dart' show scaffoldMessengerKey;
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();

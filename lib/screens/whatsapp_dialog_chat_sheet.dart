@@ -11,6 +11,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../services/realtime_transport.dart';
 import '../utils/network_errors.dart';
+import '../widgets/incident_ai_reply.dart';
 import 'resident_dossier_screen.dart';
 
 const Color _kDialogWaGreen = Color(0xFF25D366);
@@ -107,6 +108,27 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     return '${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
   }
 
+  WhatsappReplySource? _replySource(WhatsappDialogItem? dialog) {
+    if (dialog == null || dialog.id != widget.conversationId || dialog.id <= 0) {
+      return null;
+    }
+    WhatsappDialogMessage? latest;
+    for (final message in dialog.messages) {
+      if (message.isIncoming &&
+          message.senderType == 'resident' &&
+          message.deliveryStatus != 'superseded' &&
+          message.id > (latest?.id ?? 0)) {
+        latest = message;
+      }
+    }
+    if (latest == null || latest.text.trim().isEmpty) return null;
+    return (
+      conversationId: dialog.id,
+      messageId: latest.id,
+      text: latest.text.trim(),
+    );
+  }
+
   Future<void> _refreshSilent() async {
     if (!mounted || _opening || _loading || _sending || _busyAction || _silentRefreshing) {
       return;
@@ -119,7 +141,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
           .getDialogDetail(widget.conversationId);
       if (!mounted || revision != _dialogRevision) return;
       final prev = _dialog;
-      if (_dialogSignature(prev) != _dialogSignature(det)) {
+      if (_dialogSignature(prev) != _dialogSignature(det) ||
+          _replySource(prev) != _replySource(det)) {
         final hasNewMessages = det.messages.length > (prev?.messages.length ?? 0);
         final nearBottom = !_scrollCtrl.hasClients ||
             (_scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels) <
@@ -217,6 +240,12 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     if (ref.read(isOfflineProvider)) return _saveReplyDraft();
     final text = _replyCtrl.text.trim();
     if (text.isEmpty || _sending) return;
+    if (text.runes.length > 4000) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Сократите ответ до 4000 символов.')),
+      );
+      return;
+    }
     ++_dialogRevision;
     if (_opening || _silentRefreshing) _pendingUpdate = true;
     setState(() => _sending = true);
@@ -262,6 +291,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
           .updateDialogState(
             widget.conversationId,
             botPaused: !d.botPaused,
+            ifUnmodifiedSince: d.updatedAt,
           );
       if (!mounted) return;
       setState(() {
@@ -291,7 +321,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
     try {
       final updated = await widget.ref
           .read(whatsappBroadcastServiceProvider)
-          .updateDialogState(widget.conversationId, state: 'closed');
+          .updateDialogState(
+            widget.conversationId, state: 'closed', ifUnmodifiedSince: _dialog?.updatedAt,
+          );
       if (!mounted) return;
       setState(() {
         _dialog = updated;
@@ -870,6 +902,18 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
               // ── Закреплённое поле ручного ответа оператора ──
               if (widget.canCreate) ...[
                 Divider(height: 1, color: cs.onSurface.withAlpha(22)),
+                if (_replySource(d) case final source? when _error == null)
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: IncidentAiReplyButton.whatsapp(
+                        source: source,
+                        controller: _replyCtrl,
+                        enabled: !_sending && !_busyAction,
+                      ),
+                    ),
+                  ),
                 SafeArea(
                   top: false,
                   child: Padding(

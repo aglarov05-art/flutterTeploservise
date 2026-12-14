@@ -580,6 +580,26 @@ void main() {
       expect(find.textContaining('25 МБ'), findsWidgets);
     });
 
+    testWidgets('Уточнение данных отправки не отменяет судебное решение', (tester) async {
+      final service = _FakeLegalCaseService(
+        LegalCaseDetail.fromJson(_sampleDetailJson(stage: 'court_decision', hasCourtDecision: true)),
+      );
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          legalCaseServiceProvider.overrideWithValue(service),
+          permissionStateProvider.overrideWith(() => _StaticPermissionNotifier(allPerms())),
+        ],
+        child: const MaterialApp(home: Scaffold(body: LegalCaseSheet(accountId: 42))),
+      ));
+      await tester.pumpAndSettle();
+      final button = find.byKey(const Key('legal_case_stage1_save'));
+      await tester.scrollUntilVisible(button, 250, scrollable: find.byType(Scrollable).first);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(service.lastUpdatePayload?['stage'], 'court_decision');
+      expect(service.detail.summary.hasCourtDecision, isTrue);
+    });
+
     testWidgets('shows LiveConflictBanner on HTTP 409 Conflict', (tester) async {
       final fakeService = _FakeLegalCaseService(
         LegalCaseDetail.fromJson(_sampleDetailJson(stage: 'none')),

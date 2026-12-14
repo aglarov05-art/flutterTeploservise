@@ -134,6 +134,8 @@ const List<(String, String)> kAccountPhoneRelationPresets = <(String, String)>[
 ];
 
 String accountPhoneRelationLabel(String? key) {
+  if (key == AccountPhoneItem.gisCandidate) return 'ГИС ЖКХ · не подтверждён';
+  if (key == AccountPhoneItem.gisOwnerMatch) return 'ГИС ЖКХ · подтверждено по адресу и ФИО';
   for (final (k, lbl) in kAccountPhoneRelationPresets) {
     if (k == key) return lbl;
   }
@@ -141,6 +143,12 @@ String accountPhoneRelationLabel(String? key) {
 }
 
 class AccountPhoneItem {
+  final String? updatedAt;
+  static const gisCandidate = 'gis_candidate';
+  static const gisOwnerMatch = 'gis_owner_match';
+  bool get isGisCandidate => relationType == gisCandidate;
+  bool get isGisOwnerMatch => relationType == gisOwnerMatch;
+  bool get isGisImport => isGisCandidate || isGisOwnerMatch;
   final int id;
   final int? accountId;
   final String phone;
@@ -153,8 +161,11 @@ class AccountPhoneItem {
   final bool isPrimary;
   final bool waOptedIn;
   final bool waUnsubscribed;
+  final bool gisOwnerMatchDirect;
+  final bool hasWhatsappFlags;
 
   const AccountPhoneItem({
+    this.updatedAt,
     required this.id,
     this.accountId,
     required this.phone,
@@ -167,17 +178,29 @@ class AccountPhoneItem {
     this.isPrimary = false,
     this.waOptedIn = false,
     this.waUnsubscribed = false,
+    this.gisOwnerMatchDirect = false,
+    this.hasWhatsappFlags = false,
   });
 
   String get displayTitle {
     final lbl = (label ?? '').trim();
-    if (lbl.isNotEmpty) return '$relationLabel · $lbl';
-    return relationLabel;
+    if (lbl.isEmpty) return relationLabel;
+    return isGisImport ? '$relationLabel\n$lbl' : '$relationLabel · $lbl';
+  }
+
+  // Статус именно этого дополнительного телефона. В старых ответах и
+  // локальных снимках оба флага могут отсутствовать.
+  String? get gisWhatsappStatus {
+    if (!isGisOwnerMatch) return null;
+    if (waUnsubscribed) return 'WhatsApp · отписка';
+    if (!hasWhatsappFlags) return null;
+    return waOptedIn ? 'WhatsApp · есть согласие' : 'WhatsApp · нет согласия';
   }
 
   factory AccountPhoneItem.fromJson(Map<String, dynamic> j) {
     final rel = (j['relation_type'] ?? 'relative').toString();
     return AccountPhoneItem(
+      updatedAt: j['updated_at']?.toString(),
       id: _toInt(j['id']),
       accountId: j['account_id'] != null ? _toInt(j['account_id']) : null,
       phone: (j['phone'] ?? '').toString(),
@@ -191,6 +214,8 @@ class AccountPhoneItem {
       isPrimary: j['is_primary'] == true,
       waOptedIn: j['wa_opted_in'] == true,
       waUnsubscribed: j['wa_unsubscribed'] == true,
+      gisOwnerMatchDirect: j['gis_owner_match_direct'] == true,
+      hasWhatsappFlags: j['wa_opted_in'] is bool && j['wa_unsubscribed'] is bool,
     );
   }
 }
@@ -219,6 +244,7 @@ class WhatsappRecipientItem {
   final bool dossierReady;
   final bool waOptedIn;
   final bool waUnsubscribed;
+  final bool gisOwnerMatchDirect;
   final String? waLastIncomingAt;
   final int sentThisMonthCount;
   final String? lastSentThisMonthAt;
@@ -254,6 +280,7 @@ class WhatsappRecipientItem {
     this.dossierReady = false,
     this.waOptedIn = false,
     this.waUnsubscribed = false,
+    this.gisOwnerMatchDirect = false,
     this.waLastIncomingAt,
     this.sentThisMonthCount = 0,
     this.lastSentThisMonthAt,
@@ -301,6 +328,7 @@ class WhatsappRecipientItem {
         dossierReady: j['dossier_ready'] == true,
         waOptedIn: j['wa_opted_in'] == true,
         waUnsubscribed: j['wa_unsubscribed'] == true,
+        gisOwnerMatchDirect: j['gis_owner_match_direct'] == true,
         waLastIncomingAt: j['wa_last_incoming_at']?.toString(),
         sentThisMonthCount: _toInt(j['sent_this_month_count']),
         lastSentThisMonthAt: j['last_sent_this_month_at']?.toString(),
@@ -324,6 +352,9 @@ class WhatsappRecipientsPage {
   final int debtorsCount;
   final double totalDebt;
   final int optedInCount;
+  final int gisOwnerMatchCount;
+  final int? gisPolicyVersion;
+  final bool allowGisOwnerMatchWithoutConsent;
   final int coldCount;
   final int unsubscribedCount;
   final String? statsMonth;
@@ -338,6 +369,9 @@ class WhatsappRecipientsPage {
     required this.debtorsCount,
     required this.totalDebt,
     this.optedInCount = 0,
+    this.gisOwnerMatchCount = 0,
+    this.gisPolicyVersion,
+    this.allowGisOwnerMatchWithoutConsent = false,
     this.coldCount = 0,
     this.unsubscribedCount = 0,
     this.statsMonth,
@@ -360,6 +394,10 @@ class WhatsappRecipientsPage {
       debtorsCount: _toInt(j['debtors_count']),
       totalDebt: _toDouble(j['total_debt']),
       optedInCount: _toInt(j['opted_in_count']),
+      gisOwnerMatchCount: _toInt(j['gis_owner_match_count']),
+      gisPolicyVersion: int.tryParse('${j['gis_policy_version']}'),
+      allowGisOwnerMatchWithoutConsent:
+          j['allow_gis_owner_match_without_consent'] == true,
       coldCount: _toInt(j['cold_count']),
       unsubscribedCount: _toInt(j['unsubscribed_count']),
       statsMonth: j['stats_month']?.toString(),
@@ -406,6 +444,7 @@ class WhatsappPreviewSample {
   final double debtAmount;
   final bool waOptedIn;
   final bool waUnsubscribed;
+  final bool gisOwnerMatchDirect;
   final String? greetingMessage;
   final String renderedMessage;
 
@@ -419,6 +458,7 @@ class WhatsappPreviewSample {
     required this.debtAmount,
     this.waOptedIn = false,
     this.waUnsubscribed = false,
+    this.gisOwnerMatchDirect = false,
     this.greetingMessage,
     required this.renderedMessage,
   });
@@ -434,15 +474,20 @@ class WhatsappPreviewSample {
         debtAmount: _toDouble(j['debt_amount']),
         waOptedIn: j['wa_opted_in'] == true,
         waUnsubscribed: j['wa_unsubscribed'] == true,
+        gisOwnerMatchDirect: j['gis_owner_match_direct'] == true,
         greetingMessage: j['greeting_message']?.toString(),
         renderedMessage: (j['rendered_message'] ?? '').toString(),
       );
 }
 
 class WhatsappPreviewResponse {
+  final String? previewToken;
   final int totalRecipients;
   final int activeRecipients;
   final int optedInCount;
+  final int gisOwnerMatchCount;
+  final int? gisPolicyVersion;
+  final bool allowGisOwnerMatchWithoutConsent;
   final int coldCount;
   final int unsubscribedCount;
   final int debtorsCount;
@@ -456,9 +501,13 @@ class WhatsappPreviewResponse {
   final List<WhatsappPreviewSample> samples;
 
   const WhatsappPreviewResponse({
+    this.previewToken,
     required this.totalRecipients,
     this.activeRecipients = 0,
     this.optedInCount = 0,
+    this.gisOwnerMatchCount = 0,
+    this.gisPolicyVersion,
+    this.allowGisOwnerMatchWithoutConsent = false,
     this.coldCount = 0,
     this.unsubscribedCount = 0,
     required this.debtorsCount,
@@ -478,9 +527,14 @@ class WhatsappPreviewResponse {
     final rawCollectWarn = (j['collect_warnings'] as List?) ?? const [];
     final totalRec = _toInt(j['total_recipients']);
     return WhatsappPreviewResponse(
+      previewToken: j['preview_token']?.toString().trim(),
       totalRecipients: totalRec,
       activeRecipients: _toInt(j['active_recipients'], totalRec),
       optedInCount: _toInt(j['opted_in_count']),
+      gisOwnerMatchCount: _toInt(j['gis_owner_match_count']),
+      gisPolicyVersion: int.tryParse('${j['gis_policy_version']}'),
+      allowGisOwnerMatchWithoutConsent:
+          j['allow_gis_owner_match_without_consent'] == true,
       coldCount: _toInt(j['cold_count']),
       unsubscribedCount: _toInt(j['unsubscribed_count']),
       debtorsCount: _toInt(j['debtors_count']),
@@ -1019,7 +1073,10 @@ class WhatsappMonthlyReport {
 }
 
 class WhatsappBotSummary {
+  final String? updatedAt;
+  final int? gisPolicyVersion;
   final bool botEnabled;
+  final bool allowGisOwnerMatchWithoutConsent;
   final int totalDialogs;
   final int activeDialogsCount;
   final int closedDialogsCount;
@@ -1034,7 +1091,10 @@ class WhatsappBotSummary {
   final int groupSpamWarningsCount;
 
   const WhatsappBotSummary({
+    this.updatedAt,
     this.botEnabled = true,
+    this.gisPolicyVersion,
+    this.allowGisOwnerMatchWithoutConsent = false,
     this.totalDialogs = 0,
     this.activeDialogsCount = 0,
     this.closedDialogsCount = 0,
@@ -1056,7 +1116,11 @@ class WhatsappBotSummary {
 
   factory WhatsappBotSummary.fromJson(Map<String, dynamic> j) =>
       WhatsappBotSummary(
+        updatedAt: j['updated_at']?.toString(),
         botEnabled: j['bot_enabled'] != false,
+        gisPolicyVersion: int.tryParse('${j['gis_policy_version']}'),
+        allowGisOwnerMatchWithoutConsent:
+            j['allow_gis_owner_match_without_consent'] == true,
         totalDialogs: _toInt(j['total_dialogs']),
         activeDialogsCount: _toInt(j['active_dialogs_count']),
         closedDialogsCount: _toInt(j['closed_dialogs_count']),
@@ -1117,6 +1181,7 @@ class WhatsappDialogMessage {
 }
 
 class WhatsappDialogItem {
+  final String? updatedAt;
   final int id;
   final int? accountId;
   final int? campaignId;
@@ -1148,6 +1213,7 @@ class WhatsappDialogItem {
   final List<WhatsappDialogMessage> messages;
 
   const WhatsappDialogItem({
+    this.updatedAt,
     required this.id,
     this.accountId,
     this.campaignId,
@@ -1187,6 +1253,7 @@ class WhatsappDialogItem {
   factory WhatsappDialogItem.fromJson(Map<String, dynamic> j) {
     final rawMsgs = (j['messages'] as List?) ?? const [];
     return WhatsappDialogItem(
+      updatedAt: j['updated_at']?.toString(),
       id: _toInt(j['id']),
       accountId: j['account_id'] == null ? null : _toInt(j['account_id']),
       campaignId: j['campaign_id'] == null ? null : _toInt(j['campaign_id']),
@@ -1262,6 +1329,7 @@ class WhatsappDialogsPage {
 }
 
 class WhatsappGroupChatItem {
+  final String? updatedAt;
   final int id;
   final String groupJid;
   final String subject;
@@ -1286,6 +1354,7 @@ class WhatsappGroupChatItem {
   final String? lastSpamWarningAt;
 
   const WhatsappGroupChatItem({
+    this.updatedAt,
     required this.id,
     required this.groupJid,
     required this.subject,
@@ -1312,6 +1381,7 @@ class WhatsappGroupChatItem {
 
   factory WhatsappGroupChatItem.fromJson(Map<String, dynamic> j) =>
       WhatsappGroupChatItem(
+        updatedAt: j['updated_at']?.toString(),
         id: _toInt(j['id']),
         groupJid: (j['group_jid'] ?? '').toString(),
         subject: (j['subject'] ?? '').toString(),

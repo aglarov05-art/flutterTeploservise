@@ -502,14 +502,13 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     String dirtyKey,
     ValueChanged<String> onPicked,
   ) async {
-    final initial =
-        (currentIso != null ? DateTime.tryParse(currentIso) : null) ??
-            DateTime.now();
+    final today = DateUtils.dateOnly(DateTime.now());
+    final initial = DateTime.tryParse(currentIso ?? '') ?? today;
     final picked = await showDatePicker(
       context: context,
-      initialDate: initial,
-      firstDate: DateTime(2015),
-      lastDate: DateTime.now().add(const Duration(days: 365)),
+      initialDate: initial.isAfter(today) ? today : initial,
+      firstDate: DateTime(initial.year < 2015 ? initial.year : 2015),
+      lastDate: today,
     );
     if (picked == null || !mounted) return;
     final iso =
@@ -557,11 +556,27 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     }
   }
 
-  Future<void> _saveStage1() {
+  // Уточнение реквизитов раннего этапа не должно закрывать дату подачи
+  // или снимать уже вынесенное решение. Откат решения — отдельная кнопка.
+  String _stageForEdit(LegalCaseStage requested) =>
+      _summary.stage.order > requested.order
+          ? _summary.stage.apiValue
+          : requested.apiValue;
+
+  bool _requireHistoricalDate(LegalCaseStage stage, String? date) {
+    if (date != null || (!_allowRetroactive && _summary.stage.order <= stage.order)) {
+      return false;
+    }
+    _showToast('Укажите фактическую дату этапа', isError: true);
+    return true;
+  }
+
+  Future<void> _saveStage1() async {
+    if (_requireHistoricalDate(LegalCaseStage.pretrialSent, _pretrialSentDate)) return;
     final sentDate = _pretrialSentDate ?? _todayIso();
     return _submitUpdate(
       {
-        'stage': LegalCaseStage.pretrialSent.apiValue,
+        'stage': _stageForEdit(LegalCaseStage.pretrialSent),
         'allow_retroactive': _allowRetroactive,
         'pretrial_sent_date': sentDate,
         'pretrial_sent_note': _pretrialSentNoteCtrl.text.trim(),
@@ -570,11 +585,12 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     );
   }
 
-  Future<void> _saveStage2() {
+  Future<void> _saveStage2() async {
+    if (_requireHistoricalDate(LegalCaseStage.pretrialDelivered, _pretrialDeliveredDate)) return;
     final deliveredDate = _pretrialDeliveredDate ?? _todayIso();
     return _submitUpdate(
       {
-        'stage': LegalCaseStage.pretrialDelivered.apiValue,
+        'stage': _stageForEdit(LegalCaseStage.pretrialDelivered),
         'allow_retroactive': _allowRetroactive,
         if (_pretrialSentDate != null) 'pretrial_sent_date': _pretrialSentDate,
         'pretrial_delivered_date': deliveredDate,
@@ -586,14 +602,15 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     );
   }
 
-  Future<void> _saveStage3() {
+  Future<void> _saveStage3() async {
+    if (_requireHistoricalDate(LegalCaseStage.courtFiled, _courtFiledDate)) return;
     final filedDate = _courtFiledDate ?? _todayIso();
     final principal = _parseDoubleInput(_claimedPrincipalCtrl.text);
     final penalty = _parseDoubleInput(_claimedPenaltyCtrl.text);
     final duty = _parseDoubleInput(_claimedStateDutyCtrl.text);
     return _submitUpdate(
       {
-        'stage': LegalCaseStage.courtFiled.apiValue,
+        'stage': _stageForEdit(LegalCaseStage.courtFiled),
         'allow_retroactive': _allowRetroactive,
         'court_filed_date': filedDate,
         'court_name': _courtNameCtrl.text.trim(),
@@ -607,8 +624,9 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     );
   }
 
-  Future<void> _saveStage4({bool? overrideHasDecision}) {
+  Future<void> _saveStage4({bool? overrideHasDecision}) async {
     final hasDec = overrideHasDecision ?? _hasCourtDecision;
+    if (hasDec && _requireHistoricalDate(LegalCaseStage.courtDecision, _courtDecisionDate)) return;
     final decDate = _courtDecisionDate ?? _todayIso();
     if (!hasDec) {
       return _submitUpdate(
@@ -1022,7 +1040,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
                                       style: TextStyle(fontSize: 13),
                                     ),
                                     subtitle: Text(
-                                      'Открыть ввод любого этапа для ранее оформленных дел',
+                                      'Укажите фактические даты. Пропущенные этапы останутся без дат.',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         color: cs.onSurface.withAlpha(140),
@@ -1254,7 +1272,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     LegalCaseSummary s,
     bool canUpdate,
   ) {
-    final completed = s.stage.order >= LegalCaseStage.pretrialSent.order;
+    final completed = s.pretrialSentDate != null;
     final editable = canUpdate && !s.isRecovered;
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
@@ -1316,7 +1334,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     LegalCaseSummary s,
     bool canUpdate,
   ) {
-    final completed = s.stage.order >= LegalCaseStage.pretrialDelivered.order;
+    final completed = s.pretrialDeliveredDate != null;
     final unlocked = s.stage.order >= LegalCaseStage.pretrialSent.order || _allowRetroactive;
     final editable = canUpdate && unlocked && !s.isRecovered;
     return IosGlassCard(
@@ -1412,7 +1430,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
     LegalCaseSummary s,
     bool canUpdate,
   ) {
-    final completed = s.stage.order >= LegalCaseStage.courtFiled.order;
+    final completed = s.courtFiledDate != null;
     final unlocked =
         s.stage.order >= LegalCaseStage.pretrialDelivered.order || _allowRetroactive;
     final editable = canUpdate && unlocked && !s.isRecovered;
@@ -1432,7 +1450,7 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
           if (!unlocked) ...[
             const SizedBox(height: 6),
             Text(
-              'Откроется после Этапа 2 («Получено досудебное»).',
+              'Отметьте фактическую подачу после Этапа 2. Если более ранние этапы неизвестны, включите ретроспективный ввод.',
               style: TextStyle(
                 fontSize: 12,
                 color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
@@ -1440,6 +1458,10 @@ class _LegalCaseSheetState extends ConsumerState<LegalCaseSheet> {
             ),
           ] else ...[
             const SizedBox(height: 10),
+            const Text(
+              'Отметьте только состоявшуюся подачу. Копии заявления и приложений направьте должнику отдельно.',
+              style: TextStyle(fontSize: 12),
+            ),
             _buildDateSelectorTile(
               context,
               label: 'Дата направления в суд',

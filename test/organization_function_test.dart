@@ -153,6 +153,8 @@ void main() {
         ),
       );
       expect(find.textContaining('исключаются из начислений'), findsOneWidget);
+      expect(find.textContaining('При переходе в «УК + РСО» или «Только УК»'), findsOneWidget);
+      expect(find.textContaining('Ручное решение о снятии или возврате сохраняется'), findsOneWidget);
       expect(find.textContaining('снятые по этой причине'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

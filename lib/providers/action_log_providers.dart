@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/action_log_models.dart';
 import '../services/action_log_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -9,9 +10,10 @@ import '../services/tenant_service.dart';
 final actionLogListProvider = FutureProvider.autoDispose
     .family<List<ActionLogEntry>, ActionLogFilter>((ref, filter) async {
   // Перезапрашивать журнал при смене организации (multi-tenancy)
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final sub = ref.watch(realtimeEventBusProvider)
-      .onEntitiesCoalesced(const {'action_log', 'user'}, readsFromServer: true)
+      .onEntitiesCoalesced(const {'action_log', 'user', 'gis_contacts'}, readsFromServer: true)
       .listen((_) { if (ref.mounted) ref.invalidateSelf(); });
   ref.onDispose(sub.cancel);
   final service = ref.watch(actionLogServiceProvider);
@@ -30,6 +32,7 @@ final actionLogListProvider = FutureProvider.autoDispose
 /// Provider that fetches the list of users who have action log entries.
 final actionLogUsersProvider =
     FutureProvider.autoDispose<List<ActionLogUser>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final service = ref.watch(actionLogServiceProvider);
   return service.getActionLogUsers();

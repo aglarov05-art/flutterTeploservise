@@ -578,7 +578,7 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
                     initialDate: _period,
                     title: 'Период выгрузки показаний',
                   );
-                  if (picked != null) {
+                  if (mounted && picked != null) {
                     setState(() => _period = picked);
                     _runValidate();
                   }

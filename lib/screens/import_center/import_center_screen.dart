@@ -13,6 +13,7 @@ import '../../models/permission_key.dart';
 import '../../services/account_dossier_360_service.dart';
 import '../../services/accounts_bulk_service.dart';
 import '../../services/base_api_service.dart';
+import '../../services/snapshot_pagination.dart';
 import '../../services/data_import_service.dart';
 import '../../services/data_sync_service.dart';
 import '../../services/file_export_helper.dart';
@@ -421,13 +422,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   Future<void> _loadBoilerHouses() async {
     try {
-      final response = await ref.read(dioProvider).get(
+      final rows = await readDirectoryRows(
+        ref.read(dioProvider),
         '/boiler-houses/',
-        queryParameters: {'skip': 0, 'limit': 500},
+        isCurrent: () => mounted,
       );
-      if (response.data is! List) return;
-      final list = (response.data as List)
-          .whereType<Map>()
+      final list = rows
           .map(
             (e) => BoilerHouseOption(
               id: (e['id'] as num).toInt(),
@@ -516,7 +516,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         allowMultiple: multiple,
         withData: kIsWeb,
       );
-      if (picked == null || picked.files.isEmpty) return;
+      if (!mounted || picked == null || picked.files.isEmpty) return;
 
       setState(() {
         if (!multiple) _files.clear();
@@ -541,7 +541,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         await _inspectSelectedXlsFiles(allowAutoPeriod: true);
       }
     } catch (e) {
-      setState(() => _error = 'Ошибка выбора файла: $e');
+      if (mounted) setState(() => _error = 'Ошибка выбора файла: $e');
     }
   }
 
@@ -554,7 +554,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       );
       final pf = picked?.files.single;
       final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
-      if (upload == null) return;
+      if (!mounted || upload == null) return;
       setState(() {
         _xlsFile2 = upload;
         _invalidatePreview();
@@ -562,7 +562,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       });
       await _inspectSelectedXlsFiles(allowAutoPeriod: !_periodAutoDetected);
     } catch (e) {
-      setState(() => _error = 'Ошибка выбора второго файла: $e');
+      if (mounted) setState(() => _error = 'Ошибка выбора второго файла: $e');
     }
   }
 
@@ -616,7 +616,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       lastYear: 2035,
       title: 'Период начислений (месяц)',
     );
-    if (picked != null) {
+    if (mounted && picked != null) {
       setState(() {
         _selectedPeriod = DateTime(picked.year, picked.month, 1);
         _periodAutoDetected = false;
@@ -853,7 +853,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               _busy = false;
               _busyDryRun = false;
             });
-            _showInstallDependencyDialog(
+            _showMissingDependencyDialog(
               data['package_name']?.toString() ?? 'xlrd',
             );
           }
@@ -895,7 +895,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         policy,
         criticalDiagnostics: criticalDiagnostics,
       );
-      if (!confirmed) return null;
+      if (!mounted || !confirmed) return null;
     }
 
     setState(() {
@@ -933,13 +933,13 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             : const ['saved_location', 'account', 'payment_document', 'tariff'];
         // Фоново очищаем локальный кэш и подтягиваем инкрементальный срез,
         // не блокируя отображение уже полученного результата импорта.
+        final dataSync = ref.read(dataSyncServiceProvider);
+        final sync = ref.read(syncServiceProvider);
         unawaited(
           Future<void>(() async {
             try {
-              await ref
-                  .read(dataSyncServiceProvider)
-                  .performSystemReload(scopes: scopes);
-              await ref.read(syncServiceProvider).incrementalSync();
+              await dataSync.performSystemReload(scopes: scopes);
+              await sync.incrementalSync();
             } catch (_) {}
           }),
         );
@@ -952,7 +952,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           data['error_code'] == 'MISSING_DEPENDENCY') {
         if (mounted) {
           setState(() => _busy = false);
-          _showInstallDependencyDialog(
+          _showMissingDependencyDialog(
             data['package_name']?.toString() ?? 'xlrd',
           );
         }
@@ -1402,43 +1402,24 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     return ok == true;
   }
 
-  Future<void> _showInstallDependencyDialog(String packageName) async {
-    final install = await showDialog<bool>(
+  Future<void> _showMissingDependencyDialog(String packageName) async {
+    await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Зависимость не установлена'),
+        title: const Text('Сервер не готов к импорту'),
         content: Text(
-          'На сервере отсутствует библиотека "$packageName". Установить автоматически?',
+          'На сервере отсутствует библиотека «$packageName». '
+          'Попросите администратора добавить её в зависимости, '
+          'пересобрать серверный образ и повторите импорт.',
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Установить'),
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Понятно'),
           ),
         ],
       ),
     );
-    if (install != true || !mounted) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      await ref.read(importXlsServiceProvider).installDependency(packageName);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Пакет "$packageName" установлен')),
-        );
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = _errorText(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
   }
 
   Future<void> _showXlsHistory() async {
@@ -1743,12 +1724,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       scenarioTag: _scenario.scenarioTag,
                       policy: _currentPolicy,
                     );
-                    await _loadSavedForScenario(_scenario);
+                    if (mounted) await _loadSavedForScenario(_scenario);
                   },
                   onDeleteProfile: (id) async {
                     final storage = ref.read(importPolicyStorageProvider);
                     await storage.deleteProfile(id);
-                    await _loadSavedForScenario(_scenario);
+                    if (mounted) await _loadSavedForScenario(_scenario);
                   },
                 ),
               ],

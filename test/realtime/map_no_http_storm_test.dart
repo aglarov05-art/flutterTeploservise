@@ -1,6 +1,7 @@
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
@@ -72,6 +73,7 @@ void main() {
     late _CountingIncidentService incService;
 
     setUp(() {
+      SharedPreferences.setMockInitialValues({});
       db = AppDatabase.forTesting(NativeDatabase.memory());
       bhService = _CountingBoilerHouseService();
       locService = _CountingLocationService();

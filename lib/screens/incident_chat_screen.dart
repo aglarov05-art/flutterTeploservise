@@ -25,6 +25,7 @@ import '../utils/media_permission_helper.dart';
 import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../widgets/chat_report_dialog.dart';
+import '../widgets/incident_ai_reply.dart';
 import '../widgets/ios_ui.dart';
 import '../services/offline_blob_store.dart';
 import '../widgets/pending_photo_image.dart';
@@ -504,6 +505,11 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            IncidentAiReplyButton(
+              incidentId: widget.incidentId,
+              controller: _controller,
+              enabled: !_sending,
+            ),
             if (_hasPendingAttachment) ...[
               Container(
                 margin: const EdgeInsets.only(bottom: 8),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
+import '../database/offline_identity.dart';
 import '../models/incident_models.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
@@ -59,7 +60,10 @@ class IncidentFilterState {
 @Riverpod(keepAlive: true)
 class IncidentFilter extends _$IncidentFilter {
   @override
-  IncidentFilterState build() => IncidentFilterState();
+  IncidentFilterState build() {
+    ref.watch(offlineIdentityProvider);
+    return IncidentFilterState();
+  }
 
   void setQuickFilter(IncidentQuickFilter filter) => state = state.copyWith(quickFilter: filter);
   void setPeriod(IncidentPeriod period) => state = state.copyWith(period: period);

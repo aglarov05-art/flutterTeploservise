@@ -180,6 +180,9 @@ class MatcherSideState {
   final String? localityColumn;
   final String? streetColumn;
   final String? houseColumn;
+  final String? corpusColumn;
+  final String? buildingColumn;
+  final String? letterColumn;
   final String? apartmentColumn;
   final String? fiasColumn;
   /// Для kind == 'server_db': 'all' | 'unlinked' | 'linked'
@@ -196,12 +199,81 @@ class MatcherSideState {
     this.localityColumn,
     this.streetColumn,
     this.houseColumn,
+    this.corpusColumn,
+    this.buildingColumn,
+    this.letterColumn,
     this.apartmentColumn,
     this.fiasColumn,
     this.serverScope = 'all',
     this.boilerHouseId,
     this.serverPreview,
   });
+
+  /// Одна и та же разметка при загрузке книги и при ручной смене листа.
+  factory MatcherSideState.fromFile(
+    InspectedFileInfo info, {
+    required String kind,
+    MatcherSheetInfo? sheet,
+  }) {
+    String normalize(String text) => text.trim().toLowerCase()
+        .replaceAll('ё', 'е')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceFirst(RegExp(r'\.$'), '');
+    const addresses = [
+      'полный адрес', 'адрес', 'новый адрес', 'адрес помещения',
+      'адрес дома', 'адрес ожф', 'адрес объекта', 'адрес квартиры',
+      'адрес абонента', 'адрес проживания', 'адрес мкд', 'address',
+    ];
+    final selected = sheet ??
+        info.sheets.where((s) => s.columns.any((c) => addresses.contains(normalize(c)))).firstOrNull ??
+        info.sheets.firstOrNull;
+    final cols = selected?.columns ?? const <String>[];
+    final preview = selected?.previewRows ?? const <Map<String, dynamic>>[];
+    bool populated(String column) => preview.isEmpty || preview.any((row) {
+      final value = (row[column] ?? '').toString().trim().toLowerCase();
+      return !const {'', '-', '—', 'null', 'none', 'nan'}.contains(value);
+    });
+    String? find(List<String> names, {bool requireData = false}) {
+      for (final name in names) {
+        for (final c in cols) {
+          if (normalize(c) == name && (!requireData || populated(c))) return c;
+        }
+      }
+      return null;
+    }
+
+    final address = find(addresses, requireData: true);
+    final street = find(['улица', 'ул', 'наименование улицы', 'street']);
+    final house = find(['номер дома', '№ дома', 'дом', 'д', 'дом / корпус', 'house']);
+    final multi = street != null && house != null && address == null;
+    final unitHeader = RegExp(
+      r'^(?:(?:номер|№|n)\s*)?(?:кв(?:арт(?:ир[аы])?)?|пом(?:ещ(?:ени[ея])?)?|apt|flat)'
+      r'\.?(?:\s*/\s*(?:блока|квартиры|помещения))?(?:\s*(?:номер|№|no))?$',
+    );
+    return MatcherSideState(
+      kind: kind,
+      fileInfo: info,
+      sheetName: selected?.name,
+      columnMode: multi ? 'multi' : 'single',
+      addressColumn: address ?? find(addresses) ?? cols.firstOrNull,
+      localityColumn: find(['населенный пункт', 'город', 'н.п', 'нп', 'locality', 'city']),
+      streetColumn: street,
+      houseColumn: house,
+      corpusColumn: find(['номер корпуса', '№ корпуса', 'корпус', 'корп']),
+      buildingColumn: find(['номер строения', '№ строения', 'строение', 'стр']),
+      letterColumn: find(['литера', 'литер', 'лит']),
+      apartmentColumn: cols.where((c) => unitHeader.hasMatch(normalize(c)) && populated(c)).firstOrNull,
+      // В одной выгрузке бывают отдельные идентификаторы дома и улицы.
+      fiasColumn: find([
+        'фиас guid', 'фиас дома', 'фиас код дома', 'house_fias_id',
+        'fias_house_guid', 'фиас', 'fias', 'fias_guid', 'код фиас',
+      ]) ?? cols.where((c) {
+        final name = normalize(c);
+        return (name.contains('фиас') || name.contains('fias')) &&
+            (name.contains('дома') || name.contains('house'));
+      }).firstOrNull,
+    );
+  }
 
   MatcherSheetInfo? get currentSheet {
     final sheets = fileInfo?.sheets ?? const [];
@@ -219,6 +291,13 @@ class MatcherSideState {
   bool get isReady {
     if (isServerKind) {
       return (serverPreview?.totalCount ?? 1) > 0;
+    }
+    if (columnMode == 'multi') {
+      final columns = currentSheet?.columns ?? const <String>[];
+      if (!columns.contains(streetColumn) || !columns.contains(houseColumn) ||
+          streetColumn == houseColumn) {
+        return false;
+      }
     }
     if (kind == 'template') {
       return fileInfo?.templateKey != null;
@@ -245,10 +324,16 @@ class MatcherSideState {
         if (fileInfo?.templateKey != null) 'template_key': fileInfo!.templateKey,
         if (sheetName != null) 'sheet_name': sheetName,
         'column_mode': columnMode,
-        if (addressColumn != null) 'address_column': addressColumn,
-        if (localityColumn != null) 'locality_column': localityColumn,
-        if (streetColumn != null) 'street_column': streetColumn,
-        if (houseColumn != null) 'house_column': houseColumn,
+        if (columnMode == 'single' && addressColumn != null)
+          'address_column': addressColumn,
+        if (columnMode == 'multi') ...{
+          if (localityColumn != null) 'locality_column': localityColumn,
+          if (streetColumn != null) 'street_column': streetColumn,
+          if (houseColumn != null) 'house_column': houseColumn,
+          if (corpusColumn != null) 'corpus_column': corpusColumn,
+          if (buildingColumn != null) 'building_column': buildingColumn,
+          if (letterColumn != null) 'letter_column': letterColumn,
+        },
         if (apartmentColumn != null) 'apartment_column': apartmentColumn,
         if (fiasColumn != null) 'fias_column': fiasColumn,
         'server_scope': serverScope,
@@ -270,6 +355,12 @@ class MatcherSideState {
     bool clearStreetColumn = false,
     String? houseColumn,
     bool clearHouseColumn = false,
+    String? corpusColumn,
+    bool clearCorpusColumn = false,
+    String? buildingColumn,
+    bool clearBuildingColumn = false,
+    String? letterColumn,
+    bool clearLetterColumn = false,
     String? apartmentColumn,
     bool clearApartmentColumn = false,
     String? fiasColumn,
@@ -291,6 +382,9 @@ class MatcherSideState {
       streetColumn:
           clearStreetColumn ? null : (streetColumn ?? this.streetColumn),
       houseColumn: clearHouseColumn ? null : (houseColumn ?? this.houseColumn),
+      corpusColumn: clearCorpusColumn ? null : (corpusColumn ?? this.corpusColumn),
+      buildingColumn: clearBuildingColumn ? null : (buildingColumn ?? this.buildingColumn),
+      letterColumn: clearLetterColumn ? null : (letterColumn ?? this.letterColumn),
       apartmentColumn: clearApartmentColumn
           ? null
           : (apartmentColumn ?? this.apartmentColumn),
@@ -538,6 +632,7 @@ class MatcherCandidate {
 
 class MatcherRowItem {
   final int rowIndex;
+  final String? updatedAt;
   final String rawAddress;
   final String? workingQuery;
   final Map<String, dynamic> originalRow;
@@ -563,6 +658,7 @@ class MatcherRowItem {
 
   const MatcherRowItem({
     required this.rowIndex,
+    this.updatedAt,
     required this.rawAddress,
     this.workingQuery,
     this.originalRow = const {},
@@ -593,6 +689,7 @@ class MatcherRowItem {
 
   factory MatcherRowItem.fromJson(Map<String, dynamic> json) => MatcherRowItem(
         rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
+        updatedAt: json['updated_at']?.toString(),
         rawAddress: json['raw_address'] as String? ?? '',
         workingQuery: json['working_query'] as String?,
         originalRow:
@@ -823,11 +920,13 @@ class CustomAbbreviation {
   final int id;
   final String abbr;
   final String expansion;
+  final String? updatedAt;
 
   const CustomAbbreviation({
     required this.id,
     required this.abbr,
     required this.expansion,
+    this.updatedAt,
   });
 
   factory CustomAbbreviation.fromJson(Map<String, dynamic> json) =>
@@ -835,6 +934,7 @@ class CustomAbbreviation {
         id: (json['id'] as num?)?.toInt() ?? 0,
         abbr: json['abbr'] as String? ?? '',
         expansion: json['expansion'] as String? ?? '',
+        updatedAt: json['updated_at']?.toString(),
       );
 }
 

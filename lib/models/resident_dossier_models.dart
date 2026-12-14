@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../utils/api_json.dart';
 
 class DossierCodeLabel {
   final String code;
@@ -99,13 +100,13 @@ class DossierAccountBrief {
 
   factory DossierAccountBrief.fromJson(Map<String, dynamic> j) =>
       DossierAccountBrief(
-        id: (j['id'] as num).toInt(),
+        id: requireApiInt(j['id'], 'id'),
         accountNumber: '${j['account_number'] ?? ''}',
         fio: j['fio'] as String?,
         address: j['address'] as String?,
-        locationId: (j['location_id'] as num?)?.toInt(),
+        locationId: asIntOrNull(j['location_id']),
         locationName: j['location_name'] as String?,
-        area: (j['area'] as num?)?.toDouble(),
+        area: asDoubleOrNull(j['area']),
       );
 }
 
@@ -190,8 +191,8 @@ class ResidentDossierProfile {
 
   factory ResidentDossierProfile.fromJson(Map<String, dynamic> j) =>
       ResidentDossierProfile(
-        id: (j['id'] as num?)?.toInt(),
-        accountId: (j['account_id'] as num).toInt(),
+        id: asIntOrNull(j['id']),
+        accountId: requireApiInt(j['account_id'], 'account_id'),
         exists: j['exists'] == true,
         lastName: j['last_name'] as String?,
         firstName: j['first_name'] as String?,
@@ -216,8 +217,8 @@ class ResidentDossierProfile {
         ownershipStartDate: j['ownership_start_date'] as String?,
         egrnNumber: j['egrn_number'] as String?,
         cadastralNumber: j['cadastral_number'] as String?,
-        registeredCount: (j['registered_count'] as num?)?.toInt(),
-        residingCount: (j['residing_count'] as num?)?.toInt(),
+        registeredCount: asIntOrNull(j['registered_count']),
+        residingCount: asIntOrNull(j['residing_count']),
         pdConsentAccepted: j['pd_consent_accepted'] == true,
         pdConsentAt: j['pd_consent_at'] as String?,
         pdConsentVersion: j['pd_consent_version'] as String?,
@@ -276,13 +277,13 @@ class ResidentDocumentItem {
 
   factory ResidentDocumentItem.fromJson(Map<String, dynamic> j) =>
       ResidentDocumentItem(
-        id: (j['id'] as num).toInt(),
-        accountId: (j['account_id'] as num).toInt(),
+        id: requireApiInt(j['id'], 'id'),
+        accountId: requireApiInt(j['account_id'], 'account_id'),
         docType: '${j['doc_type'] ?? 'other'}',
         docTypeLabel: '${j['doc_type_label'] ?? j['doc_type'] ?? ''}',
         originalFilename: '${j['original_filename'] ?? 'document'}',
         mimeType: '${j['mime_type'] ?? 'application/octet-stream'}',
-        fileSize: (j['file_size'] as num?)?.toInt() ?? 0,
+        fileSize: asIntOrNull(j['file_size']) ?? 0,
         uploadedByRole: '${j['uploaded_by_role'] ?? 'resident'}',
         status: '${j['status'] ?? 'pending'}',
         adminComment: j['admin_comment'] as String?,
@@ -308,9 +309,9 @@ class DossierCompleteness {
 
   factory DossierCompleteness.fromJson(Map<String, dynamic> j) =>
       DossierCompleteness(
-        percent: (j['percent'] as num?)?.toInt() ?? 0,
-        filledCount: (j['filled_count'] as num?)?.toInt() ?? 0,
-        totalCount: (j['total_count'] as num?)?.toInt() ?? 0,
+        percent: asIntOrNull(j['percent']) ?? 0,
+        filledCount: asIntOrNull(j['filled_count']) ?? 0,
+        totalCount: asIntOrNull(j['total_count']) ?? 0,
         missingFields: (j['missing_fields'] as List? ?? const [])
             .map((e) => '$e')
             .toList(),
@@ -373,8 +374,8 @@ class ResidentDossierBundle {
                 .toList() ??
             kDefaultOwnershipTypes,
         maxFileSizeBytes:
-            (j['max_file_size_bytes'] as num?)?.toInt() ?? 15 * 1024 * 1024,
-        maxDocsPerAccount: (j['max_docs_per_account'] as num?)?.toInt() ?? 30,
+            asIntOrNull(j['max_file_size_bytes']) ?? 15 * 1024 * 1024,
+        maxDocsPerAccount: asIntOrNull(j['max_docs_per_account']) ?? 30,
       );
 }
 
@@ -406,16 +407,16 @@ class DossierQueueItem {
   });
 
   factory DossierQueueItem.fromJson(Map<String, dynamic> j) => DossierQueueItem(
-        accountId: (j['account_id'] as num).toInt(),
+        accountId: requireApiInt(j['account_id'], 'account_id'),
         accountNumber: '${j['account_number'] ?? ''}',
         fio: j['fio'] as String?,
         address: j['address'] as String?,
         locationName: j['location_name'] as String?,
         reviewStatus: '${j['review_status'] ?? 'draft'}',
         pdConsentAccepted: j['pd_consent_accepted'] == true,
-        completenessPercent: (j['completeness_percent'] as num?)?.toInt() ?? 0,
-        docsCount: (j['docs_count'] as num?)?.toInt() ?? 0,
-        pendingDocsCount: (j['pending_docs_count'] as num?)?.toInt() ?? 0,
+        completenessPercent: asIntOrNull(j['completeness_percent']) ?? 0,
+        docsCount: asIntOrNull(j['docs_count']) ?? 0,
+        pendingDocsCount: asIntOrNull(j['pending_docs_count']) ?? 0,
         updatedByResidentAt: j['updated_by_resident_at'] as String?,
       );
 }
@@ -442,12 +443,12 @@ class DossierQueuePage {
           .map((e) =>
               DossierQueueItem.fromJson((e as Map).cast<String, dynamic>()))
           .toList(),
-      total: (j['total'] as num?)?.toInt() ?? 0,
-      pendingProfiles: (counts['pending_profiles'] as num?)?.toInt() ?? 0,
+      total: asIntOrNull(j['total']) ?? 0,
+      pendingProfiles: asIntOrNull(counts['pending_profiles']) ?? 0,
       pendingDocumentsAccounts:
-          (counts['pending_documents_accounts'] as num?)?.toInt() ?? 0,
+          asIntOrNull(counts['pending_documents_accounts']) ?? 0,
       totalPendingAccounts:
-          (counts['total_pending_accounts'] as num?)?.toInt() ?? 0,
+          asIntOrNull(counts['total_pending_accounts']) ?? 0,
     );
   }
 }

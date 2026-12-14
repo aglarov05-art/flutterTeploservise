@@ -2,11 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../services/snapshot_pagination.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -338,7 +341,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       BuildContext context, Map<String, dynamic> t, Color color) {
     final cs = Theme.of(context).colorScheme;
     final isActive = t['is_active'] == true;
-    final rate = (t['rate'] as num?)?.toDouble() ?? 0;
+    final rate = asDoubleOrNull(t['rate']) ?? 0;
     final unitLabel = unitLabels[t['unit']] ?? t['unit'] ?? '';
     final locationName = t['location_name'] ?? 'Все дома';
     final effectiveFrom = t['effective_from'] ?? '';
@@ -495,7 +498,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     String selectedUnit = (existing?['unit'] as String?) ?? 'per_sqm';
     final rateCtrl = TextEditingController(
       text: existing != null
-          ? (existing['rate'] as num?)?.toStringAsFixed(2) ?? ''
+          ? asDoubleOrNull(existing['rate'])?.toStringAsFixed(2) ?? ''
           : '',
     );
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
@@ -567,7 +570,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       }
     }
 
-    await showDialog<bool>(
+    await showControlledDialog<bool>(
+      controllers: [rateCtrl, noteCtrl, fromCtrl, toCtrl],
       context: context,
       builder: (ctx) => LiveBillingForm(
         entity: 'tariff',
@@ -766,7 +770,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       firstDate: DateTime(2000),
       lastDate: DateTime(2100),
     );
-    if (picked != null) {
+    if (ctx.mounted && picked != null) {
       ctrl.text = picked.toIso8601String().substring(0, 10);
     }
   }
@@ -775,19 +779,20 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       void Function(int?, String) onSelect) async {
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/',
-          queryParameters: {'limit': 1000, 'assigned_only': true});
-      if (resp.statusCode != 200) return;
-
-      final locations = (resp.data as List).cast<Map<String, dynamic>>();
+      final locations = await readDirectoryRows(
+        dio,
+        '/locations/',
+        isCurrent: () => mounted && ctx.mounted,
+      );
 
       if (!ctx.mounted) return;
 
-      await showDialog(
+      final searchCtrl = TextEditingController();
+      var filtered = locations;
+      await showControlledDialog(
+        controllers: [searchCtrl],
         context: ctx,
         builder: (dlgCtx) {
-          final searchCtrl = TextEditingController();
-          var filtered = locations;
           return StatefulBuilder(
             builder: (dlgCtx, setState) => AlertDialog(
               title: const Text('Выбор дома'),
@@ -914,7 +919,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
 
     try {
       final dio = ref.read(dioProvider);

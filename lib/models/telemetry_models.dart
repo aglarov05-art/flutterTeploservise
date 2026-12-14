@@ -653,6 +653,7 @@ class TelemetryEventsJournalModel {
 }
 
 class BoilerTelemetryConfigModel {
+  final String? updatedAt;
   final int? id;
   final int boilerHouseId;
   final String tempCurveCode;
@@ -680,6 +681,7 @@ class BoilerTelemetryConfigModel {
   final String? activeScenarioCode;
 
   const BoilerTelemetryConfigModel({
+    this.updatedAt,
     this.id,
     required this.boilerHouseId,
     this.tempCurveCode = '95_70',
@@ -713,6 +715,7 @@ class BoilerTelemetryConfigModel {
     final rawRoles = json['escalation_role_ids'] as List<dynamic>? ?? const [];
     final rawUsers = json['escalation_user_ids'] as List<dynamic>? ?? const [];
     return BoilerTelemetryConfigModel(
+      updatedAt: json['updated_at']?.toString(),
       id: _asInt(json['id']),
       boilerHouseId: _asInt(json['boiler_house_id']) ?? 0,
       tempCurveCode: (json['temp_curve_code'] ?? '95_70').toString(),
@@ -2004,6 +2007,7 @@ class BoilerHouseMaintenanceOverviewModel {
 // =============================================================================
 
 class IncidentTelemetryVerificationModel {
+  final String? updatedAt;
   final int id;
   final int incidentId;
   final int? boilerHouseId;
@@ -2032,6 +2036,7 @@ class IncidentTelemetryVerificationModel {
   final DateTime? relapseNotifiedAt;
 
   const IncidentTelemetryVerificationModel({
+    this.updatedAt,
     required this.id,
     required this.incidentId,
     this.boilerHouseId,
@@ -2096,6 +2101,7 @@ class IncidentTelemetryVerificationModel {
   factory IncidentTelemetryVerificationModel.fromJson(Map<String, dynamic> json) {
     final evIdsRaw = json['matched_event_ids'] as List<dynamic>? ?? const [];
     return IncidentTelemetryVerificationModel(
+      updatedAt: json['updated_at']?.toString(),
       id: _asInt(json['id']) ?? 0,
       incidentId: _asInt(json['incident_id']) ?? 0,
       boilerHouseId: _asInt(json['boiler_house_id']),
@@ -2298,6 +2304,7 @@ class CommissioningPointModel {
 }
 
 class BoilerTelemetryCommissioningModel {
+  final String? updatedAt;
   final int boilerHouseId;
   final String boilerHouseAddress;
   final int currentStage;
@@ -2312,6 +2319,7 @@ class BoilerTelemetryCommissioningModel {
   final DateTime? verifiedAt;
 
   const BoilerTelemetryCommissioningModel({
+    this.updatedAt,
     required this.boilerHouseId,
     this.boilerHouseAddress = '',
     this.currentStage = 1,
@@ -2329,6 +2337,7 @@ class BoilerTelemetryCommissioningModel {
   factory BoilerTelemetryCommissioningModel.fromJson(Map<String, dynamic> json) {
     final pts = json['points'] as List<dynamic>? ?? const [];
     return BoilerTelemetryCommissioningModel(
+      updatedAt: json['updated_at']?.toString(),
       boilerHouseId: _asInt(json['boiler_house_id']) ?? 0,
       boilerHouseAddress: (json['boiler_house_address'] ?? '').toString(),
       currentStage: _asInt(json['current_stage']) ?? 1,

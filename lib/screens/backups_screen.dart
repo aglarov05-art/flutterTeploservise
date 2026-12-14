@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/organization_models.dart';
 import '../services/backup_service.dart';
 import '../providers/connectivity_provider.dart';
@@ -12,10 +13,12 @@ import '../services/full_dump_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/sync_service.dart';
 import '../utils/app_theme.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 
 final backupsProvider =
-    FutureProvider.family<BackupList, int>((ref, orgId) async {
+    FutureProvider.autoDispose.family<BackupList, int>((ref, orgId) async {
+  ref.watch(offlineIdentityProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
       .onEntitiesCoalesced({'backup'}, readsFromServer: true)
@@ -31,7 +34,8 @@ final backupsProvider =
 });
 
 final fullDumpManifestPreviewProvider =
-    FutureProvider<FullDumpManifestPreview>((ref) async {
+    FutureProvider.autoDispose<FullDumpManifestPreview>((ref) async {
+  ref.watch(offlineIdentityProvider);
   return ref.watch(fullDumpServiceProvider).fetchServerManifestPreview();
 });
 
@@ -139,6 +143,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
             _orgId,
             note: note.isEmpty ? null : note,
           );
+      if (!mounted) return;
       ref.invalidate(backupsProvider(_orgId));
       _toastSuccess('Копия создана: ${info.totalRows} записей, ${info.sizeLabel}');
     } catch (e) {
@@ -150,7 +155,8 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
 
   Future<String?> _askNote() async {
     final controller = TextEditingController();
-    final result = await showDialog<String>(
+    return showControlledDialog<String>(
+      controllers: [controller],
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Создать копию'),
@@ -180,8 +186,6 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         ],
       ),
     );
-    controller.dispose();
-    return result;
   }
 
   Future<void> _restore(BackupInfo backup) async {
@@ -239,16 +243,16 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
         ],
       ),
     );
-    if (confirmed != true) return;
-
+    if (!mounted || confirmed != true) return;
     setState(() => _busy = true);
     try {
+      final dataSync = ref.read(dataSyncServiceProvider);
+      final sync = ref.read(syncServiceProvider);
       final result =
           await ref.read(backupServiceProvider).restore(_orgId, backup.backupId);
-      await ref
-          .read(dataSyncServiceProvider)
-          .performSystemReload(organizationId: _orgId);
-      ref.read(syncServiceProvider).incrementalSync();
+      await dataSync.performSystemReload(organizationId: _orgId);
+      sync.incrementalSync();
+      if (!mounted) return;
       ref.invalidate(backupsProvider(_orgId));
       setState(() => _lastSafetyId = result.safetyBackupId);
       if (mounted) {
@@ -275,14 +279,16 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
 
   /// Возврат к состоянию до откката — на случай, если откатились зря.
   Future<void> _undoRestore(String safetyId) async {
+    if (!mounted) return;
     setState(() => _busy = true);
     try {
+      final dataSync = ref.read(dataSyncServiceProvider);
+      final sync = ref.read(syncServiceProvider);
       final result =
           await ref.read(backupServiceProvider).restore(_orgId, safetyId);
-      await ref
-          .read(dataSyncServiceProvider)
-          .performSystemReload(organizationId: _orgId);
-      ref.read(syncServiceProvider).incrementalSync();
+      await dataSync.performSystemReload(organizationId: _orgId);
+      sync.incrementalSync();
+      if (!mounted) return;
       ref.invalidate(backupsProvider(_orgId));
       setState(() => _lastSafetyId = result.safetyBackupId);
       _toastSuccess('Возвращено состояние до откката: '
@@ -303,11 +309,12 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!confirmed) return;
+    if (!mounted || !confirmed) return;
 
     setState(() => _busy = true);
     try {
       await ref.read(backupServiceProvider).delete(_orgId, backup.backupId);
+      if (!mounted) return;
       ref.invalidate(backupsProvider(_orgId));
       _toastSuccess('Копия удалена');
     } catch (e) {

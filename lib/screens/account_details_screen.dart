@@ -12,6 +12,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
@@ -137,7 +138,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _load({bool silent = false}) async {
-    if (_closedOnDelete) return;
+    if (!mounted || _closedOnDelete) return;
     final request = ++_request;
     _refreshing = true;
     if (!silent) {
@@ -593,7 +594,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     );
     var confirmed = item?.confirmed ?? true;
 
-    final saved = await showDialog<bool>(
+    final saved = await showControlledDialog<bool>(
+      controllers: [number, area, cadastral, egrpConditional, egrpRegNumber, egrpRegDate],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) => AlertDialog(
@@ -668,7 +670,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         ),
       ),
     );
-    if (saved != true) return;
+    if (!mounted || saved != true) return;
     if (number.text.trim().isEmpty) {
       _toast('Укажите номер комнаты', error: true);
       return;
@@ -704,7 +706,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _deleteRoom(GisRoom item) async {
-    if (!await _confirm('Удалить комнату №${item.number}?')) return;
+    if (!await _confirm('Удалить комнату №${item.number}?') || !mounted) return;
     try {
       await ref.read(gisDetailsServiceProvider).deleteRoom(item.id!);
       await _load();
@@ -732,7 +734,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         : '${d.day.toString().padLeft(2, '0')}.'
             '${d.month.toString().padLeft(2, '0')}.${d.year}';
 
-    final saved = await showDialog<bool>(
+    final saved = await showControlledDialog<bool>(
+      controllers: [identifier, number],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialog) {
@@ -820,7 +823,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                         firstDate: DateTime(1990),
                         lastDate: DateTime(2100),
                       );
-                      if (picked != null) setDialog(() => signed = picked);
+                      if (ctx.mounted && picked != null) setDialog(() => signed = picked);
                     },
                   ),
                   if (isWaste)
@@ -837,7 +840,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                           firstDate: DateTime(1990),
                           lastDate: DateTime(2100),
                         );
-                        if (picked != null) setDialog(() => effective = picked);
+                        if (ctx.mounted && picked != null) setDialog(() => effective = picked);
                       },
                     ),
                 ],
@@ -855,7 +858,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
         },
       ),
     );
-    if (saved != true) return;
+    if (!mounted || saved != true) return;
 
     final isSocial = basisType.contains('социального найма');
     final isSupply = basisType.contains('ресурсоснабжения');
@@ -891,7 +894,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   }
 
   Future<void> _deleteBasis(AccountBasis item) async {
-    if (!await _confirm('Удалить основание?')) return;
+    if (!await _confirm('Удалить основание?') || !mounted) return;
     try {
       await ref.read(gisDetailsServiceProvider).deleteBasis(item.id!);
       await _load();

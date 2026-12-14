@@ -3,7 +3,7 @@ import 'package:flutter/material.dart' show SnackBar, Text;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
-import '../main.dart' show scaffoldMessengerKey;
+import '../utils/global_snack.dart' show scaffoldMessengerKey;
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
@@ -451,6 +451,7 @@ class OfflineMutationInterceptor extends Interceptor {
             'token',
             'access_token',
             'refresh_token',
+            'groq_api_key',
           }.contains(k),
         )) {
       return null;

@@ -286,14 +286,16 @@ class _TwinEfficiencyTabState extends ConsumerState<TwinEfficiencyTab>
       await ref.read(telemetryServiceProvider).updateEfficiencyBenchmarks(
             widget.boilerHouseId,
             updated,
+            ifUnmodifiedSince: current.updatedAt?.toUtc().toIso8601String(),
           );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Нормативы и тарифы сохранены')),
         );
       }
+      if (!mounted) return;
       await _load();
-      if (_summary != null) {
+      if (mounted && _summary != null) {
         await _loadSummary();
       }
     } catch (e) {

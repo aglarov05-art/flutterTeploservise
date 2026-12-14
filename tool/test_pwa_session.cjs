@@ -13,8 +13,16 @@ const url = 'http://127.0.0.1:' + port + '/';
 function observeBootstrap(page) {
   let accountId;
   const documentAccounts = new Set();
+  const sections = new Map();
   const observe = data => {
+    if (process.env.PWA_TRACE_SYNC && data?.sections) {
+      console.log('Sync status counts', data.sections.accounts?.count, data.sections.payment_documents?.count);
+    }
     if (!Array.isArray(data?.items)) return;
+    if (process.env.PWA_TRACE_SYNC && ['accounts', 'payment_documents'].includes(data.section)) {
+      console.log('Bootstrap counts', data.section, data.items.length);
+    }
+    sections.set(data.section, (sections.get(data.section) || 0) + data.items.length);
     if (data.section === 'accounts') {
       const account = data.items.find(a => a.fio === marker && a.account_number === '009314');
       if (account) accountId = account.id;
@@ -23,7 +31,11 @@ function observeBootstrap(page) {
     }
   };
   page.on('response', response => {
-    if (response.ok() && new URL(response.url()).pathname === '/api/v1/sync/bootstrap') {
+    const path = new URL(response.url()).pathname;
+    if (process.env.PWA_TRACE_SYNC && path.startsWith('/api/v1/sync/')) {
+      console.log('Sync HTTP', path.split('/')[4], response.status());
+    }
+    if (response.ok() && ['/api/v1/sync/bootstrap', '/api/v1/sync/status'].includes(path)) {
       response.json().then(observe).catch(() => {}); // logout may cancel the response
     }
   });
@@ -37,7 +49,12 @@ function observeBootstrap(page) {
   return async () => {
     const deadline = Date.now() + 45000;
     while (!accountId || !documentAccounts.has(accountId)) {
-      assert(Date.now() < deadline, 'Bootstrap did not deliver the test account and its payment document');
+      if (Date.now() >= deadline) {
+        // Log only section counts, never resident names, account ids or documents.
+        throw Error('Bootstrap did not deliver the test account and its payment document. ' +
+          `Observed account=${!!accountId}, linked document=${documentAccounts.has(accountId)}, ` +
+          `rows by section=${JSON.stringify(Object.fromEntries(sections))}`);
+      }
       await page.waitForTimeout(100);
     }
   };
@@ -208,6 +225,7 @@ async function main() {
         await login(username);
       };
       await checkMap(marker, 1, other);
+      if (process.env.PWA_TRACE_SYNC) console.log('Switch A to B');
       await switchAccount(process.env.PWA_OTHER_LOGIN);
       await checkMap(other, 2, marker);
 

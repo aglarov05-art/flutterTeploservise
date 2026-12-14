@@ -240,6 +240,7 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         smartDefaultTo = pickDefaultReportPeriod(bpMaps);
       } catch (_) {}
 
+      if (!mounted || request != _periodsRequest) return;
       if (periods.isEmpty) {
         final resp = await dio.get(
           '/payment-documents/periods',
@@ -1118,12 +1119,15 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
         dio,
         selected,
         isCurrent: () => mounted,
-        onCompleted: (section) => setState(() {
-          _progressLabel = sectionDefinitions.firstWhere(
-            (s) => s.key == section, orElse: () => sectionDefinitions.first,
-          ).title;
-          _progress = ++done / total;
-        }),
+        onCompleted: (section) {
+          if (!mounted) return;
+          setState(() {
+            _progressLabel = sectionDefinitions.firstWhere(
+              (s) => s.key == section, orElse: () => sectionDefinitions.first,
+            ).title;
+            _progress = ++done / total;
+          });
+        },
       );
       if (!mounted) return;
       setState(() { _isGenerating = false; _showResult = true; });

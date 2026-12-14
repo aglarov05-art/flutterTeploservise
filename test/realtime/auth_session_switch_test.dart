@@ -232,20 +232,15 @@ void main() {
         final adapter = FakeAdapter();
         final dio = fakeDio(adapter);
         final reachability = _Reachability();
-        final dbs = <String, AppDatabase>{};
-        addTearDown(() async {
-          for (final db in dbs.values) {
-            await db.close();
-          }
-        });
+        final closing = <Future<void>>[];
+        addTearDown(() => Future.wait(closing));
         final container = ProviderContainer(
           overrides: [
             databaseProvider.overrideWith((ref) {
-              final key = ref.watch(offlineIdentityProvider).folder;
-              return dbs.putIfAbsent(
-                key,
-                () => AppDatabase.forTesting(NativeDatabase.memory()),
-              );
+              ref.watch(offlineIdentityProvider);
+              final db = AppDatabase.forTesting(NativeDatabase.memory());
+              ref.onDispose(() => closing.add(db.close()));
+              return db;
             }),
             secureStorageServiceProvider.overrideWithValue(storage),
             deviceIdServiceProvider.overrideWithValue(device),
@@ -333,6 +328,14 @@ void main() {
         expect(container.read(offlineIdentityProvider).org, 20);
         expect(container.read(offlineIdentityProvider).user, 2);
         expect(container.read(databaseProvider), isNot(same(first)));
+        expect(closing, isNotEmpty);
+        await Future.wait(closing);
+        expect(
+          await container.read(databaseProvider).customSelect(
+            "SELECT last_action_id FROM sync_metadata WHERE sync_key='offline_owner'",
+          ).map((row) => row.read<int>('last_action_id')).getSingle(),
+          2,
+        );
         expect(UserCacheService.current?.id, 2);
         expect(storage.access, _token(2));
         expect(storage.refresh, 'local-2');

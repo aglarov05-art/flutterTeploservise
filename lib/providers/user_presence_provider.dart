@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' as dev;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/api_models.dart';
 import '../services/avatar_cache_service.dart';
 import '../services/background_process_gate.dart';
@@ -153,6 +154,7 @@ class UsersNotifier extends Notifier<UsersState> {
     final generation = ++_generation;
     ++_request;
     _refreshing = false;
+    ref.watch(offlineIdentityProvider);
     final orgId = ref.watch(currentOrganizationProvider);
     ref.watch(userServiceProvider);
 
@@ -594,6 +596,7 @@ class UsersNotifier extends Notifier<UsersState> {
 
   /// Toggle user active/deactive status via API
   Future<bool> toggleUserActive(int userId, bool activate) async {
+    final session = ref;
     try {
       final userService = ref.read(userServiceProvider);
       if (activate) {
@@ -602,6 +605,7 @@ class UsersNotifier extends Notifier<UsersState> {
         await userService.deactivateUser(userId);
       }
 
+      if (!session.mounted) return false;
       // Optimistic update: update local state immediately
       // (The WebSocket event will also arrive and reinforce this)
       final newUsers = state.users.map((u) {

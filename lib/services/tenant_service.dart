@@ -29,6 +29,11 @@ class TenantService {
 
   /// Кэш в памяти: открытие БД не может ждать SharedPreferences.
   static int? _cached;
+
+  // In-flight requests must not survive logout and a second login, even
+  // when the second employee belongs to the same organization.
+  static int _sessionGeneration = 0;
+  static int get sessionGeneration => _sessionGeneration;
   static bool _superadmin = false;
   static OrganizationFunction _orgFunction = OrganizationFunction.both;
 
@@ -51,6 +56,7 @@ class TenantService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final value = prefs.getInt(_prefsKey);
+      if (value != _cached) _sessionGeneration++;
       _cached = value;
       _superadmin = prefs.getBool(_superadminKey) ?? false;
       _orgFunction =
@@ -72,6 +78,7 @@ class TenantService {
     bool isSuperadmin = false,
     OrganizationFunction? organizationFunction,
   }) async {
+    _sessionGeneration++;
     _cached = orgId;
     _superadmin = isSuperadmin;
     if (orgId == null) {

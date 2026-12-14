@@ -152,6 +152,36 @@ void main() {
   });
 
   test(
+    'Settings catch-up expires bot configuration and derived lists but keeps the session',
+    () async {
+      final store = container.read(offlineCacheStoreProvider);
+      final data = container.read(dataSyncServiceProvider);
+      const affected = [
+        'bot/settings',
+        'dialogs/8',
+        'recipients',
+        'monthly-report',
+      ];
+      for (final path in affected) {
+        await store.putHttp(path, '/whatsapp/$path', '{}', 200);
+      }
+      await store.putHttp('session', '/whatsapp/session/status', '{}', 200);
+      expect(
+        await data.processAction({
+          'entity_type': 'whatsapp_settings',
+          'action_type': 'update',
+          'entity_id': 1,
+        }),
+        isTrue,
+      );
+      for (final path in affected) {
+        expect(await store.getHttp(path), isNull, reason: path);
+      }
+      expect(await store.getHttp('session'), isNotNull);
+    },
+  );
+
+  test(
     'Campaign and proxy updates expire the affected offline responses',
     () async {
       final store = container.read(offlineCacheStoreProvider);

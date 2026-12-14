@@ -47,7 +47,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   final TextEditingController _searchController = TextEditingController();
 
   bool _matchesLocationSearch(SavedLocationResponse loc) {
-    if (loc.isOffBalanceFor(hasRso: ref.read(currentOrganizationFunctionProvider).hasRso)) {
+    if (loc.isOffBalanceFor(isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly)) {
       return false;
     }
     final q = _searchQuery.trim().toLowerCase();
@@ -401,6 +401,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           final forceResult = await svc.bulkDeleteLocations(
             skippedIds, force: true,
           );
+          if (!mounted) return;
           final forceDeleted = forceResult['deleted'] as int? ?? 0;
 
           setState(() {
@@ -422,6 +423,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         }
       }
 
+      if (!mounted) return;
       // Без force-retry — просто показываем результат первого прохода.
       setState(() {
         _selectionMode = false;
@@ -462,8 +464,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       ),
     );
     if (!mounted || result == null) return;
-    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
-    if (hasRso && result.isOffBalanceFor(hasRso: hasRso)) {
+    final isRsoOnly = ref.read(currentOrganizationFunctionProvider).isRsoOnly;
+    if (result.isOffBalanceFor(isRsoOnly: isRsoOnly)) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text('Дом «${result.name}» сохранён в разделе «Снятые с баланса».'),
         action: SnackBarAction(label: 'Открыть', onPressed: _openOffBalance),
@@ -576,7 +578,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       },
     );
 
-    if (applied) {
+    if (mounted && applied) {
       setState(() {
         _selectionMode = false;
         _selectedIds.clear();
@@ -703,8 +705,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         title: _searchQuery.isNotEmpty ? 'Ничего не найдено' : 'Адресов нет',
         subtitle: _searchQuery.isNotEmpty
             ? 'Попробуйте изменить запрос'
-            : ref.read(currentOrganizationFunctionProvider).hasRso
-                ? 'Дома без котельной доступны в разделе «Снятые с баланса».'
+            : ref.read(currentOrganizationFunctionProvider).isRsoOnly
+                ? 'Проверьте дома без котельной в разделе «Снятые с баланса».'
                 : 'Добавьте адрес нажав + в правом верхнем углу',
       );
     }

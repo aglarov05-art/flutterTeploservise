@@ -1,3 +1,4 @@
+import '../utils/api_json.dart';
 import 'whatsapp_broadcast_models.dart';
 
 class AccountDossier360Response {
@@ -70,7 +71,7 @@ class PossibleOtherResidentItem {
       phone: json['phone']?.toString(),
       email: json['email']?.toString(),
       source: json['source']?.toString(),
-      appealsCount: (json['appeals_count'] as num?)?.toInt() ?? 1,
+      appealsCount: asIntOrNull(json['appeals_count']) ?? 1,
       firstSeenAt: json['first_seen_at']?.toString(),
       lastSeenAt: json['last_seen_at']?.toString(),
       note: json['note']?.toString(),
@@ -129,19 +130,19 @@ class Account360Header {
 
   factory Account360Header.fromJson(Map<String, dynamic> json) {
     return Account360Header(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: asIntOrNull(json['id']) ?? 0,
       accountNumber: json['account_number']?.toString() ?? '—',
       fio: json['fio']?.toString(),
       address: json['address']?.toString(),
-      locationId: (json['location_id'] as num?)?.toInt(),
+      locationId: asIntOrNull(json['location_id']),
       locationName: json['location_name']?.toString(),
       phone: json['phone']?.toString(),
       phoneDisplay: json['phone_display']?.toString(),
       email: json['email']?.toString(),
-      area: (json['area'] as num?)?.toDouble(),
-      livingArea: (json['living_area'] as num?)?.toDouble(),
-      heatedArea: (json['heated_area'] as num?)?.toDouble(),
-      residentsCount: (json['residents_count'] as num?)?.toInt(),
+      area: asDoubleOrNull(json['area']),
+      livingArea: asDoubleOrNull(json['living_area']),
+      heatedArea: asDoubleOrNull(json['heated_area']),
+      residentsCount: asIntOrNull(json['residents_count']),
       serviceType: json['service_type']?.toString(),
       status: json['status']?.toString(),
       jkuIdentifier: json['jku_identifier']?.toString(),
@@ -236,7 +237,7 @@ class Account360ResidentProfile {
       actualAddress: json['actual_address']?.toString(),
       cadastralNumber: json['cadastral_number']?.toString(),
       egrnNumber: json['egrn_number']?.toString(),
-      documentsCount: (json['documents_count'] as num?)?.toInt() ?? 0,
+      documentsCount: asIntOrNull(json['documents_count']) ?? 0,
       courtReady: json['court_ready'] == true,
       missingCourtFields: ((json['missing_court_fields'] as List?) ?? const [])
           .map((e) => e.toString())
@@ -271,14 +272,14 @@ class Account360MonthRow {
 
   factory Account360MonthRow.fromJson(Map<String, dynamic> json) {
     return Account360MonthRow(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: asIntOrNull(json['id']) ?? 0,
       periodDate: json['period_date']?.toString(),
       periodLabel: json['period_label']?.toString(),
-      debtStart: (json['debt_start'] as num?)?.toDouble() ?? 0.0,
-      charged: (json['charged'] as num?)?.toDouble() ?? 0.0,
-      paid: (json['paid'] as num?)?.toDouble() ?? 0.0,
-      recalc: (json['recalc'] as num?)?.toDouble() ?? 0.0,
-      debtEnd: (json['debt_end'] as num?)?.toDouble() ?? 0.0,
+      debtStart: asDoubleOrNull(json['debt_start']) ?? 0.0,
+      charged: asDoubleOrNull(json['charged']) ?? 0.0,
+      paid: asDoubleOrNull(json['paid']) ?? 0.0,
+      recalc: asDoubleOrNull(json['recalc']) ?? 0.0,
+      debtEnd: asDoubleOrNull(json['debt_end']) ?? 0.0,
     );
   }
 }
@@ -303,7 +304,7 @@ class Account360PaymentItem {
   factory Account360PaymentItem.fromJson(Map<String, dynamic> json) {
     return Account360PaymentItem(
       date: json['date']?.toString(),
-      amount: (json['amount'] as num?)?.toDouble() ?? 0.0,
+      amount: asDoubleOrNull(json['amount']) ?? 0.0,
       source: json['source']?.toString() ?? 'cashier',
       sourceLabel: json['source_label']?.toString() ?? 'Оплата',
       service: json['service']?.toString(),
@@ -349,19 +350,19 @@ class Account360PaymentDiscipline {
     return Account360PaymentDiscipline(
       statusCode: json['status_code']?.toString() ?? 'no_data',
       statusLabel: json['status_label']?.toString() ?? 'Нет данных',
-      currentDebt: (json['current_debt'] as num?)?.toDouble() ?? 0.0,
+      currentDebt: asDoubleOrNull(json['current_debt']) ?? 0.0,
       latestPeriod: json['latest_period']?.toString(),
-      totalCharged12m: (json['total_charged_12m'] as num?)?.toDouble() ?? 0.0,
-      totalPaid12m: (json['total_paid_12m'] as num?)?.toDouble() ?? 0.0,
+      totalCharged12m: asDoubleOrNull(json['total_charged_12m']) ?? 0.0,
+      totalPaid12m: asDoubleOrNull(json['total_paid_12m']) ?? 0.0,
       collectionRate12m:
-          (json['collection_rate_12m'] as num?)?.toDouble() ?? 0.0,
-      monthsAnalyzed: (json['months_analyzed'] as num?)?.toInt() ?? 0,
+          asDoubleOrNull(json['collection_rate_12m']) ?? 0.0,
+      monthsAnalyzed: asIntOrNull(json['months_analyzed']) ?? 0,
       monthsWithPayment12m:
-          (json['months_with_payment_12m'] as num?)?.toInt() ?? 0,
+          asIntOrNull(json['months_with_payment_12m']) ?? 0,
       consecutiveUnpaidMonths:
-          (json['consecutive_unpaid_months'] as num?)?.toInt() ?? 0,
+          asIntOrNull(json['consecutive_unpaid_months']) ?? 0,
       lastPaymentDate: json['last_payment_date']?.toString(),
-      lastPaymentAmount: (json['last_payment_amount'] as num?)?.toDouble(),
+      lastPaymentAmount: asDoubleOrNull(json['last_payment_amount']),
       monthlyHistory: ((json['monthly_history'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => Account360MonthRow.fromJson(e.cast<String, dynamic>()))
@@ -383,7 +384,7 @@ class Account360ThemeCount {
   factory Account360ThemeCount.fromJson(Map<String, dynamic> json) {
     return Account360ThemeCount(
       theme: json['theme']?.toString() ?? 'Без темы',
-      count: (json['count'] as num?)?.toInt() ?? 0,
+      count: asIntOrNull(json['count']) ?? 0,
     );
   }
 }
@@ -423,15 +424,15 @@ class Account360AppealsSummary {
 
   factory Account360AppealsSummary.fromJson(Map<String, dynamic> json) {
     return Account360AppealsSummary(
-      totalCount: (json['total_count'] as num?)?.toInt() ?? 0,
-      last12mCount: (json['last_12m_count'] as num?)?.toInt() ?? 0,
-      last90dCount: (json['last_90d_count'] as num?)?.toInt() ?? 0,
-      openCount: (json['open_count'] as num?)?.toInt() ?? 0,
-      resolvedCount: (json['resolved_count'] as num?)?.toInt() ?? 0,
-      answeredCount: (json['answered_count'] as num?)?.toInt() ?? 0,
-      collectiveCount: (json['collective_count'] as num?)?.toInt() ?? 0,
-      avgPerMonth: (json['avg_per_month'] as num?)?.toDouble() ?? 0.0,
-      avgDaysBetween: (json['avg_days_between'] as num?)?.toDouble(),
+      totalCount: asIntOrNull(json['total_count']) ?? 0,
+      last12mCount: asIntOrNull(json['last_12m_count']) ?? 0,
+      last90dCount: asIntOrNull(json['last_90d_count']) ?? 0,
+      openCount: asIntOrNull(json['open_count']) ?? 0,
+      resolvedCount: asIntOrNull(json['resolved_count']) ?? 0,
+      answeredCount: asIntOrNull(json['answered_count']) ?? 0,
+      collectiveCount: asIntOrNull(json['collective_count']) ?? 0,
+      avgPerMonth: asDoubleOrNull(json['avg_per_month']) ?? 0.0,
+      avgDaysBetween: asDoubleOrNull(json['avg_days_between']),
       activityLevel: json['activity_level']?.toString() ?? 'none',
       activityLabel: json['activity_label']?.toString() ?? 'Жалоб нет',
       firstAppealDate: json['first_appeal_date']?.toString(),
@@ -503,7 +504,7 @@ class Account360AppealItem {
 
   factory Account360AppealItem.fromJson(Map<String, dynamic> json) {
     return Account360AppealItem(
-      id: (json['id'] as num?)?.toInt() ?? 0,
+      id: asIntOrNull(json['id']) ?? 0,
       gisAppealGuid: json['gis_appeal_guid']?.toString(),
       gisAppealNumber: json['gis_appeal_number']?.toString(),
       appealDate: json['appeal_date']?.toString(),
@@ -557,7 +558,7 @@ class Account360TimelineItem {
       title: json['title']?.toString() ?? '',
       subtitle: json['subtitle']?.toString() ?? '',
       badge: json['badge']?.toString(),
-      refId: (json['ref_id'] as num?)?.toInt(),
+      refId: asIntOrNull(json['ref_id']),
     );
   }
 }
@@ -593,7 +594,7 @@ class Account360OrgActions {
           .whereType<Map>()
           .map((e) => e.cast<String, dynamic>())
           .toList(),
-      debtNoticesCount: (json['debt_notices_count'] as num?)?.toInt() ?? 0,
+      debtNoticesCount: asIntOrNull(json['debt_notices_count']) ?? 0,
       debtNotices: ((json['debt_notices'] as List?) ?? const [])
           .whereType<Map>()
           .map((e) => e.cast<String, dynamic>())
@@ -630,12 +631,12 @@ class GisAppealsEnrichResult {
   factory GisAppealsEnrichResult.fromJson(Map<String, dynamic> json) {
     final rawFields = (json['fields_filled'] as Map?) ?? const {};
     return GisAppealsEnrichResult(
-      scanned: (json['scanned'] as num?)?.toInt() ?? 0,
-      accountsMatched: (json['accounts_matched'] as num?)?.toInt() ?? 0,
-      accountsEnriched: (json['accounts_enriched'] as num?)?.toInt() ?? 0,
+      scanned: asIntOrNull(json['scanned']) ?? 0,
+      accountsMatched: asIntOrNull(json['accounts_matched']) ?? 0,
+      accountsEnriched: asIntOrNull(json['accounts_enriched']) ?? 0,
       fieldsFilled: {
         for (final entry in rawFields.entries)
-          entry.key.toString(): (entry.value as num?)?.toInt() ?? 0,
+          entry.key.toString(): asIntOrNull(entry.value) ?? 0,
       },
     );
   }

@@ -3,6 +3,7 @@ library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/meter_models.dart';
 import '../services/base_api_service.dart';
 import '../services/meter_service.dart';
@@ -35,6 +36,7 @@ bool affectsMeterAccount(RealtimeDomainEvent e, int accountId) {
 }
 
 void _watchMeterChanges(Ref ref, Set<String> types, {int? accountId}) {
+  ref.watch(offlineIdentityProvider);
   final sub = ref.read(realtimeEventBusProvider)
       .onEntitiesCoalesced(types, readsFromServer: true, where: (e) => accountId == null ||
           affectsMeterAccount(e, accountId) || e.entityType == 'meter')

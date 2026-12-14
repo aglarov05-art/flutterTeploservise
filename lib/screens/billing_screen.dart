@@ -11,6 +11,8 @@ import '../utils/error_message_mapper.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/cashier_financial_guard.dart';
 import '../widgets/debt_backfill_dialog.dart';
+import '../services/snapshot_pagination.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 
@@ -2185,17 +2187,21 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   Future<void> _selectLocation() async {
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/locations/',
-          queryParameters: {'limit': 1000, 'assigned_only': true});
-      if (resp.statusCode != 200) return;
-      final locations = (resp.data as List).cast<Map<String, dynamic>>();
+      final locations = await readDirectoryRows(
+        dio,
+        '/locations/',
+        // Для массового начисления сервер дополнительно требует котельную.
+        assignedOnly: true,
+        isCurrent: () => mounted,
+      );
 
       if (!mounted) return;
-      await showDialog(
+      final searchCtrl = TextEditingController();
+      var filtered = locations;
+      await showControlledDialog(
+        controllers: [searchCtrl],
         context: context,
         builder: (ctx) {
-          final searchCtrl = TextEditingController();
-          var filtered = locations;
           return StatefulBuilder(
             builder: (ctx, setDialogState) => AlertDialog(
               title: const Text('Выбор дома'),

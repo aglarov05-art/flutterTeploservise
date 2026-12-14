@@ -783,7 +783,7 @@ class StreetGroupCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                '${group.count} домов',
+                'Адресов: ${group.count}',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
@@ -799,7 +799,7 @@ class StreetGroupCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  'Есть отличия корпуса или литеры',
+                  'Есть адреса для отдельной проверки',
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
@@ -854,7 +854,7 @@ class StreetGroupCard extends StatelessWidget {
       dense: true,
       leading: Checkbox(
         value: isSelected,
-        onChanged: top == null
+        onChanged: top == null || !group.recommendedRowIds.contains(it.rowIndex)
             ? null
             : (v) => onToggleRow(it.rowIndex, v == true),
       ),

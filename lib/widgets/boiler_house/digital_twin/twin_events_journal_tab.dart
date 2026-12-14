@@ -24,6 +24,7 @@ import '../../../services/equipment_service.dart';
 import '../../../services/telemetry_service.dart';
 import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
+import '../../controlled_dialog.dart';
 import '../../ios_ui.dart';
 
 class TwinEventsJournalTab extends ConsumerStatefulWidget {
@@ -244,7 +245,8 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
   Future<void> _handleAckDialog(BoilerTelemetryEventModel ev) async {
     if (_busyEventIds.contains(ev.id)) return;
     final ctrl = TextEditingController();
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showControlledDialog<bool>(
+      controllers: [ctrl],
       context: context,
       builder: (ctx) => AlertDialog(
         title: Row(
@@ -287,7 +289,6 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
       ),
     );
     final comment = ctrl.text.trim();
-    ctrl.dispose();
     if (!mounted || confirmed != true) return;
 
     setState(() => _busyEventIds.add(ev.id));

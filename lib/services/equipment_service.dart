@@ -9,6 +9,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
+import '../database/offline_identity.dart';
 import '../models/equipment_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
@@ -58,6 +59,7 @@ bool affectsEquipmentUnit(RealtimeDomainEvent event, int unitId, int boilerHouse
 /// офлайн-фолбэком и авто-инвалидацией по WebSocket / смене организации).
 final boilerHouseEquipmentSummaryProvider = FutureProvider.autoDispose
     .family<BoilerHouseEquipmentSummaryModel, int>((ref, boilerHouseId) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -125,6 +127,7 @@ class EquipmentService {
       isPrimarySchematic: d.isPrimarySchematic,
       createdBy: d.createdBy,
       createdAt: d.createdAt,
+      updatedAt: d.updatedAt,
     );
   }
 
@@ -466,6 +469,7 @@ class EquipmentService {
     int? schematicDocumentId,
     double? schematicX,
     double? schematicY,
+    String? ifUnmodifiedSince,
   }) async {
     final devId = await _getDeviceId();
     final resp = await _dio.put(
@@ -476,7 +480,7 @@ class EquipmentService {
         'schematic_y': schematicY,
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
-      options: _writeOptions(deviceId: devId),
+      options: _writeOptions(deviceId: devId, ifUnmodifiedSince: ifUnmodifiedSince),
     );
     final updated = EquipmentComponentModel.fromJson(
       Map<String, dynamic>.from(resp.data as Map),
@@ -521,14 +525,18 @@ class EquipmentService {
     return doc;
   }
 
-  Future<EquipmentDocumentModel> setPrimarySchematic(int documentId) async {
+  /// Передавать версию агрегата, так как выбор затрагивает все его схемы.
+  Future<EquipmentDocumentModel> setPrimarySchematic(
+    int documentId, {
+    String? ifUnmodifiedSince,
+  }) async {
     final devId = await _getDeviceId();
     final resp = await _dio.put(
       '/equipment/documents/$documentId/set-primary',
       queryParameters: {
         if (devId != null && devId.isNotEmpty) 'device_id': devId,
       },
-      options: _writeOptions(deviceId: devId),
+      options: _writeOptions(deviceId: devId, ifUnmodifiedSince: ifUnmodifiedSince),
     );
     final doc = _normalizeDoc(
       EquipmentDocumentModel.fromJson(Map<String, dynamic>.from(resp.data as Map)),

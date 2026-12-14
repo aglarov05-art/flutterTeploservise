@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
@@ -438,14 +439,11 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     final dio = ref.read(dioProvider);
     List<Map<String, dynamic>> locations = [];
     try {
-      final resp =
-          await dio.get('/locations/', queryParameters: {'limit': 1000});
-      final data = resp.data;
-      if (data is List) {
-        locations = data.cast<Map<String, dynamic>>();
-      } else if (data is Map && data['items'] is List) {
-        locations = (data['items'] as List).cast<Map<String, dynamic>>();
-      }
+      locations = await readDirectoryRows(
+        dio,
+        '/locations/',
+        isCurrent: () => mounted,
+      );
       locations.sort((a, b) =>
           (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
     } catch (e) {

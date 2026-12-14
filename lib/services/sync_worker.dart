@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../repositories/sync_repository.dart';
-import '../main.dart';
+import '../utils/global_snack.dart' show scaffoldMessengerKey;
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';

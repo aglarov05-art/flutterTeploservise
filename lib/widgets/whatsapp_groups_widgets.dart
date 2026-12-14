@@ -83,6 +83,7 @@ class _WhatsappGroupSettingsSheetState
           .read(whatsappBroadcastServiceProvider)
           .updateGroupSettings(
             widget.group.id,
+            ifUnmodifiedSince: widget.group.updatedAt,
             monitoringEnabled: _monitoringEnabled,
             autoCreateIncidents: _autoCreateIncidents,
             spamModerationEnabled: _spamModerationEnabled,

@@ -68,27 +68,15 @@ class OfflineIdentityNotifier extends Notifier<OfflineIdentity> {
     final migratedKey = 'offline_outbox_copied_$folder';
     final suffix = '_${host}_u$userId';
     if (originalHost && owner != userId && prefs.getBool(migratedKey) != true) {
-      final old = AppDatabase.scoped(org, '');
-      try {
-        owner ??=
-            (await (old.select(old.syncMetadata)
-                      ..where((t) => t.syncKey.equals('offline_owner')))
-                    .getSingleOrNull())
-                ?.lastActionId ??
-            -1;
-        await prefs.setInt(legacyKey, owner);
-        if (owner != userId) {
-          await copyLegacyOutbox(
-            old,
-            () => AppDatabase.scoped(org, suffix),
-            org ?? 0,
-            userId,
-          );
-          await prefs.setBool(migratedKey, true);
-        }
-      } finally {
-        await old.close();
-      }
+      owner = await copyLegacyOutbox(
+        openSource: () => AppDatabase.scoped(org, ''),
+        openDestination: () => AppDatabase.scoped(org, suffix),
+        organizationId: org ?? 0,
+        userId: userId,
+        knownOwner: owner,
+      );
+      await prefs.setInt(legacyKey, owner);
+      if (owner != userId) await prefs.setBool(migratedKey, true);
     }
     if (!ref.mounted || generation != _generation) return;
     final legacy = originalHost && owner == userId;
@@ -104,22 +92,38 @@ class OfflineIdentityNotifier extends Notifier<OfflineIdentity> {
   /// Earlier versions stored multiple employees' cashier queues in one DB.
   /// Leave the source untouched. Repeating after a crash is safe because the
   /// idempotency key is unique and an already replayed row must never regress.
-  static Future<void> copyLegacyOutbox(
-    AppDatabase source,
-    AppDatabase Function() open,
-    int organizationId,
-    int userId,
-  ) async {
-    final rows =
-        await (source.select(source.offlineOutbox)..where(
-              (r) =>
-                  r.userId.equals(userId) &
-                  r.organizationId.equals(organizationId) &
-                  r.status.isNotIn(['synced', 'cancelled']),
-            ))
-            .get();
-    if (rows.isEmpty) return;
-    final destination = open();
+  /// Own both connections. Read a detached snapshot and release the old
+  /// database before opening the employee's new file on native and web.
+  static Future<int> copyLegacyOutbox({
+    required AppDatabase Function() openSource,
+    required AppDatabase Function() openDestination,
+    required int organizationId,
+    required int userId,
+    int? knownOwner,
+  }) async {
+    final source = openSource();
+    final int owner;
+    final List<OfflineOutboxDb> rows;
+    try {
+      owner = knownOwner ??
+          (await (source.select(source.syncMetadata)
+                    ..where((t) => t.syncKey.equals('offline_owner')))
+                  .getSingleOrNull())
+              ?.lastActionId ??
+          -1;
+      if (owner == userId) return owner;
+      rows = await (source.select(source.offlineOutbox)..where(
+            (r) =>
+                r.userId.equals(userId) &
+                r.organizationId.equals(organizationId) &
+                r.status.isNotIn(['synced', 'cancelled']),
+          ))
+          .get();
+    } finally {
+      await source.close();
+    }
+    if (rows.isEmpty) return owner;
+    final destination = openDestination();
     try {
       await destination.transaction(() async {
         for (final row in rows) {
@@ -137,5 +141,6 @@ class OfflineIdentityNotifier extends Notifier<OfflineIdentity> {
     } finally {
       await destination.close();
     }
+    return owner;
   }
 }

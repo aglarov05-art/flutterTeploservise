@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/offline_identity.dart';
 import '../models/management_company_models.dart';
 import '../services/management_company_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -9,6 +10,7 @@ import '../services/tenant_service.dart';
 /// Start a fresh authorised read immediately, without building a loading
 /// frame for each edit. Only the newest request can update this subscription.
 Stream<T> _companyUpdates<T>(Ref ref, Future<T> Function() read, {String? id}) {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.watch(realtimeEventBusProvider);
   final results = StreamController<T>();

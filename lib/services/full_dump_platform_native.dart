@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 
@@ -52,12 +53,24 @@ Future<Map<String, dynamic>> verifySqliteDumpFile({
     );
   }
 
-  final verifyDb = AppDatabase.forTesting(NativeDatabase(dumpFile));
+  // Проверка может читать весь файл. Изолят владеет собственным соединением,
+  // не блокирует интерфейс и не должен мигрировать проверяемую копию.
+  final path = dumpFile.path;
+  return Isolate.run(() => _verifySnapshot(path, expectedTableCounts));
+}
+
+Future<Map<String, dynamic>> _verifySnapshot(
+  String path,
+  Map<String, int> expectedTableCounts,
+) async {
+  final verifyDb = AppDatabase.forTesting(NativeDatabase(
+    File(path),
+    enableMigrations: false,
+    setup: (sqlite) => sqlite.execute('PRAGMA query_only = ON'),
+  ));
   try {
-    final integrityRow = await verifyDb
-        .customSelect('PRAGMA integrity_check')
-        .getSingle();
-    final integrityValue = integrityRow.data.values.first?.toString().toLowerCase();
+    final integrityRows = await verifyDb.customSelect('PRAGMA integrity_check').get();
+    final integrityValue = integrityRows.map((row) => row.data.values.first).join(', ').toLowerCase();
     if (integrityValue != 'ok') {
       throw LocalDumpVerificationException(
         'SQLite integrity_check провален: $integrityValue',
@@ -72,6 +85,12 @@ Future<Map<String, dynamic>> verifySqliteDumpFile({
     if (missingTables.isNotEmpty) {
       throw LocalDumpVerificationException(
         'В дампе отсутствуют таблицы: ${missingTables.join(', ')}',
+      );
+    }
+    final unexpected = actualCounts.keys.where((name) => !expectedTableCounts.containsKey(name));
+    if (unexpected.isNotEmpty) {
+      throw LocalDumpVerificationException(
+        'В дампе есть таблицы вне манифеста: ${unexpected.join(', ')}',
       );
     }
 

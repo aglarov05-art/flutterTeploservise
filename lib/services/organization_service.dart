@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/organization_models.dart';
+import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 
 final organizationServiceProvider = Provider<OrganizationService>((ref) {
@@ -34,10 +35,12 @@ class OrganizationService {
   }
 
   Future<OrganizationResponse> updateCurrentFunction(
-    OrganizationFunction fn,
-  ) async {
+    OrganizationFunction fn, {
+    String? ifUnmodifiedSince,
+  }) async {
     final response = await _dio.patch(
       '/organizations/current/function',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: {'organization_function': fn.apiValue},
     );
     return OrganizationResponse.fromJson(response.data as Map<String, dynamic>);

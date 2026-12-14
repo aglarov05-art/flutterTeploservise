@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../database/offline_identity.dart';
 import '../models/import_policy_models.dart';
 import '../utils/upload_file.dart';
 import 'accounts_bulk_service.dart';
@@ -13,7 +14,7 @@ import 'gis_service.dart';
 import 'import_xls_service.dart';
 
 final importPolicyStorageProvider = Provider<ImportPolicyStorage>((ref) {
-  return ImportPolicyStorage();
+  return ImportPolicyStorage(scope: ref.watch(offlineIdentityProvider).folder);
 });
 
 final importCenterServiceProvider = Provider<ImportCenterService>((ref) {
@@ -27,20 +28,26 @@ final importCenterServiceProvider = Provider<ImportCenterService>((ref) {
 });
 
 final importPolicySchemaProvider =
-    FutureProvider<ImportPolicySchema>((ref) async {
+    FutureProvider.autoDispose<ImportPolicySchema>((ref) async {
+  ref.watch(offlineIdentityProvider);
   return ref.watch(importCenterServiceProvider).getPolicySchema();
 });
 
 final importOverviewStatsProvider =
-    FutureProvider<ImportOverviewStats>((ref) async {
+    FutureProvider.autoDispose<ImportOverviewStats>((ref) async {
+  ref.watch(offlineIdentityProvider);
   return ref.watch(importCenterServiceProvider).getStatusOverview();
 });
 
 /// Хранилище последних настроек политики и пользовательских профилей
 /// в [SharedPreferences] (работает на Web, iOS, macOS, Windows).
 class ImportPolicyStorage {
-  static const _lastPrefix = 'import_policy_last_v1_';
-  static const _profilesKey = 'import_policy_profiles_v1';
+  final String scope;
+
+  ImportPolicyStorage({this.scope = 'guest'});
+
+  String get _lastPrefix => 'import_policy_last_v2_${scope}_';
+  String get _profilesKey => 'import_policy_profiles_v2_$scope';
 
   Future<ImportUpdatePolicy?> loadLastPolicy(String scenarioTag) async {
     try {

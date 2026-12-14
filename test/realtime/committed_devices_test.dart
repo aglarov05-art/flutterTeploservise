@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,6 +20,7 @@ import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import '../offline/fake_adapter.dart';
+import 'peer_device_database.dart';
 
 const _base = 'https://in-memory.test/api/v1';
 const _org = 5;
@@ -125,7 +125,7 @@ class _Journal {
 }
 
 class _Client {
-  final db = AppDatabase.forTesting(NativeDatabase.memory());
+  final AppDatabase db;
   final transport = RealtimeTransport(() => _org);
   final fallback = FakeAdapter();
   final outgoing = <Frame>[];
@@ -142,7 +142,8 @@ class _Client {
   late Completer<Frame> _next;
   OfflineCacheStore get cache => container.read(offlineCacheStoreProvider);
 
-  _Client(this.journal, this.user) {
+  _Client(this.journal, this.user, {bool peer = false})
+      : db = peer ? PeerDeviceDatabase() : AppDatabase.forTesting(NativeDatabase.memory()) {
     dio.httpClientAdapter = RealtimeAdapter(fallback, transport);
     container = ProviderContainer(
       overrides: [
@@ -226,6 +227,70 @@ class _Client {
 }
 
 void main() {
+  test('Выгрузка контактов сбрасывает только журнал, не меняя офлайн-телефоны', () async {
+    final client = _Client(_Journal(), 44);
+    addTearDown(client.close);
+    final store = client.cache;
+    for (final path in ['/action-logs/', '/accounts/7/phones', '/gis/executors']) {
+      await store.putHttp(path, path, '[]', 200);
+    }
+    await store.putRecords('account_phone', [
+      const OfflineRecord('1', {'id': 1, 'account_id': 7}, parentId: 7),
+    ]);
+    expect(await client.data.processAction({
+      'id': 240,
+      'entity_type': 'gis_contacts',
+      'action_type': 'export',
+      'entity_id': '0',
+      'changes': {'exported': 1},
+    }), isTrue);
+    expect(await store.getHttp('/action-logs/'), isNull);
+    expect(await store.getHttp('/accounts/7/phones'), isNotNull);
+    expect(await store.getHttp('/gis/executors'), isNotNull);
+    expect(await store.getRecord('account_phone', '1'), isNotNull);
+    expect(client.fallback.calls, isEmpty);
+  });
+
+  for (final legacy in [true, false]) {
+    test('Перенос телефонов обновляет даже пустой офлайн-справочник, legacy=$legacy', () async {
+      SharedPreferences.setMockInitialValues({});
+      final client = _Client(_Journal(), 44);
+      addTearDown(client.close);
+      final store = client.cache;
+      await store.saveRevision('account_phones', {'watermark': 'old', 'count': 0});
+      await store.putHttp('phones', '/accounts/7/phones', '[]', 200);
+      client.fallback.on('GET', '/api/v1/sync/status', (_) => const FakeReply(200, {
+        'last_action_id': 241,
+        'bootstrap_ids': true,
+        'sections': {'account_phones': {'watermark': 'new', 'count': 1}},
+      }));
+      client.fallback.on('GET', '/api/v1/sync/bootstrap', (request) {
+        expect(request.queryParameters['section'], 'account_phones');
+        return const FakeReply(200, {
+          'section': 'account_phones',
+          'items': [{'id': 11, 'account_id': 7, 'relation_type': 'gis_candidate'}],
+          'has_more': false,
+        });
+      });
+      final event = {
+        'id': 241,
+        'entity_type': 'account',
+        'action_type': 'reload',
+        'entity_id': '0',
+        'changes': {
+          'source': 'gis_contacts',
+          'affected_scopes': ['account', if (!legacy) 'account_phone'],
+        },
+      };
+      expect(await client.data.processAction(event), isTrue);
+      expect(await store.getHttp('phones'), isNull);
+      final phones = await store.getRecords('account_phone', parentId: 7);
+      expect(phones.single['relation_type'], 'gis_candidate');
+      expect(await client.data.processAction(event), isTrue);
+      expect(client.fallback.calls, ['GET /api/v1/sync/status', 'GET /api/v1/sync/bootstrap']);
+    });
+  }
+
   test(
     'Даже пустой скачанный раздел получает первое изменение и связанные записи',
     () async {
@@ -292,17 +357,12 @@ void main() {
     'Два клиента v3 — перенос ЛС онлайн и удаление последнего ПД во время разрыва связи',
     () async {
       SharedPreferences.setMockInitialValues({});
-      // Two independent in-memory SQLite executors intentionally share a type.
-      final previous = driftRuntimeOptions.dontWarnAboutMultipleDatabases;
-      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
-      addTearDown(
-        () => driftRuntimeOptions.dontWarnAboutMultipleDatabases = previous,
-      );
       final journal = _Journal();
       final a = _Client(journal, 41);
-      final b = _Client(journal, 42);
       addTearDown(a.close);
+      final b = _Client(journal, 42, peer: true);
       addTearDown(b.close);
+      expect(b.db.executor, isNot(same(a.db.executor)));
       await a.seed();
       await b.seed();
       expect((await a.connect())['after'], 0);

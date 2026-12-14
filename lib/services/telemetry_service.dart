@@ -11,6 +11,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/database.dart';
 import '../models/telemetry_models.dart';
+import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'device_id_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -402,10 +403,12 @@ class TelemetryService {
 
   Future<BoilerTelemetryConfigModel> updateConfig(
     int boilerHouseId,
-    Map<String, dynamic> updates,
-  ) async {
+    Map<String, dynamic> updates, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.put<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/config',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: updates,
     );
     return BoilerTelemetryConfigModel.fromJson(
@@ -472,10 +475,12 @@ class TelemetryService {
 
   Future<BoilerEfficiencyBenchmarkModel> updateEfficiencyBenchmarks(
     int boilerHouseId,
-    BoilerEfficiencyBenchmarkModel benchmark,
-  ) async {
+    BoilerEfficiencyBenchmarkModel benchmark, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.put<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/efficiency/benchmarks',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: benchmark.toUpdateJson(),
     );
     return BoilerEfficiencyBenchmarkModel.fromJson(
@@ -652,9 +657,11 @@ class TelemetryService {
     String? dispatchDecision,
     String? dispatchJustification,
     bool applyDraftToGisAnswer = false,
+    String? ifUnmodifiedSince,
   }) async {
     final resp = await _dio.patch<dynamic>(
       '/incidents/$incidentId/telemetry-decision',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: {
         'dispatch_decision': ?dispatchDecision,
         'dispatch_justification': ?dispatchJustification,
@@ -684,9 +691,11 @@ class TelemetryService {
     int? currentStage,
     List<CommissioningPointModel>? points,
     String? hardwareSpecNotes,
+    String? ifUnmodifiedSince,
   }) async {
     final resp = await _dio.put<dynamic>(
       '/boiler-houses/$boilerHouseId/telemetry/commissioning',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: {
         'current_stage': ?currentStage,
         if (points != null) 'points': points.map((p) => p.toJson()).toList(),

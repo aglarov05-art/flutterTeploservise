@@ -9286,6 +9286,169 @@ class $IncidentsTable extends Incidents
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _gisServerUpdatedAtMeta =
+      const VerificationMeta('gisServerUpdatedAt');
+  @override
+  late final GeneratedColumn<String> gisServerUpdatedAt =
+      GeneratedColumn<String>(
+        'gis_server_updated_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _accountIdMeta = const VerificationMeta(
+    'accountId',
+  );
+  @override
+  late final GeneratedColumn<int> accountId = GeneratedColumn<int>(
+    'account_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisAnswerPretrialEnabledMeta =
+      const VerificationMeta('gisAnswerPretrialEnabled');
+  @override
+  late final GeneratedColumn<bool> gisAnswerPretrialEnabled =
+      GeneratedColumn<bool>(
+        'gis_answer_pretrial_enabled',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("gis_answer_pretrial_enabled" IN (0, 1))',
+        ),
+        defaultValue: const Constant(false),
+      );
+  static const VerificationMeta _gisAnswerPretrialAttachmentIdMeta =
+      const VerificationMeta('gisAnswerPretrialAttachmentId');
+  @override
+  late final GeneratedColumn<int> gisAnswerPretrialAttachmentId =
+      GeneratedColumn<int>(
+        'gis_answer_pretrial_attachment_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.int,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialDebtNoticeIdMeta =
+      const VerificationMeta('gisAnswerPretrialDebtNoticeId');
+  @override
+  late final GeneratedColumn<int> gisAnswerPretrialDebtNoticeId =
+      GeneratedColumn<int>(
+        'gis_answer_pretrial_debt_notice_id',
+        aliasedName,
+        true,
+        type: DriftSqlType.int,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialDeadlineMeta =
+      const VerificationMeta('gisAnswerPretrialDeadline');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialDeadline =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_deadline',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialAmountMeta =
+      const VerificationMeta('gisAnswerPretrialAmount');
+  @override
+  late final GeneratedColumn<double> gisAnswerPretrialAmount =
+      GeneratedColumn<double>(
+        'gis_answer_pretrial_amount',
+        aliasedName,
+        true,
+        type: DriftSqlType.double,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialTextMeta =
+      const VerificationMeta('gisAnswerPretrialText');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialText =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_text',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialGeneratedAtMeta =
+      const VerificationMeta('gisAnswerPretrialGeneratedAt');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialGeneratedAt =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_generated_at',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerFullTextMeta = const VerificationMeta(
+    'gisAnswerFullText',
+  );
+  @override
+  late final GeneratedColumn<String> gisAnswerFullText =
+      GeneratedColumn<String>(
+        'gis_answer_full_text',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialIncludeBreakdownMeta =
+      const VerificationMeta('gisAnswerPretrialIncludeBreakdown');
+  @override
+  late final GeneratedColumn<bool> gisAnswerPretrialIncludeBreakdown =
+      GeneratedColumn<bool>(
+        'gis_answer_pretrial_include_breakdown',
+        aliasedName,
+        false,
+        type: DriftSqlType.bool,
+        requiredDuringInsert: false,
+        defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("gis_answer_pretrial_include_breakdown" IN (0, 1))',
+        ),
+        defaultValue: const Constant(true),
+      );
+  static const VerificationMeta _gisAnswerPretrialPeriodDateMeta =
+      const VerificationMeta('gisAnswerPretrialPeriodDate');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialPeriodDate =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_period_date',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialPdfSha256Meta =
+      const VerificationMeta('gisAnswerPretrialPdfSha256');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialPdfSha256 =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_pdf_sha256',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _gisAnswerPretrialStatusMeta =
+      const VerificationMeta('gisAnswerPretrialStatus');
+  @override
+  late final GeneratedColumn<String> gisAnswerPretrialStatus =
+      GeneratedColumn<String>(
+        'gis_answer_pretrial_status',
+        aliasedName,
+        true,
+        type: DriftSqlType.string,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _pipeSegmentIdMeta = const VerificationMeta(
     'pipeSegmentId',
   );
@@ -9544,6 +9707,20 @@ class $IncidentsTable extends Incidents
     gisAnswerMarkDone,
     gisAnswerAutoSend,
     gisAnswerAt,
+    gisServerUpdatedAt,
+    accountId,
+    gisAnswerPretrialEnabled,
+    gisAnswerPretrialAttachmentId,
+    gisAnswerPretrialDebtNoticeId,
+    gisAnswerPretrialDeadline,
+    gisAnswerPretrialAmount,
+    gisAnswerPretrialText,
+    gisAnswerPretrialGeneratedAt,
+    gisAnswerFullText,
+    gisAnswerPretrialIncludeBreakdown,
+    gisAnswerPretrialPeriodDate,
+    gisAnswerPretrialPdfSha256,
+    gisAnswerPretrialStatus,
     pipeSegmentId,
     networkNodeId,
     defectLatitude,
@@ -9953,6 +10130,129 @@ class $IncidentsTable extends Incidents
         ),
       );
     }
+    if (data.containsKey('gis_server_updated_at')) {
+      context.handle(
+        _gisServerUpdatedAtMeta,
+        gisServerUpdatedAt.isAcceptableOrUnknown(
+          data['gis_server_updated_at']!,
+          _gisServerUpdatedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('account_id')) {
+      context.handle(
+        _accountIdMeta,
+        accountId.isAcceptableOrUnknown(data['account_id']!, _accountIdMeta),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_enabled')) {
+      context.handle(
+        _gisAnswerPretrialEnabledMeta,
+        gisAnswerPretrialEnabled.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_enabled']!,
+          _gisAnswerPretrialEnabledMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_attachment_id')) {
+      context.handle(
+        _gisAnswerPretrialAttachmentIdMeta,
+        gisAnswerPretrialAttachmentId.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_attachment_id']!,
+          _gisAnswerPretrialAttachmentIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_debt_notice_id')) {
+      context.handle(
+        _gisAnswerPretrialDebtNoticeIdMeta,
+        gisAnswerPretrialDebtNoticeId.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_debt_notice_id']!,
+          _gisAnswerPretrialDebtNoticeIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_deadline')) {
+      context.handle(
+        _gisAnswerPretrialDeadlineMeta,
+        gisAnswerPretrialDeadline.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_deadline']!,
+          _gisAnswerPretrialDeadlineMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_amount')) {
+      context.handle(
+        _gisAnswerPretrialAmountMeta,
+        gisAnswerPretrialAmount.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_amount']!,
+          _gisAnswerPretrialAmountMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_text')) {
+      context.handle(
+        _gisAnswerPretrialTextMeta,
+        gisAnswerPretrialText.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_text']!,
+          _gisAnswerPretrialTextMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_generated_at')) {
+      context.handle(
+        _gisAnswerPretrialGeneratedAtMeta,
+        gisAnswerPretrialGeneratedAt.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_generated_at']!,
+          _gisAnswerPretrialGeneratedAtMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_full_text')) {
+      context.handle(
+        _gisAnswerFullTextMeta,
+        gisAnswerFullText.isAcceptableOrUnknown(
+          data['gis_answer_full_text']!,
+          _gisAnswerFullTextMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_include_breakdown')) {
+      context.handle(
+        _gisAnswerPretrialIncludeBreakdownMeta,
+        gisAnswerPretrialIncludeBreakdown.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_include_breakdown']!,
+          _gisAnswerPretrialIncludeBreakdownMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_period_date')) {
+      context.handle(
+        _gisAnswerPretrialPeriodDateMeta,
+        gisAnswerPretrialPeriodDate.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_period_date']!,
+          _gisAnswerPretrialPeriodDateMeta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_pdf_sha256')) {
+      context.handle(
+        _gisAnswerPretrialPdfSha256Meta,
+        gisAnswerPretrialPdfSha256.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_pdf_sha256']!,
+          _gisAnswerPretrialPdfSha256Meta,
+        ),
+      );
+    }
+    if (data.containsKey('gis_answer_pretrial_status')) {
+      context.handle(
+        _gisAnswerPretrialStatusMeta,
+        gisAnswerPretrialStatus.isAcceptableOrUnknown(
+          data['gis_answer_pretrial_status']!,
+          _gisAnswerPretrialStatusMeta,
+        ),
+      );
+    }
     if (data.containsKey('pipe_segment_id')) {
       context.handle(
         _pipeSegmentIdMeta,
@@ -10308,6 +10608,62 @@ class $IncidentsTable extends Incidents
         DriftSqlType.string,
         data['${effectivePrefix}gis_answer_at'],
       ),
+      gisServerUpdatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_server_updated_at'],
+      ),
+      accountId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}account_id'],
+      ),
+      gisAnswerPretrialEnabled: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}gis_answer_pretrial_enabled'],
+      )!,
+      gisAnswerPretrialAttachmentId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}gis_answer_pretrial_attachment_id'],
+      ),
+      gisAnswerPretrialDebtNoticeId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}gis_answer_pretrial_debt_notice_id'],
+      ),
+      gisAnswerPretrialDeadline: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_deadline'],
+      ),
+      gisAnswerPretrialAmount: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}gis_answer_pretrial_amount'],
+      ),
+      gisAnswerPretrialText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_text'],
+      ),
+      gisAnswerPretrialGeneratedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_generated_at'],
+      ),
+      gisAnswerFullText: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_full_text'],
+      ),
+      gisAnswerPretrialIncludeBreakdown: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}gis_answer_pretrial_include_breakdown'],
+      )!,
+      gisAnswerPretrialPeriodDate: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_period_date'],
+      ),
+      gisAnswerPretrialPdfSha256: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_pdf_sha256'],
+      ),
+      gisAnswerPretrialStatus: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_answer_pretrial_status'],
+      ),
       pipeSegmentId: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}pipe_segment_id'],
@@ -10436,6 +10792,20 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final bool? gisAnswerMarkDone;
   final bool? gisAnswerAutoSend;
   final String? gisAnswerAt;
+  final String? gisServerUpdatedAt;
+  final int? accountId;
+  final bool gisAnswerPretrialEnabled;
+  final int? gisAnswerPretrialAttachmentId;
+  final int? gisAnswerPretrialDebtNoticeId;
+  final String? gisAnswerPretrialDeadline;
+  final double? gisAnswerPretrialAmount;
+  final String? gisAnswerPretrialText;
+  final String? gisAnswerPretrialGeneratedAt;
+  final String? gisAnswerFullText;
+  final bool gisAnswerPretrialIncludeBreakdown;
+  final String? gisAnswerPretrialPeriodDate;
+  final String? gisAnswerPretrialPdfSha256;
+  final String? gisAnswerPretrialStatus;
   final int? pipeSegmentId;
   final int? networkNodeId;
   final double? defectLatitude;
@@ -10501,6 +10871,20 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
     this.gisAnswerAt,
+    this.gisServerUpdatedAt,
+    this.accountId,
+    required this.gisAnswerPretrialEnabled,
+    this.gisAnswerPretrialAttachmentId,
+    this.gisAnswerPretrialDebtNoticeId,
+    this.gisAnswerPretrialDeadline,
+    this.gisAnswerPretrialAmount,
+    this.gisAnswerPretrialText,
+    this.gisAnswerPretrialGeneratedAt,
+    this.gisAnswerFullText,
+    required this.gisAnswerPretrialIncludeBreakdown,
+    this.gisAnswerPretrialPeriodDate,
+    this.gisAnswerPretrialPdfSha256,
+    this.gisAnswerPretrialStatus,
     this.pipeSegmentId,
     this.networkNodeId,
     this.defectLatitude,
@@ -10668,6 +11052,64 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     }
     if (!nullToAbsent || gisAnswerAt != null) {
       map['gis_answer_at'] = Variable<String>(gisAnswerAt);
+    }
+    if (!nullToAbsent || gisServerUpdatedAt != null) {
+      map['gis_server_updated_at'] = Variable<String>(gisServerUpdatedAt);
+    }
+    if (!nullToAbsent || accountId != null) {
+      map['account_id'] = Variable<int>(accountId);
+    }
+    map['gis_answer_pretrial_enabled'] = Variable<bool>(
+      gisAnswerPretrialEnabled,
+    );
+    if (!nullToAbsent || gisAnswerPretrialAttachmentId != null) {
+      map['gis_answer_pretrial_attachment_id'] = Variable<int>(
+        gisAnswerPretrialAttachmentId,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialDebtNoticeId != null) {
+      map['gis_answer_pretrial_debt_notice_id'] = Variable<int>(
+        gisAnswerPretrialDebtNoticeId,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialDeadline != null) {
+      map['gis_answer_pretrial_deadline'] = Variable<String>(
+        gisAnswerPretrialDeadline,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialAmount != null) {
+      map['gis_answer_pretrial_amount'] = Variable<double>(
+        gisAnswerPretrialAmount,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialText != null) {
+      map['gis_answer_pretrial_text'] = Variable<String>(gisAnswerPretrialText);
+    }
+    if (!nullToAbsent || gisAnswerPretrialGeneratedAt != null) {
+      map['gis_answer_pretrial_generated_at'] = Variable<String>(
+        gisAnswerPretrialGeneratedAt,
+      );
+    }
+    if (!nullToAbsent || gisAnswerFullText != null) {
+      map['gis_answer_full_text'] = Variable<String>(gisAnswerFullText);
+    }
+    map['gis_answer_pretrial_include_breakdown'] = Variable<bool>(
+      gisAnswerPretrialIncludeBreakdown,
+    );
+    if (!nullToAbsent || gisAnswerPretrialPeriodDate != null) {
+      map['gis_answer_pretrial_period_date'] = Variable<String>(
+        gisAnswerPretrialPeriodDate,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialPdfSha256 != null) {
+      map['gis_answer_pretrial_pdf_sha256'] = Variable<String>(
+        gisAnswerPretrialPdfSha256,
+      );
+    }
+    if (!nullToAbsent || gisAnswerPretrialStatus != null) {
+      map['gis_answer_pretrial_status'] = Variable<String>(
+        gisAnswerPretrialStatus,
+      );
     }
     if (!nullToAbsent || pipeSegmentId != null) {
       map['pipe_segment_id'] = Variable<int>(pipeSegmentId);
@@ -10864,6 +11306,52 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       gisAnswerAt: gisAnswerAt == null && nullToAbsent
           ? const Value.absent()
           : Value(gisAnswerAt),
+      gisServerUpdatedAt: gisServerUpdatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisServerUpdatedAt),
+      accountId: accountId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(accountId),
+      gisAnswerPretrialEnabled: Value(gisAnswerPretrialEnabled),
+      gisAnswerPretrialAttachmentId:
+          gisAnswerPretrialAttachmentId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialAttachmentId),
+      gisAnswerPretrialDebtNoticeId:
+          gisAnswerPretrialDebtNoticeId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialDebtNoticeId),
+      gisAnswerPretrialDeadline:
+          gisAnswerPretrialDeadline == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialDeadline),
+      gisAnswerPretrialAmount: gisAnswerPretrialAmount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialAmount),
+      gisAnswerPretrialText: gisAnswerPretrialText == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialText),
+      gisAnswerPretrialGeneratedAt:
+          gisAnswerPretrialGeneratedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialGeneratedAt),
+      gisAnswerFullText: gisAnswerFullText == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerFullText),
+      gisAnswerPretrialIncludeBreakdown: Value(
+        gisAnswerPretrialIncludeBreakdown,
+      ),
+      gisAnswerPretrialPeriodDate:
+          gisAnswerPretrialPeriodDate == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialPeriodDate),
+      gisAnswerPretrialPdfSha256:
+          gisAnswerPretrialPdfSha256 == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialPdfSha256),
+      gisAnswerPretrialStatus: gisAnswerPretrialStatus == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisAnswerPretrialStatus),
       pipeSegmentId: pipeSegmentId == null && nullToAbsent
           ? const Value.absent()
           : Value(pipeSegmentId),
@@ -11004,6 +11492,46 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       gisAnswerMarkDone: serializer.fromJson<bool?>(json['gisAnswerMarkDone']),
       gisAnswerAutoSend: serializer.fromJson<bool?>(json['gisAnswerAutoSend']),
       gisAnswerAt: serializer.fromJson<String?>(json['gisAnswerAt']),
+      gisServerUpdatedAt: serializer.fromJson<String?>(
+        json['gisServerUpdatedAt'],
+      ),
+      accountId: serializer.fromJson<int?>(json['accountId']),
+      gisAnswerPretrialEnabled: serializer.fromJson<bool>(
+        json['gisAnswerPretrialEnabled'],
+      ),
+      gisAnswerPretrialAttachmentId: serializer.fromJson<int?>(
+        json['gisAnswerPretrialAttachmentId'],
+      ),
+      gisAnswerPretrialDebtNoticeId: serializer.fromJson<int?>(
+        json['gisAnswerPretrialDebtNoticeId'],
+      ),
+      gisAnswerPretrialDeadline: serializer.fromJson<String?>(
+        json['gisAnswerPretrialDeadline'],
+      ),
+      gisAnswerPretrialAmount: serializer.fromJson<double?>(
+        json['gisAnswerPretrialAmount'],
+      ),
+      gisAnswerPretrialText: serializer.fromJson<String?>(
+        json['gisAnswerPretrialText'],
+      ),
+      gisAnswerPretrialGeneratedAt: serializer.fromJson<String?>(
+        json['gisAnswerPretrialGeneratedAt'],
+      ),
+      gisAnswerFullText: serializer.fromJson<String?>(
+        json['gisAnswerFullText'],
+      ),
+      gisAnswerPretrialIncludeBreakdown: serializer.fromJson<bool>(
+        json['gisAnswerPretrialIncludeBreakdown'],
+      ),
+      gisAnswerPretrialPeriodDate: serializer.fromJson<String?>(
+        json['gisAnswerPretrialPeriodDate'],
+      ),
+      gisAnswerPretrialPdfSha256: serializer.fromJson<String?>(
+        json['gisAnswerPretrialPdfSha256'],
+      ),
+      gisAnswerPretrialStatus: serializer.fromJson<String?>(
+        json['gisAnswerPretrialStatus'],
+      ),
       pipeSegmentId: serializer.fromJson<int?>(json['pipeSegmentId']),
       networkNodeId: serializer.fromJson<int?>(json['networkNodeId']),
       defectLatitude: serializer.fromJson<double?>(json['defectLatitude']),
@@ -11106,6 +11634,42 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       'gisAnswerMarkDone': serializer.toJson<bool?>(gisAnswerMarkDone),
       'gisAnswerAutoSend': serializer.toJson<bool?>(gisAnswerAutoSend),
       'gisAnswerAt': serializer.toJson<String?>(gisAnswerAt),
+      'gisServerUpdatedAt': serializer.toJson<String?>(gisServerUpdatedAt),
+      'accountId': serializer.toJson<int?>(accountId),
+      'gisAnswerPretrialEnabled': serializer.toJson<bool>(
+        gisAnswerPretrialEnabled,
+      ),
+      'gisAnswerPretrialAttachmentId': serializer.toJson<int?>(
+        gisAnswerPretrialAttachmentId,
+      ),
+      'gisAnswerPretrialDebtNoticeId': serializer.toJson<int?>(
+        gisAnswerPretrialDebtNoticeId,
+      ),
+      'gisAnswerPretrialDeadline': serializer.toJson<String?>(
+        gisAnswerPretrialDeadline,
+      ),
+      'gisAnswerPretrialAmount': serializer.toJson<double?>(
+        gisAnswerPretrialAmount,
+      ),
+      'gisAnswerPretrialText': serializer.toJson<String?>(
+        gisAnswerPretrialText,
+      ),
+      'gisAnswerPretrialGeneratedAt': serializer.toJson<String?>(
+        gisAnswerPretrialGeneratedAt,
+      ),
+      'gisAnswerFullText': serializer.toJson<String?>(gisAnswerFullText),
+      'gisAnswerPretrialIncludeBreakdown': serializer.toJson<bool>(
+        gisAnswerPretrialIncludeBreakdown,
+      ),
+      'gisAnswerPretrialPeriodDate': serializer.toJson<String?>(
+        gisAnswerPretrialPeriodDate,
+      ),
+      'gisAnswerPretrialPdfSha256': serializer.toJson<String?>(
+        gisAnswerPretrialPdfSha256,
+      ),
+      'gisAnswerPretrialStatus': serializer.toJson<String?>(
+        gisAnswerPretrialStatus,
+      ),
       'pipeSegmentId': serializer.toJson<int?>(pipeSegmentId),
       'networkNodeId': serializer.toJson<int?>(networkNodeId),
       'defectLatitude': serializer.toJson<double?>(defectLatitude),
@@ -11178,6 +11742,20 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<bool?> gisAnswerMarkDone = const Value.absent(),
     Value<bool?> gisAnswerAutoSend = const Value.absent(),
     Value<String?> gisAnswerAt = const Value.absent(),
+    Value<String?> gisServerUpdatedAt = const Value.absent(),
+    Value<int?> accountId = const Value.absent(),
+    bool? gisAnswerPretrialEnabled,
+    Value<int?> gisAnswerPretrialAttachmentId = const Value.absent(),
+    Value<int?> gisAnswerPretrialDebtNoticeId = const Value.absent(),
+    Value<String?> gisAnswerPretrialDeadline = const Value.absent(),
+    Value<double?> gisAnswerPretrialAmount = const Value.absent(),
+    Value<String?> gisAnswerPretrialText = const Value.absent(),
+    Value<String?> gisAnswerPretrialGeneratedAt = const Value.absent(),
+    Value<String?> gisAnswerFullText = const Value.absent(),
+    bool? gisAnswerPretrialIncludeBreakdown,
+    Value<String?> gisAnswerPretrialPeriodDate = const Value.absent(),
+    Value<String?> gisAnswerPretrialPdfSha256 = const Value.absent(),
+    Value<String?> gisAnswerPretrialStatus = const Value.absent(),
     Value<int?> pipeSegmentId = const Value.absent(),
     Value<int?> networkNodeId = const Value.absent(),
     Value<double?> defectLatitude = const Value.absent(),
@@ -11299,6 +11877,45 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
         ? gisAnswerAutoSend.value
         : this.gisAnswerAutoSend,
     gisAnswerAt: gisAnswerAt.present ? gisAnswerAt.value : this.gisAnswerAt,
+    gisServerUpdatedAt: gisServerUpdatedAt.present
+        ? gisServerUpdatedAt.value
+        : this.gisServerUpdatedAt,
+    accountId: accountId.present ? accountId.value : this.accountId,
+    gisAnswerPretrialEnabled:
+        gisAnswerPretrialEnabled ?? this.gisAnswerPretrialEnabled,
+    gisAnswerPretrialAttachmentId: gisAnswerPretrialAttachmentId.present
+        ? gisAnswerPretrialAttachmentId.value
+        : this.gisAnswerPretrialAttachmentId,
+    gisAnswerPretrialDebtNoticeId: gisAnswerPretrialDebtNoticeId.present
+        ? gisAnswerPretrialDebtNoticeId.value
+        : this.gisAnswerPretrialDebtNoticeId,
+    gisAnswerPretrialDeadline: gisAnswerPretrialDeadline.present
+        ? gisAnswerPretrialDeadline.value
+        : this.gisAnswerPretrialDeadline,
+    gisAnswerPretrialAmount: gisAnswerPretrialAmount.present
+        ? gisAnswerPretrialAmount.value
+        : this.gisAnswerPretrialAmount,
+    gisAnswerPretrialText: gisAnswerPretrialText.present
+        ? gisAnswerPretrialText.value
+        : this.gisAnswerPretrialText,
+    gisAnswerPretrialGeneratedAt: gisAnswerPretrialGeneratedAt.present
+        ? gisAnswerPretrialGeneratedAt.value
+        : this.gisAnswerPretrialGeneratedAt,
+    gisAnswerFullText: gisAnswerFullText.present
+        ? gisAnswerFullText.value
+        : this.gisAnswerFullText,
+    gisAnswerPretrialIncludeBreakdown:
+        gisAnswerPretrialIncludeBreakdown ??
+        this.gisAnswerPretrialIncludeBreakdown,
+    gisAnswerPretrialPeriodDate: gisAnswerPretrialPeriodDate.present
+        ? gisAnswerPretrialPeriodDate.value
+        : this.gisAnswerPretrialPeriodDate,
+    gisAnswerPretrialPdfSha256: gisAnswerPretrialPdfSha256.present
+        ? gisAnswerPretrialPdfSha256.value
+        : this.gisAnswerPretrialPdfSha256,
+    gisAnswerPretrialStatus: gisAnswerPretrialStatus.present
+        ? gisAnswerPretrialStatus.value
+        : this.gisAnswerPretrialStatus,
     pipeSegmentId: pipeSegmentId.present
         ? pipeSegmentId.value
         : this.pipeSegmentId,
@@ -11472,6 +12089,47 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       gisAnswerAt: data.gisAnswerAt.present
           ? data.gisAnswerAt.value
           : this.gisAnswerAt,
+      gisServerUpdatedAt: data.gisServerUpdatedAt.present
+          ? data.gisServerUpdatedAt.value
+          : this.gisServerUpdatedAt,
+      accountId: data.accountId.present ? data.accountId.value : this.accountId,
+      gisAnswerPretrialEnabled: data.gisAnswerPretrialEnabled.present
+          ? data.gisAnswerPretrialEnabled.value
+          : this.gisAnswerPretrialEnabled,
+      gisAnswerPretrialAttachmentId: data.gisAnswerPretrialAttachmentId.present
+          ? data.gisAnswerPretrialAttachmentId.value
+          : this.gisAnswerPretrialAttachmentId,
+      gisAnswerPretrialDebtNoticeId: data.gisAnswerPretrialDebtNoticeId.present
+          ? data.gisAnswerPretrialDebtNoticeId.value
+          : this.gisAnswerPretrialDebtNoticeId,
+      gisAnswerPretrialDeadline: data.gisAnswerPretrialDeadline.present
+          ? data.gisAnswerPretrialDeadline.value
+          : this.gisAnswerPretrialDeadline,
+      gisAnswerPretrialAmount: data.gisAnswerPretrialAmount.present
+          ? data.gisAnswerPretrialAmount.value
+          : this.gisAnswerPretrialAmount,
+      gisAnswerPretrialText: data.gisAnswerPretrialText.present
+          ? data.gisAnswerPretrialText.value
+          : this.gisAnswerPretrialText,
+      gisAnswerPretrialGeneratedAt: data.gisAnswerPretrialGeneratedAt.present
+          ? data.gisAnswerPretrialGeneratedAt.value
+          : this.gisAnswerPretrialGeneratedAt,
+      gisAnswerFullText: data.gisAnswerFullText.present
+          ? data.gisAnswerFullText.value
+          : this.gisAnswerFullText,
+      gisAnswerPretrialIncludeBreakdown:
+          data.gisAnswerPretrialIncludeBreakdown.present
+          ? data.gisAnswerPretrialIncludeBreakdown.value
+          : this.gisAnswerPretrialIncludeBreakdown,
+      gisAnswerPretrialPeriodDate: data.gisAnswerPretrialPeriodDate.present
+          ? data.gisAnswerPretrialPeriodDate.value
+          : this.gisAnswerPretrialPeriodDate,
+      gisAnswerPretrialPdfSha256: data.gisAnswerPretrialPdfSha256.present
+          ? data.gisAnswerPretrialPdfSha256.value
+          : this.gisAnswerPretrialPdfSha256,
+      gisAnswerPretrialStatus: data.gisAnswerPretrialStatus.present
+          ? data.gisAnswerPretrialStatus.value
+          : this.gisAnswerPretrialStatus,
       pipeSegmentId: data.pipeSegmentId.present
           ? data.pipeSegmentId.value
           : this.pipeSegmentId,
@@ -11578,6 +12236,28 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('gisAnswerMarkDone: $gisAnswerMarkDone, ')
           ..write('gisAnswerAutoSend: $gisAnswerAutoSend, ')
           ..write('gisAnswerAt: $gisAnswerAt, ')
+          ..write('gisServerUpdatedAt: $gisServerUpdatedAt, ')
+          ..write('accountId: $accountId, ')
+          ..write('gisAnswerPretrialEnabled: $gisAnswerPretrialEnabled, ')
+          ..write(
+            'gisAnswerPretrialAttachmentId: $gisAnswerPretrialAttachmentId, ',
+          )
+          ..write(
+            'gisAnswerPretrialDebtNoticeId: $gisAnswerPretrialDebtNoticeId, ',
+          )
+          ..write('gisAnswerPretrialDeadline: $gisAnswerPretrialDeadline, ')
+          ..write('gisAnswerPretrialAmount: $gisAnswerPretrialAmount, ')
+          ..write('gisAnswerPretrialText: $gisAnswerPretrialText, ')
+          ..write(
+            'gisAnswerPretrialGeneratedAt: $gisAnswerPretrialGeneratedAt, ',
+          )
+          ..write('gisAnswerFullText: $gisAnswerFullText, ')
+          ..write(
+            'gisAnswerPretrialIncludeBreakdown: $gisAnswerPretrialIncludeBreakdown, ',
+          )
+          ..write('gisAnswerPretrialPeriodDate: $gisAnswerPretrialPeriodDate, ')
+          ..write('gisAnswerPretrialPdfSha256: $gisAnswerPretrialPdfSha256, ')
+          ..write('gisAnswerPretrialStatus: $gisAnswerPretrialStatus, ')
           ..write('pipeSegmentId: $pipeSegmentId, ')
           ..write('networkNodeId: $networkNodeId, ')
           ..write('defectLatitude: $defectLatitude, ')
@@ -11648,6 +12328,20 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     gisAnswerMarkDone,
     gisAnswerAutoSend,
     gisAnswerAt,
+    gisServerUpdatedAt,
+    accountId,
+    gisAnswerPretrialEnabled,
+    gisAnswerPretrialAttachmentId,
+    gisAnswerPretrialDebtNoticeId,
+    gisAnswerPretrialDeadline,
+    gisAnswerPretrialAmount,
+    gisAnswerPretrialText,
+    gisAnswerPretrialGeneratedAt,
+    gisAnswerFullText,
+    gisAnswerPretrialIncludeBreakdown,
+    gisAnswerPretrialPeriodDate,
+    gisAnswerPretrialPdfSha256,
+    gisAnswerPretrialStatus,
     pipeSegmentId,
     networkNodeId,
     defectLatitude,
@@ -11717,6 +12411,25 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.gisAnswerMarkDone == this.gisAnswerMarkDone &&
           other.gisAnswerAutoSend == this.gisAnswerAutoSend &&
           other.gisAnswerAt == this.gisAnswerAt &&
+          other.gisServerUpdatedAt == this.gisServerUpdatedAt &&
+          other.accountId == this.accountId &&
+          other.gisAnswerPretrialEnabled == this.gisAnswerPretrialEnabled &&
+          other.gisAnswerPretrialAttachmentId ==
+              this.gisAnswerPretrialAttachmentId &&
+          other.gisAnswerPretrialDebtNoticeId ==
+              this.gisAnswerPretrialDebtNoticeId &&
+          other.gisAnswerPretrialDeadline == this.gisAnswerPretrialDeadline &&
+          other.gisAnswerPretrialAmount == this.gisAnswerPretrialAmount &&
+          other.gisAnswerPretrialText == this.gisAnswerPretrialText &&
+          other.gisAnswerPretrialGeneratedAt ==
+              this.gisAnswerPretrialGeneratedAt &&
+          other.gisAnswerFullText == this.gisAnswerFullText &&
+          other.gisAnswerPretrialIncludeBreakdown ==
+              this.gisAnswerPretrialIncludeBreakdown &&
+          other.gisAnswerPretrialPeriodDate ==
+              this.gisAnswerPretrialPeriodDate &&
+          other.gisAnswerPretrialPdfSha256 == this.gisAnswerPretrialPdfSha256 &&
+          other.gisAnswerPretrialStatus == this.gisAnswerPretrialStatus &&
           other.pipeSegmentId == this.pipeSegmentId &&
           other.networkNodeId == this.networkNodeId &&
           other.defectLatitude == this.defectLatitude &&
@@ -11784,6 +12497,20 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<bool?> gisAnswerMarkDone;
   final Value<bool?> gisAnswerAutoSend;
   final Value<String?> gisAnswerAt;
+  final Value<String?> gisServerUpdatedAt;
+  final Value<int?> accountId;
+  final Value<bool> gisAnswerPretrialEnabled;
+  final Value<int?> gisAnswerPretrialAttachmentId;
+  final Value<int?> gisAnswerPretrialDebtNoticeId;
+  final Value<String?> gisAnswerPretrialDeadline;
+  final Value<double?> gisAnswerPretrialAmount;
+  final Value<String?> gisAnswerPretrialText;
+  final Value<String?> gisAnswerPretrialGeneratedAt;
+  final Value<String?> gisAnswerFullText;
+  final Value<bool> gisAnswerPretrialIncludeBreakdown;
+  final Value<String?> gisAnswerPretrialPeriodDate;
+  final Value<String?> gisAnswerPretrialPdfSha256;
+  final Value<String?> gisAnswerPretrialStatus;
   final Value<int?> pipeSegmentId;
   final Value<int?> networkNodeId;
   final Value<double?> defectLatitude;
@@ -11849,6 +12576,20 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.gisAnswerMarkDone = const Value.absent(),
     this.gisAnswerAutoSend = const Value.absent(),
     this.gisAnswerAt = const Value.absent(),
+    this.gisServerUpdatedAt = const Value.absent(),
+    this.accountId = const Value.absent(),
+    this.gisAnswerPretrialEnabled = const Value.absent(),
+    this.gisAnswerPretrialAttachmentId = const Value.absent(),
+    this.gisAnswerPretrialDebtNoticeId = const Value.absent(),
+    this.gisAnswerPretrialDeadline = const Value.absent(),
+    this.gisAnswerPretrialAmount = const Value.absent(),
+    this.gisAnswerPretrialText = const Value.absent(),
+    this.gisAnswerPretrialGeneratedAt = const Value.absent(),
+    this.gisAnswerFullText = const Value.absent(),
+    this.gisAnswerPretrialIncludeBreakdown = const Value.absent(),
+    this.gisAnswerPretrialPeriodDate = const Value.absent(),
+    this.gisAnswerPretrialPdfSha256 = const Value.absent(),
+    this.gisAnswerPretrialStatus = const Value.absent(),
     this.pipeSegmentId = const Value.absent(),
     this.networkNodeId = const Value.absent(),
     this.defectLatitude = const Value.absent(),
@@ -11915,6 +12656,20 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.gisAnswerMarkDone = const Value.absent(),
     this.gisAnswerAutoSend = const Value.absent(),
     this.gisAnswerAt = const Value.absent(),
+    this.gisServerUpdatedAt = const Value.absent(),
+    this.accountId = const Value.absent(),
+    this.gisAnswerPretrialEnabled = const Value.absent(),
+    this.gisAnswerPretrialAttachmentId = const Value.absent(),
+    this.gisAnswerPretrialDebtNoticeId = const Value.absent(),
+    this.gisAnswerPretrialDeadline = const Value.absent(),
+    this.gisAnswerPretrialAmount = const Value.absent(),
+    this.gisAnswerPretrialText = const Value.absent(),
+    this.gisAnswerPretrialGeneratedAt = const Value.absent(),
+    this.gisAnswerFullText = const Value.absent(),
+    this.gisAnswerPretrialIncludeBreakdown = const Value.absent(),
+    this.gisAnswerPretrialPeriodDate = const Value.absent(),
+    this.gisAnswerPretrialPdfSha256 = const Value.absent(),
+    this.gisAnswerPretrialStatus = const Value.absent(),
     this.pipeSegmentId = const Value.absent(),
     this.networkNodeId = const Value.absent(),
     this.defectLatitude = const Value.absent(),
@@ -11981,6 +12736,20 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<bool>? gisAnswerMarkDone,
     Expression<bool>? gisAnswerAutoSend,
     Expression<String>? gisAnswerAt,
+    Expression<String>? gisServerUpdatedAt,
+    Expression<int>? accountId,
+    Expression<bool>? gisAnswerPretrialEnabled,
+    Expression<int>? gisAnswerPretrialAttachmentId,
+    Expression<int>? gisAnswerPretrialDebtNoticeId,
+    Expression<String>? gisAnswerPretrialDeadline,
+    Expression<double>? gisAnswerPretrialAmount,
+    Expression<String>? gisAnswerPretrialText,
+    Expression<String>? gisAnswerPretrialGeneratedAt,
+    Expression<String>? gisAnswerFullText,
+    Expression<bool>? gisAnswerPretrialIncludeBreakdown,
+    Expression<String>? gisAnswerPretrialPeriodDate,
+    Expression<String>? gisAnswerPretrialPdfSha256,
+    Expression<String>? gisAnswerPretrialStatus,
     Expression<int>? pipeSegmentId,
     Expression<int>? networkNodeId,
     Expression<double>? defectLatitude,
@@ -12061,6 +12830,33 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       if (gisAnswerMarkDone != null) 'gis_answer_mark_done': gisAnswerMarkDone,
       if (gisAnswerAutoSend != null) 'gis_answer_auto_send': gisAnswerAutoSend,
       if (gisAnswerAt != null) 'gis_answer_at': gisAnswerAt,
+      if (gisServerUpdatedAt != null)
+        'gis_server_updated_at': gisServerUpdatedAt,
+      if (accountId != null) 'account_id': accountId,
+      if (gisAnswerPretrialEnabled != null)
+        'gis_answer_pretrial_enabled': gisAnswerPretrialEnabled,
+      if (gisAnswerPretrialAttachmentId != null)
+        'gis_answer_pretrial_attachment_id': gisAnswerPretrialAttachmentId,
+      if (gisAnswerPretrialDebtNoticeId != null)
+        'gis_answer_pretrial_debt_notice_id': gisAnswerPretrialDebtNoticeId,
+      if (gisAnswerPretrialDeadline != null)
+        'gis_answer_pretrial_deadline': gisAnswerPretrialDeadline,
+      if (gisAnswerPretrialAmount != null)
+        'gis_answer_pretrial_amount': gisAnswerPretrialAmount,
+      if (gisAnswerPretrialText != null)
+        'gis_answer_pretrial_text': gisAnswerPretrialText,
+      if (gisAnswerPretrialGeneratedAt != null)
+        'gis_answer_pretrial_generated_at': gisAnswerPretrialGeneratedAt,
+      if (gisAnswerFullText != null) 'gis_answer_full_text': gisAnswerFullText,
+      if (gisAnswerPretrialIncludeBreakdown != null)
+        'gis_answer_pretrial_include_breakdown':
+            gisAnswerPretrialIncludeBreakdown,
+      if (gisAnswerPretrialPeriodDate != null)
+        'gis_answer_pretrial_period_date': gisAnswerPretrialPeriodDate,
+      if (gisAnswerPretrialPdfSha256 != null)
+        'gis_answer_pretrial_pdf_sha256': gisAnswerPretrialPdfSha256,
+      if (gisAnswerPretrialStatus != null)
+        'gis_answer_pretrial_status': gisAnswerPretrialStatus,
       if (pipeSegmentId != null) 'pipe_segment_id': pipeSegmentId,
       if (networkNodeId != null) 'network_node_id': networkNodeId,
       if (defectLatitude != null) 'defect_latitude': defectLatitude,
@@ -12134,6 +12930,20 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<bool?>? gisAnswerMarkDone,
     Value<bool?>? gisAnswerAutoSend,
     Value<String?>? gisAnswerAt,
+    Value<String?>? gisServerUpdatedAt,
+    Value<int?>? accountId,
+    Value<bool>? gisAnswerPretrialEnabled,
+    Value<int?>? gisAnswerPretrialAttachmentId,
+    Value<int?>? gisAnswerPretrialDebtNoticeId,
+    Value<String?>? gisAnswerPretrialDeadline,
+    Value<double?>? gisAnswerPretrialAmount,
+    Value<String?>? gisAnswerPretrialText,
+    Value<String?>? gisAnswerPretrialGeneratedAt,
+    Value<String?>? gisAnswerFullText,
+    Value<bool>? gisAnswerPretrialIncludeBreakdown,
+    Value<String?>? gisAnswerPretrialPeriodDate,
+    Value<String?>? gisAnswerPretrialPdfSha256,
+    Value<String?>? gisAnswerPretrialStatus,
     Value<int?>? pipeSegmentId,
     Value<int?>? networkNodeId,
     Value<double?>? defectLatitude,
@@ -12210,6 +13020,32 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       gisAnswerMarkDone: gisAnswerMarkDone ?? this.gisAnswerMarkDone,
       gisAnswerAutoSend: gisAnswerAutoSend ?? this.gisAnswerAutoSend,
       gisAnswerAt: gisAnswerAt ?? this.gisAnswerAt,
+      gisServerUpdatedAt: gisServerUpdatedAt ?? this.gisServerUpdatedAt,
+      accountId: accountId ?? this.accountId,
+      gisAnswerPretrialEnabled:
+          gisAnswerPretrialEnabled ?? this.gisAnswerPretrialEnabled,
+      gisAnswerPretrialAttachmentId:
+          gisAnswerPretrialAttachmentId ?? this.gisAnswerPretrialAttachmentId,
+      gisAnswerPretrialDebtNoticeId:
+          gisAnswerPretrialDebtNoticeId ?? this.gisAnswerPretrialDebtNoticeId,
+      gisAnswerPretrialDeadline:
+          gisAnswerPretrialDeadline ?? this.gisAnswerPretrialDeadline,
+      gisAnswerPretrialAmount:
+          gisAnswerPretrialAmount ?? this.gisAnswerPretrialAmount,
+      gisAnswerPretrialText:
+          gisAnswerPretrialText ?? this.gisAnswerPretrialText,
+      gisAnswerPretrialGeneratedAt:
+          gisAnswerPretrialGeneratedAt ?? this.gisAnswerPretrialGeneratedAt,
+      gisAnswerFullText: gisAnswerFullText ?? this.gisAnswerFullText,
+      gisAnswerPretrialIncludeBreakdown:
+          gisAnswerPretrialIncludeBreakdown ??
+          this.gisAnswerPretrialIncludeBreakdown,
+      gisAnswerPretrialPeriodDate:
+          gisAnswerPretrialPeriodDate ?? this.gisAnswerPretrialPeriodDate,
+      gisAnswerPretrialPdfSha256:
+          gisAnswerPretrialPdfSha256 ?? this.gisAnswerPretrialPdfSha256,
+      gisAnswerPretrialStatus:
+          gisAnswerPretrialStatus ?? this.gisAnswerPretrialStatus,
       pipeSegmentId: pipeSegmentId ?? this.pipeSegmentId,
       networkNodeId: networkNodeId ?? this.networkNodeId,
       defectLatitude: defectLatitude ?? this.defectLatitude,
@@ -12398,6 +13234,70 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     if (gisAnswerAt.present) {
       map['gis_answer_at'] = Variable<String>(gisAnswerAt.value);
     }
+    if (gisServerUpdatedAt.present) {
+      map['gis_server_updated_at'] = Variable<String>(gisServerUpdatedAt.value);
+    }
+    if (accountId.present) {
+      map['account_id'] = Variable<int>(accountId.value);
+    }
+    if (gisAnswerPretrialEnabled.present) {
+      map['gis_answer_pretrial_enabled'] = Variable<bool>(
+        gisAnswerPretrialEnabled.value,
+      );
+    }
+    if (gisAnswerPretrialAttachmentId.present) {
+      map['gis_answer_pretrial_attachment_id'] = Variable<int>(
+        gisAnswerPretrialAttachmentId.value,
+      );
+    }
+    if (gisAnswerPretrialDebtNoticeId.present) {
+      map['gis_answer_pretrial_debt_notice_id'] = Variable<int>(
+        gisAnswerPretrialDebtNoticeId.value,
+      );
+    }
+    if (gisAnswerPretrialDeadline.present) {
+      map['gis_answer_pretrial_deadline'] = Variable<String>(
+        gisAnswerPretrialDeadline.value,
+      );
+    }
+    if (gisAnswerPretrialAmount.present) {
+      map['gis_answer_pretrial_amount'] = Variable<double>(
+        gisAnswerPretrialAmount.value,
+      );
+    }
+    if (gisAnswerPretrialText.present) {
+      map['gis_answer_pretrial_text'] = Variable<String>(
+        gisAnswerPretrialText.value,
+      );
+    }
+    if (gisAnswerPretrialGeneratedAt.present) {
+      map['gis_answer_pretrial_generated_at'] = Variable<String>(
+        gisAnswerPretrialGeneratedAt.value,
+      );
+    }
+    if (gisAnswerFullText.present) {
+      map['gis_answer_full_text'] = Variable<String>(gisAnswerFullText.value);
+    }
+    if (gisAnswerPretrialIncludeBreakdown.present) {
+      map['gis_answer_pretrial_include_breakdown'] = Variable<bool>(
+        gisAnswerPretrialIncludeBreakdown.value,
+      );
+    }
+    if (gisAnswerPretrialPeriodDate.present) {
+      map['gis_answer_pretrial_period_date'] = Variable<String>(
+        gisAnswerPretrialPeriodDate.value,
+      );
+    }
+    if (gisAnswerPretrialPdfSha256.present) {
+      map['gis_answer_pretrial_pdf_sha256'] = Variable<String>(
+        gisAnswerPretrialPdfSha256.value,
+      );
+    }
+    if (gisAnswerPretrialStatus.present) {
+      map['gis_answer_pretrial_status'] = Variable<String>(
+        gisAnswerPretrialStatus.value,
+      );
+    }
     if (pipeSegmentId.present) {
       map['pipe_segment_id'] = Variable<int>(pipeSegmentId.value);
     }
@@ -12514,6 +13414,28 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('gisAnswerMarkDone: $gisAnswerMarkDone, ')
           ..write('gisAnswerAutoSend: $gisAnswerAutoSend, ')
           ..write('gisAnswerAt: $gisAnswerAt, ')
+          ..write('gisServerUpdatedAt: $gisServerUpdatedAt, ')
+          ..write('accountId: $accountId, ')
+          ..write('gisAnswerPretrialEnabled: $gisAnswerPretrialEnabled, ')
+          ..write(
+            'gisAnswerPretrialAttachmentId: $gisAnswerPretrialAttachmentId, ',
+          )
+          ..write(
+            'gisAnswerPretrialDebtNoticeId: $gisAnswerPretrialDebtNoticeId, ',
+          )
+          ..write('gisAnswerPretrialDeadline: $gisAnswerPretrialDeadline, ')
+          ..write('gisAnswerPretrialAmount: $gisAnswerPretrialAmount, ')
+          ..write('gisAnswerPretrialText: $gisAnswerPretrialText, ')
+          ..write(
+            'gisAnswerPretrialGeneratedAt: $gisAnswerPretrialGeneratedAt, ',
+          )
+          ..write('gisAnswerFullText: $gisAnswerFullText, ')
+          ..write(
+            'gisAnswerPretrialIncludeBreakdown: $gisAnswerPretrialIncludeBreakdown, ',
+          )
+          ..write('gisAnswerPretrialPeriodDate: $gisAnswerPretrialPeriodDate, ')
+          ..write('gisAnswerPretrialPdfSha256: $gisAnswerPretrialPdfSha256, ')
+          ..write('gisAnswerPretrialStatus: $gisAnswerPretrialStatus, ')
           ..write('pipeSegmentId: $pipeSegmentId, ')
           ..write('networkNodeId: $networkNodeId, ')
           ..write('defectLatitude: $defectLatitude, ')
@@ -18184,6 +19106,77 @@ class $PaymentDocumentsLocalTable extends PaymentDocumentsLocal
     requiredDuringInsert: false,
     defaultValue: const Constant(0.0),
   );
+  static const VerificationMeta _debtExtraStartMeta = const VerificationMeta(
+    'debtExtraStart',
+  );
+  @override
+  late final GeneratedColumn<double> debtExtraStart = GeneratedColumn<double>(
+    'debt_extra_start',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _chargedExtraMeta = const VerificationMeta(
+    'chargedExtra',
+  );
+  @override
+  late final GeneratedColumn<double> chargedExtra = GeneratedColumn<double>(
+    'charged_extra',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _paidExtraMeta = const VerificationMeta(
+    'paidExtra',
+  );
+  @override
+  late final GeneratedColumn<double> paidExtra = GeneratedColumn<double>(
+    'paid_extra',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _recalcExtraMeta = const VerificationMeta(
+    'recalcExtra',
+  );
+  @override
+  late final GeneratedColumn<double> recalcExtra = GeneratedColumn<double>(
+    'recalc_extra',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _debtExtraEndMeta = const VerificationMeta(
+    'debtExtraEnd',
+  );
+  @override
+  late final GeneratedColumn<double> debtExtraEnd = GeneratedColumn<double>(
+    'debt_extra_end',
+    aliasedName,
+    false,
+    type: DriftSqlType.double,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0.0),
+  );
+  static const VerificationMeta _updatedAtMeta = const VerificationMeta(
+    'updatedAt',
+  );
+  @override
+  late final GeneratedColumn<String> updatedAt = GeneratedColumn<String>(
+    'updated_at',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _t30Meta = const VerificationMeta('t30');
   @override
   late final GeneratedColumn<double> t30 = GeneratedColumn<double>(
@@ -18347,6 +19340,12 @@ class $PaymentDocumentsLocalTable extends PaymentDocumentsLocal
     paidOdnWater,
     recalcOdnWater,
     debtOdnWaterEnd,
+    debtExtraStart,
+    chargedExtra,
+    paidExtra,
+    recalcExtra,
+    debtExtraEnd,
+    updatedAt,
     t30,
     t31,
     residentsCount,
@@ -18657,6 +19656,54 @@ class $PaymentDocumentsLocalTable extends PaymentDocumentsLocal
         ),
       );
     }
+    if (data.containsKey('debt_extra_start')) {
+      context.handle(
+        _debtExtraStartMeta,
+        debtExtraStart.isAcceptableOrUnknown(
+          data['debt_extra_start']!,
+          _debtExtraStartMeta,
+        ),
+      );
+    }
+    if (data.containsKey('charged_extra')) {
+      context.handle(
+        _chargedExtraMeta,
+        chargedExtra.isAcceptableOrUnknown(
+          data['charged_extra']!,
+          _chargedExtraMeta,
+        ),
+      );
+    }
+    if (data.containsKey('paid_extra')) {
+      context.handle(
+        _paidExtraMeta,
+        paidExtra.isAcceptableOrUnknown(data['paid_extra']!, _paidExtraMeta),
+      );
+    }
+    if (data.containsKey('recalc_extra')) {
+      context.handle(
+        _recalcExtraMeta,
+        recalcExtra.isAcceptableOrUnknown(
+          data['recalc_extra']!,
+          _recalcExtraMeta,
+        ),
+      );
+    }
+    if (data.containsKey('debt_extra_end')) {
+      context.handle(
+        _debtExtraEndMeta,
+        debtExtraEnd.isAcceptableOrUnknown(
+          data['debt_extra_end']!,
+          _debtExtraEndMeta,
+        ),
+      );
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(
+        _updatedAtMeta,
+        updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta),
+      );
+    }
     if (data.containsKey('t30')) {
       context.handle(
         _t30Meta,
@@ -18891,6 +19938,30 @@ class $PaymentDocumentsLocalTable extends PaymentDocumentsLocal
         DriftSqlType.double,
         data['${effectivePrefix}debt_odn_water_end'],
       ),
+      debtExtraStart: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}debt_extra_start'],
+      )!,
+      chargedExtra: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}charged_extra'],
+      )!,
+      paidExtra: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}paid_extra'],
+      )!,
+      recalcExtra: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}recalc_extra'],
+      )!,
+      debtExtraEnd: attachedDatabase.typeMapping.read(
+        DriftSqlType.double,
+        data['${effectivePrefix}debt_extra_end'],
+      )!,
+      updatedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}updated_at'],
+      ),
       t30: attachedDatabase.typeMapping.read(
         DriftSqlType.double,
         data['${effectivePrefix}t30'],
@@ -18983,6 +20054,12 @@ class PaymentDocumentDb extends DataClass
   final double? paidOdnWater;
   final double? recalcOdnWater;
   final double? debtOdnWaterEnd;
+  final double debtExtraStart;
+  final double chargedExtra;
+  final double paidExtra;
+  final double recalcExtra;
+  final double debtExtraEnd;
+  final String? updatedAt;
   final double? t30;
   final double? t31;
   final int? residentsCount;
@@ -19029,6 +20106,12 @@ class PaymentDocumentDb extends DataClass
     this.paidOdnWater,
     this.recalcOdnWater,
     this.debtOdnWaterEnd,
+    required this.debtExtraStart,
+    required this.chargedExtra,
+    required this.paidExtra,
+    required this.recalcExtra,
+    required this.debtExtraEnd,
+    this.updatedAt,
     this.t30,
     this.t31,
     this.residentsCount,
@@ -19141,6 +20224,14 @@ class PaymentDocumentDb extends DataClass
     }
     if (!nullToAbsent || debtOdnWaterEnd != null) {
       map['debt_odn_water_end'] = Variable<double>(debtOdnWaterEnd);
+    }
+    map['debt_extra_start'] = Variable<double>(debtExtraStart);
+    map['charged_extra'] = Variable<double>(chargedExtra);
+    map['paid_extra'] = Variable<double>(paidExtra);
+    map['recalc_extra'] = Variable<double>(recalcExtra);
+    map['debt_extra_end'] = Variable<double>(debtExtraEnd);
+    if (!nullToAbsent || updatedAt != null) {
+      map['updated_at'] = Variable<String>(updatedAt);
     }
     if (!nullToAbsent || t30 != null) {
       map['t30'] = Variable<double>(t30);
@@ -19278,6 +20369,14 @@ class PaymentDocumentDb extends DataClass
       debtOdnWaterEnd: debtOdnWaterEnd == null && nullToAbsent
           ? const Value.absent()
           : Value(debtOdnWaterEnd),
+      debtExtraStart: Value(debtExtraStart),
+      chargedExtra: Value(chargedExtra),
+      paidExtra: Value(paidExtra),
+      recalcExtra: Value(recalcExtra),
+      debtExtraEnd: Value(debtExtraEnd),
+      updatedAt: updatedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(updatedAt),
       t30: t30 == null && nullToAbsent ? const Value.absent() : Value(t30),
       t31: t31 == null && nullToAbsent ? const Value.absent() : Value(t31),
       residentsCount: residentsCount == null && nullToAbsent
@@ -19372,6 +20471,12 @@ class PaymentDocumentDb extends DataClass
       paidOdnWater: serializer.fromJson<double?>(json['paidOdnWater']),
       recalcOdnWater: serializer.fromJson<double?>(json['recalcOdnWater']),
       debtOdnWaterEnd: serializer.fromJson<double?>(json['debtOdnWaterEnd']),
+      debtExtraStart: serializer.fromJson<double>(json['debtExtraStart']),
+      chargedExtra: serializer.fromJson<double>(json['chargedExtra']),
+      paidExtra: serializer.fromJson<double>(json['paidExtra']),
+      recalcExtra: serializer.fromJson<double>(json['recalcExtra']),
+      debtExtraEnd: serializer.fromJson<double>(json['debtExtraEnd']),
+      updatedAt: serializer.fromJson<String?>(json['updatedAt']),
       t30: serializer.fromJson<double?>(json['t30']),
       t31: serializer.fromJson<double?>(json['t31']),
       residentsCount: serializer.fromJson<int?>(json['residentsCount']),
@@ -19429,6 +20534,12 @@ class PaymentDocumentDb extends DataClass
       'paidOdnWater': serializer.toJson<double?>(paidOdnWater),
       'recalcOdnWater': serializer.toJson<double?>(recalcOdnWater),
       'debtOdnWaterEnd': serializer.toJson<double?>(debtOdnWaterEnd),
+      'debtExtraStart': serializer.toJson<double>(debtExtraStart),
+      'chargedExtra': serializer.toJson<double>(chargedExtra),
+      'paidExtra': serializer.toJson<double>(paidExtra),
+      'recalcExtra': serializer.toJson<double>(recalcExtra),
+      'debtExtraEnd': serializer.toJson<double>(debtExtraEnd),
+      'updatedAt': serializer.toJson<String?>(updatedAt),
       't30': serializer.toJson<double?>(t30),
       't31': serializer.toJson<double?>(t31),
       'residentsCount': serializer.toJson<int?>(residentsCount),
@@ -19478,6 +20589,12 @@ class PaymentDocumentDb extends DataClass
     Value<double?> paidOdnWater = const Value.absent(),
     Value<double?> recalcOdnWater = const Value.absent(),
     Value<double?> debtOdnWaterEnd = const Value.absent(),
+    double? debtExtraStart,
+    double? chargedExtra,
+    double? paidExtra,
+    double? recalcExtra,
+    double? debtExtraEnd,
+    Value<String?> updatedAt = const Value.absent(),
     Value<double?> t30 = const Value.absent(),
     Value<double?> t31 = const Value.absent(),
     Value<int?> residentsCount = const Value.absent(),
@@ -19570,6 +20687,12 @@ class PaymentDocumentDb extends DataClass
     debtOdnWaterEnd: debtOdnWaterEnd.present
         ? debtOdnWaterEnd.value
         : this.debtOdnWaterEnd,
+    debtExtraStart: debtExtraStart ?? this.debtExtraStart,
+    chargedExtra: chargedExtra ?? this.chargedExtra,
+    paidExtra: paidExtra ?? this.paidExtra,
+    recalcExtra: recalcExtra ?? this.recalcExtra,
+    debtExtraEnd: debtExtraEnd ?? this.debtExtraEnd,
+    updatedAt: updatedAt.present ? updatedAt.value : this.updatedAt,
     t30: t30.present ? t30.value : this.t30,
     t31: t31.present ? t31.value : this.t31,
     residentsCount: residentsCount.present
@@ -19686,6 +20809,20 @@ class PaymentDocumentDb extends DataClass
       debtOdnWaterEnd: data.debtOdnWaterEnd.present
           ? data.debtOdnWaterEnd.value
           : this.debtOdnWaterEnd,
+      debtExtraStart: data.debtExtraStart.present
+          ? data.debtExtraStart.value
+          : this.debtExtraStart,
+      chargedExtra: data.chargedExtra.present
+          ? data.chargedExtra.value
+          : this.chargedExtra,
+      paidExtra: data.paidExtra.present ? data.paidExtra.value : this.paidExtra,
+      recalcExtra: data.recalcExtra.present
+          ? data.recalcExtra.value
+          : this.recalcExtra,
+      debtExtraEnd: data.debtExtraEnd.present
+          ? data.debtExtraEnd.value
+          : this.debtExtraEnd,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       t30: data.t30.present ? data.t30.value : this.t30,
       t31: data.t31.present ? data.t31.value : this.t31,
       residentsCount: data.residentsCount.present
@@ -19751,6 +20888,12 @@ class PaymentDocumentDb extends DataClass
           ..write('paidOdnWater: $paidOdnWater, ')
           ..write('recalcOdnWater: $recalcOdnWater, ')
           ..write('debtOdnWaterEnd: $debtOdnWaterEnd, ')
+          ..write('debtExtraStart: $debtExtraStart, ')
+          ..write('chargedExtra: $chargedExtra, ')
+          ..write('paidExtra: $paidExtra, ')
+          ..write('recalcExtra: $recalcExtra, ')
+          ..write('debtExtraEnd: $debtExtraEnd, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('t30: $t30, ')
           ..write('t31: $t31, ')
           ..write('residentsCount: $residentsCount, ')
@@ -19802,6 +20945,12 @@ class PaymentDocumentDb extends DataClass
     paidOdnWater,
     recalcOdnWater,
     debtOdnWaterEnd,
+    debtExtraStart,
+    chargedExtra,
+    paidExtra,
+    recalcExtra,
+    debtExtraEnd,
+    updatedAt,
     t30,
     t31,
     residentsCount,
@@ -19852,6 +21001,12 @@ class PaymentDocumentDb extends DataClass
           other.paidOdnWater == this.paidOdnWater &&
           other.recalcOdnWater == this.recalcOdnWater &&
           other.debtOdnWaterEnd == this.debtOdnWaterEnd &&
+          other.debtExtraStart == this.debtExtraStart &&
+          other.chargedExtra == this.chargedExtra &&
+          other.paidExtra == this.paidExtra &&
+          other.recalcExtra == this.recalcExtra &&
+          other.debtExtraEnd == this.debtExtraEnd &&
+          other.updatedAt == this.updatedAt &&
           other.t30 == this.t30 &&
           other.t31 == this.t31 &&
           other.residentsCount == this.residentsCount &&
@@ -19901,6 +21056,12 @@ class PaymentDocumentsLocalCompanion
   final Value<double?> paidOdnWater;
   final Value<double?> recalcOdnWater;
   final Value<double?> debtOdnWaterEnd;
+  final Value<double> debtExtraStart;
+  final Value<double> chargedExtra;
+  final Value<double> paidExtra;
+  final Value<double> recalcExtra;
+  final Value<double> debtExtraEnd;
+  final Value<String?> updatedAt;
   final Value<double?> t30;
   final Value<double?> t31;
   final Value<int?> residentsCount;
@@ -19947,6 +21108,12 @@ class PaymentDocumentsLocalCompanion
     this.paidOdnWater = const Value.absent(),
     this.recalcOdnWater = const Value.absent(),
     this.debtOdnWaterEnd = const Value.absent(),
+    this.debtExtraStart = const Value.absent(),
+    this.chargedExtra = const Value.absent(),
+    this.paidExtra = const Value.absent(),
+    this.recalcExtra = const Value.absent(),
+    this.debtExtraEnd = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.t30 = const Value.absent(),
     this.t31 = const Value.absent(),
     this.residentsCount = const Value.absent(),
@@ -19994,6 +21161,12 @@ class PaymentDocumentsLocalCompanion
     this.paidOdnWater = const Value.absent(),
     this.recalcOdnWater = const Value.absent(),
     this.debtOdnWaterEnd = const Value.absent(),
+    this.debtExtraStart = const Value.absent(),
+    this.chargedExtra = const Value.absent(),
+    this.paidExtra = const Value.absent(),
+    this.recalcExtra = const Value.absent(),
+    this.debtExtraEnd = const Value.absent(),
+    this.updatedAt = const Value.absent(),
     this.t30 = const Value.absent(),
     this.t31 = const Value.absent(),
     this.residentsCount = const Value.absent(),
@@ -20041,6 +21214,12 @@ class PaymentDocumentsLocalCompanion
     Expression<double>? paidOdnWater,
     Expression<double>? recalcOdnWater,
     Expression<double>? debtOdnWaterEnd,
+    Expression<double>? debtExtraStart,
+    Expression<double>? chargedExtra,
+    Expression<double>? paidExtra,
+    Expression<double>? recalcExtra,
+    Expression<double>? debtExtraEnd,
+    Expression<String>? updatedAt,
     Expression<double>? t30,
     Expression<double>? t31,
     Expression<int>? residentsCount,
@@ -20095,6 +21274,12 @@ class PaymentDocumentsLocalCompanion
       if (paidOdnWater != null) 'paid_odn_water': paidOdnWater,
       if (recalcOdnWater != null) 'recalc_odn_water': recalcOdnWater,
       if (debtOdnWaterEnd != null) 'debt_odn_water_end': debtOdnWaterEnd,
+      if (debtExtraStart != null) 'debt_extra_start': debtExtraStart,
+      if (chargedExtra != null) 'charged_extra': chargedExtra,
+      if (paidExtra != null) 'paid_extra': paidExtra,
+      if (recalcExtra != null) 'recalc_extra': recalcExtra,
+      if (debtExtraEnd != null) 'debt_extra_end': debtExtraEnd,
+      if (updatedAt != null) 'updated_at': updatedAt,
       if (t30 != null) 't30': t30,
       if (t31 != null) 't31': t31,
       if (residentsCount != null) 'residents_count': residentsCount,
@@ -20144,6 +21329,12 @@ class PaymentDocumentsLocalCompanion
     Value<double?>? paidOdnWater,
     Value<double?>? recalcOdnWater,
     Value<double?>? debtOdnWaterEnd,
+    Value<double>? debtExtraStart,
+    Value<double>? chargedExtra,
+    Value<double>? paidExtra,
+    Value<double>? recalcExtra,
+    Value<double>? debtExtraEnd,
+    Value<String?>? updatedAt,
     Value<double?>? t30,
     Value<double?>? t31,
     Value<int?>? residentsCount,
@@ -20194,6 +21385,12 @@ class PaymentDocumentsLocalCompanion
       paidOdnWater: paidOdnWater ?? this.paidOdnWater,
       recalcOdnWater: recalcOdnWater ?? this.recalcOdnWater,
       debtOdnWaterEnd: debtOdnWaterEnd ?? this.debtOdnWaterEnd,
+      debtExtraStart: debtExtraStart ?? this.debtExtraStart,
+      chargedExtra: chargedExtra ?? this.chargedExtra,
+      paidExtra: paidExtra ?? this.paidExtra,
+      recalcExtra: recalcExtra ?? this.recalcExtra,
+      debtExtraEnd: debtExtraEnd ?? this.debtExtraEnd,
+      updatedAt: updatedAt ?? this.updatedAt,
       t30: t30 ?? this.t30,
       t31: t31 ?? this.t31,
       residentsCount: residentsCount ?? this.residentsCount,
@@ -20321,6 +21518,24 @@ class PaymentDocumentsLocalCompanion
     if (debtOdnWaterEnd.present) {
       map['debt_odn_water_end'] = Variable<double>(debtOdnWaterEnd.value);
     }
+    if (debtExtraStart.present) {
+      map['debt_extra_start'] = Variable<double>(debtExtraStart.value);
+    }
+    if (chargedExtra.present) {
+      map['charged_extra'] = Variable<double>(chargedExtra.value);
+    }
+    if (paidExtra.present) {
+      map['paid_extra'] = Variable<double>(paidExtra.value);
+    }
+    if (recalcExtra.present) {
+      map['recalc_extra'] = Variable<double>(recalcExtra.value);
+    }
+    if (debtExtraEnd.present) {
+      map['debt_extra_end'] = Variable<double>(debtExtraEnd.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<String>(updatedAt.value);
+    }
     if (t30.present) {
       map['t30'] = Variable<double>(t30.value);
     }
@@ -20396,6 +21611,12 @@ class PaymentDocumentsLocalCompanion
           ..write('paidOdnWater: $paidOdnWater, ')
           ..write('recalcOdnWater: $recalcOdnWater, ')
           ..write('debtOdnWaterEnd: $debtOdnWaterEnd, ')
+          ..write('debtExtraStart: $debtExtraStart, ')
+          ..write('chargedExtra: $chargedExtra, ')
+          ..write('paidExtra: $paidExtra, ')
+          ..write('recalcExtra: $recalcExtra, ')
+          ..write('debtExtraEnd: $debtExtraEnd, ')
+          ..write('updatedAt: $updatedAt, ')
           ..write('t30: $t30, ')
           ..write('t31: $t31, ')
           ..write('residentsCount: $residentsCount, ')
@@ -34798,17 +36019,69 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $EquipmentDocumentsLocalTable(this);
   late final $BoilerTelemetryLatestLocalTable boilerTelemetryLatestLocal =
       $BoilerTelemetryLatestLocalTable(this);
+  late final Index incidentsBhStatus = Index(
+    'incidents_bh_status',
+    'CREATE INDEX incidents_bh_status ON incidents (boiler_house_id, status)',
+  );
+  late final Index incidentsPipeSeg = Index(
+    'incidents_pipe_seg',
+    'CREATE INDEX incidents_pipe_seg ON incidents (pipe_segment_id)',
+  );
+  late final Index incidentsEqUnit = Index(
+    'incidents_eq_unit',
+    'CREATE INDEX incidents_eq_unit ON incidents (equipment_unit_id)',
+  );
   late final Index affectedHousesIncidentId = Index(
     'affected_houses_incident_id',
     'CREATE INDEX affected_houses_incident_id ON affected_houses (incident_id)',
+  );
+  late final Index incidentCommentsIncidentCreated = Index(
+    'incident_comments_incident_created',
+    'CREATE INDEX incident_comments_incident_created ON incident_comments (incident_id, created_at)',
+  );
+  late final Index incidentCommentsClientMsg = Index(
+    'incident_comments_client_msg',
+    'CREATE INDEX incident_comments_client_msg ON incident_comments (client_message_id)',
   );
   late final Index incidentPhotosIncidentId = Index(
     'incident_photos_incident_id',
     'CREATE INDEX incident_photos_incident_id ON incident_photos (incident_id)',
   );
+  late final Index myAccountsBackendId = Index(
+    'my_accounts_backend_id',
+    'CREATE INDEX my_accounts_backend_id ON my_accounts (backend_id)',
+  );
+  late final Index myAccountsLocationId = Index(
+    'my_accounts_location_id',
+    'CREATE INDEX my_accounts_location_id ON my_accounts (location_id)',
+  );
+  late final Index myAccountsLocUuidNum = Index(
+    'my_accounts_loc_uuid_num',
+    'CREATE INDEX my_accounts_loc_uuid_num ON my_accounts (location_u_u_i_d, account_number)',
+  );
+  late final Index pendingChangesStatusPrio = Index(
+    'pending_changes_status_prio',
+    'CREATE INDEX pending_changes_status_prio ON pending_changes (sync_status, priority, created_at)',
+  );
+  late final Index pendingChangesEntity = Index(
+    'pending_changes_entity',
+    'CREATE INDEX pending_changes_entity ON pending_changes (entity_type, entity_id)',
+  );
   late final Index savedLocationsBackendId = Index(
     'saved_locations_backend_id',
     'CREATE UNIQUE INDEX saved_locations_backend_id ON saved_locations (backend_id)',
+  );
+  late final Index paymentDocsAccountPeriod = Index(
+    'payment_docs_account_period',
+    'CREATE INDEX payment_docs_account_period ON payment_documents_local (account_id, period_date)',
+  );
+  late final Index httpCachePath = Index(
+    'http_cache_path',
+    'CREATE INDEX http_cache_path ON http_cache_entries (path)',
+  );
+  late final Index httpCacheSavedAt = Index(
+    'http_cache_saved_at',
+    'CREATE INDEX http_cache_saved_at ON http_cache_entries (saved_at)',
   );
   late final Index cachedRecordsParent = Index(
     'cached_records_parent',
@@ -34906,9 +36179,22 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     equipmentChangeLogsLocal,
     equipmentDocumentsLocal,
     boilerTelemetryLatestLocal,
+    incidentsBhStatus,
+    incidentsPipeSeg,
+    incidentsEqUnit,
     affectedHousesIncidentId,
+    incidentCommentsIncidentCreated,
+    incidentCommentsClientMsg,
     incidentPhotosIncidentId,
+    myAccountsBackendId,
+    myAccountsLocationId,
+    myAccountsLocUuidNum,
+    pendingChangesStatusPrio,
+    pendingChangesEntity,
     savedLocationsBackendId,
+    paymentDocsAccountPeriod,
+    httpCachePath,
+    httpCacheSavedAt,
     cachedRecordsParent,
     offlineOutboxScopeStatus,
     networkNodesBackendId,
@@ -39814,6 +41100,20 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<bool?> gisAnswerMarkDone,
       Value<bool?> gisAnswerAutoSend,
       Value<String?> gisAnswerAt,
+      Value<String?> gisServerUpdatedAt,
+      Value<int?> accountId,
+      Value<bool> gisAnswerPretrialEnabled,
+      Value<int?> gisAnswerPretrialAttachmentId,
+      Value<int?> gisAnswerPretrialDebtNoticeId,
+      Value<String?> gisAnswerPretrialDeadline,
+      Value<double?> gisAnswerPretrialAmount,
+      Value<String?> gisAnswerPretrialText,
+      Value<String?> gisAnswerPretrialGeneratedAt,
+      Value<String?> gisAnswerFullText,
+      Value<bool> gisAnswerPretrialIncludeBreakdown,
+      Value<String?> gisAnswerPretrialPeriodDate,
+      Value<String?> gisAnswerPretrialPdfSha256,
+      Value<String?> gisAnswerPretrialStatus,
       Value<int?> pipeSegmentId,
       Value<int?> networkNodeId,
       Value<double?> defectLatitude,
@@ -39881,6 +41181,20 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<bool?> gisAnswerMarkDone,
       Value<bool?> gisAnswerAutoSend,
       Value<String?> gisAnswerAt,
+      Value<String?> gisServerUpdatedAt,
+      Value<int?> accountId,
+      Value<bool> gisAnswerPretrialEnabled,
+      Value<int?> gisAnswerPretrialAttachmentId,
+      Value<int?> gisAnswerPretrialDebtNoticeId,
+      Value<String?> gisAnswerPretrialDeadline,
+      Value<double?> gisAnswerPretrialAmount,
+      Value<String?> gisAnswerPretrialText,
+      Value<String?> gisAnswerPretrialGeneratedAt,
+      Value<String?> gisAnswerFullText,
+      Value<bool> gisAnswerPretrialIncludeBreakdown,
+      Value<String?> gisAnswerPretrialPeriodDate,
+      Value<String?> gisAnswerPretrialPdfSha256,
+      Value<String?> gisAnswerPretrialStatus,
       Value<int?> pipeSegmentId,
       Value<int?> networkNodeId,
       Value<double?> defectLatitude,
@@ -40235,6 +41549,77 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<String> get gisAnswerAt => $composableBuilder(
     column: $table.gisAnswerAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisServerUpdatedAt => $composableBuilder(
+    column: $table.gisServerUpdatedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get gisAnswerPretrialEnabled => $composableBuilder(
+    column: $table.gisAnswerPretrialEnabled,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get gisAnswerPretrialAttachmentId => $composableBuilder(
+    column: $table.gisAnswerPretrialAttachmentId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get gisAnswerPretrialDebtNoticeId => $composableBuilder(
+    column: $table.gisAnswerPretrialDebtNoticeId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerPretrialDeadline => $composableBuilder(
+    column: $table.gisAnswerPretrialDeadline,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get gisAnswerPretrialAmount => $composableBuilder(
+    column: $table.gisAnswerPretrialAmount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerPretrialText => $composableBuilder(
+    column: $table.gisAnswerPretrialText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerPretrialGeneratedAt => $composableBuilder(
+    column: $table.gisAnswerPretrialGeneratedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerFullText => $composableBuilder(
+    column: $table.gisAnswerFullText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get gisAnswerPretrialIncludeBreakdown =>
+      $composableBuilder(
+        column: $table.gisAnswerPretrialIncludeBreakdown,
+        builder: (column) => ColumnFilters(column),
+      );
+
+  ColumnFilters<String> get gisAnswerPretrialPeriodDate => $composableBuilder(
+    column: $table.gisAnswerPretrialPeriodDate,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerPretrialPdfSha256 => $composableBuilder(
+    column: $table.gisAnswerPretrialPdfSha256,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisAnswerPretrialStatus => $composableBuilder(
+    column: $table.gisAnswerPretrialStatus,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -40661,6 +42046,78 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get gisServerUpdatedAt => $composableBuilder(
+    column: $table.gisServerUpdatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get accountId => $composableBuilder(
+    column: $table.accountId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get gisAnswerPretrialEnabled => $composableBuilder(
+    column: $table.gisAnswerPretrialEnabled,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get gisAnswerPretrialAttachmentId => $composableBuilder(
+    column: $table.gisAnswerPretrialAttachmentId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get gisAnswerPretrialDebtNoticeId => $composableBuilder(
+    column: $table.gisAnswerPretrialDebtNoticeId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerPretrialDeadline => $composableBuilder(
+    column: $table.gisAnswerPretrialDeadline,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get gisAnswerPretrialAmount => $composableBuilder(
+    column: $table.gisAnswerPretrialAmount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerPretrialText => $composableBuilder(
+    column: $table.gisAnswerPretrialText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerPretrialGeneratedAt =>
+      $composableBuilder(
+        column: $table.gisAnswerPretrialGeneratedAt,
+        builder: (column) => ColumnOrderings(column),
+      );
+
+  ColumnOrderings<String> get gisAnswerFullText => $composableBuilder(
+    column: $table.gisAnswerFullText,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get gisAnswerPretrialIncludeBreakdown =>
+      $composableBuilder(
+        column: $table.gisAnswerPretrialIncludeBreakdown,
+        builder: (column) => ColumnOrderings(column),
+      );
+
+  ColumnOrderings<String> get gisAnswerPretrialPeriodDate => $composableBuilder(
+    column: $table.gisAnswerPretrialPeriodDate,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerPretrialPdfSha256 => $composableBuilder(
+    column: $table.gisAnswerPretrialPdfSha256,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisAnswerPretrialStatus => $composableBuilder(
+    column: $table.gisAnswerPretrialStatus,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get pipeSegmentId => $composableBuilder(
     column: $table.pipeSegmentId,
     builder: (column) => ColumnOrderings(column),
@@ -40993,6 +42450,76 @@ class $$IncidentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get gisServerUpdatedAt => $composableBuilder(
+    column: $table.gisServerUpdatedAt,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get accountId =>
+      $composableBuilder(column: $table.accountId, builder: (column) => column);
+
+  GeneratedColumn<bool> get gisAnswerPretrialEnabled => $composableBuilder(
+    column: $table.gisAnswerPretrialEnabled,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get gisAnswerPretrialAttachmentId => $composableBuilder(
+    column: $table.gisAnswerPretrialAttachmentId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get gisAnswerPretrialDebtNoticeId => $composableBuilder(
+    column: $table.gisAnswerPretrialDebtNoticeId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerPretrialDeadline => $composableBuilder(
+    column: $table.gisAnswerPretrialDeadline,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get gisAnswerPretrialAmount => $composableBuilder(
+    column: $table.gisAnswerPretrialAmount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerPretrialText => $composableBuilder(
+    column: $table.gisAnswerPretrialText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerPretrialGeneratedAt =>
+      $composableBuilder(
+        column: $table.gisAnswerPretrialGeneratedAt,
+        builder: (column) => column,
+      );
+
+  GeneratedColumn<String> get gisAnswerFullText => $composableBuilder(
+    column: $table.gisAnswerFullText,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get gisAnswerPretrialIncludeBreakdown =>
+      $composableBuilder(
+        column: $table.gisAnswerPretrialIncludeBreakdown,
+        builder: (column) => column,
+      );
+
+  GeneratedColumn<String> get gisAnswerPretrialPeriodDate => $composableBuilder(
+    column: $table.gisAnswerPretrialPeriodDate,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerPretrialPdfSha256 => $composableBuilder(
+    column: $table.gisAnswerPretrialPdfSha256,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisAnswerPretrialStatus => $composableBuilder(
+    column: $table.gisAnswerPretrialStatus,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<int> get pipeSegmentId => $composableBuilder(
     column: $table.pipeSegmentId,
     builder: (column) => column,
@@ -41256,6 +42783,26 @@ class $$IncidentsTableTableManager
                 Value<bool?> gisAnswerMarkDone = const Value.absent(),
                 Value<bool?> gisAnswerAutoSend = const Value.absent(),
                 Value<String?> gisAnswerAt = const Value.absent(),
+                Value<String?> gisServerUpdatedAt = const Value.absent(),
+                Value<int?> accountId = const Value.absent(),
+                Value<bool> gisAnswerPretrialEnabled = const Value.absent(),
+                Value<int?> gisAnswerPretrialAttachmentId =
+                    const Value.absent(),
+                Value<int?> gisAnswerPretrialDebtNoticeId =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialDeadline = const Value.absent(),
+                Value<double?> gisAnswerPretrialAmount = const Value.absent(),
+                Value<String?> gisAnswerPretrialText = const Value.absent(),
+                Value<String?> gisAnswerPretrialGeneratedAt =
+                    const Value.absent(),
+                Value<String?> gisAnswerFullText = const Value.absent(),
+                Value<bool> gisAnswerPretrialIncludeBreakdown =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialPeriodDate =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialPdfSha256 =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialStatus = const Value.absent(),
                 Value<int?> pipeSegmentId = const Value.absent(),
                 Value<int?> networkNodeId = const Value.absent(),
                 Value<double?> defectLatitude = const Value.absent(),
@@ -41321,6 +42868,21 @@ class $$IncidentsTableTableManager
                 gisAnswerMarkDone: gisAnswerMarkDone,
                 gisAnswerAutoSend: gisAnswerAutoSend,
                 gisAnswerAt: gisAnswerAt,
+                gisServerUpdatedAt: gisServerUpdatedAt,
+                accountId: accountId,
+                gisAnswerPretrialEnabled: gisAnswerPretrialEnabled,
+                gisAnswerPretrialAttachmentId: gisAnswerPretrialAttachmentId,
+                gisAnswerPretrialDebtNoticeId: gisAnswerPretrialDebtNoticeId,
+                gisAnswerPretrialDeadline: gisAnswerPretrialDeadline,
+                gisAnswerPretrialAmount: gisAnswerPretrialAmount,
+                gisAnswerPretrialText: gisAnswerPretrialText,
+                gisAnswerPretrialGeneratedAt: gisAnswerPretrialGeneratedAt,
+                gisAnswerFullText: gisAnswerFullText,
+                gisAnswerPretrialIncludeBreakdown:
+                    gisAnswerPretrialIncludeBreakdown,
+                gisAnswerPretrialPeriodDate: gisAnswerPretrialPeriodDate,
+                gisAnswerPretrialPdfSha256: gisAnswerPretrialPdfSha256,
+                gisAnswerPretrialStatus: gisAnswerPretrialStatus,
                 pipeSegmentId: pipeSegmentId,
                 networkNodeId: networkNodeId,
                 defectLatitude: defectLatitude,
@@ -41388,6 +42950,26 @@ class $$IncidentsTableTableManager
                 Value<bool?> gisAnswerMarkDone = const Value.absent(),
                 Value<bool?> gisAnswerAutoSend = const Value.absent(),
                 Value<String?> gisAnswerAt = const Value.absent(),
+                Value<String?> gisServerUpdatedAt = const Value.absent(),
+                Value<int?> accountId = const Value.absent(),
+                Value<bool> gisAnswerPretrialEnabled = const Value.absent(),
+                Value<int?> gisAnswerPretrialAttachmentId =
+                    const Value.absent(),
+                Value<int?> gisAnswerPretrialDebtNoticeId =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialDeadline = const Value.absent(),
+                Value<double?> gisAnswerPretrialAmount = const Value.absent(),
+                Value<String?> gisAnswerPretrialText = const Value.absent(),
+                Value<String?> gisAnswerPretrialGeneratedAt =
+                    const Value.absent(),
+                Value<String?> gisAnswerFullText = const Value.absent(),
+                Value<bool> gisAnswerPretrialIncludeBreakdown =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialPeriodDate =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialPdfSha256 =
+                    const Value.absent(),
+                Value<String?> gisAnswerPretrialStatus = const Value.absent(),
                 Value<int?> pipeSegmentId = const Value.absent(),
                 Value<int?> networkNodeId = const Value.absent(),
                 Value<double?> defectLatitude = const Value.absent(),
@@ -41453,6 +43035,21 @@ class $$IncidentsTableTableManager
                 gisAnswerMarkDone: gisAnswerMarkDone,
                 gisAnswerAutoSend: gisAnswerAutoSend,
                 gisAnswerAt: gisAnswerAt,
+                gisServerUpdatedAt: gisServerUpdatedAt,
+                accountId: accountId,
+                gisAnswerPretrialEnabled: gisAnswerPretrialEnabled,
+                gisAnswerPretrialAttachmentId: gisAnswerPretrialAttachmentId,
+                gisAnswerPretrialDebtNoticeId: gisAnswerPretrialDebtNoticeId,
+                gisAnswerPretrialDeadline: gisAnswerPretrialDeadline,
+                gisAnswerPretrialAmount: gisAnswerPretrialAmount,
+                gisAnswerPretrialText: gisAnswerPretrialText,
+                gisAnswerPretrialGeneratedAt: gisAnswerPretrialGeneratedAt,
+                gisAnswerFullText: gisAnswerFullText,
+                gisAnswerPretrialIncludeBreakdown:
+                    gisAnswerPretrialIncludeBreakdown,
+                gisAnswerPretrialPeriodDate: gisAnswerPretrialPeriodDate,
+                gisAnswerPretrialPdfSha256: gisAnswerPretrialPdfSha256,
+                gisAnswerPretrialStatus: gisAnswerPretrialStatus,
                 pipeSegmentId: pipeSegmentId,
                 networkNodeId: networkNodeId,
                 defectLatitude: defectLatitude,
@@ -44500,6 +46097,12 @@ typedef $$PaymentDocumentsLocalTableCreateCompanionBuilder =
       Value<double?> paidOdnWater,
       Value<double?> recalcOdnWater,
       Value<double?> debtOdnWaterEnd,
+      Value<double> debtExtraStart,
+      Value<double> chargedExtra,
+      Value<double> paidExtra,
+      Value<double> recalcExtra,
+      Value<double> debtExtraEnd,
+      Value<String?> updatedAt,
       Value<double?> t30,
       Value<double?> t31,
       Value<int?> residentsCount,
@@ -44548,6 +46151,12 @@ typedef $$PaymentDocumentsLocalTableUpdateCompanionBuilder =
       Value<double?> paidOdnWater,
       Value<double?> recalcOdnWater,
       Value<double?> debtOdnWaterEnd,
+      Value<double> debtExtraStart,
+      Value<double> chargedExtra,
+      Value<double> paidExtra,
+      Value<double> recalcExtra,
+      Value<double> debtExtraEnd,
+      Value<String?> updatedAt,
       Value<double?> t30,
       Value<double?> t31,
       Value<int?> residentsCount,
@@ -44733,6 +46342,36 @@ class $$PaymentDocumentsLocalTableFilterComposer
 
   ColumnFilters<double> get debtOdnWaterEnd => $composableBuilder(
     column: $table.debtOdnWaterEnd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get debtExtraStart => $composableBuilder(
+    column: $table.debtExtraStart,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get chargedExtra => $composableBuilder(
+    column: $table.chargedExtra,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get paidExtra => $composableBuilder(
+    column: $table.paidExtra,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get recalcExtra => $composableBuilder(
+    column: $table.recalcExtra,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<double> get debtExtraEnd => $composableBuilder(
+    column: $table.debtExtraEnd,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -44971,6 +46610,36 @@ class $$PaymentDocumentsLocalTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<double> get debtExtraStart => $composableBuilder(
+    column: $table.debtExtraStart,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get chargedExtra => $composableBuilder(
+    column: $table.chargedExtra,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get paidExtra => $composableBuilder(
+    column: $table.paidExtra,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get recalcExtra => $composableBuilder(
+    column: $table.recalcExtra,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<double> get debtExtraEnd => $composableBuilder(
+    column: $table.debtExtraEnd,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get updatedAt => $composableBuilder(
+    column: $table.updatedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<double> get t30 => $composableBuilder(
     column: $table.t30,
     builder: (column) => ColumnOrderings(column),
@@ -45200,6 +46869,32 @@ class $$PaymentDocumentsLocalTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<double> get debtExtraStart => $composableBuilder(
+    column: $table.debtExtraStart,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get chargedExtra => $composableBuilder(
+    column: $table.chargedExtra,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get paidExtra =>
+      $composableBuilder(column: $table.paidExtra, builder: (column) => column);
+
+  GeneratedColumn<double> get recalcExtra => $composableBuilder(
+    column: $table.recalcExtra,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<double> get debtExtraEnd => $composableBuilder(
+    column: $table.debtExtraEnd,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+
   GeneratedColumn<double> get t30 =>
       $composableBuilder(column: $table.t30, builder: (column) => column);
 
@@ -45330,6 +47025,12 @@ class $$PaymentDocumentsLocalTableTableManager
                 Value<double?> paidOdnWater = const Value.absent(),
                 Value<double?> recalcOdnWater = const Value.absent(),
                 Value<double?> debtOdnWaterEnd = const Value.absent(),
+                Value<double> debtExtraStart = const Value.absent(),
+                Value<double> chargedExtra = const Value.absent(),
+                Value<double> paidExtra = const Value.absent(),
+                Value<double> recalcExtra = const Value.absent(),
+                Value<double> debtExtraEnd = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
                 Value<double?> t30 = const Value.absent(),
                 Value<double?> t31 = const Value.absent(),
                 Value<int?> residentsCount = const Value.absent(),
@@ -45376,6 +47077,12 @@ class $$PaymentDocumentsLocalTableTableManager
                 paidOdnWater: paidOdnWater,
                 recalcOdnWater: recalcOdnWater,
                 debtOdnWaterEnd: debtOdnWaterEnd,
+                debtExtraStart: debtExtraStart,
+                chargedExtra: chargedExtra,
+                paidExtra: paidExtra,
+                recalcExtra: recalcExtra,
+                debtExtraEnd: debtExtraEnd,
+                updatedAt: updatedAt,
                 t30: t30,
                 t31: t31,
                 residentsCount: residentsCount,
@@ -45424,6 +47131,12 @@ class $$PaymentDocumentsLocalTableTableManager
                 Value<double?> paidOdnWater = const Value.absent(),
                 Value<double?> recalcOdnWater = const Value.absent(),
                 Value<double?> debtOdnWaterEnd = const Value.absent(),
+                Value<double> debtExtraStart = const Value.absent(),
+                Value<double> chargedExtra = const Value.absent(),
+                Value<double> paidExtra = const Value.absent(),
+                Value<double> recalcExtra = const Value.absent(),
+                Value<double> debtExtraEnd = const Value.absent(),
+                Value<String?> updatedAt = const Value.absent(),
                 Value<double?> t30 = const Value.absent(),
                 Value<double?> t31 = const Value.absent(),
                 Value<int?> residentsCount = const Value.absent(),
@@ -45470,6 +47183,12 @@ class $$PaymentDocumentsLocalTableTableManager
                 paidOdnWater: paidOdnWater,
                 recalcOdnWater: recalcOdnWater,
                 debtOdnWaterEnd: debtOdnWaterEnd,
+                debtExtraStart: debtExtraStart,
+                chargedExtra: chargedExtra,
+                paidExtra: paidExtra,
+                recalcExtra: recalcExtra,
+                debtExtraEnd: debtExtraEnd,
+                updatedAt: updatedAt,
                 t30: t30,
                 t31: t31,
                 residentsCount: residentsCount,

@@ -725,6 +725,10 @@ class _AccountDossier360ScreenState
                   color: cs.onSurface.withAlpha(170),
                 ),
               ),
+              if (acc.extraPhones.any((ep) => ep.isGisCandidate))
+                Text(gisApplicantPhoneHint, style: Theme.of(context).textTheme.bodySmall),
+              if (acc.extraPhones.any((ep) => ep.isGisOwnerMatch))
+                Text(gisOwnerMatchHint, style: Theme.of(context).textTheme.bodySmall),
               const SizedBox(height: 6),
               for (final ep in acc.extraPhones)
                 Padding(
@@ -742,12 +746,15 @@ class _AccountDossier360ScreenState
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${ep.displayTitle} — ${ep.phoneDisplay ?? formatRuPhoneDisplay(ep.phone)}',
+                              '${ep.displayTitle}${ep.isGisImport ? '\n' : ' — '}'
+                              '${ep.phoneDisplay ?? formatRuPhoneDisplay(ep.phone)}',
                               style: const TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
+                            if (ep.gisWhatsappStatus case final status?)
+                              Text(status, style: Theme.of(context).textTheme.labelMedium),
                             if (ep.note != null && ep.note!.isNotEmpty)
                               Text(
                                 ep.note!,

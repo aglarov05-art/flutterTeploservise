@@ -47,6 +47,7 @@ Set<String> realtimeHttpPrefixes(String type) {
   if (telemetryScopes.contains(type)) {
     return const {'/telemetry', '/boiler-houses', '/incidents'};
   }
+  if (type == 'gis_contacts') return const {'/action-logs'};
   if (type.startsWith('gis_')) {
     return {'/gis-details', '/gis', '/action-logs', if (type.startsWith('gis_pd_')) '/payment-documents'};
   }
@@ -100,7 +101,10 @@ Set<String> realtimeHttpPrefixes(String type) {
     'whatsapp_campaign' => const {'/whatsapp/campaigns', '/whatsapp/recipients', '/whatsapp/monthly-report'},
     'whatsapp_dialog' => const {'/whatsapp/dialogs'},
     'whatsapp_group' => const {'/whatsapp/groups'},
-    'whatsapp_settings' => const {'/whatsapp/bot/settings'},
+    'whatsapp_settings' => const {
+      '/whatsapp/bot/settings', '/whatsapp/dialogs',
+      '/whatsapp/recipients', '/whatsapp/monthly-report',
+    },
     'custom_report_preset' => const {'/payment-documents/reports/presets'},
     'operation_job' => const {'/operation-jobs'},
     'whatsapp_proxy' => const {'/whatsapp/proxy', '/whatsapp/session'},

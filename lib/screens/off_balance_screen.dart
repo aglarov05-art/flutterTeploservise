@@ -6,6 +6,7 @@ import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
+import '../services/snapshot_pagination.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
@@ -408,16 +409,11 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   Future<void> _pickHouseToMarkOffBalance() async {
     try {
-      final dio = ref.read(dioProvider);
-      final resp = await dio.get(
+      final activeHouses = await readDirectoryRows(
+        ref.read(dioProvider),
         '/locations/',
-        queryParameters: {'off_balance': 'exclude', 'limit': 1000},
+        isCurrent: () => mounted,
       );
-      final activeHouses = (resp.data is List ? resp.data as List : const [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .where((e) => e['id'] is int)
-          .toList();
       if (!mounted) return;
       if (activeHouses.isEmpty) {
         _toast('Нет активных домов для переноса', AppTheme.orange(context));
@@ -891,8 +887,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         final grossDebt = (h['gross_debt'] as num?)?.toDouble() ?? 0.0;
         final reason = h['off_balance_reason']?.toString();
         final manual = h['off_balance_manual'] == true;
-        final needsBoiler = (h.containsKey('boiler_house_id') || reason == noBoilerBalanceReason) &&
-            requiresBoilerAssignment((h['boiler_house_id'] as num?)?.toInt(), hasRso: hasRso);
+        final canLink = hasRso && canAssign &&
+            (h.containsKey('boiler_house_id') || reason == noBoilerBalanceReason) &&
+            ((h['boiler_house_id'] as num?)?.toInt() ?? 0) == 0;
         final since = h['off_balance_since']?.toString();
         final lastChg = h['last_charged_period']?.toString();
 
@@ -986,7 +983,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                     label: const Text('Платёжные документы'),
                     style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
                   ),
-                  if (needsBoiler && canAssign)
+                  if (canLink)
                     TextButton.icon(
                       key: ValueKey('balance_assign_$locId'),
                       onPressed: _assigningHouseId == null ? () => _assignBoilerHouse(h) : null,
@@ -996,10 +993,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                       ),
                       label: const Text('Назначить котельную'),
                       style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
-                    )
-                  else if (needsBoiler && canManage)
-                    const Text('Для возврата дома на баланс нужен доступ к списку котельных.')
-                  else if (canManage)
+                    ),
+                  if (canManage)
                     TextButton.icon(
                       onPressed: () => _toggleHouseOffBalance(
                         locationId: locId,

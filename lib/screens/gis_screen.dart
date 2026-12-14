@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/boiler_house_models.dart';
 import '../models/import_policy_models.dart';
 import '../models/permission_key.dart';
@@ -22,6 +23,7 @@ import '../utils/upload_file.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
 import '../widgets/gis_preflight_card.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../widgets/meters/meter_help_sheet.dart';
@@ -41,7 +43,8 @@ import 'org_requisites_screen.dart';
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
 const List<String> gisImportAllowedExtensions = ['xlsx', 'xlsm', 'zip'];
 
-final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
+final gisTemplatesProvider = FutureProvider.autoDispose<List<GisTemplateInfo>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -89,7 +92,8 @@ final gisTemplatesProvider = FutureProvider<List<GisTemplateInfo>>((ref) async {
 
 /// Котельные для выбора при загрузке шаблонов МКД и ЛС.
 final gisBoilerHousesProvider =
-    FutureProvider<List<BoilerHouseResponse>>((ref) async {
+    FutureProvider.autoDispose<List<BoilerHouseResponse>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -182,6 +186,7 @@ enum _GisSectionTab {
 /// Краткая сводка по фактически сохранённым данным устройства. Решение
 /// о допустимости выгрузки принимает сервер при восстановлении связи.
 final _gisOfflineSummary = FutureProvider.autoDispose.family<String, _GisSectionTab>((ref, tab) async {
+  ref.watch(offlineIdentityProvider);
   final grants = ref.watch(permissionStateProvider);
   final store = ref.watch(offlineCacheStoreProvider);
   final lines = <String>[];
@@ -2087,7 +2092,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
     Future<List<Map<String, dynamic>>> future = service.searchPlanHouses('');
-    return showDialog<Map<String, dynamic>>(
+    return showControlledDialog<Map<String, dynamic>>(
+      controllers: [controller],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
@@ -2501,7 +2507,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
     Future<List<Map<String, dynamic>>> future = service.searchReportHouses('');
-    return showDialog<Map<String, dynamic>>(
+    return showControlledDialog<Map<String, dynamic>>(
+      controllers: [controller],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
@@ -2683,7 +2690,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
     Future<List<Map<String, dynamic>>> future = service.searchTemplateHouses('');
-    return showDialog<Map<String, dynamic>>(
+    return showControlledDialog<Map<String, dynamic>>(
+      controllers: [controller],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(

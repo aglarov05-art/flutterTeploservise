@@ -18,3 +18,39 @@ int parseApiCount(Object? data) {
     'Некорректное количество записей в ответе сервера',
   );
 }
+
+/// Decimal amounts are encoded as either JSON numbers or strings. Receipt
+/// imports also contain localized decimal commas and grouped thousands.
+double? asDoubleOrNull(Object? value) {
+  final double? parsed;
+  if (value is num) {
+    parsed = value.toDouble();
+  } else if (value is String) {
+    final raw = value
+        .trim()
+        .replaceAll(RegExp(r'[ \u00A0\u202F]'), '')
+        .replaceAll(',', '.');
+    parsed = double.tryParse(raw);
+  } else {
+    return null;
+  }
+  return parsed != null && parsed.isFinite ? parsed : null;
+}
+
+/// Never truncate fractional IDs. Parse integer strings without a double
+/// round-trip so large primary keys retain their precision on native builds.
+int? asIntOrNull(Object? value) {
+  if (value is int) return value;
+  if (value is String) {
+    final raw = value.trim();
+    if (!RegExp(r'^[+-]?\d+(?:[.,]0+)?$').hasMatch(raw)) return null;
+    return int.tryParse(raw.split(RegExp('[.,]')).first);
+  }
+  if (value is double && value.isFinite && value.toInt() == value) {
+    return value.toInt();
+  }
+  return null;
+}
+
+int requireApiInt(Object? value, String field) =>
+    asIntOrNull(value) ?? (throw FormatException('Invalid integer for $field'));

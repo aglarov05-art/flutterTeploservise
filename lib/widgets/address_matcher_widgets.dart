@@ -361,7 +361,7 @@ class LlmRelationChip extends StatelessWidget {
   }
 }
 
-/// 4 структурных чипа сравнения: Улица, Дом, Корп./Литера, Тип улицы.
+/// Показывает совпадения и расхождения в разобранных частях адреса.
 class StructuralDiffChips extends StatelessWidget {
   final Map<String, String> structDiffs;
 
@@ -384,6 +384,8 @@ class StructuralDiffChips extends StatelessWidget {
       ('sub_code', 'Корп./Литера'),
       ('apartment', 'Квартира'),
       ('street_kind', 'Тип улицы'),
+      ('locality', 'Населённый пункт'),
+      ('fias', 'ФИАС'),
     ];
     return Wrap(
       spacing: 6,

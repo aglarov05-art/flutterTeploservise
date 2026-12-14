@@ -30,6 +30,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   bool _isMoreLoading = false;
   bool _hasMore = true;
   int _skip = 0;
+  int _request = 0;
   final int _limit = 100;
   String _query = '';
   Timer? _debounce;
@@ -64,10 +65,12 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   }
 
   Future<void> _loadHouses({bool isInitial = true, bool silent = false}) async {
+    if (!mounted) return;
+    final request = ++_request;
     final targetLimit = isInitial
         ? (_query.isNotEmpty
             ? 500
-            : (silent && _houses.length > _limit ? _houses.length : _limit))
+            : (silent && _houses.length > _limit ? _houses.length.clamp(_limit, 1000) : _limit))
         : (_query.isNotEmpty ? 500 : _limit);
     final requestSkip = isInitial ? 0 : _skip;
 
@@ -95,9 +98,10 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
         unassignedOnly: widget.unassignedOnly,
       );
 
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         if (isInitial) {
+          _isMoreLoading = false;
           _houses = results;
           _skip = results.length;
           _isLoading = false;
@@ -111,9 +115,10 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
         _errorMessage = null;
       });
     } catch (e) {
+      if (!mounted || request != _request) return;
       // OFFLINE FALLBACK: при сетевой ошибке ищем в локальной Drift БД
       if (_isNetworkError(e)) {
-        await _loadFromLocalDb();
+        await _loadFromLocalDb(request);
       } else {
         if (!mounted) return;
         setState(() {
@@ -133,17 +138,30 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   }
 
   /// Offline fallback: поиск по локальной Drift БД с AddressSearchHelper
-  Future<void> _loadFromLocalDb() async {
+  Future<void> _loadFromLocalDb(int request) async {
     try {
       final db = ref.read(databaseProvider);
-      final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+      final mode = ref.read(currentOrganizationFunctionProvider);
       final rawLocal = await db.select(db.savedLocations).get();
+      if (!mounted || request != _request) return;
+      final balances = {
+        for (final loc in rawLocal)
+          if (!loc.isStub)
+            loc.id: houseBalance(
+              isRsoOnly: mode.isRsoOnly,
+              boilerHouseId: loc.boilerHouseId,
+              isOffBalance: loc.isOffBalance,
+              manual: loc.offBalanceManual,
+              reason: loc.offBalanceReason,
+              since: loc.offBalanceSince,
+            ),
+      };
       final allLocal = rawLocal.where((loc) {
         if (loc.isStub) return false;
         if (widget.unassignedOnly) {
-          return (loc.boilerHouseId ?? 0) == 0 && (hasRso || !loc.isOffBalance);
+          return (loc.boilerHouseId ?? 0) == 0 && (mode.hasRso || !balances[loc.id]!.off);
         }
-        return !loc.isOffBalance && !requiresBoilerAssignment(loc.boilerHouseId, hasRso: hasRso);
+        return !balances[loc.id]!.off;
       }).toList();
 
       List<SavedLocationDb> filtered;
@@ -186,17 +204,17 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
               managementCompanyName: loc.managementCompanyName,
               boilerHouseId: loc.boilerHouseId,
               accountsCount: loc.accounts,
-              isOffBalance: loc.isOffBalance,
-              offBalanceReason: loc.offBalanceReason,
+              isOffBalance: balances[loc.id]!.off,
+              offBalanceReason: balances[loc.id]!.reason,
               offBalanceManual: loc.offBalanceManual,
-              offBalanceSince: loc.offBalanceSince,
+              offBalanceSince: balances[loc.id]!.since,
               updatedAt: loc.updatedAt?.toUtc().toIso8601String(),
               createdAt: loc.updatedAt?.toIso8601String() ?? '',
             ),
           )
           .toList();
 
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _houses = asApiModels;
         _isLoading = false;
@@ -206,7 +224,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
         _errorMessage = null;
       });
     } catch (dbError) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       setState(() {
         _isLoading = false;
         _isMoreLoading = false;
@@ -237,7 +255,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
     setState(() {});
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 450), () {
-      if (_query != value) {
+      if (mounted && _query != value) {
         setState(() {
           _query = value;
         });

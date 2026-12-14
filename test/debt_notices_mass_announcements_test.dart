@@ -89,6 +89,118 @@ List<Map<String, dynamic>> _sampleNotices() => [
     ];
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('В PDF длинное уведомление продолжается на следующей странице', () async {
+    final notices = _sampleNotices();
+    notices.first['text_content'] = [
+      'ДОСУДЕБНАЯ ПРЕТЕНЗИЯ',
+      for (var i = 0; i < 115; i++) 'Расчёт за месяц номер $i',
+      'Последний срок оплаты 25.11.2026',
+    ].join('\n');
+    notices.first['debt_breakdown'] = {
+      'heating': 4400,
+      'extra': 150,
+      'maintenance': -50,
+    };
+
+    final result = await generateDebtNoticesPdf(notices);
+    final bytes = latin1.decode(result.bytes);
+    expect(bytes, startsWith('%PDF-'));
+    expect(RegExp(r'/Type\s*/Page\b').allMatches(bytes).length, greaterThan(2));
+  });
+
+  testWidgets('При смене ЛС обновляются сумма с допуслугами и период ПД',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final bus = RealtimeEventBus();
+    addTearDown(bus.dispose);
+    Map<String, dynamic>? created;
+    final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
+    dio.httpClientAdapter = _FnAdapter((options) async {
+      if (options.path == '/accounts/') {
+        return _json([
+          {'id': 1, 'account_number': '101', 'fio': 'Иванов'},
+          {'id': 2, 'account_number': '102', 'fio': 'Петров'},
+        ]);
+      }
+      if (options.path == '/payment-documents/') {
+        return _json({
+          'items': [
+            if (options.queryParameters['account_id'] == 1)
+              {'period_date': '2026-01-01', 'total_debt_end': 900}
+            else
+              {
+                'period_date': '2026-02-01',
+                'debt_heating_end': 85,
+                'debt_maintenance_end': -20,
+                'debt_extra_end': 10.75,
+              }
+          ]
+        });
+      }
+      if (options.path == '/debt-notices/mass-create') {
+        created = (options.data as Map).cast<String, dynamic>();
+        return _json({'created': 0});
+      }
+      if (options.method == 'POST' && options.path == '/debt-notices/') {
+        created = (options.data as Map).cast<String, dynamic>();
+        return _json({'id': 1}, status: 201);
+      }
+      return _json([]);
+    });
+
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        dioProvider.overrideWithValue(dio),
+        realtimeEventBusProvider.overrideWithValue(bus),
+        permissionStateProvider.overrideWith(
+          () => _StaticPermissionNotifier(const PermissionSnapshot(
+            isLoaded: true,
+            permissions: {
+              PermissionKey.accountRead: true,
+              PermissionKey.accountCreate: true,
+            },
+          )),
+        ),
+      ],
+      child: const MaterialApp(home: DebtNoticesScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Создать'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Выберите ЛС'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Иванов (ЛС: 101)'));
+    await tester.pumpAndSettle();
+    final amount = find.byType(TextField).first;
+    expect(tester.widget<TextField>(amount).controller?.text, '900.00');
+    await tester.tap(find.text('Иванов (ЛС: 101)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Петров (ЛС: 102)'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(amount).controller?.text, '75.75');
+    await tester.enterText(amount, '75,75');
+    await tester.tap(find.text('Создать'));
+    await tester.pumpAndSettle();
+    expect(created?['account_id'], 2);
+    expect(created?['period_to'], '2026-02-01');
+    expect(created?['debt_amount'], 75.75);
+
+    await tester.tap(find.byTooltip('Массовое формирование'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, '-10');
+    await tester.tap(find.text('Сформировать'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Введите сумму от 0'), findsOneWidget);
+    expect(created?['min_debt'], isNull);
+    await tester.enterText(find.byType(TextField).first, '1 000,75');
+    await tester.tap(find.text('Сформировать'));
+    await tester.pumpAndSettle();
+    expect(created?['min_debt'], 1000.75);
+  });
+
   testWidgets(
       'DebtNoticesScreen shows seen pill and sends mass pretrial announcements with default title',
       (tester) async {
@@ -352,7 +464,7 @@ void main() {
     await tester.pumpAndSettle();
 
     final firstItem = find.text(
-      'Заявление о вынесении судебного приказа (подписано, с печатью)',
+      'Заявление о вынесении судебного приказа с подписью взыскателя или представителя',
     );
     await tester.scrollUntilVisible(firstItem, 200, scrollable: listView);
     await tester.ensureVisible(firstItem);

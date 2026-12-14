@@ -106,7 +106,7 @@ final outboxSummaryProvider = StreamProvider<OutboxSummary>((ref) {
 
 /// Ожидающие кассовые операции по конкретному платёжному документу (Optimistic UI).
 final outboxDocItemsProvider =
-    StreamProvider.family<List<OfflineOutboxDb>, int>((ref, docId) {
+    StreamProvider.autoDispose.family<List<OfflineOutboxDb>, int>((ref, docId) {
   final repo = ref.watch(offlineOutboxRepositoryProvider);
   final scope = ref.watch(outboxActorScopeProvider);
   return repo.watchActiveItemsForDoc(
@@ -118,7 +118,7 @@ final outboxDocItemsProvider =
 
 /// Ожидающие/ошибочные сообщения чата по конкретному инциденту (Optimistic UI).
 final outboxChatItemsProvider =
-    StreamProvider.family<List<OfflineOutboxDb>, int>((ref, incidentId) {
+    StreamProvider.autoDispose.family<List<OfflineOutboxDb>, int>((ref, incidentId) {
   final repo = ref.watch(offlineOutboxRepositoryProvider);
   final scope = ref.watch(outboxActorScopeProvider);
   return repo.watchActiveChatItemsForIncident(

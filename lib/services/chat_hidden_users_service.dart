@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/incident_models.dart';
-import 'user_cache_service.dart';
+import '../database/offline_identity.dart';
 
 /// Локальный список скрытых собеседников в чатах инцидентов для текущего
 /// аккаунта (App Store Review Guideline 1.2 — блокировка/скрытие UGC).
@@ -10,7 +10,8 @@ import 'user_cache_service.dart';
 /// Хранит отображение `authorKey -> displayName` в SharedPreferences, не ломая
 /// права и рабочий доступ организации.
 class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
-  static const String _keyPrefix = 'chat_hidden_users_v1_';
+  late Future<void> _initialLoad;
+  late OfflineIdentity _owner;
 
   /// Возвращает стабильный ключ автора сообщения (`u:<id>` или `r:<id>`).
   static String? authorKeyForComment(IncidentComment comment) {
@@ -23,32 +24,39 @@ class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
     return null;
   }
 
-  String _storageKey(int? currentUserId) =>
-      '$_keyPrefix${currentUserId ?? 0}';
+  String _storageKey(OfflineIdentity identity) =>
+      'chat_hidden_users_v2_${identity.folder}';
 
   @override
   Map<String, String> build() {
-    _load();
+    _owner = ref.watch(offlineIdentityProvider);
+    _initialLoad = _load();
     return const {};
   }
 
-  Future<void> reload() => _load();
+  Future<void> reload() => _initialLoad = _load();
 
   Future<void> _load() async {
+    final owner = _owner;
+    final session = ref;
+    if (owner.user == null) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cachedUser = await UserCacheService.getCachedUser();
-      final uid = cachedUser?.id;
-      final raw = prefs.getString(_storageKey(uid));
+      if (!session.mounted) return;
+      // Только проверенный владелец прежней БД на исходном сервере
+      // получает список v1, где в ключе был один идентификатор сотрудника.
+      final raw =
+          prefs.getString(_storageKey(owner)) ??
+          (owner.suffix.isEmpty
+              ? prefs.getString('chat_hidden_users_v1_${owner.user}')
+              : null);
       if (raw == null || raw.isEmpty) {
         state = const {};
         return;
       }
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
-        state = decoded.map(
-          (k, v) => MapEntry(k.toString(), v.toString()),
-        );
+        state = decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
       }
     } catch (_) {
       // Не ломаем UI при недоступности SharedPreferences.
@@ -56,11 +64,11 @@ class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
   }
 
   Future<void> _persist(Map<String, String> next) async {
+    final owner = _owner;
+    if (owner.user == null) return;
     try {
       final prefs = await SharedPreferences.getInstance();
-      final cachedUser = await UserCacheService.getCachedUser();
-      final uid = cachedUser?.id;
-      await prefs.setString(_storageKey(uid), jsonEncode(next));
+      await prefs.setString(_storageKey(owner), jsonEncode(next));
     } catch (_) {}
   }
 
@@ -73,13 +81,21 @@ class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
     required String authorKey,
     required String displayName,
   }) async {
+    final session = ref;
+    await _initialLoad;
+    if (!session.mounted) return;
     final next = Map<String, String>.from(state);
-    next[authorKey] = displayName.trim().isEmpty ? 'Пользователь' : displayName.trim();
+    next[authorKey] = displayName.trim().isEmpty
+        ? 'Пользователь'
+        : displayName.trim();
     state = next;
     await _persist(next);
   }
 
   Future<void> unhideAuthor(String authorKey) async {
+    final session = ref;
+    await _initialLoad;
+    if (!session.mounted) return;
     if (!state.containsKey(authorKey)) return;
     final next = Map<String, String>.from(state)..remove(authorKey);
     state = next;
@@ -87,6 +103,9 @@ class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
   }
 
   Future<void> clearAll() async {
+    final session = ref;
+    await _initialLoad;
+    if (!session.mounted) return;
     state = const {};
     await _persist(const {});
   }
@@ -94,5 +113,5 @@ class ChatHiddenUsersNotifier extends Notifier<Map<String, String>> {
 
 final chatHiddenUsersProvider =
     NotifierProvider<ChatHiddenUsersNotifier, Map<String, String>>(
-  ChatHiddenUsersNotifier.new,
-);
+      ChatHiddenUsersNotifier.new,
+    );

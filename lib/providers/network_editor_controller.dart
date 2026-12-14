@@ -16,6 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 
+import '../database/offline_identity.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
@@ -555,8 +556,16 @@ class SegmentDraftResult {
 class NetworkEditorController extends Notifier<NetworkEditorState> {
   static const _uuid = Uuid();
 
+  // Riverpod сохраняет экземпляр Notifier при смене зависимости. Запрос
+  // прежнего сотрудника не должен продолжать правку в следующей сессии.
+  int _session = 0;
+
   @override
   NetworkEditorState build() {
+    ref.watch(offlineIdentityProvider);
+    final session = _session;
+    ref.onDispose(() => _session++);
+    endInteractiveDrag();
     final events = ref.read(realtimeEventBusProvider).onEntitiesCoalesced(
       const {'network_node', 'pipe_segment', 'heating_network', 'system'},
     ).listen((_) async {
@@ -564,11 +573,11 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       if (original == null || state.isSaving) return;
       try {
         final current = await _currentGeometry(original);
-        if (!ref.mounted || state.isSaving || !identical(state.editingSegment, original)) return;
+        if (session != _session || state.isSaving || !identical(state.editingSegment, original)) return;
         // Обновляем свойства, не заменяя вершины и точки разреза из черновика.
         state = state.copyWith(editingSegment: current);
       } catch (e) {
-        if (!ref.mounted || state.isSaving || !identical(state.editingSegment, original)) return;
+        if (session != _session || state.isSaving || !identical(state.editingSegment, original)) return;
         state = state.copyWith(errorMessage: _editError(e));
       }
     });
@@ -1377,6 +1386,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     bool clearDrawing = true,
     PendingEdgeCut? pendingStartEdgeCut,
   }) async {
+    final session = _session;
     state = state.copyWith(isSaving: true, clearError: true);
     try {
       var effectiveSegment = segment;
@@ -1385,6 +1395,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
           pendingStartEdgeCut.segment,
           pendingStartEdgeCut.cutPoint,
         );
+        if (session != _session) throw StateError('Сессия редактора завершена');
         if (splitRes == null) {
           throw StateError('Не удалось выполнить врезку тройника в исходный участок');
         }
@@ -1417,6 +1428,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         upsertSegments: [normalized],
         expectedSegment: segment.backendId == null ? null : segment,
       );
+      if (session != _session) return normalized.copyWith(updatedAt: localVersion);
 
       state = state.copyWith(
         isSaving: false,
@@ -1432,7 +1444,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       _triggerBackgroundSync();
       return normalized.copyWith(updatedAt: localVersion);
     } catch (e) {
-      state = state.copyWith(isSaving: false, errorMessage: e.toString());
+      if (session == _session) state = state.copyWith(isSaving: false, errorMessage: e.toString());
       rethrow;
     }
   }
@@ -1446,6 +1458,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     NetworkNodeType junctionType = NetworkNodeType.junction,
     LatLng? fallbackEndPoint,
   }) async {
+    final session = _session;
     final draft = buildFinishedSegmentDraft(
       endNodeType: junctionType,
       existingNodes: existingNodes,
@@ -1459,6 +1472,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       clearDrawing: true,
       pendingStartEdgeCut: draft.pendingStartEdgeCut,
     );
+    if (session != _session) return null;
 
     // Сразу продолжаем трассу от нового стыка и открываем быстрый выбор следующей трубы
     state = state.copyWith(
@@ -1508,6 +1522,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     required List<NetworkNodeModel> existingNodes,
     required List<PipeSegmentModel> existingSegments,
   }) async {
+    final session = _session;
     if (state.draftPoints.isEmpty) return null;
     if (state.draftPoints.length < 2 &&
         haversineDistanceM(state.draftPoints.first, endSnap.point) < 0.3) {
@@ -1530,6 +1545,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     if (origStartEdgeSeg != null && origStartEdgePoint != null) {
       state = state.copyWith(isSaving: true, clearError: true);
       final startSplit = await _splitSegmentForTee(origStartEdgeSeg, origStartEdgePoint);
+      if (session != _session) return null;
       if (startSplit == null) {
         state = state.copyWith(isSaving: false, errorMessage: 'Не удалось врезать стартовый тройник');
         return null;
@@ -1558,6 +1574,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         }
 
         final splitRes = await _splitSegmentForTee(targetEndSeg, endSnap.point);
+        if (session != _session) return null;
         if (splitRes == null) {
           state = state.copyWith(isSaving: false);
           return null;
@@ -1591,6 +1608,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
           upsertNodes: draft.newlyCreatedNodes,
           clearDrawing: true,
         );
+        if (session != _session) return null;
         return (
           savedSegment: saved,
           endNode: teeNode,
@@ -1598,7 +1616,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
           insertedTee: true,
         );
       } catch (e) {
-        state = state.copyWith(isSaving: false, errorMessage: e.toString());
+        if (session == _session) state = state.copyWith(isSaving: false, errorMessage: e.toString());
         return null;
       }
     }
@@ -1630,6 +1648,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       upsertNodes: draft.newlyCreatedNodes,
       clearDrawing: true,
     );
+    if (session != _session) return null;
     return (
       savedSegment: saved,
       endNode: draft.endNode,
@@ -1666,7 +1685,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
     PipeSegmentModel targetSegment,
     LatLng cutPoint,
   ) async {
+    final session = _session;
     targetSegment = await _currentGeometry(targetSegment);
+    if (session != _session) return null;
     final isOffline = _isOfflineSafe();
     if (!isOffline && !targetSegment.isPendingSync &&
         targetSegment.backendId != null && targetSegment.backendId! > 0) {
@@ -1682,6 +1703,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
             },
           ],
         );
+        if (session != _session) return null;
         if (res.createdNodes.isNotEmpty) {
           return (
             teeNode: res.createdNodes.first,
@@ -1701,6 +1723,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       cutPoints: [cutPoint],
       cutNodeTypes: const [NetworkNodeType.tee],
     );
+    if (session != _session) return null;
     _triggerBackgroundSync();
     if (res.createdNodes.isEmpty) return null;
     return (
@@ -1711,6 +1734,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
 
   /// Сохраняет карточку узла / ТК (вкл. задвижки и оснащение).
   Future<NetworkNodeModel> saveNode(NetworkNodeModel node) async {
+    final session = _session;
     state = state.copyWith(isSaving: true, clearError: true);
     try {
       final repo = ref.read(syncRepositoryProvider);
@@ -1722,27 +1746,30 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         upsertNodes: [normalized],
         expectedNode: node.backendId == null ? null : node,
       );
+      if (session != _session) return normalized.copyWith(updatedAt: localVersion);
       state = state.copyWith(isSaving: false);
       _triggerBackgroundSync();
       return normalized.copyWith(updatedAt: localVersion);
     } catch (e) {
-      state = state.copyWith(isSaving: false, errorMessage: e.toString());
+      if (session == _session) state = state.copyWith(isSaving: false, errorMessage: e.toString());
       rethrow;
     }
   }
 
   /// Удаление участка (soft-delete локально + batch-sync).
   Future<void> deleteSegment(PipeSegmentModel segment) async {
+    final session = _session;
     final repo = ref.read(syncRepositoryProvider);
     await repo.saveLocalNetworkMutation(
       deleteSegmentUuids: [segment.localUuid],
       expectedSegment: segment.backendId == null ? null : segment,
     );
-    _triggerBackgroundSync();
+    if (session == _session) _triggerBackgroundSync();
   }
 
   /// Удаление узла (если нет подключённых активных участков).
   Future<void> deleteNode(NetworkNodeModel node, List<PipeSegmentModel> activeSegments) async {
+    final session = _session;
     final attached = activeSegments.where(
       (s) =>
           !s.isDeleted &&
@@ -1759,7 +1786,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       deleteNodeUuids: [node.localUuid],
       expectedNode: node.backendId == null ? null : node,
     );
-    _triggerBackgroundSync();
+    if (session == _session) _triggerBackgroundSync();
   }
 
   /// Быстрая установка отдельной тепловой камеры (инструмент «Добавить ТК»).
@@ -1849,12 +1876,13 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
   }
 
   Future<PipeSegmentModel?> commitEditedVertices() async {
+    final session = _session;
     final original = state.editingSegment;
     if (original == null || state.isSaving || state.editingVertices.length < 2) return null;
     state = state.copyWith(isSaving: true, clearError: true);
     try {
       final seg = await _currentGeometry(original);
-      if (!ref.mounted) return null;
+      if (session != _session) return null;
       if (!identical(state.editingSegment, original)) {
         state = state.copyWith(isSaving: false);
         return null;
@@ -1864,6 +1892,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
         calculatedLengthM: calculatePolylineLengthM(state.editingVertices),
       );
       final saved = await saveSegmentAndNodes(segment: updated, clearDrawing: false);
+      if (session != _session) return null;
       state = state.copyWith(
         tool: NetworkEditorTool.idle,
         clearEditingSegment: true,
@@ -1872,7 +1901,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       );
       return saved;
     } catch (e) {
-      if (ref.mounted) state = state.copyWith(isSaving: false, errorMessage: _editError(e));
+      if (session == _session) state = state.copyWith(isSaving: false, errorMessage: _editError(e));
       return null;
     }
   }
@@ -1924,13 +1953,14 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       executeScissorsSplit({
     NetworkNodeType cutNodeType = NetworkNodeType.junction,
   }) async {
+    final session = _session;
     final original = state.editingSegment;
     if (original == null || state.isSaving || state.scissorsCuts.isEmpty) return null;
 
     state = state.copyWith(isSaving: true, clearError: true);
     try {
       final seg = await _currentGeometry(original);
-      if (!ref.mounted) return null;
+      if (session != _session) return null;
       if (!identical(state.editingSegment, original)) {
         state = state.copyWith(isSaving: false);
         return null;
@@ -1961,8 +1991,9 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
           cutPoints: state.scissorsCuts,
           cutNodeTypes: List.filled(state.scissorsCuts.length, cutNodeType),
         );
-        _triggerBackgroundSync();
+        if (session == _session) _triggerBackgroundSync();
       }
+      if (session != _session) return null;
 
       state = state.copyWith(
         isSaving: false,
@@ -1973,7 +2004,7 @@ class NetworkEditorController extends Notifier<NetworkEditorState> {
       );
       return res;
     } catch (e) {
-      state = state.copyWith(isSaving: false, errorMessage: e.toString());
+      if (session == _session) state = state.copyWith(isSaving: false, errorMessage: e.toString());
       return null;
     }
   }

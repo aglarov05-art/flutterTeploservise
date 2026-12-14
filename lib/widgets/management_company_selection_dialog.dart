@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
+import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
@@ -17,7 +18,8 @@ class _ManagementCompanySelectionDialogState
     extends ConsumerState<ManagementCompanySelectionDialog>
     with RealtimeScreenMixin<ManagementCompanySelectionDialog> {
   final TextEditingController _searchController = TextEditingController();
-  List<dynamic> _companies = [];
+  List<Map<String, dynamic>> _companies = [];
+  int _request = 0;
   bool _isLoading = false;
   String _query = '';
   String? _errorMessage;
@@ -39,6 +41,7 @@ class _ManagementCompanySelectionDialogState
   }
 
   Future<void> _loadCompanies({bool silent = false}) async {
+    final request = ++_request;
     if (!silent) {
       setState(() {
         _isLoading = true;
@@ -46,16 +49,19 @@ class _ManagementCompanySelectionDialogState
       });
     }
     try {
-      final dio = ref.read(dioProvider);
-      final response = await dio.get('/management-companies/');
-      if (!mounted) return;
+      final companies = await readDirectoryRows(
+        ref.read(dioProvider),
+        '/management-companies/',
+        isCurrent: () => mounted && request == _request,
+      );
+      if (!mounted || request != _request) return;
       setState(() {
-        _companies = response.data is List ? response.data as List : const [];
+        _companies = companies;
         _isLoading = false;
         _errorMessage = null;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || request != _request) return;
       if (!silent || _companies.isEmpty) {
         setState(() {
           _isLoading = false;
@@ -75,7 +81,7 @@ class _ManagementCompanySelectionDialogState
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
     final q = _query.trim().toLowerCase();
-    final filtered = _companies.whereType<Map<String, dynamic>>().where((c) {
+    final filtered = _companies.where((c) {
       if (q.isEmpty) return true;
       final name = (c['name']?.toString() ?? '').toLowerCase();
       final address = (c['address']?.toString() ?? '').toLowerCase();

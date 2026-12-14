@@ -6,10 +6,25 @@ part 'location_models.g.dart';
 
 const noBoilerBalanceReason = 'auto_no_boiler';
 
-/// Учитываем старый снимок до первой синхронизации с сервером. Связь
-/// с узлом теплосети не заменяет назначение котельной в карточке дома.
-bool requiresBoilerAssignment(int? boilerHouseId, {required bool hasRso}) =>
-    hasRso && (boilerHouseId == null || boilerHouseId == 0);
+/// Правило сервера для старого снимка и смены режима организации.
+/// Ручной возврат сохраняет силу и при удалении котельной.
+({bool off, String? reason, String? since}) houseBalance({
+  required bool isRsoOnly,
+  required int? boilerHouseId,
+  required bool? isOffBalance,
+  required bool? manual,
+  required String? reason,
+  required String? since,
+}) {
+  final off = isOffBalance == true;
+  if (manual == true || (off && reason != noBoilerBalanceReason)) {
+    return (off: off, reason: reason, since: since);
+  }
+  if (isRsoOnly && (boilerHouseId ?? 0) == 0) {
+    return (off: true, reason: noBoilerBalanceReason, since: off ? since : null);
+  }
+  return (off: false, reason: null, since: null);
+}
 
 @JsonSerializable(fieldRename: FieldRename.snake)
 class SavedLocationResponse {
@@ -125,8 +140,14 @@ class SavedLocationResponse {
   factory SavedLocationResponse.fromJson(Map<String, dynamic> json) => _$SavedLocationResponseFromJson(json);
   Map<String, dynamic> toJson() => _$SavedLocationResponseToJson(this);
 
-  bool isOffBalanceFor({required bool hasRso}) =>
-      isOffBalance == true || requiresBoilerAssignment(boilerHouseId, hasRso: hasRso);
+  bool isOffBalanceFor({required bool isRsoOnly}) => houseBalance(
+    isRsoOnly: isRsoOnly,
+    boilerHouseId: boilerHouseId,
+    isOffBalance: isOffBalance,
+    manual: offBalanceManual,
+    reason: offBalanceReason,
+    since: offBalanceSince,
+  ).off;
 }
 
 @JsonSerializable(fieldRename: FieldRename.snake)

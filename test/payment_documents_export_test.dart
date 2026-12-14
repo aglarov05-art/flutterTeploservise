@@ -6,6 +6,79 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/screens/payment_documents_screen.dart';
 
 void main() {
+  group('Параметры документов о взыскании', () {
+    test('отклоняет несуществующие даты и срок оплаты раньше уведомления', () {
+      expect(parseRuDate('2026-02-29'), isNull);
+      expect(parseRuDate('31.04.2026'), isNull);
+      expect(parseRuDate('2024-02-29'), DateTime(2024, 2, 29));
+      expect(validateLegalExportParams({
+        'notice_date': '14.12.2026',
+        'deadline': '01.12.2026',
+      }), contains('раньше'));
+      expect(validateLegalExportParams({
+        'notice_date': '14.12.2026',
+        'deadline': '29.12.2026',
+      }), isNull);
+    });
+
+    test('не указывает будущую дату для текущего месяца', () {
+      final period = computeDefaultCourtOrderPeriod(
+        availablePeriodsIso: const ['2026-04-01', '2026-12-01'],
+        now: DateTime(2026, 12, 14),
+      );
+      expect(period.periodFrom, '01.04.2026');
+      expect(period.periodTo, '14.12.2026');
+    });
+
+    test('Заявление учитывает оплаты после последнего ПД', () {
+      for (final selected in [null, '2026-11-01']) {
+        final period = computeDefaultCourtOrderPeriod(
+          selectedPeriodIso: selected,
+          availablePeriodsIso: const ['2024-01-01', '2026-11-01', '2027-02-01'],
+          now: DateTime(2026, 12, 14),
+        );
+        expect(period.periodFrom, '01.01.2024');
+        expect(period.periodTo, '14.12.2026');
+      }
+      expect(computeDefaultCourtOrderPeriod(
+        selectedPeriodIso: '2026-10-01',
+        availablePeriodsIso: const ['2026-10-01', '2026-11-01'],
+        now: DateTime(2026, 12, 14),
+      ).periodTo, '31.10.2026');
+      expect(computeDefaultCourtOrderPeriod(
+        selectedPeriodIso: '2027-02-01',
+        now: DateTime(2026, 12, 14),
+      ).periodTo, '14.12.2026');
+    });
+
+    test('проверяет период, фильтры, тариф и ручную оплату до отправки', () {
+      const valid = {
+        'period_from': '01.02.2026',
+        'period_to': '30.04.2026',
+        'penalty_rate_mode': 'JKU',
+        'partial_payment_date': '30.04.2026',
+        'partial_payment_amount': '531.12',
+      };
+      expect(validateLegalExportParams(valid), isNull);
+      for (final entry in [
+        {'period_from': '01.05.2026'},
+        {'tariff_per_sqm': 'NaN'},
+        {'penalty_rate_mode': 'UD'},
+        {'partial_payment_date': '01.05.2026'},
+        {'partial_payment_amount': '0'},
+        {'partial_payment_date': ''},
+      ]) {
+        expect(validateLegalExportParams({...valid, ...entry}), isNotNull);
+      }
+      expect(validateLegalExportParams(
+        valid, selectedPeriodIso: '2026-05-01',
+      ), contains('месяц'));
+      expect(validateLegalExportParams(
+        {...valid, 'exclude_court_decisions': 'true'}, hasCourtDecision: true,
+      ), contains('судебным решением'));
+    });
+  });
+
   group('sanitizeExportField', () {
     test('удаляет CR (%0D) и управляющие символы из ИНН и БИК', () {
       expect(sanitizeExportField('\r7707083893'), '7707083893');

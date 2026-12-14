@@ -341,6 +341,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     required String sessionId,
     required int rowIndex,
     required String action,
+    String? ifUnmodifiedSince,
     int? refIndex,
     String? customText,
     String? comment,

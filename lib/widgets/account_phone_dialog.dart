@@ -10,6 +10,15 @@ import 'ios_ui.dart';
 
 export '../utils/ru_phone_formatter.dart' show formatRuPhoneDisplay;
 
+/// Общая подсказка для карточки, досье и диалога телефонов счёта.
+const gisApplicantPhoneHint =
+    'ФИО заявителя из ГИС ЖКХ не подтверждает, кому принадлежит номер.';
+const gisOwnerMatchHint =
+    'Номер остаётся дополнительным. Совпадение не даёт доступа к личному кабинету или боту и не заменяет согласие на рассылку.\n'
+    'Менять роль не нужно. Для согласия жилец сам отправляет с этого номера в WhatsApp текущей организации «Согласен на рассылку» или «Согласна на рассылку». '
+    'В «Рассылках WhatsApp» администратор задаёт общий режим для организации. При создании отдельной рассылки можно выбрать прямую отправку для таких номеров без согласия и ответа. '
+    '«Стоп» имеет приоритет. Повторное согласие не отменяет отписку.';
+
 /// Результат редактирования телефона лицевого счёта.
 class AccountPhoneEditResult {
   final String? phone;
@@ -109,8 +118,13 @@ class _AccountExtraPhoneEditorDialogState
         saved = await svc.updateAccountExtraPhone(
           widget.accountId,
           widget.existing!.id,
+          ifUnmodifiedSince: widget.existing!.updatedAt,
           phone: raw,
-          relationType: _relationType,
+          // Системный статус присваивает сервер. Сохранение подписи не
+          // должно подтверждать номер вручную или сбрасывать совпадение.
+          relationType: widget.existing!.isGisImport && _relationType == widget.existing!.relationType
+              ? null
+              : _relationType,
           label: _labelCtrl.text.trim(),
           note: _noteCtrl.text.trim(),
           isPrimary: _isPrimary,
@@ -150,6 +164,12 @@ class _AccountExtraPhoneEditorDialogState
     final cs = Theme.of(context).colorScheme;
     const waGreen = Color(0xFF25D366);
     final isEdit = widget.existing != null;
+    final imported = widget.existing?.isGisImport == true;
+    final matched = widget.existing?.isGisOwnerMatch == true;
+    final confirmsNumber = imported &&
+        (_isPrimary || _relationType != widget.existing!.relationType);
+    final losesMatch = matched && !confirmsNumber &&
+        normalizeRuPhoneForApi(_phoneCtrl.text) != normalizeRuPhoneForApi(widget.existing!.phone);
 
     return AlertDialog(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
@@ -164,6 +184,25 @@ class _AccountExtraPhoneEditorDialogState
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (matched) ...[
+                Text(widget.existing!.relationLabel, style: Theme.of(context).textTheme.titleSmall),
+                if (!losesMatch && !confirmsNumber)
+                  if (widget.existing!.gisWhatsappStatus case final status?)
+                    Text(status, style: Theme.of(context).textTheme.labelMedium),
+                const SizedBox(height: 6),
+                const Text(
+                  '$gisOwnerMatchHint Смена роли или назначение основным подтверждает номер вручную.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 12),
+              ] else if (imported) ...[
+                Text(
+                  'Это номер из ГИС ЖКХ. Проверьте, кому он принадлежит. '
+                  'При смене роли или назначении основным номер станет подтверждённым и сможет участвовать в рассылках.',
+                  style: TextStyle(color: cs.error, fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 12),
+              ],
               Text(
                 'Чей это номер:',
                 style: TextStyle(
@@ -177,6 +216,19 @@ class _AccountExtraPhoneEditorDialogState
                 spacing: 6,
                 runSpacing: 6,
                 children: [
+                  if (imported)
+                    ChoiceChip(
+                      label: Text(
+                        matched && !losesMatch ? 'По адресу и ФИО' : 'Не подтверждён',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      selected: !confirmsNumber,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => setState(() {
+                        _relationType = widget.existing!.relationType;
+                        _isPrimary = false;
+                      }),
+                    ),
                   for (final (key, lbl) in kAccountPhoneRelationPresets)
                     ChoiceChip(
                       key: Key('extra_phone_rel_$key'),
@@ -192,6 +244,7 @@ class _AccountExtraPhoneEditorDialogState
                 key: const Key('extra_phone_number_input'),
                 controller: _phoneCtrl,
                 autofocus: !isEdit,
+                onChanged: matched ? (_) => setState(() {}) : null,
                 keyboardType: TextInputType.phone,
                 inputFormatters: const [RuPhoneInputFormatter()],
                 decoration: InputDecoration(
@@ -203,10 +256,18 @@ class _AccountExtraPhoneEditorDialogState
                   ),
                 ),
               ),
+              if (losesMatch)
+                Text(
+                  'После изменения номера контакт вернётся в очередь ручной проверки.',
+                  style: TextStyle(color: cs.error, fontSize: 13),
+                ),
               const SizedBox(height: 10),
               TextField(
                 key: const Key('extra_phone_label_input'),
                 controller: _labelCtrl,
+                minLines: 1,
+                maxLines: imported ? 4 : 1,
+                keyboardType: TextInputType.text,
                 decoration: InputDecoration(
                   labelText: 'Имя / подпись (необязательно)',
                   hintText: 'Например: Мама Аминат или Брат Руслан',
@@ -277,7 +338,8 @@ class _AccountExtraPhoneEditorDialogState
                     color: Colors.white,
                   ),
                 )
-              : const Text('Сохранить'),
+              : Text(!confirmsNumber ? 'Сохранить'
+                  : matched ? 'Подтвердить вручную' : 'Подтвердить номер'),
         ),
       ],
     );
@@ -325,6 +387,8 @@ class _AccountPhoneDialog extends StatefulWidget {
 class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
   late final TextEditingController _ctrl;
   String? _currentPrimaryPhone;
+  String? _accountVersion;
+  bool _versionConflict = false;
   bool _saving = false;
   bool _loadingExtras = true;
   bool _extrasChanged = false;
@@ -349,12 +413,26 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
 
   Future<void> _loadExtras() async {
     try {
-      final list = await widget.ref
+      final snapshot = await widget.ref
           .read(whatsappBroadcastServiceProvider)
-          .listAccountPhones(widget.accountId);
+          .accountPhonesSnapshot(widget.accountId);
       if (!mounted) return;
       setState(() {
-        _extraPhones = list;
+        _extraPhones = snapshot.items;
+        if (snapshot.updatedAt != null) {
+          final initial = formatRuPhoneDisplay(_currentPrimaryPhone);
+          final latest = formatRuPhoneDisplay(snapshot.primary);
+          if (_ctrl.text == initial) {
+            _ctrl.text = latest;
+            _currentPrimaryPhone = snapshot.primary;
+          } else if (initial != latest) {
+            _versionConflict = true;
+            _error = 'Телефон уже изменён. Откройте карточку повторно.';
+            _loadingExtras = false;
+            return;
+          }
+        }
+        _accountVersion = snapshot.updatedAt;
         _loadingExtras = false;
       });
     } catch (_) {
@@ -392,6 +470,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
         _ctrl.text = '';
       }
       setState(() {
+        _accountVersion = resp['updated_at']?.toString() ?? _accountVersion;
         _extraPhones = _extraPhones.where((e) => e.id != item.id).toList();
       });
     } catch (e) {
@@ -401,6 +480,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
   }
 
   Future<void> _save({bool clear = false}) async {
+    if (_loadingExtras || _saving || _versionConflict) return;
     final raw = clear ? '' : _ctrl.text.trim();
     if (!clear && raw.isNotEmpty) {
       final digits = raw.replaceAll(RegExp(r'[^0-9]'), '');
@@ -419,7 +499,9 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
 
     try {
       final svc = widget.ref.read(whatsappBroadcastServiceProvider);
-      final data = await svc.updateAccountPhone(widget.accountId, raw);
+      final data = await svc.updateAccountPhone(
+        widget.accountId, raw, ifUnmodifiedSince: _accountVersion,
+      );
       if (!mounted) return;
       Navigator.pop(
         context,
@@ -550,6 +632,10 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
                   ),
                 ],
               ),
+              if (_extraPhones.any((ep) => ep.isGisCandidate))
+                Text(gisApplicantPhoneHint, style: Theme.of(context).textTheme.bodySmall),
+              if (_extraPhones.any((ep) => ep.isGisOwnerMatch))
+                Text(gisOwnerMatchHint, style: Theme.of(context).textTheme.bodySmall),
               if (_loadingExtras)
                 const Padding(
                   padding: EdgeInsets.symmetric(vertical: 6),
@@ -591,7 +677,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
                                         fontSize: 12,
                                         fontWeight: FontWeight.w700,
                                       ),
-                                      overflow: TextOverflow.ellipsis,
+                                      overflow: ep.isGisImport ? TextOverflow.visible : TextOverflow.ellipsis,
                                     ),
                                   ),
                                   if (ep.isPrimary) ...[
@@ -624,6 +710,10 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
                                   color: cs.onSurface.withAlpha(190),
                                 ),
                               ),
+                              if (ep.gisWhatsappStatus case final status?)
+                                Text(status, style: Theme.of(context).textTheme.labelMedium),
+                              if (ep.isGisImport && ep.note?.isNotEmpty == true)
+                                Text(ep.note!, style: Theme.of(context).textTheme.bodySmall),
                             ],
                           ),
                         ),
@@ -665,7 +755,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
       actions: [
         if (hasExisting)
           TextButton(
-            onPressed: _saving ? null : () => _save(clear: true),
+            onPressed: _saving || _loadingExtras || _versionConflict ? null : () => _save(clear: true),
             style: TextButton.styleFrom(foregroundColor: AppTheme.red(context)),
             child: const Text('Удалить'),
           ),
@@ -687,7 +777,7 @@ class _AccountPhoneDialogState extends State<_AccountPhoneDialog> {
         ),
         FilledButton(
           key: const Key('account_phone_save_btn'),
-          onPressed: _saving ? null : () => _save(),
+          onPressed: _saving || _loadingExtras || _versionConflict ? null : () => _save(),
           style: FilledButton.styleFrom(
             backgroundColor: waGreen,
             foregroundColor: Colors.white,

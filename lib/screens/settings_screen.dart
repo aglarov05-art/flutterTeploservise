@@ -37,11 +37,14 @@ import '../utils/time_formatter.dart';
 import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/debt_backfill_dialog.dart';
+import '../widgets/incident_ai_controls.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
 import 'accounts_list_screen.dart';
 import 'accounts_mass_screen.dart';
+import 'gis_contact_transfer_screen.dart';
+import 'incident_ai_settings_screen.dart';
 import 'action_log_list_screen.dart';
 import 'permission_editor_screen.dart';
 import 'profile_screen.dart';
@@ -370,9 +373,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (_isUpdatingOrgFunction) return;
     setState(() => _isUpdatingOrgFunction = true);
     try {
-      final updated =
-          await ref.read(organizationServiceProvider).updateCurrentFunction(fn);
+      final service = ref.read(organizationServiceProvider);
+      final orgId = ref.read(currentOrganizationProvider);
+      final previous = ref.read(currentOrganizationFunctionProvider);
+      final current = await service.getCurrent();
+      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
+      if (current.organizationFunction != previous) {
+        ref.read(currentOrganizationFunctionProvider.notifier).set(current.organizationFunction);
+        throw StateError('Функция организации уже изменилась. Проверьте новое значение.');
+      }
+      final updated = await service.updateCurrentFunction(fn, ifUnmodifiedSince: current.updatedAt);
+      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
       await TenantService.setOrganizationFunction(updated.organizationFunction);
+      if (!mounted || ref.read(currentOrganizationProvider) != orgId) return;
       ref
           .read(currentOrganizationFunctionProvider.notifier)
           .set(updated.organizationFunction);
@@ -971,7 +984,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SettingsEntry(
                 id: 'off_balance',
                 title: 'Снятые с баланса',
-                subtitle: hasRso
+                subtitle: orgFunction.isRsoOnly
                     ? 'Дома без котельной и другие снятые дома, их лицевые счета и долги'
                     : 'Отдельный список снятых домов, их лицевых счетов и старых долгов',
                 icon: Icons.domain_disabled_rounded,
@@ -1109,6 +1122,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'лицевые счета', 'л/с', 'счета', 'абоненты', 'квартиры', 'фио', 'офлайн',
                     ],
                     onTap: () => _pushScreen(hostContext, const AccountsListScreen()),
+                  ),
+                if (GisContactTransferScreen.available(r))
+                  SettingsEntry(
+                    id: 'gis_contact_transfer',
+                    title: 'Телефоны из ГИС ЖКХ',
+                    subtitle: 'Перенос телефонов и ФИО заявителей по точному адресу и квартире',
+                    icon: Icons.import_export_rounded,
+                    iconColor: AppTheme.accent(hostContext),
+                    keywords: const [
+                      'телефоны', 'контакты', 'жильцы', 'адрес', 'квартира', 'абоненты', 'фио', 'заявитель',
+                      'гис жкх', 'инциденты', 'обращения', 'импорт', 'экспорт', 'csv', 'zip',
+                    ],
+                    onTap: () => _pushScreen(hostContext, const GisContactTransferScreen()),
                   ),
                 if (canAccountCreate)
                   SettingsEntry(
@@ -1438,7 +1464,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
 
       // ── Группа 1: Обмен данными, люди и справочники ────────────────────
-      if (canDataExport || canDataImport || canAccountImport || canAccountCreate)
+      if (canDataExport || canDataImport || canAccountImport || canAccountCreate ||
+          perms.canConfigureIncidentAi)
         SettingsCategory(
           id: 'gis_exchange',
           title: 'ГИС ЖКХ и обмен данными',
@@ -1451,6 +1478,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           secondaryColor: const Color(0xFF00837A),
           groupIndex: 1,
           subgroups: [
+            if (perms.canConfigureIncidentAi)
+              SettingsSubgroup(
+                title: 'Ответы на обращения',
+                entries: [
+                  SettingsEntry(
+                    id: 'incident_ai_settings',
+                    title: IncidentAiSettingsScreen.title,
+                    subtitle: 'Сервисы и модели для инцидентов и диалогов WhatsApp',
+                    icon: Icons.auto_awesome_rounded,
+                    iconColor: AppTheme.accent(hostContext),
+                    keywords: const [
+                      'ии', 'обращения', 'инциденты', 'ответы', 'gemini', 'gigachat', 'groq',
+                      'браузер google', 'нейросеть', 'маскировка', 'пдн',
+                      'whatsapp', 'ватсап', 'вацап', 'диалоги', 'стиль ответа',
+                    ],
+                    onTap: () => _pushScreen(hostContext, const IncidentAiSettingsScreen()),
+                  ),
+                ],
+              ),
             SettingsSubgroup(
               title: 'Портал и импорт',
               footer: 'Пошаговый мастер импорта и официальные шаблоны ГИС ЖКХ.',
@@ -1662,9 +1708,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     SettingsEntry(
                       id: 'address_book',
                       title: 'База адресов',
-                      subtitle: hasRso
-                          ? 'Дома на балансе с назначенной котельной'
-                          : 'Все дома и адреса',
+                      subtitle: 'Адреса домов на балансе',
                       icon: Icons.home_work_outlined,
                       iconColor: Colors.cyan,
                       keywords: const [

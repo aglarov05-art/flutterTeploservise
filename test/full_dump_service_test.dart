@@ -21,7 +21,7 @@ void main() {
 
       final srcDbFile = File(p.join(workDir.path, 'source.sqlite'));
       final db = AppDatabase.forTesting(NativeDatabase(srcDbFile));
-
+      final String restoredPath;
       try {
         // Заполняем ключевые таблицы приложения: котельные, дома с координатами и тех. характеристиками,
         // инциденты, лицевые счета, платёжные документы.
@@ -93,30 +93,54 @@ void main() {
         expect((report['verification'] as Map)['verified'], isTrue);
         expect(report['restored_media_count'], 1);
 
-        // Проверяем реальные координаты и новую таблицу в восстановленной БД
-        final restoredDb = AppDatabase.forTesting(
-          NativeDatabase(File(report['restored_db_path'] as String)),
-        );
-        try {
-          final loc = await restoredDb
-              .customSelect('SELECT latitude, longitude, cadastral_number FROM saved_locations WHERE backend_id = 10')
-              .getSingle();
-          expect(loc.read<double>('latitude'), closeTo(42.9849, 0.0001));
-          expect(loc.read<double>('longitude'), closeTo(47.5047, 0.0001));
-          expect(loc.read<String>('cadastral_number'), '05:40:000001:12');
-
-          final futureCnt = await restoredDb
-              .customSelect('SELECT COUNT(*) AS cnt FROM future_custom_telemetry')
-              .getSingle();
-          expect(futureCnt.read<int>('cnt'), 2);
-        } finally {
-          await restoredDb.close();
-        }
+        restoredPath = report['restored_db_path'] as String;
       } finally {
         await db.close();
       }
+
+      // Повторное открытие восстановленного файла после завершения проверки.
+      final restoredDb = AppDatabase.forTesting(NativeDatabase(File(restoredPath)));
+      addTearDown(restoredDb.close);
+      final loc = await restoredDb
+          .customSelect('SELECT latitude, longitude, cadastral_number FROM saved_locations WHERE backend_id = 10')
+          .getSingle();
+      expect(loc.read<double>('latitude'), closeTo(42.9849, 0.0001));
+      expect(loc.read<double>('longitude'), closeTo(47.5047, 0.0001));
+      expect(loc.read<String>('cadastral_number'), '05:40:000001:12');
+
+      final futureCnt = await restoredDb
+          .customSelect('SELECT COUNT(*) AS cnt FROM future_custom_telemetry')
+          .getSingle();
+      expect(futureCnt.read<int>('cnt'), 2);
     },
   );
+
+  test('Проверка старого дампа не меняет файл и обнаруживает расхождения с манифестом', () async {
+    final root = await Directory.systemTemp.createTemp('teplo_dump_legacy_');
+    addTearDown(() => root.delete(recursive: true));
+    final file = File(p.join(root.path, 'legacy.sqlite'));
+    final db = AppDatabase.forTesting(NativeDatabase(file, enableMigrations: false));
+    try {
+      await db.customStatement('CREATE TABLE legacy_only (id INTEGER PRIMARY KEY)');
+      await db.customStatement('INSERT INTO legacy_only VALUES (7)');
+      await db.customStatement('PRAGMA user_version = 28');
+    } finally {
+      await db.close();
+    }
+    final original = await file.readAsBytes();
+    final verified = await verifySqliteDumpFile(
+      dumpFile: file,
+      expectedTableCounts: {'legacy_only': 1},
+    );
+    expect(verified['integrity_check'], 'ok');
+    for (final invalid in [<String, int>{}, {'legacy_only': 2}, {'missing': 0}]) {
+      await expectLater(
+        verifySqliteDumpFile(dumpFile: file, expectedTableCounts: invalid),
+        throwsA(isA<LocalDumpVerificationException>()),
+      );
+    }
+    expect(await file.readAsBytes(), orderedEquals(original));
+  });
 
   test(
     'Автопроверка полноты падает с LocalDumpVerificationException при пропущенной таблице или расхождении COUNT(*)',

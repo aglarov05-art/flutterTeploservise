@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
-import '../models/location_models.dart' show noBoilerBalanceReason, requiresBoilerAssignment;
+import '../models/location_models.dart' show noBoilerBalanceReason, houseBalance;
 import '../utils/app_logger.dart';
 import 'offline_blob_store.dart';
 import 'tenant_service.dart';
@@ -11,7 +11,7 @@ final offlineCacheStoreProvider = Provider<OfflineCacheStore>((ref) {
   return OfflineCacheStore(
     ref.watch(databaseProvider),
     organizationId: ref.watch(currentOrganizationProvider),
-    hasRso: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso)),
+    isRsoOnly: ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly)),
   );
 });
 
@@ -162,14 +162,21 @@ class OfflineCacheStore {
   AppDatabase get database => _db;
 
   final int? organizationId;
-  final bool hasRso;
-  OfflineCacheStore(this._db, {this.organizationId, this.hasRso = false});
+  final bool isRsoOnly;
+  OfflineCacheStore(this._db, {this.organizationId, this.isRsoOnly = false});
 
   // Состояние дома обновляется независимо от снимков ЛС и ПД. Заглушки
   // при неполной синхронизации не содержат достоверной привязки.
-  String get houseOffBalanceSql => hasRso
-      ? 'CASE WHEN h.backend_id IS NOT NULL AND coalesce(h.boiler_house_id,0)=0 THEN 1 ELSE h.is_off_balance END'
-      : 'h.is_off_balance';
+  // Та же логика, что и в houseBalance. NULL при отсутствии дома позволяет
+  // использовать статус из снимка ЛС или ПД.
+  String get houseOffBalanceSql => '''
+    CASE
+      WHEN h.backend_id IS NULL OR h.off_balance_manual = 1 THEN h.is_off_balance
+      WHEN ${isRsoOnly ? 1 : 0} = 1 AND coalesce(h.boiler_house_id, 0) = 0 THEN 1
+      WHEN h.off_balance_reason = '$noBoilerBalanceReason' THEN 0
+      ELSE h.is_off_balance
+    END
+  ''';
 
   static const documentLocationSql = r"coalesce(a.parent_id,json_extract(d.body,'$.location_id'))";
   static const documentSourceSql = '''
@@ -634,6 +641,7 @@ class OfflineCacheStore {
       if (scopes.any(const {
         'account', 'account_phone', 'saved_location', 'resident', 'resident_profile',
         'payment_document', 'cashier_operation', 'whatsapp_dialog', 'whatsapp_campaign',
+        'whatsapp_settings',
       }.contains)) OfflineCollections.whatsappDirectory,
     };
     final sections = candidates.map((name) => OfflineCollections.sectionNames[name]!).toSet();
@@ -872,8 +880,14 @@ class OfflineCacheStore {
       final assigned = (loc.boilerHouseId ?? 0) != 0;
       if (assignedOnly && !assigned) continue;
       if (unassignedOnly && assigned) continue;
-      final autoOff = !loc.isOffBalance &&
-          requiresBoilerAssignment(loc.boilerHouseId, hasRso: hasRso);
+      final balance = houseBalance(
+        isRsoOnly: isRsoOnly,
+        boilerHouseId: loc.boilerHouseId,
+        isOffBalance: loc.isOffBalance,
+        manual: loc.offBalanceManual,
+        reason: loc.offBalanceReason,
+        since: loc.offBalanceSince,
+      );
       final name = loc.name ?? '';
       if (q.isNotEmpty && !name.toLowerCase().contains(q)) continue;
       final fallbackTs = (loc.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
@@ -887,10 +901,10 @@ class OfflineCacheStore {
         'floors': loc.floors,
         'entrances_count': loc.entrancesCount,
         'cadastral_number': loc.cadastralNumber,
-        'is_off_balance': loc.isOffBalance || autoOff,
-        'off_balance_since': loc.offBalanceSince,
-        'off_balance_reason': autoOff ? noBoilerBalanceReason : loc.offBalanceReason,
-        'off_balance_manual': !autoOff && loc.offBalanceManual,
+        'is_off_balance': balance.off,
+        'off_balance_since': balance.since,
+        'off_balance_reason': balance.reason,
+        'off_balance_manual': loc.offBalanceManual,
         'rooms': loc.rooms,
         'total_area': loc.totalArea,
         'residents_count': loc.residentsCount,

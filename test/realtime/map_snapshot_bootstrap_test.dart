@@ -334,14 +334,14 @@ void main() {
   test(
     'После смены базы завершение старого GET не вызывает повтор от имени новой организации',
     () async {
-      final next = AppDatabase.forTesting(NativeDatabase.memory());
-      addTearDown(next.close);
+      final previous = db;
       final container = ProviderContainer(
         overrides: [
           dioProvider.overrideWithValue(dio),
-          databaseProvider.overrideWith(
-            (ref) => ref.watch(currentOrganizationProvider) == 2 ? next : db,
-          ),
+          databaseProvider.overrideWith((ref) {
+            ref.watch(currentOrganizationProvider);
+            return db;
+          }),
         ],
       );
       addTearDown(container.dispose);
@@ -358,15 +358,22 @@ void main() {
       final old = container.read(locationServiceProvider);
       final inflight = old.getAllSavedLocations();
       await first.future;
+      expect(await previous.select(previous.savedLocations).get(), isEmpty);
+      await previous.close();
+      db = AppDatabase.forTesting(NativeDatabase.memory());
       container.read(currentOrganizationProvider.notifier).set(2);
       final current = container.read(locationServiceProvider);
+      expect(container.read(databaseProvider), isNot(same(previous)));
       expect((await current.getAllSavedLocations()).single.id, 2);
       release.complete();
-      await expectLater(inflight, throwsStateError);
-      await expectLater(old.getAllSavedLocations(), throwsStateError);
+      // Ошибка закрытого SQLite не считается корректной отменой старого запроса.
+      final retired = throwsA(isA<StateError>().having(
+        (error) => error.message, 'reason', 'Сессия загрузки данных завершена',
+      ));
+      await expectLater(inflight, retired);
+      await expectLater(old.getAllSavedLocations(), retired);
       expect(calls, 2);
-      expect(await db.select(db.savedLocations).get(), isEmpty);
-      expect((await next.select(next.savedLocations).getSingle()).backendId, 2);
+      expect((await db.select(db.savedLocations).getSingle()).backendId, 2);
     },
   );
 }

@@ -185,6 +185,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
   Future<ReceiptDataModel> _buildOfflineReceiptFallback({
     Map<String, dynamic>? orgOverride,
   }) async {
+    final fallback = widget.fallbackDetails!;
     Map<String, dynamic>? orgReq = orgOverride;
     if (orgReq == null) {
       try {
@@ -192,7 +193,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       } catch (_) {}
     }
     return ReceiptDataModel.fromLocalDetails(
-      widget.fallbackDetails!,
+      fallback,
       orgRequisites: orgReq,
       isOfflinePending: true,
     );
@@ -236,6 +237,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         });
       }
     } catch (e) {
+      if (!mounted || request != _request) return;
       if (!remote && isNetworkError(e) && widget.fallbackDetails != null) {
         final local = await _buildOfflineReceiptFallback();
         if (mounted && request == _request) {
@@ -276,6 +278,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         sector: _prefs.receiptSector,
         cutLines: _prefs.cutLines,
       );
+      if (!mounted) return;
       final safeNum =
           activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final printSvc = ref.read(printServiceProvider);
@@ -349,6 +352,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         sector: _prefs.receiptSector,
         cutLines: _prefs.cutLines,
       );
+      if (!mounted) return;
       final safeNum = activeData.receiptNumber.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ]'), '_');
       final saved = await FileExportHelper.exportBytes(
         bytes: bytes,

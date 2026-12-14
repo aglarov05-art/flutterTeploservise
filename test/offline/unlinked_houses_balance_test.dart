@@ -45,7 +45,7 @@ void main() {
     );
     scope
         .read(currentOrganizationFunctionProvider.notifier)
-        .set(OrganizationFunction.both);
+        .set(OrganizationFunction.rso);
     store = scope.read(offlineCacheStoreProvider);
     repo = scope.read(syncRepositoryProvider);
     await db
@@ -153,14 +153,18 @@ void main() {
   });
 
   test(
-    'РСО и УК + РСО видят только активные дома с котельной, УК видит и самостоятельные',
+    'Только у РСО непривязанные дома автоматически снимаются с баланса',
     () async {
-      expect(_house(8, boiler: 0).isOffBalanceFor(hasRso: true), isTrue);
-      expect(_house(8, boiler: 0).isOffBalanceFor(hasRso: false), isFalse);
+      expect(_house(8, boiler: 0).isOffBalanceFor(isRsoOnly: true), isTrue);
+      expect(_house(8, boiler: 0).isOffBalanceFor(isRsoOnly: false), isFalse);
       await expectMap({2});
       scope.read(mapSearchQueryProvider.notifier).update('Дом 1');
       expect(scope.read(filteredMapDataProvider).locations, isEmpty);
       scope.read(mapSearchQueryProvider.notifier).update('');
+      scope
+          .read(currentOrganizationFunctionProvider.notifier)
+          .set(OrganizationFunction.both);
+      await expectMap({1, 2});
       scope
           .read(currentOrganizationFunctionProvider.notifier)
           .set(OrganizationFunction.uk);
@@ -171,10 +175,68 @@ void main() {
           .read(currentOrganizationFunctionProvider.notifier)
           .set(OrganizationFunction.rso);
       await expectMap({2});
+      repo = scope.read(syncRepositoryProvider);
       await repo.upsertSavedLocations([_house(1, boiler: 7)]);
       await expectMap({1, 2});
       await repo.upsertSavedLocations([_house(2)]);
       await expectMap({1});
+    },
+  );
+
+  test(
+    'Смена режима снимает только устаревшую метку auto_no_boiler, включая ЛС и ПД',
+    () async {
+      await warmBilling();
+      await repo.upsertSavedLocations([
+        SavedLocationResponse.fromJson({
+          ..._house(1).toJson(),
+          'is_off_balance': true,
+          'off_balance_reason': noBoilerBalanceReason,
+          'off_balance_since': '2026-01-01',
+        }),
+        SavedLocationResponse.fromJson({
+          ..._house(2).toJson(),
+          'off_balance_manual': true,
+        }),
+        SavedLocationResponse.fromJson({
+          ..._house(3).toJson(),
+          'is_off_balance': true,
+          'off_balance_reason': 'auto_zero_charges',
+        }),
+      ]);
+      for (final mode in [
+        OrganizationFunction.rso,
+        OrganizationFunction.both,
+        OrganizationFunction.uk,
+        OrganizationFunction.rso,
+      ]) {
+        scope.read(currentOrganizationFunctionProvider.notifier).set(mode);
+        store = scope.read(offlineCacheStoreProvider);
+        final ids = mode.isRsoOnly ? {2} : {1, 2};
+        await expectMap(ids);
+        final house = await local('/locations/1');
+        expect(house['is_off_balance'], mode.isRsoOnly);
+        expect(
+          house['off_balance_reason'],
+          mode.isRsoOnly ? noBoilerBalanceReason : null,
+        );
+        expect(
+          house['off_balance_since'],
+          mode.isRsoOnly ? '2026-01-01' : null,
+        );
+        expect((await local('/locations/2'))['off_balance_manual'], isTrue);
+        expect(
+          (await local('/locations/3'))['off_balance_reason'],
+          'auto_zero_charges',
+        );
+        expect((await local('/locations/4'))['off_balance_reason'], 'Снесён');
+        expect(await local('/accounts/count'), ids.length);
+        expect((await local('/payment-documents'))['total'], ids.length);
+        expect(
+          (await local('/archives/summary'))['total_documents'],
+          ids.length,
+        );
+      }
     },
   );
 

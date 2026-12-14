@@ -2,18 +2,22 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/management_company_models.dart';
 import 'base_api_service.dart';
+import 'offline_cache_store.dart';
+import 'snapshot_pagination.dart';
 import '../utils/api_json.dart';
 import '../utils/offline_write.dart';
 
 final managementCompanyServiceProvider = Provider<ManagementCompanyService>((ref) {
   final dio = ref.watch(dioProvider);
-  return ManagementCompanyService(dio);
+  return ManagementCompanyService(dio, ref.watch(offlineCacheStoreProvider));
 });
 
 class ManagementCompanyService {
   final Dio _dio;
 
-  ManagementCompanyService(this._dio);
+  final OfflineCacheStore? _store;
+
+  ManagementCompanyService(this._dio, [this._store]);
 
   Future<int> countManagementCompanies({bool useCache = true}) async {
     final response = await _dio.get('/management-companies/count', queryParameters: {'use_cache': useCache});
@@ -21,10 +25,26 @@ class ManagementCompanyService {
   }
 
   Future<List<ManagementCompanyResponse>> getAllManagementCompanies() async {
-    final response = await _dio.get('/management-companies/');
-    return (response.data as List)
-        .map((e) => ManagementCompanyResponse.fromJson(e))
-        .toList();
+    const path = '/management-companies/';
+    final store = _store;
+    final token = store?.version(path);
+    bool offline = false;
+    final data = await readDirectoryRows(
+      _dio,
+      path,
+      isCurrent: () => store?.version(path) == token,
+      onOffline: () => offline = true,
+    );
+    final rows = data.map(ManagementCompanyResponse.fromJson).toList();
+    if (store != null && !offline) {
+      final records = data.map((row) => OfflineRecord(row['id'] as String, row)).toList();
+      final saved = await store.saveIfCurrent(path, token!, () async {
+        await store.replaceRecords(OfflineCollections.managementCompany, records);
+        await store.markWarmed('management_companies');
+      });
+      if (!saved) throw StateError('Stale company snapshot');
+    }
+    return rows;
   }
 
   Future<ManagementCompanyResponse> getManagementCompany(String id) async {

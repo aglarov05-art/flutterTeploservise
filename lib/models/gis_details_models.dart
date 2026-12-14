@@ -13,6 +13,8 @@
 /// Один параметр каталога: название, тип значения и справочник.
 library;
 
+import '../utils/api_json.dart';
+
 class GisParamDef {
   final String code;
 
@@ -153,8 +155,8 @@ class GisGroupProgress {
       GisGroupProgress(
         groupKey: json['group_key'] as String,
         title: json['title'] as String? ?? '',
-        filled: json['filled'] as int? ?? 0,
-        total: json['total'] as int? ?? 0,
+        filled: asIntOrNull(json['filled']) ?? 0,
+        total: asIntOrNull(json['total']) ?? 0,
       );
 
   bool get complete => total > 0 && filled == total;
@@ -184,10 +186,10 @@ class GisHouseSummary {
 
   factory GisHouseSummary.fromJson(Map<String, dynamic> json) =>
       GisHouseSummary(
-        locationId: json['location_id'] as int,
-        entrances: json['entrances'] as int? ?? 0,
-        lifts: json['lifts'] as int? ?? 0,
-        liftsWithoutEntrance: json['lifts_without_entrance'] as int? ?? 0,
+        locationId: requireApiInt(json['location_id'], 'location_id'),
+        entrances: asIntOrNull(json['entrances']) ?? 0,
+        lifts: asIntOrNull(json['lifts']) ?? 0,
+        liftsWithoutEntrance: asIntOrNull(json['lifts_without_entrance']) ?? 0,
         groups: (json['groups'] as List? ?? [])
             .map((e) => GisGroupProgress.fromJson(e as Map<String, dynamic>))
             .toList(),
@@ -217,11 +219,11 @@ class Entrance {
   });
 
   factory Entrance.fromJson(Map<String, dynamic> json) => Entrance(
-        id: json['id'] as int?,
-        locationId: json['location_id'] as int,
+        id: asIntOrNull(json['id']),
+        locationId: requireApiInt(json['location_id'], 'location_id'),
         number: json['number']?.toString() ?? '',
-        floors: json['floors'] as int?,
-        yearBuilt: json['year_built'] as int?,
+        floors: asIntOrNull(json['floors']),
+        yearBuilt: asIntOrNull(json['year_built']),
         confirmed: json['confirmed'] as bool? ?? true,
         gisStatus: json['gis_status'] as String?,
       );
@@ -255,12 +257,12 @@ class Lift {
   });
 
   factory Lift.fromJson(Map<String, dynamic> json) => Lift(
-        id: json['id'] as int?,
-        locationId: json['location_id'] as int,
-        entranceId: json['entrance_id'] as int?,
+        id: asIntOrNull(json['id']),
+        locationId: requireApiInt(json['location_id'], 'location_id'),
+        entranceId: asIntOrNull(json['entrance_id']),
         factoryNumber: json['factory_number']?.toString() ?? '',
         liftType: json['lift_type'] as String?,
-        serviceLifeUntil: json['service_life_until'] as int?,
+        serviceLifeUntil: asIntOrNull(json['service_life_until']),
         gisStatus: json['gis_status'] as String?,
       );
 
@@ -304,10 +306,10 @@ class GisRoom {
       value == null ? null : DateTime.tryParse(value.toString());
 
   factory GisRoom.fromJson(Map<String, dynamic> json) => GisRoom(
-        id: json['id'] as int?,
-        accountId: json['account_id'] as int,
+        id: asIntOrNull(json['id']),
+        accountId: requireApiInt(json['account_id'], 'account_id'),
         number: json['number']?.toString() ?? '',
-        area: (json['area'] as num?)?.toDouble(),
+        area: asDoubleOrNull(json['area']),
         cadastralNumber: json['cadastral_number'] as String?,
         confirmed: json['confirmed'] as bool? ?? true,
         gisEgrpConditionalNumber:
@@ -375,8 +377,8 @@ class AccountBasis {
       value?.toIso8601String().split('T').first;
 
   factory AccountBasis.fromJson(Map<String, dynamic> json) => AccountBasis(
-        id: json['id'] as int?,
-        accountId: json['account_id'] as int,
+        id: asIntOrNull(json['id']),
+        accountId: requireApiInt(json['account_id'], 'account_id'),
         basisType: json['basis_type']?.toString() ?? '',
         basisIdentifier: json['basis_identifier'] as String?,
         socialType: json['social_type'] as String?,
@@ -430,8 +432,8 @@ class PdExtraRow {
 
   factory PdExtraRow.fromJson(String kind, Map<String, dynamic> json) =>
       PdExtraRow(
-        id: json['id'] as int?,
-        paymentDocumentId: json['payment_document_id'] as int,
+        id: asIntOrNull(json['id']),
+        paymentDocumentId: requireApiInt(json['payment_document_id'], 'payment_document_id'),
         kind: kind,
         data: Map<String, dynamic>.from(json),
       );
@@ -452,5 +454,5 @@ class PdExtraRow {
     }
   }
 
-  double? get amount => (data['amount'] as num?)?.toDouble();
+  double? get amount => asDoubleOrNull(data['amount']);
 }

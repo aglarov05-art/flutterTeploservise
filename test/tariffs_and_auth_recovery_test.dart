@@ -154,6 +154,29 @@ void main() {
       expect(events, isNot(contains(AppEvent.logout)));
     });
 
+    test('403 неактивной сессии завершает вход, обычный отказ обновляет права', () async {
+      final storage = _MemStorage()..access = 'active-test';
+      final bus = RealtimeEventBus();
+      final events = <AppEvent>[];
+      final sub = bus.appEvents.listen(events.add);
+      addTearDown(() async {
+        await sub.cancel();
+        bus.dispose();
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+        ..httpClientAdapter = _FnAdapter(
+          (opts) async => _json(403, {
+            'detail': opts.path == '/tariffs/' ? 'permission_denied' : 'user_inactive',
+          }),
+        );
+      dio.interceptors.add(AuthInterceptor(storage, bus, _FixedDeviceService(storage)));
+      for (final path in ['/auth/login', '/tariffs/', '/auth/me']) {
+        await expectLater(dio.get(path), throwsA(isA<DioException>()));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(events, [AppEvent.permissionsStale, AppEvent.logout]);
+    });
+
     test('AuthInterceptor при 401 без access_token и refresh_token выводит из зомби-сессии (AppEvent.logout), но НЕ на /auth/login', () async {
       final storage = _MemStorage()
         ..access = null

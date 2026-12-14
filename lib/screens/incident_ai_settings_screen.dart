@@ -1,0 +1,490 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/incident_ai_reply.dart';
+import '../services/permission_service.dart';
+import '../utils/app_theme.dart';
+import '../widgets/incident_ai_controls.dart';
+import '../widgets/ios_ui.dart';
+
+class IncidentAiSettingsScreen extends ConsumerStatefulWidget {
+  const IncidentAiSettingsScreen({super.key});
+  static const title = 'Ответы с ИИ';
+
+  @override
+  ConsumerState<IncidentAiSettingsScreen> createState() => _SettingsState();
+}
+
+enum _GroqKeyAction { keep, replace, remove }
+
+class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
+  static const _custom = 'custom';
+  static final _modelName = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$');
+  static final _groqKeyFormat = RegExp(r'^gsk_[A-Za-z0-9_-]{32,150}$');
+  final _form = GlobalKey<FormState>();
+  final _gemini = TextEditingController();
+  final _gigachat = TextEditingController();
+  final _groqKey = TextEditingController();
+  _GroqKeyAction _keyAction = _GroqKeyAction.keep;
+  late IncidentAiEngine _default;
+  late IncidentAiTone _tone;
+  late List<IncidentAiEngine> _order;
+  late String _geminiModel;
+  late String _groqModel;
+  late bool _mask;
+  late bool _override;
+
+  @override
+  bool allowed(PermissionSnapshot rights) => rights.canConfigureIncidentAi;
+
+  @override
+  void initialize(IncidentAiSettings value) {
+    _default = value.defaultProvider;
+    _tone = value.defaultTone;
+    _order = [...value.fallbackOrder];
+    _mask = value.maskPii;
+    _override = value.allowUserOverride;
+    _geminiModel = IncidentAiSettings.geminiModels.contains(value.geminiModel)
+        ? value.geminiModel
+        : _custom;
+    _gemini.text = _geminiModel == _custom ? value.geminiModel : '';
+    _gigachat.text = value.gigachatModel;
+    _groqModel = value.groqModel;
+  }
+
+  @override
+  void onAccessLost() => _groqKey.clear();
+
+  @override
+  void dispose() {
+    _groqKey.clear();
+    _groqKey.dispose();
+    _gemini.dispose();
+    _gigachat.dispose();
+    super.dispose();
+  }
+
+  String? _validateModel(String? raw) {
+    final name = raw?.trim() ?? '';
+    if (!_modelName.hasMatch(name) || name.contains('..')) {
+      return 'От 1 до 64 символов. Используйте латинские буквы, цифры, точку, дефис или подчёркивание. Начните с буквы или цифры, без двух точек подряд.';
+    }
+    return null;
+  }
+
+  Future<void> _save() async {
+    if (busy ||
+        settings?.canConfigure != true ||
+        !_form.currentState!.validate()) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final next = IncidentAiSettings(
+      defaultProvider: _default,
+      fallbackOrder: _order,
+      geminiModel: _geminiModel == _custom ? _gemini.text : _geminiModel,
+      gigachatModel: _gigachat.text,
+      groqModel: _groqModel,
+      groqKeyConfigured: settings!.groqKeyConfigured,
+      maskPii: _mask,
+      allowUserOverride: _override,
+      defaultTone: _tone,
+      canConfigure: true,
+      providers: settings!.providers,
+    );
+    final key = switch (_keyAction) {
+      _GroqKeyAction.keep => null,
+      _GroqKeyAction.replace => _groqKey.text.trim(),
+      _GroqKeyAction.remove => '',
+    };
+    _cancelKeyChange();
+    await request<IncidentAiSettings>(
+      (api, token) => api.saveSettings(next, token, groqApiKey: key),
+      (value) {
+        settings = value;
+        initialize(value);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Настройки ИИ сохранены')));
+      },
+    );
+  }
+
+  void _cancelKeyChange() {
+    _groqKey.clear();
+    setState(() => _keyAction = _GroqKeyAction.keep);
+  }
+
+  Future<void> _confirmKeyRemoval() async {
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: 'Удалить ключ Groq?',
+      message:
+          'После сохранения настроек сотрудники этой организации не смогут использовать Groq, пока вы не добавите новый ключ.',
+      confirmLabel: 'Удалить',
+      isDestructive: true,
+    );
+    if (!confirmed || !mounted || settings?.canConfigure != true || busy) {
+      return;
+    }
+    setState(() => _keyAction = _GroqKeyAction.remove);
+  }
+
+  void _move(int index, int delta) {
+    setState(() {
+      final item = _order.removeAt(index);
+      _order.insert(index + delta, item);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final config = settings;
+    return Scaffold(
+      appBar: AppBar(title: const Text(IncidentAiSettingsScreen.title)),
+      body: SafeArea(
+        child: IosAdaptiveBody(
+          maxWidth: 660,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 48),
+            child: Form(
+              key: _form,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (initialStatus case final status?)
+                    status
+                  else if (config == null || !config.canConfigure)
+                    const Text(
+                      'Настройки может менять только администратор организации.',
+                    )
+                  else ...[
+                    Text(
+                      'Сервис и модель ИИ общие для всех сотрудников организации. '
+                      'Для ответов в WhatsApp действует отдельная инструкция.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 12),
+                    _section('Сервис по умолчанию', [
+                      IncidentAiEnginePicker(
+                        settings: config,
+                        value: _default,
+                        fallbackOrder: _order,
+                        onSelected: busy
+                            ? null
+                            : (e) => setState(() => _default = e),
+                      ),
+                      if (!config.available(_default, order: _order))
+                        Text(
+                          config.reason(_default),
+                          style: TextStyle(color: AppTheme.orange(context)),
+                        ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Порядок резервных сервисов',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'В режиме «Авто» работает первый доступный сервис. Если он временно недоступен, запрос один раз перейдёт к следующему.',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      for (final engine in [
+                        ..._order,
+                        for (final item in IncidentAiEngine.engines)
+                          if (!_order.contains(item)) item,
+                      ])
+                        _providerRow(config, engine, _order.indexOf(engine)),
+                      const SizedBox(height: 8),
+                      Text(
+                        incidentAiBrowserNotice(_mask),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: _mask ? null : AppTheme.orange(context),
+                        ),
+                      ),
+                    ]),
+                    _section('Модели', [
+                      _modelPicker(
+                        key: 'incident_ai_gemini_model',
+                        label: 'Модель Gemini',
+                        value: _geminiModel,
+                        models: IncidentAiSettings.geminiModels,
+                        allowCustom: true,
+                        onChanged: (model) =>
+                            setState(() => _geminiModel = model),
+                      ),
+                      if (_geminiModel == _custom)
+                        _modelField(
+                          'incident_ai_custom_gemini',
+                          'Название модели Gemini',
+                          _gemini,
+                        ),
+                      _modelField(
+                        'incident_ai_gigachat',
+                        'Модель GigaChat',
+                        _gigachat,
+                      ),
+                      _modelPicker(
+                        key: 'incident_ai_groq_model',
+                        label: 'Модель Groq',
+                        value: _groqModel,
+                        models: {
+                          ...IncidentAiSettings.groqModels,
+                          config.groqModel,
+                        },
+                        onChanged: (model) =>
+                            setState(() => _groqModel = model),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        incidentAiGroqNotice,
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ]),
+                    _groqKeySection(config.groqKeyConfigured),
+                    _section('Стиль ответа в инцидентах', [
+                      IncidentAiTonePicker(
+                        value: _tone,
+                        onSelected: busy
+                            ? null
+                            : (t) => setState(() => _tone = t),
+                      ),
+                    ]),
+                    _section('Данные и доступ', [
+                      SwitchListTile.adaptive(
+                        key: const ValueKey('incident_ai_mask_pii'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Маскировать ПДн'),
+                        subtitle: const Text(
+                          'Настройка действует только для инцидентов. '
+                          'В WhatsApp сервер всегда маскирует персональные данные перед передачей в ИИ.',
+                        ),
+                        value: _mask,
+                        onChanged: busy
+                            ? null
+                            : (v) => setState(() => _mask = v),
+                      ),
+                      if (!_mask)
+                        Text(
+                          'Данные из обращения могут попасть во внешний сервис без маскировки.',
+                          style: TextStyle(color: AppTheme.orange(context)),
+                        ),
+                      const Divider(),
+                      SwitchListTile.adaptive(
+                        key: const ValueKey('incident_ai_allow_override'),
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text(
+                          'Разрешить сотрудникам менять провайдер',
+                        ),
+                        value: _override,
+                        onChanged: busy
+                            ? null
+                            : (v) => setState(() => _override = v),
+                      ),
+                    ]),
+                    if (busy) const LinearProgressIndicator(),
+                    if (error != null)
+                      Text(
+                        error!,
+                        style: TextStyle(color: theme.colorScheme.error),
+                      ),
+                    FilledButton(
+                      onPressed: busy || _order.isEmpty ? null : _save,
+                      child: const Text('Сохранить настройки'),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _section(String title, List<Widget> children) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: IosGlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(title, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          ...children,
+        ],
+      ),
+    ),
+  );
+
+  Widget _groqKeySection(bool configured) => _section('Ключ API Groq', [
+    Text(
+      configured
+          ? 'Для этой организации ключ настроен.'
+          : 'Для этой организации ключ не задан.',
+    ),
+    if (_keyAction == _GroqKeyAction.keep)
+      Wrap(
+        spacing: 8,
+        children: [
+          TextButton(
+            onPressed: busy
+                ? null
+                : () => setState(() => _keyAction = _GroqKeyAction.replace),
+            child: Text(configured ? 'Заменить ключ' : 'Добавить ключ'),
+          ),
+          if (configured)
+            TextButton(
+              onPressed: busy ? null : _confirmKeyRemoval,
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.red(context),
+              ),
+              child: const Text('Удалить ключ'),
+            ),
+        ],
+      )
+    else ...[
+      if (_keyAction == _GroqKeyAction.replace)
+        TextFormField(
+          key: const ValueKey('incident_ai_groq_api_key'),
+          controller: _groqKey,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          autofillHints: null,
+          keyboardType: TextInputType.visiblePassword,
+          decoration: const InputDecoration(
+            labelText: 'Новый ключ Groq',
+            hintText: 'gsk_…',
+            helperText: 'После сохранения ключ нельзя посмотреть в приложении.',
+            helperMaxLines: 3,
+            errorMaxLines: 4,
+          ),
+          validator: (value) => _groqKeyFormat.hasMatch(value?.trim() ?? '')
+              ? null
+              : 'Введите ключ Groq с префиксом gsk_ и ещё 32–150 символами.',
+        )
+      else
+        Text(
+          'Ключ будет удалён при сохранении настроек.',
+          style: TextStyle(color: AppTheme.red(context)),
+        ),
+      TextButton(
+        onPressed: _cancelKeyChange,
+        child: Text(
+          _keyAction == _GroqKeyAction.remove
+              ? 'Отменить удаление'
+              : 'Отменить ввод',
+        ),
+      ),
+    ],
+  ]);
+
+  Widget _modelPicker({
+    required String key,
+    required String label,
+    required String value,
+    required Iterable<String> models,
+    required ValueChanged<String> onChanged,
+    bool allowCustom = false,
+  }) => DropdownButtonFormField<String>(
+    key: ValueKey(key),
+    initialValue: value,
+    isExpanded: true,
+    decoration: InputDecoration(labelText: label),
+    items: [
+      for (final name in models)
+        DropdownMenuItem(
+          value: name,
+          child: Text(name, overflow: TextOverflow.ellipsis),
+        ),
+      if (allowCustom)
+        const DropdownMenuItem(value: _custom, child: Text('Своя модель')),
+    ],
+    onChanged: busy
+        ? null
+        : (model) {
+            if (model != null) onChanged(model);
+          },
+  );
+
+  Widget _modelField(String key, String label, TextEditingController ctrl) =>
+      TextFormField(
+        key: ValueKey(key),
+        controller: ctrl,
+        enabled: !busy,
+        autocorrect: false,
+        enableSuggestions: false,
+        validator: _validateModel,
+        decoration: InputDecoration(labelText: label, errorMaxLines: 6),
+      );
+
+  Widget _providerRow(
+    IncidentAiSettings config,
+    IncidentAiEngine engine,
+    int index,
+  ) {
+    final status = config.providers[engine];
+    final label = config.engineTitle(engine);
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Checkbox(
+                key: ValueKey('incident_ai_include_${engine.id}'),
+                semanticLabel: 'Использовать $label в режиме Авто',
+                visualDensity: VisualDensity.compact,
+                value: index >= 0,
+                onChanged: busy || (index >= 0 && _order.length == 1)
+                    ? null
+                    : (include) => setState(() {
+                        if (include == true) {
+                          _order.add(engine);
+                        } else {
+                          _order.remove(engine);
+                        }
+                      }),
+              ),
+              IncidentAiDot(available: config.available(engine)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  index < 0
+                      ? (status?.label ?? label)
+                      : '${index + 1}. ${status?.label ?? label}',
+                ),
+              ),
+              if (index >= 0)
+                for (final delta in [-1, 1])
+                  IconButton(
+                    key: ValueKey('incident_ai_move_${engine.id}_$delta'),
+                    tooltip: '$label ${delta < 0 ? 'выше' : 'ниже'}',
+                    visualDensity: VisualDensity.compact,
+                    onPressed:
+                        busy ||
+                            index + delta < 0 ||
+                            index + delta >= _order.length
+                        ? null
+                        : () => _move(index, delta),
+                    icon: Icon(
+                      delta < 0 ? Icons.arrow_upward : Icons.arrow_downward,
+                      size: 18,
+                    ),
+                  ),
+            ],
+          ),
+          if (!config.available(engine))
+            Text(
+              config.reason(engine),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+        ],
+      ),
+    );
+  }
+}

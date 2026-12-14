@@ -96,6 +96,7 @@ void main() {
             theme: ThemeData.dark(),
             home: Scaffold(
               body: WebSocketDiagnosticsSheet(
+                cursorLoader: () async => null,
                 statsLoader: () async => {
                   'summary': {
                     'online_users': 1,
@@ -198,6 +199,7 @@ void main() {
             home: Scaffold(
               body: WebSocketDiagnosticsSheet(
                 fallbackUsers: [cachedUser],
+                cursorLoader: () async => null,
                 statsLoader: () async => {
                   'active_connections': {
                     'total_users': 1,

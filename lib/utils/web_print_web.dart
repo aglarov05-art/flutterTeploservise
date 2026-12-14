@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 
 import 'web_download.dart';
-import 'web_print.dart';
+import 'web_print_outcome.dart';
 
 const String _printFrameId = '__teploservice_pdf_print_frame__';
 

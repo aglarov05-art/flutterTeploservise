@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/import_policy_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/screens/import_center/import_center_screen.dart';
@@ -55,11 +57,18 @@ class _DiagAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+AppDatabase _testDatabase() {
+  final db = AppDatabase.forTesting(NativeDatabase.memory());
+  addTearDown(db.close);
+  return db;
+}
+
 Widget _wrapApp(_DiagAdapter adapter, Widget child) {
   final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'));
   dio.httpClientAdapter = adapter;
   return ProviderScope(
     overrides: [
+      databaseProvider.overrideWithValue(_testDatabase()),
       dioProvider.overrideWithValue(dio),
       permissionStateProvider.overrideWith(
         () => _FixedPermissions(
@@ -546,6 +555,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            databaseProvider.overrideWithValue(_testDatabase()),
             dioProvider.overrideWithValue(dio),
             permissionStateProvider.overrideWith(
               () => _FixedPermissions(

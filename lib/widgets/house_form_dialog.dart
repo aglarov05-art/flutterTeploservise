@@ -24,6 +24,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../providers/offline_edit_permission.dart';
 import '../screens/gis_params_screen.dart';
 import '../screens/house_structure_screen.dart';
+import 'controlled_dialog.dart';
 import 'house_document_upload_dialog.dart';
 import 'house_selection_dialog.dart';
 import 'management_company_selection_dialog.dart';
@@ -475,7 +476,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         );
       },
     );
-    if (picked != null) {
+    if (mounted && picked != null) {
       setState(() {
         _commissioningDateController.text = '${picked.year}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
       });
@@ -1115,7 +1116,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       builder: (context) => const ManagementCompanySelectionDialog(),
     );
 
-    if (result != null) {
+    if (mounted && result != null) {
       setState(() {
         _selectedManagementCompanyId = result['id'];
         _selectedManagementCompanyName = result['name'];
@@ -1147,11 +1148,14 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _providesHotWater = result.providesHotWater ?? false;
       // Только предварительный показ. При привязке сервер сам снимает
       // автоматическое ограничение, остальные причины остаются.
-      final autoRestore = ref.read(currentOrganizationFunctionProvider).hasRso &&
-          widget.boilerHouseId != 0 &&
-          result.offBalanceReason == noBoilerBalanceReason &&
-          result.offBalanceManual != true;
-      _isOffBalance = result.isOffBalance == true && !autoRestore;
+      _isOffBalance = houseBalance(
+        isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly,
+        boilerHouseId: widget.boilerHouseId,
+        isOffBalance: result.isOffBalance,
+        manual: result.offBalanceManual,
+        reason: result.offBalanceReason,
+        since: result.offBalanceSince,
+      ).off;
       _selectedManagementCompanyId = result.managementCompanyId;
       _selectedManagementCompanyName = result.managementCompanyName;
       _entrancesController.text = result.entrancesCount?.toString() ?? '';
@@ -1467,10 +1471,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       36,
     );
     final hasGisIssues = _computeHasGisIssues();
-    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
-    final needsBoiler = requiresBoilerAssignment(widget.boilerHouseId, hasRso: hasRso);
+    final mode = ref.watch(currentOrganizationFunctionProvider);
+    final hasRso = mode.hasRso;
+    final needsBoiler = mode.isRsoOnly && widget.boilerHouseId == 0 && widget.initialLocation == null;
     final perms = ref.watch(permissionStateProvider);
-    final canChooseHouse = !hasRso || (!needsBoiler &&
+    final canChooseHouse = !hasRso || (widget.boilerHouseId != 0 &&
         perms.hasPermission(PermissionKey.savedLocationRead) &&
         perms.hasPermission(PermissionKey.savedLocationUpdate));
     final assigning = hasRso && _copySourceId != null;
@@ -1712,7 +1717,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                                   _Option('mixed', 'Смешанные'),
                                 ],
                               );
-                              if (result != null) {
+                              if (mounted && result != null) {
                                 setState(() =>
                                     _stoveType = result.isEmpty ? null : result);
                               }
@@ -1736,7 +1741,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                                   _Option('departmental', 'Ведомственное'),
                                 ],
                               );
-                              if (result != null) {
+                              if (mounted && result != null) {
                                 setState(() =>
                                     _housingType = result.isEmpty ? null : result);
                               }
@@ -2522,8 +2527,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   /// Диалог ручного ввода значения справочника.
   Future<String?> _promptCustomValue(String title, String current) async {
     final controller = TextEditingController(text: current);
-    try {
-      return await showDialog<String>(
+    return showControlledDialog<String>(
+        controllers: [controller],
         context: context,
         builder: (ctx) {
           final cs = Theme.of(ctx).colorScheme;
@@ -2656,10 +2661,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
             ),
           );
         },
-      );
-    } finally {
-      controller.dispose();
-    }
+    );
   }
 
   Widget _buildGisPicker(
@@ -2685,12 +2687,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
           options: [for (final o in options) _Option(o, o)],
           allowCustom: true,
         );
-        if (result == null) return;
+        if (!mounted || result == null) return;
         if (result == _customSentinel) {
           final custom = await _promptCustomValue(label, current);
           // Пустую строку трактуем как «снять значение», null — как
           // «оператор отменил ввод», и тогда поле не меняется.
-          if (custom != null) onChanged(custom);
+          if (mounted && custom != null) onChanged(custom);
           return;
         }
         onChanged(result);
@@ -2724,7 +2726,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
             for (final z in gisTimezones) _Option(z.id, z.city, hint: z.id),
           ],
         );
-        if (result != null) {
+        if (mounted && result != null) {
           setState(() => _gisTimezoneController.text = result);
         }
       },
@@ -3059,7 +3061,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                   emptyLabel: 'Не выбран',
                   options: options,
                 );
-                if (result != null) {
+                if (mounted && result != null) {
                   setState(() =>
                       _selectedSiteManager = result.isEmpty ? null : result);
                 }

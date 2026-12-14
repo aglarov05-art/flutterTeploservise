@@ -4,7 +4,9 @@ import 'package:uuid/uuid.dart';
 
 import '../models/whatsapp_broadcast_models.dart';
 import 'base_api_service.dart';
+import 'snapshot_pagination.dart';
 import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart' show retrySkipExtraKey;
 
 /// Сервис API WhatsApp-рассылок и быстрого обновления телефона Л/С.
 class WhatsappBroadcastService {
@@ -13,11 +15,15 @@ class WhatsappBroadcastService {
   WhatsappBroadcastService(this._dio);
 
   Options _retryableOptions({
+    String? ifUnmodifiedSince,
     Duration connectTimeout = const Duration(seconds: 20),
     Duration receiveTimeout = const Duration(seconds: 35),
   }) {
     return Options(
-      headers: {'Idempotency-Key': _uuid.v4()},
+      headers: {
+        'Idempotency-Key': _uuid.v4(),
+        'If-Unmodified-Since': ?ifUnmodifiedSince,
+      },
       connectTimeout: connectTimeout,
       receiveTimeout: receiveTimeout,
     );
@@ -85,7 +91,9 @@ class WhatsappBroadcastService {
     String scheme = 'auto',
     bool testBeforeSave = true,
     bool restartSession = true,
+    String? ifUnmodifiedSince,
   }) async {
+    final version = ifUnmodifiedSince?.trim();
     final resp = await _dio.put(
       '/whatsapp/proxy',
       data: {
@@ -94,7 +102,12 @@ class WhatsappBroadcastService {
         'test_before_save': testBeforeSave,
         'restart_session': restartSession,
       },
-      options: _retryableOptions(receiveTimeout: const Duration(seconds: 45)),
+      // Применение перезапускает сеанс. Даже при 409 с Retry-After
+      // повтор возможен только после явного подтверждения пользователем.
+      options: _retryableOptions(
+        ifUnmodifiedSince: version == '' ? null : version,
+        receiveTimeout: const Duration(seconds: 45),
+      ).copyWith(extra: const {retrySkipExtraKey: true}),
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
@@ -111,6 +124,7 @@ class WhatsappBroadcastService {
     int? locationId,
     String? periodDate,
     String? search,
+    bool? allowGisOwnerMatchWithoutConsent,
     String sortBy = 'debt_desc',
     int skip = 0,
     int limit = 100,
@@ -133,6 +147,8 @@ class WhatsappBroadcastService {
         if (periodDate != null && periodDate.isNotEmpty)
           'period_date': periodDate,
         if (search != null && search.trim().isNotEmpty) 'search': search.trim(),
+        'allow_gis_owner_match_without_consent':
+            ?allowGisOwnerMatchWithoutConsent,
         'sort_by': sortBy,
         'skip': skip,
         'limit': limit,
@@ -200,6 +216,8 @@ class WhatsappBroadcastService {
     bool skipWeekends = false,
     int dailyLimit = 20,
     bool forceGreeting = false,
+    int? expectedGisPolicyVersion,
+    bool? allowGisOwnerMatchWithoutConsent,
     int sampleLimit = 5,
   }) async {
     final resp = await _dio.post(
@@ -237,7 +255,10 @@ class WhatsappBroadcastService {
         'timezone': timezone,
         'skip_weekends': skipWeekends,
         'daily_limit': dailyLimit,
-        'force_greeting': forceGreeting,
+        'force_greeting': forceGreeting && (sendMode ?? 'two_step') == 'two_step',
+        'expected_gis_policy_version': ?expectedGisPolicyVersion,
+        'allow_gis_owner_match_without_consent':
+            ?allowGisOwnerMatchWithoutConsent,
       },
       options: _retryableOptions(),
     );
@@ -280,6 +301,9 @@ class WhatsappBroadcastService {
     bool dryRun = false,
     int replyTtlDays = 7,
     bool forceGreeting = false,
+    int? expectedGisPolicyVersion,
+    bool? allowGisOwnerMatchWithoutConsent,
+    String? previewToken,
     bool startImmediately = true,
   }) async {
     final resp = await _dio.post(
@@ -321,7 +345,11 @@ class WhatsappBroadcastService {
         'send_stop_confirmation': sendStopConfirmation,
         'dry_run': dryRun,
         'reply_ttl_days': replyTtlDays,
-        'force_greeting': forceGreeting,
+        'force_greeting': forceGreeting && (sendMode ?? 'two_step') == 'two_step',
+        'expected_gis_policy_version': ?expectedGisPolicyVersion,
+        'allow_gis_owner_match_without_consent':
+            ?allowGisOwnerMatchWithoutConsent,
+        'preview_token': ?previewToken,
         'start_immediately': startImmediately,
       },
       options: _retryableOptions(),
@@ -413,24 +441,33 @@ class WhatsappBroadcastService {
   /// Быстро сохраняет или очищает номер телефона лицевого счёта.
   Future<Map<String, dynamic>> updateAccountPhone(
     int accountId,
-    String? phone,
-  ) async {
+    String? phone, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.patch(
       '/accounts/$accountId/phone',
       data: {'phone': (phone ?? '').trim()},
-      options: _retryableOptions(),
+      options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     return (resp.data as Map).cast<String, dynamic>();
   }
 
   /// Загружает список всех дополнительных номеров Л/С (родственники / доп. контакты).
-  Future<List<AccountPhoneItem>> listAccountPhones(int accountId) async {
+  Future<List<AccountPhoneItem>> listAccountPhones(int accountId) async =>
+      (await accountPhonesSnapshot(accountId)).items;
+
+  Future<({List<AccountPhoneItem> items, String? updatedAt, String? primary})>
+      accountPhonesSnapshot(int accountId) async {
     final resp = await _dio.get('/accounts/$accountId/phones');
-    final raw = (resp.data as Map)['items'] as List? ?? const [];
-    return raw
-        .whereType<Map>()
-        .map((e) => AccountPhoneItem.fromJson(Map<String, dynamic>.from(e)))
-        .toList();
+    final data = resp.data as Map;
+    final raw = data['items'] as List? ?? const [];
+    return (
+      items: raw.whereType<Map>()
+          .map((e) => AccountPhoneItem.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      updatedAt: data['updated_at']?.toString(),
+      primary: data['primary_phone']?.toString(),
+    );
   }
 
   /// Добавляет дополнительный телефон лицевого счёта (мать, отец, брат, родственник и т.д.).
@@ -467,6 +504,7 @@ class WhatsappBroadcastService {
     String? label,
     String? note,
     bool? isPrimary,
+    String? ifUnmodifiedSince,
   }) async {
     final resp = await _dio.patch(
       '/accounts/$accountId/phones/$phoneId',
@@ -477,7 +515,7 @@ class WhatsappBroadcastService {
         'note': ?note,
         'is_primary': ?isPrimary,
       },
-      options: _retryableOptions(),
+      options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     return AccountPhoneItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -508,29 +546,11 @@ class WhatsappBroadcastService {
     return (resp.data as Map).cast<String, dynamic>();
   }
 
-  Future<List<Map<String, dynamic>>> fetchBoilerHouses() async {
-    final resp = await _dio.get('/boiler-houses/');
-    final raw = resp.data;
-    final list = raw is List
-        ? raw
-        : (raw is Map ? (raw['items'] ?? raw['boiler_houses'] ?? const []) : const []);
-    return (list as List)
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
+  Future<List<Map<String, dynamic>>> fetchBoilerHouses() =>
+      readDirectoryRows(_dio, '/boiler-houses/');
 
-  Future<List<Map<String, dynamic>>> fetchLocations() async {
-    final resp = await _dio.get('/locations/');
-    final raw = resp.data;
-    final list = raw is List
-        ? raw
-        : (raw is Map ? (raw['items'] ?? raw['locations'] ?? const []) : const []);
-    return (list as List)
-        .whereType<Map>()
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList();
-  }
+  Future<List<Map<String, dynamic>>> fetchLocations() =>
+      readDirectoryRows(_dio, '/locations/');
 
   // ── Встроенный WhatsApp-бот и вкладка «Диалоги» ──
 
@@ -549,16 +569,24 @@ class WhatsappBroadcastService {
   }
 
   Future<WhatsappBotSummary> updateBotSettings({
-    required bool botEnabled,
+    bool? botEnabled,
+    int? expectedGisPolicyVersion,
+    bool? allowGisOwnerMatchWithoutConsent,
     bool residentsOnly = false,
+    String? ifUnmodifiedSince,
   }) async {
     final resp = await _dio.patch(
       '/whatsapp/bot/settings',
       queryParameters: {
         if (residentsOnly) 'residents_only': true,
       },
-      data: {'bot_enabled': botEnabled},
-      options: _retryableOptions(),
+      data: {
+        'bot_enabled': ?botEnabled,
+        'expected_gis_policy_version': ?expectedGisPolicyVersion,
+        'allow_gis_owner_match_without_consent':
+            ?allowGisOwnerMatchWithoutConsent,
+      },
+      options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     return WhatsappBotSummary.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -611,6 +639,7 @@ class WhatsappBroadcastService {
     bool? botPaused,
     bool? needsOperator,
     String? state,
+    String? ifUnmodifiedSince,
   }) async {
     final resp = await _dio.patch(
       '/whatsapp/dialogs/$conversationId',
@@ -619,7 +648,7 @@ class WhatsappBroadcastService {
         'needs_operator': ?needsOperator,
         'state': ?state,
       },
-      options: _retryableOptions(),
+      options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     return WhatsappDialogItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
@@ -678,6 +707,7 @@ class WhatsappBroadcastService {
     int? autoCreateTimeoutMinutes,
     int? savedLocationId,
     bool updateSavedLocationId = false,
+    String? ifUnmodifiedSince,
   }) async {
     final data = <String, dynamic>{
       'monitoring_enabled': ?monitoringEnabled,
@@ -691,7 +721,7 @@ class WhatsappBroadcastService {
     final resp = await _dio.patch(
       '/whatsapp/groups/$groupId',
       data: data,
-      options: _retryableOptions(),
+      options: _retryableOptions(ifUnmodifiedSince: ifUnmodifiedSince),
     );
     return WhatsappGroupChatItem.fromJson(
       (resp.data as Map).cast<String, dynamic>(),

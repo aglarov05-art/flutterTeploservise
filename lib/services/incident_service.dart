@@ -1,10 +1,15 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/gis_pretrial_models.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
 import 'device_id_service.dart';
 import '../utils/offline_write.dart';
@@ -43,30 +48,17 @@ class IncidentService {
   }
 
   Future<_IncidentSnapshot> _fetchAllIncidents(void Function() checkCurrent) async {
-    final incidents = <IncidentResponse>[];
-    final ids = <int>{};
-    const limit = 1000;
     var haveLastComment = true;
-    for (var skip = 0; ; skip += limit) {
-      final response = await _dio.get('/incidents/', queryParameters: {
-        'skip': skip,
-        'limit': limit,
-      });
-      checkCurrent();
-      if (response.extra[offlineCacheExtraKey] == true) {
-        throw StateError('Offline response is not an authoritative snapshot');
-      }
-      final batch = response.data as List;
-      for (final raw in batch) {
-        final incident = IncidentResponse.fromJson(raw);
-        if (!ids.add(incident.id)) {
-          throw const FormatException('Incident pagination changed during refresh');
-        }
-        if (!(raw as Map).containsKey('last_comment')) haveLastComment = false;
-        incidents.add(incident);
-      }
-      if (batch.length < limit) break;
-    }
+    final incidents = await readServerSnapshot(
+      _dio,
+      '/incidents/',
+      limit: 1000,
+      checkCurrent: checkCurrent,
+      decode: (raw) {
+        if (!raw.containsKey('last_comment')) haveLastComment = false;
+        return IncidentResponse.fromJson(raw);
+      },
+    );
     return (rows: incidents, haveLastComment: haveLastComment);
   }
 
@@ -126,20 +118,191 @@ class IncidentService {
     String? ifUnmodifiedSince,
     String? idempotencyKey,
   }) async {
-    final jsonPayload = update.toJson();
-    debugPrint('📤 [IncidentService] PUT /incidents/$id payload: $jsonPayload');
     final response = await _dio.put(
       '/incidents/$id',
-      data: jsonPayload,
+      data: update.toJson(),
       options: offlineWriteOptions(
         idempotencyKey: idempotencyKey,
         ifUnmodifiedSince: ifUnmodifiedSince,
       ),
     );
     final incident = IncidentResponse.fromJson(response.data);
+    if (incident.id != id) throw const FormatException('Unexpected incident id');
     _allIncidentsFlight.invalidate();
     await _syncRepository.upsertIncidents([incident]);
     return incident;
+  }
+
+  /// В офлайне показываем только сохранённый снимок из Drift. Для проверки
+  /// долга и получателя всегда нужен свежий ответ сервера.
+  Future<T> _readGisPretrial<T>(
+    int incidentId,
+    Map<String, dynamic>? query, {
+    bool pdf = false,
+    int? attachmentId,
+  }) async {
+    final options = Options(
+      responseType: pdf ? ResponseType.bytes : ResponseType.json,
+      extra: const {offlineNoStoreExtraKey: true},
+    );
+    final response = attachmentId != null
+        ? await _dio.get<T>(
+            '/incidents/$incidentId/attachments/$attachmentId/file',
+            queryParameters: query,
+            options: options,
+          )
+        : await _dio.get<T>(
+            '/incidents/$incidentId/gis-pretrial/${pdf ? 'pdf-preview' : 'preview'}',
+            queryParameters: query,
+            options: options,
+          );
+    if (response.extra[offlineCacheExtraKey] == true || response.data == null) {
+      throw StateError('Для проверки задолженности требуется связь с сервером');
+    }
+    return response.data!;
+  }
+
+  Map<String, dynamic> _pretrialQuery(DateTime? deadline, bool breakdown) => {
+    if (deadline != null) 'deadline': deadline.toIso8601String().split('T').first,
+    'include_breakdown': breakdown,
+  };
+
+  Future<GisPretrialPreview> getGisPretrialPreview(
+    int incidentId, {
+    DateTime? deadline,
+    bool includeBreakdown = true,
+  }) async {
+    final data = await _readGisPretrial<Map<String, dynamic>>(
+      incidentId,
+      _pretrialQuery(deadline, includeBreakdown),
+    );
+    return GisPretrialPreview.fromJson(data);
+  }
+
+  Future<List<GisPretrialAccount>> searchGisPretrialAccounts(
+    int incidentId,
+    String search,
+  ) async {
+    final data = await _readGisPretrial<Map<String, dynamic>>(incidentId, {
+      'search': search.trim(),
+    });
+    return [
+      for (final item in data['candidates'] as List? ?? const [])
+        GisPretrialAccount.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  Future<Uint8List> downloadGisPretrialPdfPreview(
+    int incidentId, {
+    DateTime? deadline,
+    bool includeBreakdown = true,
+  }) => _readGisPdf(
+    incidentId,
+    query: _pretrialQuery(deadline, includeBreakdown),
+  );
+
+  Future<Uint8List> downloadGisPretrialAttachment(
+    int incidentId,
+    int attachmentId,
+    String? expectedSha256,
+  ) async {
+    if (expectedSha256 == null || expectedSha256.isEmpty) {
+      throw StateError('Обновите карточку для проверки документа');
+    }
+    final bytes = await _readGisPdf(incidentId, attachmentId: attachmentId);
+    if (sha256.convert(bytes).toString() != expectedSha256) {
+      throw const FormatException('Контрольная сумма PDF не совпадает с сохранённой');
+    }
+    return bytes;
+  }
+
+  Future<Uint8List> _readGisPdf(
+    int incidentId, {
+    Map<String, dynamic>? query,
+    int? attachmentId,
+  }) async {
+    try {
+      final bytes = await _readGisPretrial<List<int>>(
+        incidentId,
+        query,
+        attachmentId: attachmentId,
+        pdf: true,
+      );
+      if (bytes.length < 5 || String.fromCharCodes(bytes, 0, 5) != '%PDF-') {
+        throw const FormatException('Сервер не вернул PDF уведомления');
+      }
+      return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+    } on DioException catch (e) {
+      // Пояснение ошибки API при запросе PDF тоже приходит как байты.
+      final body = e.response?.data;
+      if (body is List<int> && body.length < 65536) {
+        try {
+          final details = jsonDecode(utf8.decode(body));
+          if (details is Map) {
+            throw e.copyWith(
+              response: Response<dynamic>(
+                requestOptions: e.requestOptions,
+                statusCode: e.response?.statusCode,
+                data: details,
+              ),
+            );
+          }
+        } on FormatException {
+          // Для не-JSON ответа сохраняем исходную ошибку.
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<IncidentResponse> linkIncidentAccount(
+    int incidentId,
+    int? accountId, {
+    String? ifUnmodifiedSince,
+  }) => updateIncident(
+    incidentId,
+    IncidentUpdate(accountId: accountId, clearAccount: accountId == null),
+    ifUnmodifiedSince: ifUnmodifiedSince,
+  );
+
+  /// Только подтверждённое пользователем событие. Переходы не ставим
+  /// в офлайн-очередь и не выводим из статуса самого обращения.
+  Future<IncidentResponse> confirmGisPretrial(
+    int incidentId, {
+    required String status,
+    required DateTime eventDate,
+    required String evidence,
+    required String pdfSha256,
+    required int debtNoticeId,
+    String? ifUnmodifiedSince,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/incidents/$incidentId/gis-pretrial/confirm',
+      data: {
+        'status': status,
+        'event_date': eventDate.toIso8601String().split('T').first,
+        'evidence': evidence.trim(),
+        'pdf_sha256': pdfSha256,
+        'debt_notice_id': debtNoticeId,
+      },
+      options: Options(
+        headers: {'If-Unmodified-Since': ?ifUnmodifiedSince},
+        extra: const {offlineBypassExtraKey: true, offlineNoStoreExtraKey: true},
+      ),
+    );
+    if (response.extra[offlineCacheExtraKey] == true || response.data == null) {
+      throw StateError('Подтверждение требует связи с сервером');
+    }
+    final updated = IncidentResponse.fromJson(response.data!);
+    if (updated.id != incidentId ||
+        updated.gisAnswerPretrialDebtNoticeId != debtNoticeId ||
+        updated.gisAnswerPretrialPdfSha256 != pdfSha256 ||
+        updated.gisAnswerPretrialStatus != status) {
+      throw const FormatException('Обновите карточку и проверьте статус уведомления');
+    }
+    _allIncidentsFlight.invalidate();
+    await _syncRepository.upsertIncidents([updated]);
+    return updated;
   }
 
   /// Возобновить инцидент: статус→open, startedAt→сейчас,

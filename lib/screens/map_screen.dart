@@ -1913,7 +1913,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     int targetBoilerHouseId = _selectedBoilerHouse?.id ?? 0;
-    if (targetBoilerHouseId == 0 && ref.read(currentOrganizationFunctionProvider).hasRso) {
+    if (targetBoilerHouseId == 0 && ref.read(currentOrganizationFunctionProvider).isRsoOnly) {
       final bhs = ref.read(mapDataProvider).boilerHouses;
       if (bhs.length == 1) {
         targetBoilerHouseId = bhs.first.id;
@@ -1954,7 +1954,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(result.isOffBalanceFor(hasRso: ref.read(currentOrganizationFunctionProvider).hasRso)
+            content: Text(result.isOffBalanceFor(isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly)
                 ? '3D-дом добавлен в «Снятые с баланса»'
                 : '3D-дом (${houseKind.label}) добавлен на карту'),
             backgroundColor: AppTheme.green(context),
@@ -3229,7 +3229,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
       );
       
       if (result != null && mounted) {
-        final offBalance = result.isOffBalanceFor(hasRso: hasRso);
+        final offBalance = result.isOffBalanceFor(
+          isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly,
+        );
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(offBalance
               ? 'Дом добавлен в «Снятые с баланса»'
@@ -7740,13 +7742,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _showOnlineOnly('Удаление котельной');
       return;
     }
-    final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    final isRsoOnly = ref.read(currentOrganizationFunctionProvider).isRsoOnly;
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удалить котельную?',
       message: 'Котельная «${bh.address}» и её инциденты будут удалены.\n\n'
           'Дома и лицевые счета сохранятся. '
-          '${hasRso ? 'Дома перейдут в раздел «Снятые с баланса» и перестанут участвовать в расчётах и отчётах.' : 'У домов больше не будет привязки к этой котельной.'}',
+          '${isRsoOnly ? 'Дома без ручного решения о возврате будут сняты с баланса и исключены из расчётов и отчётов.' : 'У домов больше не будет привязки к этой котельной.'}',
       confirmLabel: 'Удалить',
       isDestructive: true,
       icon: Icons.delete_outline_rounded,

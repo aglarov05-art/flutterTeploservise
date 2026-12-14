@@ -155,6 +155,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
 
     _settings = LiveConflictController(
       entityType: 'telemetry_config',
+      initialVersion: c.updatedAt,
       entityId: widget.boilerHouseId,
       detectChanges: true,
       readCurrentValues: _readDraft,
@@ -164,7 +165,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     ref.listenManual(boilerDigitalTwinProvider(widget.boilerHouseId).select(
       (state) => state.twin?.config,
     ), (previous, next) {
-      if (mounted && next != null) _settings.applySnapshot(_readConfig(next));
+      if (mounted && next != null) _settings.applySnapshot(_readConfig(next), version: next.updatedAt);
     });
     subscribeRealtime(
       const {'telemetry_device', 'telemetry_commissioning', 'telemetry_config'},
@@ -352,7 +353,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
       'auto_create_incident': _autoIncident,
       'push_on_alarm': _pushOnAlarm,
       'push_on_critical': _pushOnCritical,
-    });
+    }, ifUnmodifiedSince: _settings.baseVersion);
     if (mounted) {
       setState(() => _saving = false);
       if (ok) {
@@ -370,7 +371,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
         .updateConfig({
       'twin_visual_mode': _visualMode,
       'custom_schematic_url': _customUrlCtrl.text.trim().isEmpty ? null : _customUrlCtrl.text.trim(),
-    });
+    }, ifUnmodifiedSince: _settings.baseVersion);
     if (mounted) {
       setState(() => _saving = false);
       if (ok) {
@@ -979,6 +980,7 @@ class _TelemetrySettingsSheetState extends ConsumerState<TelemetrySettingsSheet>
     try {
       final updated = await ref.read(telemetryServiceProvider).updateCommissioning(
             widget.boilerHouseId,
+            ifUnmodifiedSince: _commissioning?.updatedAt,
             currentStage: _commStage,
             points: _commPoints,
             hardwareSpecNotes: _commNotesCtrl.text.trim(),

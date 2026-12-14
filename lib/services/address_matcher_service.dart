@@ -186,6 +186,7 @@ class AddressMatcherService {
     required String sessionId,
     required int rowIndex,
     required String action,
+    String? ifUnmodifiedSince,
     int? refIndex,
     String? customText,
     String? comment,
@@ -193,6 +194,7 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.patch(
       '/address-matcher/sessions/$sessionId/rows/$rowIndex',
+      options: Options(headers: {'If-Unmodified-Since': ?ifUnmodifiedSince}),
       data: {
         'action': action,
         'ref_index': ?refIndex,
@@ -523,9 +525,14 @@ class AddressMatcherService {
     );
   }
 
-  Future<void> upsertAbbreviation(String abbr, String expansion) async {
+  Future<void> upsertAbbreviation(
+    String abbr,
+    String expansion, {
+    String? ifUnmodifiedSince,
+  }) async {
     await _dio.put(
       '/address-matcher/rules/abbreviations',
+      options: Options(headers: {'If-Unmodified-Since': ?ifUnmodifiedSince}),
       data: {'abbr': abbr, 'expansion': expansion},
     );
   }

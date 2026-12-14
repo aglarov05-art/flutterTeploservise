@@ -88,7 +88,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       ),
     );
 
-    if (source == null) {
+    if (!mounted || source == null) {
       debugPrint('[Photos] No source selected');
       return;
     }
@@ -113,6 +113,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         return;
       }
 
+      if (!mounted) return;
       debugPrint('[Photos] Image picked: ${image.path}');
       setState(() => _isUploading = true);
 
@@ -121,7 +122,9 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       final isOffline = ref.read(isOfflineProvider) || widget.incidentId < 0;
       final allowed = ref.read(canEditOfflineProvider) &&
           ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate);
+      final incidentId = widget.incidentId;
       final bytes = await image.readAsBytes();
+      if (!mounted || widget.incidentId != incidentId) return;
       final name = image.name.isEmpty ? 'photo.jpg' : image.name;
       final key = const Uuid().v4();
       final outcome = await offlineAwareWrite(
@@ -129,10 +132,10 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         canEditOffline: allowed,
         idempotencyKey: key,
         online: () => service.uploadIncidentPhotoBytes(
-          widget.incidentId, bytes, filename: name, idempotencyKey: key,
+          incidentId, bytes, filename: name, idempotencyKey: key,
         ),
         offline: () => repository.savePhotoBytesOffline(
-          incidentId: widget.incidentId, bytes: bytes, name: name, idempotencyKey: key,
+          incidentId: incidentId, bytes: bytes, name: name, idempotencyKey: key,
         ),
       );
       debugPrint('[Photos] Upload outcome: $outcome');

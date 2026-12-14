@@ -12,9 +12,11 @@ import 'package:uuid/uuid.dart';
 
 import '../models/action_log_models.dart';
 import '../models/meter_models.dart';
+import '../utils/offline_write.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'file_export_helper.dart';
+import 'snapshot_pagination.dart';
 
 class MeterApiError {
   final String? code;
@@ -109,22 +111,16 @@ class MeterService {
   // ─────────────────────────── Реестр, касса, KPI, справочники ───────────────────────────
 
   Future<List<Map<String, dynamic>>> listLocations() =>
-      _loadDirectory('/locations/');
+      readDirectoryRows(_dio, '/locations/');
 
-  Future<List<Map<String, dynamic>>> listLocationAccounts(int locationId) =>
-      _loadDirectory('/accounts/', locationId: locationId);
-
-  Future<List<Map<String, dynamic>>> _loadDirectory(
-    String path, {
-    int? locationId,
-  }) async {
+  Future<List<Map<String, dynamic>>> listLocationAccounts(int locationId) async {
     const limit = 500;
     final byId = <int, Map<String, dynamic>>{};
     for (var skip = 0; ; skip += limit) {
       final response = await _dio.get<dynamic>(
-        path,
+        '/accounts/',
         queryParameters: {
-          'location_id': ?locationId,
+          'location_id': locationId,
           'skip': skip,
           'limit': limit,
         },
@@ -258,10 +254,12 @@ class MeterService {
   }
 
   Future<MeterSettingsModel> updateSettings(
-    Map<String, dynamic> payload,
-  ) async {
+    Map<String, dynamic> payload, {
+    String? ifUnmodifiedSince,
+  }) async {
     final resp = await _dio.put<Map<String, dynamic>>(
       '/meters/settings',
+      options: offlineWriteOptions(ifUnmodifiedSince: ifUnmodifiedSince),
       data: payload,
     );
     return MeterSettingsModel.fromJson(resp.data ?? const {});

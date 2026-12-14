@@ -1,0 +1,201 @@
+enum IncidentAiEngine {
+  auto('auto', 'Авто'),
+  gemini('gemini_api', 'Gemini 3.8'),
+  gigaChat('gigachat', 'GigaChat'),
+  groq('groq', 'Groq'),
+  browser('google_chromium', 'Браузер Google');
+
+  const IncidentAiEngine(this.id, this.title);
+  final String id;
+  final String title;
+
+  static const engines = [gemini, gigaChat, groq, browser];
+
+  static IncidentAiEngine? parse(Object? value) =>
+      values.where((engine) => engine.id == value).firstOrNull;
+}
+
+enum IncidentAiTone {
+  official('official', 'Официальный ответ директора'),
+  shortResident('short_resident', 'Кратко жильцу');
+
+  const IncidentAiTone(this.id, this.title);
+  final String id;
+  final String title;
+}
+
+class IncidentAiAvailability {
+  const IncidentAiAvailability({
+    required this.label,
+    required this.available,
+    required this.model,
+    this.reason,
+  });
+
+  final String label;
+  final bool available;
+  final String model;
+  final String? reason;
+
+  factory IncidentAiAvailability.fromJson(Map json) => IncidentAiAvailability(
+    label: (json['label'] as String?)?.trim() ?? '',
+    available: json['available'] == true,
+    model: (json['model'] as String?)?.trim() ?? '',
+    reason: (json['reason'] as String?)?.trim(),
+  );
+}
+
+class IncidentAiSettings {
+  const IncidentAiSettings({
+    required this.defaultProvider,
+    required this.fallbackOrder,
+    required this.geminiModel,
+    required this.gigachatModel,
+    required this.groqModel,
+    required this.groqKeyConfigured,
+    required this.maskPii,
+    required this.allowUserOverride,
+    required this.defaultTone,
+    required this.canConfigure,
+    required this.providers,
+  });
+
+  static const geminiModels = [
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+  ];
+  static const groqModels = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b'];
+  final IncidentAiEngine defaultProvider;
+  final List<IncidentAiEngine> fallbackOrder;
+  final String geminiModel;
+  final String gigachatModel;
+  final String groqModel;
+  final bool groqKeyConfigured;
+  final bool maskPii;
+  final bool allowUserOverride;
+  final IncidentAiTone defaultTone;
+  final bool canConfigure;
+  final Map<IncidentAiEngine, IncidentAiAvailability> providers;
+
+  factory IncidentAiSettings.fromJson(Map<String, dynamic> json) {
+    final providers = <IncidentAiEngine, IncidentAiAvailability>{};
+    for (final item in (json['providers'] as List).whereType<Map>()) {
+      final engine = IncidentAiEngine.parse(item['id']);
+      if (engine == null || engine == IncidentAiEngine.auto) continue;
+      providers[engine] = IncidentAiAvailability.fromJson(item);
+    }
+    final order = <IncidentAiEngine>{
+      for (final id in json['fallback_order'] as List)
+        if (IncidentAiEngine.parse(id) case final engine?)
+          if (engine != IncidentAiEngine.auto) engine,
+    };
+    return IncidentAiSettings(
+      defaultProvider:
+          IncidentAiEngine.parse(json['default_provider']) ??
+          IncidentAiEngine.auto,
+      fallbackOrder: order.toList(),
+      geminiModel: json['gemini_model'] as String? ?? geminiModels.first,
+      gigachatModel: json['gigachat_model'] as String? ?? 'GigaChat-2',
+      groqModel: json['groq_model'] as String? ?? groqModels.first,
+      groqKeyConfigured: json['groq_key_configured'] == true,
+      maskPii: json['mask_pii'] as bool,
+      allowUserOverride: json['allow_user_override'] as bool,
+      defaultTone: json['default_tone'] == IncidentAiTone.shortResident.id
+          ? IncidentAiTone.shortResident
+          : IncidentAiTone.official,
+      canConfigure: json['can_configure'] == true,
+      providers: providers,
+    );
+  }
+
+  bool available(IncidentAiEngine engine, {List<IncidentAiEngine>? order}) =>
+      engine == IncidentAiEngine.auto
+      ? (order ?? fallbackOrder).any(
+          (item) => providers[item]?.available == true,
+        )
+      : providers[engine]?.available == true;
+
+  Iterable<IncidentAiEngine> get autoCandidates =>
+      fallbackOrder.where(available).take(2);
+
+  bool usesBrowser(IncidentAiEngine engine) =>
+      engine == IncidentAiEngine.browser ||
+      (engine == IncidentAiEngine.auto &&
+          autoCandidates.contains(IncidentAiEngine.browser));
+
+  String engineTitle(IncidentAiEngine engine) =>
+      engine == IncidentAiEngine.gemini && geminiModel != geminiModels.first
+      ? 'Gemini'
+      : engine.title;
+
+  String? modelFor(IncidentAiEngine engine) => switch (engine) {
+    IncidentAiEngine.gemini => geminiModel,
+    IncidentAiEngine.gigaChat => gigachatModel,
+    IncidentAiEngine.groq => groqModel,
+    IncidentAiEngine.auto || IncidentAiEngine.browser => null,
+  };
+
+  String reason(IncidentAiEngine engine) {
+    final details = providers[engine]?.reason;
+    if (details != null && details.isNotEmpty) return details;
+    return engine == IncidentAiEngine.auto
+        ? 'В режиме «Авто» нет доступных сервисов. Обратитесь к администратору.'
+        : '${engineTitle(engine)} сейчас недоступен.';
+  }
+
+  Map<String, dynamic> toJson() => {
+    'default_provider': defaultProvider.id,
+    'fallback_order': fallbackOrder.map((e) => e.id).toList(),
+    'gemini_model': geminiModel.trim(),
+    'gigachat_model': gigachatModel.trim(),
+    'groq_model': groqModel.trim(),
+    'mask_pii': maskPii,
+    'allow_user_override': allowUserOverride,
+    'default_tone': defaultTone.id,
+  };
+}
+
+class IncidentAiDraft {
+  final String text;
+  final String providerUsed;
+  final String modelUsed;
+  final bool cached;
+  final String? fallbackFrom;
+  final int elapsedMs;
+  final int piiMaskedCount;
+  final List<String> warnings;
+
+  IncidentAiDraft.fromJson(Map<String, dynamic> json)
+    : text = (json['draft_text'] as String).trim(),
+      providerUsed = json['provider_used'] as String,
+      modelUsed = json['model_used'] as String? ?? '',
+      cached = json['cached'] == true,
+      fallbackFrom = json['fallback_from'] as String?,
+      elapsedMs = json['elapsed_ms'] as int? ?? 0,
+      piiMaskedCount = json['pii_masked_count'] as int? ?? 0,
+      warnings = (json['warnings'] as List? ?? [])
+          .whereType<String>()
+          .toList() {
+    if (text.isEmpty) throw const FormatException();
+  }
+
+  String providerLabel(IncidentAiSettings settings) {
+    final engine = IncidentAiEngine.parse(providerUsed);
+    if (engine == null) return providerUsed;
+    final label = settings.providers[engine]?.label;
+    return label != null && label.isNotEmpty
+        ? label
+        : settings.engineTitle(engine);
+  }
+
+  String previewLabel(IncidentAiSettings settings) {
+    final label = providerLabel(settings);
+    if (providerUsed == IncidentAiEngine.browser.id ||
+        modelUsed.isEmpty ||
+        label.contains(modelUsed)) {
+      return label;
+    }
+    return '$label · $modelUsed';
+  }
+}

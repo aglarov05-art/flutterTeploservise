@@ -16,6 +16,7 @@ import '../../utils/error_message_mapper.dart';
 import '../../utils/offline_write.dart';
 import '../base_card.dart';
 import '../chat_report_dialog.dart';
+import '../incident_ai_reply.dart';
 import '../ios_ui.dart';
 import '../resilient_ui.dart';
 import '../user_avatar_widget.dart';
@@ -283,9 +284,14 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           const SizedBox(height: 12),
 
           // ── Поле ввода или read-only плашка ──
-          if (canCreate)
-            _buildInputRow(context, accent, onSurface, isDark)
-          else
+          if (canCreate) ...[
+            IncidentAiReplyButton(
+              incidentId: widget.incidentId,
+              controller: _controller,
+              enabled: !_sending,
+            ),
+            _buildInputRow(context, accent, onSurface, isDark),
+          ] else
             _buildReadOnlyBanner(context, onSurface),
         ],
       ),

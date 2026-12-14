@@ -31,6 +31,7 @@ migrate_working_dir/
 .pub-cache/
 .pub/
 /build/
+/macos/build/
 /coverage/
 
 # Symbolication related
@@ -43,3 +44,16 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local installers, exported registers and build logs
+*.msix
+/msix_package*/
+/teploservicemap-msix*.zip
+/analyze_output*.txt
+/gh_logs/
+/logs.zip
+/graphify-out/
+/baosnanew*.json
+/baosnanew*.xml
+/baosnanew*.xlsx
+/Реквизиты.csv

@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
+import '../services/snapshot_pagination.dart';
 import '../services/file_export_helper.dart';
 import '../services/print_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -247,23 +248,12 @@ class _ReceiptGenerationScreenState
   Future<void> _loadLocations() async {
     final request = ++_locationsRequest;
     try {
-      final resp = await ref.read(dioProvider).get(
+      final locs = await readDirectoryRows(
+        ref.read(dioProvider),
         '/locations/',
-        queryParameters: {'limit': 1000, 'assigned_only': true},
+        isCurrent: () => mounted && request == _locationsRequest,
       );
       if (request != _locationsRequest || !mounted) return;
-      final data = resp.data;
-      List<Map<String, dynamic>> locs;
-      if (data is List) {
-        locs = data.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
-      } else if (data is Map && data['items'] is List) {
-        locs = (data['items'] as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-      } else {
-        locs = [];
-      }
       for (final loc in locs) {
         loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
       }

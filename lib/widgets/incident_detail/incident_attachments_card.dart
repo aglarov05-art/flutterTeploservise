@@ -15,8 +15,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../models/permission_key.dart';
 import '../../services/base_api_service.dart';
 import '../../services/file_export_helper.dart';
+import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
+import '../../services/retry_interceptor.dart' show offlineSkipFallbackExtraKey;
 import '../../utils/app_theme.dart';
 import '../../utils/platform_info.dart';
 import '../../utils/realtime_list_patcher.dart';
@@ -34,8 +36,17 @@ import '../ios_ui.dart';
 /// числами («1.pdf», «2.jpg»).
 class IncidentAttachmentsCard extends ConsumerStatefulWidget {
   final int incidentId;
+  final int? gisPretrialAttachmentId;
+  final String? gisPretrialPdfSha256;
+  final String? gisPretrialStatus;
 
-  const IncidentAttachmentsCard({super.key, required this.incidentId});
+  const IncidentAttachmentsCard({
+    super.key,
+    required this.incidentId,
+    this.gisPretrialAttachmentId,
+    this.gisPretrialPdfSha256,
+    this.gisPretrialStatus,
+  });
 
   @override
   ConsumerState<IncidentAttachmentsCard> createState() =>
@@ -47,6 +58,8 @@ class _IncidentAttachmentsCardState
   static final DateFormat _dateFormat = DateFormat('dd.MM.yyyy HH:mm');
 
   List<Map<String, dynamic>> _items = const [];
+  int _loadVersion = 0;
+  bool _refreshing = false;
   bool _loading = true;
   bool _busy = false;
 
@@ -62,6 +75,13 @@ class _IncidentAttachmentsCardState
         .onEntity('incident_attachment', parentId: widget.incidentId)
         .listen((event) {
       if (!mounted) return;
+      // Для досудебного PDF в общем WS доступны только идентификаторы.
+      // Имя и право на показ определяет сервер при запросе списка.
+      if (_refreshing || (event.action != RealtimeAction.delete &&
+          event.entityData?['filename'] == null)) {
+        _load();
+        return;
+      }
       final patched = RealtimeListPatcher.applyMaps(_items, event);
       if (patched != null) {
         setState(() => _items = patched);
@@ -82,8 +102,13 @@ class _IncidentAttachmentsCardState
   void didUpdateWidget(covariant IncidentAttachmentsCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
+      _items = const [];
+      _loading = true;
       _load();
       _subscribeRealtime();
+    } else if (oldWidget.gisPretrialAttachmentId != widget.gisPretrialAttachmentId) {
+      _items = _items.where((item) => item['gis_pretrial'] != true).toList();
+      _load();
     }
   }
 
@@ -94,17 +119,21 @@ class _IncidentAttachmentsCardState
   }
 
   Future<void> _load() async {
+    final version = ++_loadVersion;
+    _refreshing = true;
     try {
       final dio = ref.read(dioProvider);
       final resp =
           await dio.get('/incidents/${widget.incidentId}/attachments');
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion) return;
       setState(() {
         _items = (resp.data as List).cast<Map<String, dynamic>>();
         _loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && version == _loadVersion) setState(() => _loading = false);
+    } finally {
+      if (version == _loadVersion) _refreshing = false;
     }
   }
 
@@ -155,23 +184,58 @@ class _IncidentAttachmentsCardState
   }
 
   Future<void> _remove(Map<String, dynamic> item) async {
+    final pretrial = item['gis_pretrial'] == true;
+    final incidentId = widget.incidentId;
     final ok = await showIosConfirmDialog(
       context,
-      title: 'Удалить документ?',
-      message: '«${item['filename']}» больше не уедет в портал.',
+      title: pretrial ? 'Снять досудебное уведомление?' : 'Удалить документ?',
+      message: pretrial
+          ? 'PDF и текст уведомления будут удалены из ответа. Текст оператора и другие документы сохранятся.'
+          : '«${item['filename']}» больше не уедет в портал.',
       confirmLabel: 'Удалить',
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok) return;
+    if (!ok || !mounted || incidentId != widget.incidentId) return;
     try {
-      await ref
-          .read(dioProvider)
-          .delete('/incidents/${widget.incidentId}/attachments/${item['id']}');
-      await _load();
+      await ref.read(dioProvider).delete(
+        '/incidents/$incidentId/attachments/${item['id']}',
+        options: pretrial
+            ? Options(extra: const {offlineSkipFallbackExtraKey: true})
+            : null,
+      );
+      if (mounted && incidentId == widget.incidentId) await _load();
+    } on DioException catch (e) {
+      final data = e.response?.data;
+      if (mounted) {
+        _toast(
+          data is Map && data['detail'] is String
+              ? data['detail'] as String
+              : 'Не удалось удалить документ',
+          AppTheme.red(context),
+        );
+      }
     } catch (_) {
       if (mounted) _toast('Не удалось удалить', AppTheme.red(context));
     }
+  }
+
+  Future<Uint8List> _fileBytes(Map<String, dynamic> item) async {
+    final id = item['id'] as int;
+    if (item['gis_pretrial'] == true) {
+      if (id != widget.gisPretrialAttachmentId ||
+          !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountRead)) {
+        throw StateError('Обновите карточку для проверки документа');
+      }
+      return ref.read(incidentServiceProvider).downloadGisPretrialAttachment(
+        widget.incidentId, id, widget.gisPretrialPdfSha256,
+      );
+    }
+    final resp = await ref.read(dioProvider).get<List<int>>(
+      '/incidents/${widget.incidentId}/attachments/$id/file',
+      options: Options(responseType: ResponseType.bytes),
+    );
+    return Uint8List.fromList(resp.data ?? const <int>[]);
   }
 
   /// Скачивает вложение во временную папку.
@@ -180,23 +244,19 @@ class _IncidentAttachmentsCardState
   /// поэтому открыть его ссылкой в браузере нельзя.
   Future<File?> _download(Map<String, dynamic> item) async {
     final id = item['id'];
+    final incidentId = widget.incidentId;
     final name = safeFileName(item['filename']?.toString(),
         fallback: 'document_$id');
     setState(() => _openingId = id as int?);
     try {
+      final bytes = await _fileBytes(item);
+      if (!mounted || incidentId != widget.incidentId) return null;
       final dir = await getTemporaryDirectory();
       final target =
-          Directory('${dir.path}/incident_attachments/${widget.incidentId}');
+          Directory('${dir.path}/incident_attachments/$incidentId');
       await target.create(recursive: true);
       final file = File('${target.path}/${id}_$name');
-      // Читаем через кэш текущего сотрудника. Временный файл от другого
-      // сервера или сотрудника не может подтверждать доступ к документу.
-
-      final resp = await ref.read(dioProvider).get<List<int>>(
-            '/incidents/${widget.incidentId}/attachments/$id/file',
-            options: Options(responseType: ResponseType.bytes),
-          );
-      await file.writeAsBytes(resp.data ?? const [], flush: true);
+      await file.writeAsBytes(bytes, flush: true);
       return file;
     } on DioException catch (e) {
       final detail = e.response?.data;
@@ -222,16 +282,15 @@ class _IncidentAttachmentsCardState
 
   Future<void> _downloadOnWeb(Map<String, dynamic> item) async {
     final id = item['id'];
+    final incidentId = widget.incidentId;
     final name = safeFileName(item['filename']?.toString(),
         fallback: 'document_$id');
     setState(() => _openingId = id as int?);
     try {
-      final resp = await ref.read(dioProvider).get<List<int>>(
-            '/incidents/${widget.incidentId}/attachments/$id/file',
-            options: Options(responseType: ResponseType.bytes),
-          );
+      final bytes = await _fileBytes(item);
+      if (!mounted || incidentId != widget.incidentId) return;
       await FileExportHelper.exportBytes(
-        bytes: Uint8List.fromList(resp.data ?? const <int>[]),
+        bytes: bytes,
         fileName: name,
         mimeType: item['content_type']?.toString(),
       );
@@ -319,6 +378,9 @@ class _IncidentAttachmentsCardState
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoCreate);
     final canDelete =
         !perms.isLoaded || perms.hasPermission(PermissionKey.photoDelete);
+    final items = perms.hasPermission(PermissionKey.accountRead)
+        ? _items
+        : _items.where((item) => item['gis_pretrial'] != true).toList();
 
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
@@ -349,10 +411,10 @@ class _IncidentAttachmentsCardState
                             ),
                           ),
                         ),
-                        if (_items.isNotEmpty) ...[
+                        if (items.isNotEmpty) ...[
                           const SizedBox(width: 8),
                           IosStatusPill(
-                            label: '${_items.length}',
+                            label: '${items.length}',
                             color: accent,
                           ),
                         ],
@@ -413,10 +475,10 @@ class _IncidentAttachmentsCardState
                 ),
               ),
             )
-          else if (_items.isEmpty)
+          else if (items.isEmpty)
             _buildEmptyState(context, isDark, onSurface, accent, canUpload)
           else
-            _buildFileList(context, canDelete),
+            _buildFileList(context, items, canDelete, perms.hasPermission(PermissionKey.incidentUpdate)),
         ],
       ),
     );
@@ -496,7 +558,12 @@ class _IncidentAttachmentsCardState
     );
   }
 
-  Widget _buildFileList(BuildContext context, bool canDelete) {
+  Widget _buildFileList(
+    BuildContext context,
+    List<Map<String, dynamic>> items,
+    bool canDelete,
+    bool canEditAnswer,
+  ) {
     final borderColor = AppTheme.glassBorder(context);
     return Container(
       decoration: BoxDecoration(
@@ -510,9 +577,12 @@ class _IncidentAttachmentsCardState
       clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
-          for (int i = 0; i < _items.length; i++) ...[
-            _tile(_items[i], canDelete: canDelete),
-            if (i < _items.length - 1)
+          for (int i = 0; i < items.length; i++) ...[
+            _tile(items[i], canDelete: canDelete &&
+                (items[i]['gis_pretrial'] != true ||
+                    (canEditAnswer && widget.gisPretrialStatus == 'draft' &&
+                        items[i]['id'] == widget.gisPretrialAttachmentId))),
+            if (i < items.length - 1)
               Divider(
                 height: 0.75,
                 thickness: 0.75,

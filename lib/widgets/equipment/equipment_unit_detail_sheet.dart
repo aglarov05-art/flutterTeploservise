@@ -153,9 +153,10 @@ class _EquipmentUnitDetailSheetState
           );
       if (mounted && request == _request) {
         setState(() {
-          if (_pinPlacementComponent != null) {
-            _pinPlacementComponent = d.components
-                .where((c) => c.id == _pinPlacementComponent?.id).firstOrNull;
+          // Keep the version the user selected even if realtime refreshes the sheet.
+          if (_pinPlacementComponent != null &&
+              !d.components.any((c) => c.id == _pinPlacementComponent?.id)) {
+            _pinPlacementComponent = null;
           }
           _detail = d;
           _loading = false;
@@ -176,6 +177,7 @@ class _EquipmentUnitDetailSheetState
   }
 
   void _notifyChanged() {
+    if (!mounted || _closed) return;
     ref.invalidate(boilerHouseEquipmentSummaryProvider(widget.boilerHouseId));
     widget.onChanged?.call();
   }
@@ -349,10 +351,40 @@ class _EquipmentUnitDetailSheetState
         ],
       ),
     );
-    if (ok != true || unit.id == null) return;
+    if (!mounted || ok != true || unit.id == null) return;
     await ref.read(equipmentServiceProvider).deleteUnit(unit.id!);
     _notifyChanged();
     if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _saveSchematicChange(
+    Future<Object> Function(EquipmentService) save, {
+    String? confirmation,
+  }) async {
+    if (!mounted || _closed) return;
+    try {
+      await save(ref.read(equipmentServiceProvider));
+    } catch (e) {
+      if (!mounted || _closed) return;
+      final conflict = e is DioException && e.response?.statusCode == 409;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(conflict
+            ? 'Другой пользователь изменил данные. Проверьте схему и повторите действие.'
+            : 'Не удалось сохранить изменения схемы. Повторите попытку.')),
+      );
+      if (conflict) {
+        setState(() => _pinPlacementComponent = null);
+        await _loadDetail();
+      }
+      return;
+    }
+    if (!mounted || _closed) return;
+    setState(() => _pinPlacementComponent = null);
+    await _loadDetail();
+    _notifyChanged();
+    if (mounted && !_closed && confirmation != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(confirmation)));
+    }
   }
 
   Future<void> _placePinOnSchematic(
@@ -362,27 +394,16 @@ class _EquipmentUnitDetailSheetState
   ) async {
     final comp = _pinPlacementComponent;
     if (comp == null || comp.id == null) return;
-    try {
-      await ref.read(equipmentServiceProvider).updateSchematicPin(
-            comp.id!,
-            schematicDocumentId: doc.id,
-            schematicX: nx.clamp(0.0, 1.0),
-            schematicY: ny.clamp(0.0, 1.0),
-          );
-      setState(() => _pinPlacementComponent = null);
-      await _loadDetail();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Пин «${comp.slotName}» сохранён на схеме')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Не удалось сохранить пин: $e')),
-        );
-      }
-    }
+    await _saveSchematicChange(
+      (service) => service.updateSchematicPin(
+        comp.id!,
+        schematicDocumentId: doc.id,
+        schematicX: nx.clamp(0.0, 1.0),
+        schematicY: ny.clamp(0.0, 1.0),
+        ifUnmodifiedSince: comp.updatedAt,
+      ),
+      confirmation: 'Пин «${comp.slotName}» сохранён на схеме',
+    );
   }
 
   @override
@@ -887,13 +908,14 @@ class _EquipmentUnitDetailSheetState
                       IconButton(
                         tooltip: 'Сделать основной',
                         icon: const Icon(Icons.star_outline_rounded, size: 19),
-                        onPressed: () async {
-                          await ref
-                              .read(equipmentServiceProvider)
-                              .setPrimarySchematic(doc.id);
-                          await _loadDetail();
-                          _notifyChanged();
-                        },
+                        onPressed: () => _saveSchematicChange(
+                          (service) => service.setPrimarySchematic(
+                            doc.id,
+                            ifUnmodifiedSince: doc.equipmentUnitId == null
+                                ? doc.updatedAt
+                                : detail.unit.updatedAt,
+                          ),
+                        ),
                       ),
                     IconButton(
                       tooltip: 'Открыть файл',
@@ -973,10 +995,12 @@ class _EquipmentUnitDetailSheetState
                       onPressed: () async {
                         Navigator.of(ctx).pop();
                         if (comp.id != null) {
-                          await ref
-                              .read(equipmentServiceProvider)
-                              .updateSchematicPin(comp.id!);
-                          await _loadDetail();
+                          await _saveSchematicChange(
+                            (service) => service.updateSchematicPin(
+                              comp.id!,
+                              ifUnmodifiedSince: comp.updatedAt,
+                            ),
+                          );
                         }
                       },
                       icon: const Icon(Icons.location_off_outlined, size: 17),

@@ -1,4 +1,5 @@
 import 'package:json_annotation/json_annotation.dart';
+import '../utils/api_json.dart' show asDoubleOrNull;
 import 'equipment_models.dart';
 
 part 'incident_models.g.dart';
@@ -254,6 +255,22 @@ class IncidentResponse {
   final bool? gisAnswerAutoSend;
   final String? gisAnswerAt;
 
+  // Снимок уведомления с сервера. Не включается автоматически в PUT.
+  final int? accountId;
+  final bool gisAnswerPretrialEnabled;
+  final int? gisAnswerPretrialAttachmentId;
+  final int? gisAnswerPretrialDebtNoticeId;
+  final String? gisAnswerPretrialDeadline;
+  @JsonKey(fromJson: asDoubleOrNull)
+  final double? gisAnswerPretrialAmount;
+  final String? gisAnswerPretrialText;
+  final String? gisAnswerPretrialGeneratedAt;
+  final String? gisAnswerFullText;
+  final bool gisAnswerPretrialIncludeBreakdown;
+  final String? gisAnswerPretrialPeriodDate;
+  final String? gisAnswerPretrialPdfSha256;
+  final String? gisAnswerPretrialStatus;
+
   // ─── ГИС тепловых сетей: привязка инцидента к участку/узлу ───
   final int? pipeSegmentId;
   final int? networkNodeId;
@@ -351,6 +368,19 @@ class IncidentResponse {
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
     this.gisAnswerAt,
+    this.accountId,
+    this.gisAnswerPretrialEnabled = false,
+    this.gisAnswerPretrialAttachmentId,
+    this.gisAnswerPretrialDebtNoticeId,
+    this.gisAnswerPretrialDeadline,
+    this.gisAnswerPretrialAmount,
+    this.gisAnswerPretrialText,
+    this.gisAnswerPretrialGeneratedAt,
+    this.gisAnswerFullText,
+    this.gisAnswerPretrialIncludeBreakdown = true,
+    this.gisAnswerPretrialPeriodDate,
+    this.gisAnswerPretrialPdfSha256,
+    this.gisAnswerPretrialStatus,
     this.pipeSegmentId,
     this.networkNodeId,
     this.defectLatitude,
@@ -542,9 +572,16 @@ class IncidentUpdate {
 
   // ─── Ответ на обращение ГИС ЖКХ ───
   //
-  // Только эти три поля: остальные данные обращения приходят с портала
-  // и правке не подлежат. Благодаря `includeIfNull: false` они не
-  // уезжают на сервер при обычном обновлении инцидента.
+  // Передаются только изменённые настройки. Сумму, текст и PDF создаёт сервер.
+  final int? accountId;
+  final bool? gisAnswerPretrialEnabled;
+  final String? gisAnswerPretrialDeadline;
+  final bool? gisAnswerPretrialIncludeBreakdown;
+  final bool? gisAnswerPretrialRegenerate;
+  final bool? gisAnswerPretrialConfirmRecipient;
+  final String? gisAnswerPretrialExpectedTextSha256;
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final bool clearAccount;
   final String? gisAnswerText;
   final String? gisAnswerExecutorGuid;
   final String? gisAnswerExecutorName;
@@ -590,6 +627,14 @@ class IncidentUpdate {
     this.id,
     this.boilerHouseId,
     this.clearBoilerHouse = false,
+    this.clearAccount = false,
+    this.accountId,
+    this.gisAnswerPretrialEnabled,
+    this.gisAnswerPretrialDeadline,
+    this.gisAnswerPretrialIncludeBreakdown,
+    this.gisAnswerPretrialRegenerate,
+    this.gisAnswerPretrialConfirmRecipient,
+    this.gisAnswerPretrialExpectedTextSha256,
     this.clearPipeSegment = false,
     this.clearNetworkNode = false,
     this.clearEquipmentUnit = false,
@@ -644,6 +689,7 @@ class IncidentUpdate {
     final base = _$IncidentUpdateFromJson(json);
     bool isExplicitNull(String key) => json.containsKey(key) && json[key] == null;
     final clearBh = isExplicitNull('boiler_house_id');
+    final clearAccount = isExplicitNull('account_id');
     final clearSeg = isExplicitNull('pipe_segment_id');
     final clearNode = isExplicitNull('network_node_id');
     final clearUnit = isExplicitNull('equipment_unit_id');
@@ -655,6 +701,7 @@ class IncidentUpdate {
     final clearTemp = isExplicitNull('temporary_repair_type') &&
         json['is_temporary_repair'] == false;
     if (!clearBh &&
+        !clearAccount &&
         !clearSeg &&
         !clearNode &&
         !clearUnit &&
@@ -668,6 +715,14 @@ class IncidentUpdate {
       id: base.id,
       boilerHouseId: base.boilerHouseId,
       clearBoilerHouse: clearBh,
+      clearAccount: clearAccount,
+      accountId: base.accountId,
+      gisAnswerPretrialEnabled: base.gisAnswerPretrialEnabled,
+      gisAnswerPretrialDeadline: base.gisAnswerPretrialDeadline,
+      gisAnswerPretrialIncludeBreakdown: base.gisAnswerPretrialIncludeBreakdown,
+      gisAnswerPretrialRegenerate: base.gisAnswerPretrialRegenerate,
+      gisAnswerPretrialConfirmRecipient: base.gisAnswerPretrialConfirmRecipient,
+      gisAnswerPretrialExpectedTextSha256: base.gisAnswerPretrialExpectedTextSha256,
       clearPipeSegment: clearSeg,
       clearNetworkNode: clearNode,
       clearEquipmentUnit: clearUnit,
@@ -721,6 +776,7 @@ class IncidentUpdate {
 
   Map<String, dynamic> toJson() {
     final map = _$IncidentUpdateToJson(this);
+    if (clearAccount && accountId == null) map['account_id'] = null;
     if (clearBoilerHouse && boilerHouseId == null) {
       map['boiler_house_id'] = null;
     }

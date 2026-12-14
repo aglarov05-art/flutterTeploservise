@@ -14,8 +14,10 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/server_reachability_service.dart';
 import '../services/sync_worker.dart';
+import '../services/tenant_service.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
+import '../services/snapshot_pagination.dart';
 import '../services/gis_details_service.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../utils/app_theme.dart';
@@ -38,6 +40,7 @@ import 'account_gis_screen.dart';
 import 'off_balance_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'dossier_review_queue_screen.dart';
+import 'gis_contact_transfer_screen.dart';
 import 'payment_documents_screen.dart';
 
 /// Экран лицевых счетов (по дому или по всей организации) с поиском,
@@ -60,6 +63,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   int _accountsRequest = 0;
   int _entrancesRequest = 0;
   bool _refreshing = false;
+  static const _pageSize = 10000;
+  bool _largeList = false;
+  bool _onlyGisCandidates = false;
   String? _error;
   bool _servedFromCache = false;
   DateTime? _cachedAt;
@@ -242,6 +248,55 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
   }
 
+  bool _hasGisCandidate(Map<String, dynamic> account) =>
+      (account['gis_candidate_phones_count'] as num? ?? 0) > 0;
+
+  void _toggleGisCandidates(bool enabled) {
+    setState(() => _onlyGisCandidates = enabled);
+    if (_largeList) _loadAccounts();
+  }
+
+  /// При заполненной первой странице нужные Л/С могут быть за её пределами.
+  /// Загружаем все совпадения на сервере, без примеси страниц из офлайн-кэша.
+  Future<List<Map<String, dynamic>>?> _loadGisCandidates(Dio dio, int request) async {
+    final org = ref.read(currentOrganizationProvider);
+    final rows = <Map<String, dynamic>>[];
+    final ids = <int>{};
+    while (true) {
+      if (ref.read(isOfflineProvider)) {
+        throw 'Для поиска по всем лицевым счетам подключитесь к серверу';
+      }
+      final page = await dio.get<List<dynamic>>(
+        '/accounts/',
+        queryParameters: {
+          'only_gis_candidates': true,
+          'skip': rows.length,
+          'limit': _pageSize,
+        },
+        options: Options(extra: const {
+          offlineBypassExtraKey: true,
+          offlineNoStoreExtraKey: true,
+        }),
+      );
+      if (!mounted || request != _accountsRequest) return null;
+      if (ref.read(currentOrganizationProvider) != org || ref.read(dioProvider) != dio) {
+        throw 'Сеанс изменился. Откройте лицевые счета заново';
+      }
+      final data = page.data;
+      if (page.extra[offlineCacheExtraKey] == true || data == null || data.length > _pageSize) {
+        throw const FormatException();
+      }
+      for (final item in data) {
+        final account = Map<String, dynamic>.from(item as Map);
+        if (!ids.add(account['id'] as int)) {
+          throw 'Список изменился во время загрузки. Обновите его';
+        }
+        rows.add(account);
+      }
+      if (data.length < _pageSize) return rows;
+    }
+  }
+
   Future<void> _loadAccounts({bool silent = false}) async {
     final request = ++_accountsRequest;
     _refreshing = true;
@@ -250,43 +305,51 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
     try {
       final dio = ref.read(dioProvider);
-      final queryParams = <String, dynamic>{
-        'limit': 10000,
-        if (widget.locationId != null) 'location_id': widget.locationId,
-      };
-      final response = await dio.get('/accounts/', queryParameters: queryParams);
-      if (!mounted || request != _accountsRequest) return;
-
-      if (response.statusCode == 200) {
+      final List<Map<String, dynamic>> data;
+      var fromCache = false;
+      String? savedAtRaw;
+      if (_onlyGisCandidates && _largeList) {
+        final matches = await _loadGisCandidates(dio, request);
+        if (!mounted || request != _accountsRequest || matches == null) return;
+        data = matches;
+      } else {
+        final response = await dio.get('/accounts/', queryParameters: {
+          'limit': _pageSize,
+          if (widget.locationId != null) 'location_id': widget.locationId,
+        });
+        if (!mounted || request != _accountsRequest) return;
         final rawList = response.data is List ? response.data as List : const [];
-        final data = rawList
+        _largeList = widget.locationId == null && rawList.length >= _pageSize;
+        if (_largeList && _onlyGisCandidates) {
+          return _loadAccounts(silent: silent);
+        }
+        data = rawList
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
-        final fromCache = response.extra[offlineCacheExtraKey] == true;
-        final savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
+        fromCache = response.extra[offlineCacheExtraKey] == true;
+        savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         // Имя дома — из первого счёта (только если открыты счета конкретного дома)
         if (widget.locationId != null && data.isNotEmpty) {
           _locationName = data.first['location_name']?.toString() ??
               data.first['address']?.toString() ??
               '';
         }
-        if (!mounted) return;
-        setState(() {
-          _accounts = data;
-          _error = null;
-          RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
-            _selected, data, (a) => (a['id'] as num?)?.toInt(),
-          );
-          if (_selected.isEmpty) _selectMode = false;
-          _filteredAccounts = data;
-          _servedFromCache = fromCache;
-          _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
-          _isLoading = false;
-        });
-        if (_searchController.text.trim().isNotEmpty) {
-          _filterAccounts();
-        }
+      }
+      setState(() {
+        _accounts = data;
+        _error = null;
+        RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
+          _selected, data, (a) => (a['id'] as num?)?.toInt(),
+        );
+        if (_selected.isEmpty) _selectMode = false;
+        _filteredAccounts = data;
+        _servedFromCache = fromCache;
+        _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
+        _isLoading = false;
+      });
+      if (_searchController.text.trim().isNotEmpty) {
+        _filterAccounts();
       }
     } catch (e) {
       if (!mounted || request != _accountsRequest) return;
@@ -374,9 +437,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     return false;
   }
 
-  /// Счета после поиска, фильтра «Судебное решение» и фильтра пробелов.
+  /// Счета после текстового поиска и всех выбранных фильтров.
   List<Map<String, dynamic>> get _visibleAccounts {
     Iterable<Map<String, dynamic>> items = _filteredAccounts;
+    if (_onlyGisCandidates) {
+      items = items.where(_hasGisCandidate);
+    }
     if (_onlyCourtDecision) {
       items = items.where(_hasActiveCourtDecision);
     }
@@ -636,6 +702,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   @override
   Widget build(BuildContext context) {
+    final visible = _visibleAccounts;
+    final gisCandidateCount = widget.locationId == null && !_largeList
+        ? _filteredAccounts.where(_hasGisCandidate).length
+        : 0;
     return Scaffold(
       appBar: _selectMode
           ? AppBar(
@@ -789,13 +859,30 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 ),
               ),
 
-              // Фильтры: «Судебное решение» и пробелы в данных ГИС
+              // Фильтры по контактам, судебным решениям и пробелам в данных ГИС.
               SizedBox(
                 height: 38,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   children: [
+                    if (_largeList || gisCandidateCount > 0 || _onlyGisCandidates)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          key: const ValueKey('accounts_filter_gis_candidates'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.phone_in_talk_outlined, size: 15),
+                          label: Text(
+                            _largeList
+                                ? 'Проверить телефоны ГИС'
+                                : 'Проверить телефоны ГИС · $gisCandidateCount',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: _onlyGisCandidates,
+                          onSelected: _toggleGisCandidates,
+                        ),
+                      ),
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: FilterChip(
@@ -838,20 +925,39 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               // Счётчик
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    _onlyCourtDecision && _gapFilter == null
-                        ? 'С судебным решением: ${_visibleAccounts.length} из ${_filteredAccounts.length}'
-                        : _gapFilter == null
-                            ? 'Найдено: ${_visibleAccounts.length} из ${_accounts.length}'
-                            : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
-                                '${_visibleAccounts.length} из ${_filteredAccounts.length}',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        _onlyCourtDecision && _gapFilter == null
+                            ? 'С судебным решением: ${visible.length} из ${_filteredAccounts.length}'
+                            : _gapFilter == null
+                                ? 'Найдено: ${visible.length} из ${_accounts.length}'
+                                : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
+                                    '${visible.length} из ${_filteredAccounts.length}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
+                        ),
+                      ),
                     ),
-                  ),
+                    if (widget.locationId == null && !_selectMode &&
+                        GisContactTransferScreen.available(ref))
+                      TextButton.icon(
+                        icon: const Icon(Icons.import_export_rounded, size: 17),
+                        label: const Text('Телефоны ГИС'),
+                        style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => GisContactTransferScreen(
+                              onApplied: () {
+                                if (mounted) _loadAccounts(silent: true);
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
               ),
 
@@ -871,13 +977,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                               label: const Text('Повторить'),
                             ),
                           )
-                        : _visibleAccounts.isEmpty
+                        : visible.isEmpty
                             ? IosEmptyState(
                                 icon: Icons.search_off_rounded,
                                 iconColor: AppTheme.accent(context),
                                 title: 'Лицевые счета не найдены',
                                 subtitle: _searchController.text.isNotEmpty ||
                                         _gapFilter != null ||
+                                        _onlyGisCandidates ||
                                         _onlyCourtDecision
                                     ? 'Попробуйте изменить запрос или снять фильтр'
                                     : 'В этом доме пока нет лицевых счетов',
@@ -888,11 +995,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                   // Снизу запас под кнопку «Лицевой счёт»:
                                   // иначе она накрывает последнюю карточку.
                                   padding: const EdgeInsets.fromLTRB(16, 2, 16, 92),
-                                  itemCount: _visibleAccounts.length + 1,
+                                  itemCount: visible.length + 1,
                                   itemBuilder: (context, index) {
                                     if (index == 0) return _swipeHint();
                                     return _buildAccountCard(
-                                        _visibleAccounts[index - 1]);
+                                        visible[index - 1]);
                                   },
                                 ),
                               ),
@@ -1227,7 +1334,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                         icon: Icons.person_outline_rounded,
                         color: AppTheme.orange(context),
                       ),
-                    if (accountId != null && (accountPhone.isNotEmpty || canUpdateAccount))
+                    if (accountId != null && (accountPhone.isNotEmpty || extraPhonesCount > 0 || canUpdateAccount))
                       InkWell(
                         key: Key('phone_account_$accountId'),
                         onTap: canUpdateAccount
@@ -1421,6 +1528,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           'Л/С ${account['account_number'] ?? '-'} · ${account['fio'] ?? ''}',
     );
     if (res == null || !mounted) return;
+    if (res.extraPhonesChanged) {
+      await _loadAccounts(silent: true);
+      if (mounted) _toast('Телефоны обновлены', AppTheme.green(context));
+      return;
+    }
     setState(() {
       account['phone'] = res.phone;
     });
@@ -1503,15 +1615,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   Future<(int, String)?> _pickLocationForNewAccount() async {
     try {
-      final resp = await ref.read(dioProvider).get(
+      final houses = await readDirectoryRows(
+        ref.read(dioProvider),
         '/locations/',
-        queryParameters: {'limit': 5000, 'off_balance': 'exclude'},
+        isCurrent: () => mounted,
       );
-      final houses = (resp.data is List ? resp.data as List : const [])
-          .whereType<Map>()
-          .map((e) => Map<String, dynamic>.from(e))
-          .where((e) => e['id'] is int)
-          .toList();
       if (!mounted) return null;
       if (houses.isEmpty) {
         _toast('Нет доступных домов для создания лицевого счёта', AppTheme.orange(context));

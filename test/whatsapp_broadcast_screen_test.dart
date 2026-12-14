@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/screens/whatsapp_broadcast_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 
 class _StubAdapter implements HttpClientAdapter {
@@ -25,6 +26,7 @@ class _StubAdapter implements HttpClientAdapter {
   ) async {
     requests.add(options);
     final payload = handler(options);
+    if (payload is ResponseBody) return payload;
     return ResponseBody.fromString(
       jsonEncode(payload),
       200,
@@ -417,8 +419,108 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_proxy_save_btn')));
       await tester.pumpAndSettle();
       expect(savedProxyStr, '170.246.55.161:9084:qk3K3Q:p0SwN9');
+      final saved = adapter.requests.singleWhere(
+        (r) => r.path == '/whatsapp/proxy' && r.method == 'PUT',
+      );
+      expect(saved.headers.containsKey('If-Unmodified-Since'), isFalse);
     },
   );
+
+  for (final clear in [false, true]) {
+    testWidgets(
+      'WhatsApp proxy: ${clear ? 'сброс' : 'сохранение'} при 409 требует проверки актуальной версии',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        const opened = '2026-12-14T09:08:07.123456+03:00';
+        const current = '2026-12-14T09:08:08.654321+03:00';
+        const input = '192.0.2.10:8080';
+        var reads = 0;
+        final writes = <RequestOptions>[];
+        final adapter = _StubAdapter((opts) {
+          if (opts.path == '/whatsapp/session/status') {
+            return {
+              'org_id': '1',
+              'status': 'disconnected',
+              'proxy': {'updated_at': '2026-12-14T06:00:00Z'},
+            };
+          }
+          if (opts.path == '/whatsapp/proxy' && opts.method == 'GET') {
+            return {
+              'configured': true,
+              'source': 'org',
+              'updated_at': ++reads == 1 ? opened : current,
+            };
+          }
+          if (opts.path == '/whatsapp/proxy' && opts.method == 'PUT') {
+            writes.add(opts);
+            if (writes.length == 1) {
+              return ResponseBody.fromString(
+                jsonEncode({'detail': {'message': 'raw server data'}}),
+                409,
+                headers: {
+                  Headers.contentTypeHeader: ['application/json'],
+                  'retry-after': ['1'],
+                },
+              );
+            }
+            return {'ok': true};
+          }
+          if (opts.path == '/locations/' || opts.path == '/boiler-houses/') {
+            return [];
+          }
+          return {'items': [], 'total': 0};
+        });
+        final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
+          ..httpClientAdapter = adapter;
+        dio.interceptors.add(RetryInterceptor(dio: dio, delayFn: (_) async {}));
+        addTearDown(dio.close);
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              dioProvider.overrideWithValue(dio),
+              permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: const WhatsappBroadcastScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('wa_proxy_settings_btn')));
+        await tester.pumpAndSettle();
+        final field = find.byKey(const Key('wa_proxy_input'));
+        if (!clear) {
+          await tester.enterText(field, input);
+          await tester.pumpAndSettle();
+        }
+        final action = find.byKey(Key(clear ? 'wa_proxy_clear_btn' : 'wa_proxy_save_btn'));
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(writes.single.headers['If-Unmodified-Since'], opened);
+        expect(writes.single.headers['Idempotency-Key'], isNotEmpty);
+        expect(writes.single.data['proxy'], clear ? '' : input);
+        expect(writes.single.data['test_before_save'], !clear);
+        expect(find.textContaining('Ваши изменения не сохранены'), findsOneWidget);
+        expect(find.textContaining('raw server data'), findsNothing);
+        expect(action, findsNothing);
+        expect(reads, 1);
+        await tester.tap(find.byKey(const Key('wa_proxy_reload_btn')));
+        await tester.pumpAndSettle();
+        expect(reads, 2);
+        expect(writes, hasLength(1));
+        expect(tester.widget<TextField>(field).controller!.text, clear ? '' : input);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(writes, hasLength(2));
+        expect(writes.last.headers['If-Unmodified-Since'], current);
+        expect(field, findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets(
     'WhatsappQrSheet: обратный отсчёт TTL, плашка истечения срока и кнопка «Обновить QR» (force=true)',
@@ -1361,6 +1463,81 @@ void main() {
   );
 
   testWidgets(
+    'WhatsApp показывает согласованный номер ГИС как дополнительный и не подставляет его в основной',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const extra = {
+        'id': 4,
+        'phone': '+79990000001',
+        'relation_type': 'gis_owner_match',
+        'wa_opted_in': true,
+        'wa_unsubscribed': false,
+      };
+      final adapter = _StubAdapter((opts) {
+        if (opts.path.endsWith('/whatsapp/session/status')) {
+          return {'org_id': '1', 'status': 'ready'};
+        }
+        if (opts.path.contains('/boiler-houses/') || opts.path.contains('/locations/')) {
+          return const [];
+        }
+        if (opts.path.endsWith('/whatsapp/recipients')) {
+          return {
+            'items': [
+              {
+                'account_id': 1,
+                'account_number': '001',
+                'has_phone': true,
+                'phone_source': 'extra_phone',
+                'phone': extra['phone'],
+                'raw_account_phone': null,
+                'wa_opted_in': true,
+                'wa_unsubscribed': false,
+                'phones_count': 1,
+                'extra_phones': [extra],
+              },
+            ],
+            'total': 1,
+            'with_phone_count': 1,
+            'opted_in_count': 1,
+          };
+        }
+        if (opts.path.endsWith('/accounts/1/phones')) {
+          return {'primary_phone': null, 'items': [extra]};
+        }
+        return const {};
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid/api/v1'))
+        ..httpClientAdapter = adapter;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const WhatsappBroadcastScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('доп. номер из ГИС ЖКХ'), findsOneWidget);
+      expect(find.text('Есть согласие'), findsOneWidget);
+      expect(find.text('+1 ном.'), findsNothing);
+      await tester.tap(find.byKey(const Key('wa_edit_phone_1')));
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byKey(const Key('account_phone_input')));
+      expect(field.controller!.text, isEmpty);
+      expect(find.text('WhatsApp · есть согласие'), findsOneWidget);
+      expect(find.textContaining('«Стоп» имеет приоритет'), findsOneWidget);
+      expect(adapter.requests.where((request) => request.method != 'GET'), isEmpty);
+    },
+  );
+
+  testWidgets(
     'WhatsappBroadcastScreen: фильтр «Нет данных для суда», доп. номера (мать/брат), миссия «Сбор данных (досье)» и баннер автозаполнения',
     (tester) async {
       tester.view.physicalSize = const Size(1280, 1080);
@@ -1451,11 +1628,11 @@ void main() {
         if (opts.path.contains('/whatsapp/campaigns/preview')) {
           final body = opts.data as Map;
           return {
-            'total_recipients': body['include_extra_phones'] == true ? 3 : 1,
+            'total_recipients': body['include_extra_phones'] == true ? 4 : 1,
             'active_recipients': body['include_extra_phones'] == true ? 3 : 1,
             'opted_in_count': 0,
             'cold_count': body['include_extra_phones'] == true ? 3 : 1,
-            'unsubscribed_count': 0,
+            'unsubscribed_count': body['include_extra_phones'] == true ? 1 : 0,
             'debtors_count': 1,
             'total_debt': 8000.0,
             'effective_send_mode': 'two_step',
@@ -1643,11 +1820,27 @@ void main() {
         const Offset(0, -350),
       );
       await tester.pumpAndSettle();
-      // Тумблер доп. номеров включён по умолчанию (бот работает со всеми привязанными номерами Л/С)
+      // Дополнительные номера включены по умолчанию. Число получателей
+      // берём из серверного предпросмотра уже за вычетом отписавшихся.
       final extraSwitch = tester.widget<SwitchListTile>(
         find.byKey(const Key('wa_include_extra_phones_switch')),
       );
       expect(extraSwitch.value, isTrue);
+      expect(find.textContaining('из ГИС ЖКХ при совпадении адреса и ФИО'), findsOneWidget);
+      expect(find.textContaining('согласие на конкретный номер в этой организации'), findsOneWidget);
+      expect(find.textContaining('при выключенной опции'), findsOneWidget);
+      expect(find.text('Запустить безопасную рассылку (3 адр.)'), findsOneWidget);
+      final toggle = find.byKey(const Key('wa_include_extra_phones_switch'));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect((adapter.requests.last.data as Map)['include_extra_phones'], isFalse);
+      expect(find.text('Запустить безопасную рассылку (1 адр.)'), findsOneWidget);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect((adapter.requests.last.data as Map)['include_extra_phones'], isTrue);
+      expect(find.text('Запустить безопасную рассылку (3 адр.)'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('wa_launch_campaign_btn')));
       await tester.pumpAndSettle();

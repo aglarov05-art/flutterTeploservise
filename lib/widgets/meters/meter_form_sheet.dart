@@ -1467,7 +1467,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                         value: _commissioningDate,
                         onTap: () async {
                           final d = await _pickDate(_commissioningDate);
-                          if (d != null) setState(() => _commissioningDate = d);
+                          if (mounted && d != null) setState(() => _commissioningDate = d);
                         },
                       ),
                     ),
@@ -1478,7 +1478,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                         value: _installDate,
                         onTap: () async {
                           final d = await _pickDate(_installDate);
-                          if (d != null) setState(() => _installDate = d);
+                          if (mounted && d != null) setState(() => _installDate = d);
                         },
                       ),
                     ),
@@ -1497,7 +1497,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                         value: _lastVerificationDate,
                         onTap: () async {
                           final d = await _pickDate(_lastVerificationDate);
-                          if (d != null) {
+                          if (mounted && d != null) {
                             setState(() => _lastVerificationDate = d);
                           }
                         },
@@ -1563,7 +1563,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                           value: _factorySealDate,
                           onTap: () async {
                             final d = await _pickDate(_factorySealDate);
-                            if (d != null) setState(() => _factorySealDate = d);
+                            if (mounted && d != null) setState(() => _factorySealDate = d);
                           },
                         ),
                         const MeterFieldHint(

@@ -5,14 +5,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../screens/gis_executors_screen.dart';
 import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
+import '../incident_ai_reply.dart';
 import '../ios_ui.dart';
 import '../live_conflict_guard.dart';
+import 'gis_pretrial_panel.dart';
+import 'gis_pretrial_confirmation.dart';
 
 /// Обращение ГИС ЖКХ и ответ оператора.
 ///
@@ -38,6 +42,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late TextEditingController _execGuid;
   late bool _markDone;
   late bool _autoSend;
+  late IncidentResponse _saved;
+  late GisPretrialDraft _notice;
   bool _saving = false;
   bool _dirty = false;
   bool _suppressDirty = false;
@@ -54,68 +60,67 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         'gis_answer_executor_guid': _execGuid.text.trim(),
         'gis_answer_mark_done': _markDone,
         'gis_answer_auto_send': _autoSend,
+        ..._notice.fields,
+        'account_id': _saved.accountId,
       },
-      onSilentPatchCleanField: _applyServerField,
+      onCleanPatch: _applyCleanFields,
       onAcceptServerData: _applyAllServerData,
     )..attach(ref.read(realtimeEventBusProvider), ref: ref);
   }
 
-  void _applyServerField(String key, dynamic val) {
+  void _applyCleanFields(Map<String, dynamic> data) {
     if (!mounted) return;
     _suppressDirty = true;
     try {
-      switch (key) {
-        case 'gis_answer_text':
-          _answer.text = (val ?? '').toString();
-          break;
-        case 'gis_answer_executor_name':
-          _execName.text = (val ?? '').toString();
-          break;
-        case 'gis_answer_executor_guid':
-          _execGuid.text = (val ?? '').toString();
-          break;
-        case 'gis_answer_mark_done':
-          if (val is bool) setState(() => _markDone = val);
-          break;
-        case 'gis_answer_auto_send':
-          if (val is bool) setState(() => _autoSend = val);
-          break;
-      }
-    } finally {
-      _suppressDirty = false;
-    }
-  }
-
-  void _applyAllServerData(Map<String, dynamic> data) {
-    if (!mounted) return;
-    _suppressDirty = true;
-    try {
-      if (data.containsKey('gis_answer_text')) {
-        _answer.text = (data['gis_answer_text'] ?? '').toString();
-      }
-      if (data.containsKey('gis_answer_executor_name')) {
-        _execName.text = (data['gis_answer_executor_name'] ?? '').toString();
-      }
-      if (data.containsKey('gis_answer_executor_guid')) {
-        _execGuid.text = (data['gis_answer_executor_guid'] ?? '').toString();
-      }
       setState(() {
+        if (data.keys.any(_notice.fields.containsKey) ||
+            data.containsKey('account_id')) {
+          _notice = _notice.patch(data, remote: true);
+        }
+        if (data.containsKey('gis_answer_text')) {
+          _answer.text = (data['gis_answer_text'] ?? '').toString();
+        }
+        if (data.containsKey('gis_answer_executor_name')) {
+          _execName.text = (data['gis_answer_executor_name'] ?? '').toString();
+        }
+        if (data.containsKey('gis_answer_executor_guid')) {
+          _execGuid.text = (data['gis_answer_executor_guid'] ?? '').toString();
+        }
         if (data['gis_answer_mark_done'] is bool) {
           _markDone = data['gis_answer_mark_done'] as bool;
         }
         if (data['gis_answer_auto_send'] is bool) {
           _autoSend = data['gis_answer_auto_send'] as bool;
         }
-        _dirty = false;
+        _dirty = _conflictCtrl.isDirty || _notice.regenerate;
       });
     } finally {
       _suppressDirty = false;
     }
   }
 
+  void _changeNotice(GisPretrialDraft next) {
+    final old = _notice.fields;
+    for (final field in next.fields.entries) {
+      if (old[field.key] != field.value) _conflictCtrl.markDirty(field.key);
+    }
+    setState(() {
+      _notice = next;
+      _dirty = _dirty || _conflictCtrl.isDirty || next.regenerate;
+    });
+  }
+
+  void _applyAllServerData(Map<String, dynamic> data) {
+    if (!mounted) return;
+    _applyCleanFields(data);
+    setState(() => _dirty = false);
+  }
+
   @override
   void initState() {
     super.initState();
+    _saved = widget.incident;
+    _notice = GisPretrialDraft.fromIncident(_saved);
     _answer = TextEditingController(text: widget.incident.gisAnswerText ?? '');
     _execName = TextEditingController(
       text: widget.incident.gisAnswerExecutorName ?? '',
@@ -139,9 +144,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     });
     _answer.addListener(() {
       if (_suppressDirty) return;
-      _conflictCtrl.markDirty('gis_answer_text');
-      final changed = _answer.text != (widget.incident.gisAnswerText ?? '');
-      if (changed != _dirty) setState(() => _dirty = changed);
+      if (_answer.text != (_saved.gisAnswerText ?? '')) {
+        _conflictCtrl.markDirty('gis_answer_text');
+      } else {
+        _conflictCtrl.markClean('gis_answer_text');
+      }
+      setState(() => _dirty = _conflictCtrl.isDirty || _notice.regenerate);
     });
   }
 
@@ -153,6 +161,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
 
     if (oldInc.id != nextInc.id) {
       _conflictCtrl.dispose();
+      _saved = nextInc;
+      _notice = GisPretrialDraft.fromIncident(nextInc);
+      _saving = false;
       _suppressDirty = true;
       _answer.text = nextInc.gisAnswerText ?? '';
       _execName.text = nextInc.gisAnswerExecutorName ?? '';
@@ -171,8 +182,25 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         oldInc.gisAnswerExecutorGuid != nextInc.gisAnswerExecutorGuid ||
         oldInc.gisAnswerMarkDone != nextInc.gisAnswerMarkDone ||
         oldInc.gisAnswerAutoSend != nextInc.gisAnswerAutoSend ||
+        oldInc.accountId != nextInc.accountId ||
+        oldInc.gisAnswerPretrialEnabled != nextInc.gisAnswerPretrialEnabled ||
+        oldInc.gisAnswerPretrialDeadline != nextInc.gisAnswerPretrialDeadline ||
+        oldInc.gisAnswerPretrialIncludeBreakdown !=
+            nextInc.gisAnswerPretrialIncludeBreakdown ||
+        oldInc.gisAnswerPretrialStatus != nextInc.gisAnswerPretrialStatus ||
+        oldInc.gisAnswerPretrialPdfSha256 !=
+            nextInc.gisAnswerPretrialPdfSha256 ||
+        oldInc.gisAnswerAt != nextInc.gisAnswerAt ||
         oldInc.updatedAt != nextInc.updatedAt;
     if (!serverChanged) return;
+    final storedDate = DateTime.tryParse(_saved.updatedAt ?? '');
+    final nextDate = DateTime.tryParse(nextInc.updatedAt ?? '');
+    if (storedDate != null &&
+        nextDate != null &&
+        nextDate.isBefore(storedDate)) {
+      return;
+    }
+    _saved = nextInc;
 
     _conflictCtrl.handleRemoteEvent(
       RealtimeDomainEvent(
@@ -187,6 +215,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           'gis_answer_executor_guid': nextInc.gisAnswerExecutorGuid ?? '',
           'gis_answer_mark_done': nextInc.gisAnswerMarkDone ?? false,
           'gis_answer_auto_send': nextInc.gisAnswerAutoSend ?? true,
+          'account_id': nextInc.accountId,
+          ...GisPretrialDraft.fromIncident(nextInc).fields,
         },
         receivedAt: DateTime.now(),
       ),
@@ -202,66 +232,224 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     super.dispose();
   }
 
-  Future<void> _save() async {
-    if (!_conflictCtrl.canSave) return;
+  bool get _canWrite =>
+      !_saving && _conflictCtrl.canSave && !_conflictCtrl.hasConflict;
+
+  Future<void> _confirmNotice(GisPretrialReview review) async {
+    final inc = review.incident;
+    final id = inc.gisAnswerPretrialDebtNoticeId;
+    final checksum = inc.gisAnswerPretrialPdfSha256;
+    final today = review.today;
+    if (id == null ||
+        checksum == null ||
+        today == null ||
+        !_canWrite ||
+        _dirty) {
+      return;
+    }
+    final delivered = inc.gisAnswerPretrialStatus == 'sent';
+    final result = await showGisPretrialConfirmation(
+      context,
+      delivered: delivered,
+      today: today,
+      incident: inc,
+      account: review.preview!.accountSummary!,
+    );
+    if (result == null || !mounted) return;
+    final rights = ref.read(permissionStateProvider);
+    if (!_canWrite ||
+        _dirty ||
+        _saved.id != inc.id ||
+        _saved.updatedAt != inc.updatedAt ||
+        _saved.gisAnswerPretrialPdfSha256 != checksum ||
+        _saved.gisAnswerPretrialStatus != inc.gisAnswerPretrialStatus ||
+        !rights.hasPermission(PermissionKey.incidentRead) ||
+        !rights.hasPermission(PermissionKey.accountRead) ||
+        !rights.hasPermission(PermissionKey.legalCaseUpdate) ||
+        ref.read(isOfflineProvider)) {
+      _toast(
+        'Обновите карточку и проверьте уведомление.',
+        AppTheme.red(context),
+      );
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final updated = await ref
+          .read(incidentServiceProvider)
+          .confirmGisPretrial(
+            inc.id,
+            status: delivered ? 'delivered' : 'sent',
+            eventDate: result.date,
+            evidence: result.evidence,
+            debtNoticeId: id,
+            pdfSha256: checksum,
+            ifUnmodifiedSince: inc.updatedAt,
+          );
+      if (!mounted || _saved.id != inc.id) return;
+      setState(() {
+        _saved = updated;
+        _notice = GisPretrialDraft.fromIncident(updated);
+      });
+      _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
+      _toast(
+        delivered ? 'Вручение зафиксировано' : 'Отправка зафиксирована',
+        AppTheme.green(context),
+      );
+    } catch (error) {
+      if (mounted && _saved.id == inc.id) {
+        review.refresh(ref);
+        _handleWriteError(error, 'Не удалось сохранить подтверждение');
+      }
+    } finally {
+      if (mounted && _saved.id == inc.id) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _linkAccount(int? accountId, GisPretrialReview review) async {
+    if (!_canWrite ||
+        _saved.id != review.incident.id ||
+        _saved.updatedAt != review.incident.updatedAt) {
+      return;
+    }
+    final id = _saved.id;
+    setState(() => _saving = true);
+    try {
+      final updated = await ref
+          .read(incidentServiceProvider)
+          .linkIncidentAccount(
+            id,
+            accountId,
+            ifUnmodifiedSince: _conflictCtrl.baseVersion,
+          );
+      if (!mounted || _saved.id != id) return;
+      // Счёт сохраняется отдельно. Нельзя перезаписывать ещё не отправленный
+      // текст оператора при получении нового снимка с сервера.
+      for (final field in _notice.fields.keys) {
+        _conflictCtrl.markClean(field);
+      }
+      setState(() {
+        _saved = updated;
+        _notice = GisPretrialDraft.fromIncident(updated);
+        _dirty = _conflictCtrl.isDirty;
+      });
+      _conflictCtrl.applySnapshot(_notice.fields, version: updated.updatedAt);
+    } catch (error) {
+      if (mounted && _saved.id == id) {
+        _handleWriteError(error, 'Не удалось изменить привязку счёта');
+      }
+    } finally {
+      if (mounted && _saved.id == id) setState(() => _saving = false);
+    }
+  }
+
+  void _handleWriteError(Object error, String fallback) {
+    if (_conflictCtrl.handleHttpConflict(error)) return;
+    final data = error is DioException ? error.response?.data : null;
+    _toast(
+      data is Map && data['detail'] is String
+          ? data['detail'] as String
+          : fallback,
+      AppTheme.red(context),
+    );
+  }
+
+  void _insertAiDraft() {
+    // Вставка меняет только локальную форму. Флаг выгрузки оператор
+    // сможет включить заново явно, когда проверит текст.
+    if (!_autoSend) return;
+    _conflictCtrl.markDirty('gis_answer_auto_send');
+    setState(() {
+      _autoSend = false;
+      _dirty = true;
+    });
+  }
+
+  Future<void> _save(GisPretrialReview? review) async {
+    if (!_canWrite || review?.canSave == false) return;
     if (!ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate)) {
       _toast('Нет прав на редактирование инцидентов', AppTheme.red(context));
       return;
     }
+    final id = _saved.id;
+    final withNotice = review?.sendSettings == true && _notice.enabled;
     setState(() => _saving = true);
     try {
-      final updated = await ref.read(incidentServiceProvider).updateIncident(
-            widget.incident.id,
+      final updated = await ref
+          .read(incidentServiceProvider)
+          .updateIncident(
+            id,
             IncidentUpdate(
-              id: widget.incident.id,
+              id: id,
               gisAnswerText: _answer.text.trim(),
               gisAnswerExecutorName: _execName.text.trim(),
               gisAnswerExecutorGuid: _execGuid.text.trim(),
               gisAnswerMarkDone: _markDone,
               gisAnswerAutoSend: _autoSend,
+              gisAnswerPretrialEnabled: review?.sendSettings == true
+                  ? _notice.enabled
+                  : null,
+              gisAnswerPretrialDeadline: withNotice ? review!.deadline : null,
+              gisAnswerPretrialIncludeBreakdown: withNotice
+                  ? _notice.breakdown
+                  : null,
+              gisAnswerPretrialExpectedTextSha256: withNotice
+                  ? review!.expectedSha256
+                  : null,
+              gisAnswerPretrialRegenerate: withNotice && review!.regenerate
+                  ? true
+                  : null,
+              gisAnswerPretrialConfirmRecipient:
+                  withNotice && review!.checkRecipient && review.confirmed
+                  ? true
+                  : null,
             ),
             ifUnmodifiedSince: _conflictCtrl.baseVersion,
           );
+      if (!mounted || _saved.id != id) return;
+      setState(() {
+        _saved = updated;
+        _notice = GisPretrialDraft.fromIncident(updated);
+        _dirty = false;
+      });
       _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
-      if (mounted) {
-        setState(() => _dirty = false);
-        _toast(
-          'Ответ сохранён. Выгрузите его в «ГИС ЖКХ → Ответы на обращения»',
-          AppTheme.green(context),
-        );
-      }
-    } on DioException catch (e) {
-      if (_conflictCtrl.handleHttpConflict(e)) {
-        return;
-      }
-      final detail = e.response?.data;
-      if (mounted) {
-        _toast(
-          detail is Map && detail['detail'] != null
-              ? detail['detail'].toString()
-              : 'Не удалось сохранить ответ',
-          AppTheme.red(context),
-        );
+      _toast(
+        'Ответ сохранён. Выгрузите его в «ГИС ЖКХ → Ответы на обращения»',
+        AppTheme.green(context),
+      );
+    } catch (error) {
+      if (mounted && _saved.id == id) {
+        if (error is DioException && error.response?.statusCode == 409) {
+          review?.refresh(ref);
+        }
+        _handleWriteError(error, 'Не удалось сохранить ответ');
       }
     } finally {
-      if (mounted) setState(() => _saving = false);
+      if (mounted && _saved.id == id) setState(() => _saving = false);
     }
   }
 
   Future<void> _copyText(String text, String label) async {
-    await Clipboard.setData(ClipboardData(text: text));
-    if (mounted) {
-      _toast('$label скопирован', AppTheme.accent(context));
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) _toast('$label скопирован', AppTheme.accent(context));
+    } on PlatformException {
+      if (mounted) {
+        _toast(
+          'Буфер обмена недоступен. Выделите и скопируйте текст вручную.',
+          AppTheme.red(context),
+        );
+      }
     }
   }
 
   void _toast(String text, Color color) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text), backgroundColor: color),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(text), backgroundColor: color));
   }
 
   /// Можно ли отвечать: портал принимает ответ только у «В работе» и
@@ -293,7 +481,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
-    final inc = widget.incident;
+    final inc = _saved;
     final sent = inc.gisAnswerAt != null && !_dirty;
     final hasStatus =
         inc.gisAppealStatus != null && inc.gisAppealStatus!.trim().isNotEmpty;
@@ -431,7 +619,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               color: AppTheme.glassBorder(context),
             ),
           ),
-          _answerBlock(theme),
+          IgnorePointer(ignoring: _saving, child: _answerBlock(theme)),
         ],
       ),
     );
@@ -463,7 +651,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         IosDetailRow(
           icon: Icons.topic_rounded,
           label: 'Тема',
-          value: '${inc.gisThemeName}'
+          value:
+              '${inc.gisThemeName}'
               '${inc.gisThemeCode != null ? " (код ${inc.gisThemeCode})" : ""}',
         ),
       );
@@ -500,7 +689,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         IosDetailRow(
           icon: Icons.location_on_rounded,
           label: 'Адрес',
-          value: '${inc.gisAddress}'
+          value:
+              '${inc.gisAddress}'
               '${(inc.gisPremisesNumber ?? "").isNotEmpty ? ", пом. ${inc.gisPremisesNumber}" : ""}',
         ),
       );
@@ -568,11 +758,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           const SizedBox(height: 6),
           SelectableText(
             text,
-            style: TextStyle(
-              fontSize: 13.5,
-              height: 1.45,
-              color: onSurface,
-            ),
+            style: TextStyle(fontSize: 13.5, height: 1.45, color: onSurface),
           ),
         ],
       ),
@@ -582,17 +768,23 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   Widget _answerBlock(ThemeData theme) {
     final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+    final rights = ref.watch(permissionStateProvider);
+    final accountRequired =
+        _saved.gisAnswerPretrialEnabled &&
+        !rights.hasPermission(PermissionKey.accountRead);
+    final canEdit =
+        rights.hasPermission(PermissionKey.incidentUpdate) && !accountRequired;
+    final review =
+        _saved.isGisAppeal && rights.hasPermission(PermissionKey.accountRead)
+        ? GisPretrialReview.watch(ref, _saved, _notice, _answer.text)
+        : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            IosSquircleIcon(
-              icon: Icons.reply_rounded,
-              color: accent,
-              size: 28,
-            ),
+            IosSquircleIcon(icon: Icons.reply_rounded, color: accent, size: 28),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
@@ -610,27 +802,61 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         const SizedBox(height: 12),
         TextField(
           controller: _answer,
-          maxLines: 6,
+          readOnly: !canEdit || _saving,
+          maxLines: 10,
           minLines: 3,
           // Портал ограничивает текст ответа 10 000 символами.
           maxLength: 10000,
+          maxLengthEnforcement: MaxLengthEnforcement.none,
           style: TextStyle(fontSize: 14, color: onSurface, height: 1.4),
           decoration: InputDecoration(
             hintText: 'Что сделано по обращению — этот текст уйдёт заявителю',
             isDense: true,
+            counterText: review != null ? '' : null,
             counterStyle: TextStyle(
               fontSize: 11.5,
               color: onSurface.withAlpha(120),
             ),
           ),
         ),
+        if (canEdit)
+          ListenableBuilder(
+            listenable: _conflictCtrl,
+            builder: (_, _) => IncidentAiReplyButton(
+              incidentId: _saved.id,
+              controller: _answer,
+              gis: true,
+              enabled: _canWrite,
+              onInserted: _insertAiDraft,
+            ),
+          ),
         const SizedBox(height: 12),
         // Исполнитель выбирается из справочника организации, а GUID
         // подставляется сам: в шаблон уезжает только он (колонка E), а
         // вбивать 36 символов руками в каждое обращение — верный способ
         // получить отказ портала уже после загрузки файла.
-        _executorPicker(theme),
+        IgnorePointer(ignoring: !canEdit, child: _executorPicker(theme)),
         const SizedBox(height: 12),
+        if (accountRequired)
+          const Text(
+            'Для редактирования этого ответа требуется доступ к лицевым счетам.',
+          ),
+        if (review != null) ...[
+          GisPretrialPanel(
+            review: review,
+            canEdit: canEdit && _canWrite,
+            hasChanges: _dirty || _saving || !_canWrite,
+            onConfirm:
+                rights.hasPermission(PermissionKey.incidentRead) &&
+                    rights.hasPermission(PermissionKey.legalCaseUpdate)
+                ? () => _confirmNotice(review)
+                : null,
+            onChanged: _changeNotice,
+            onLink: (id) => _linkAccount(id, review),
+            onCopy: (text) => _copyText(text, 'Полный ответ'),
+          ),
+          const SizedBox(height: 12),
+        ],
         Container(
           decoration: BoxDecoration(
             color: AppTheme.subtleFill(context),
@@ -645,17 +871,21 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             mainAxisSize: MainAxisSize.min,
             children: [
               SwitchListTile.adaptive(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
+                ),
                 dense: true,
                 value: _markDone,
-                onChanged: (v) {
-                  setState(() {
-                    _markDone = v;
-                    _dirty = true;
-                  });
-                  _conflictCtrl.markDirty('gis_answer_mark_done');
-                },
+                onChanged: !canEdit
+                    ? null
+                    : (v) {
+                        setState(() {
+                          _markDone = v;
+                          _dirty = true;
+                        });
+                        _conflictCtrl.markDirty('gis_answer_mark_done');
+                      },
                 title: Text(
                   'Отметить обращение исполненным',
                   style: TextStyle(
@@ -680,17 +910,21 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 endIndent: 14,
               ),
               SwitchListTile.adaptive(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 2,
+                ),
                 dense: true,
                 value: _autoSend,
-                onChanged: (v) {
-                  setState(() {
-                    _autoSend = v;
-                    _dirty = true;
-                  });
-                  _conflictCtrl.markDirty('gis_answer_auto_send');
-                },
+                onChanged: !canEdit
+                    ? null
+                    : (v) {
+                        setState(() {
+                          _autoSend = v;
+                          _dirty = true;
+                        });
+                        _conflictCtrl.markDirty('gis_answer_auto_send');
+                      },
                 title: Text(
                   'Отправить ответ заявителю автоматически',
                   style: TextStyle(
@@ -714,24 +948,36 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         SizedBox(
           width: double.infinity,
           height: 46,
-          child: FilledButton.icon(
-            onPressed: _saving || !_dirty || !_conflictCtrl.canSave ? null : _save,
-            style: FilledButton.styleFrom(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+          child: ListenableBuilder(
+            listenable: _conflictCtrl,
+            builder: (_, _) => FilledButton.icon(
+              onPressed:
+                  !canEdit ||
+                      !_canWrite ||
+                      !_dirty ||
+                      !(review?.canSave ??
+                          (_answer.text.trim().runes.length <= 10000))
+                  ? null
+                  : () => _save(review),
+              style: FilledButton.styleFrom(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(
+                    AppTheme.fieldCornerRadius,
+                  ),
+                ),
               ),
+              icon: _saving
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.colorScheme.onPrimary,
+                      ),
+                    )
+                  : const Icon(Icons.save_rounded, size: 18),
+              label: Text(_saving ? 'Сохранение…' : 'Сохранить ответ'),
             ),
-            icon: _saving
-                ? SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: theme.colorScheme.onPrimary,
-                    ),
-                  )
-                : const Icon(Icons.save_rounded, size: 18),
-            label: Text(_saving ? 'Сохранение…' : 'Сохранить ответ'),
           ),
         ),
         const SizedBox(height: 8),
@@ -897,8 +1143,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         final current = _execGuid.text.isEmpty ? null : _execGuid.text;
 
         return DropdownButtonFormField<String?>(
-          initialValue:
-              known ? current : (current == null ? null : '__kept__'),
+          initialValue: known ? current : (current == null ? null : '__kept__'),
           isExpanded: true,
           borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
           decoration: InputDecoration(

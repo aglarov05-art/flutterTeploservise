@@ -489,6 +489,7 @@ void main() {
     });
 
     test('MapData rebuild (ref.invalidate) recreates UIUpdateCoalescer and clears isLoading', () async {
+      SharedPreferences.setMockInitialValues({});
       final db = AppDatabase.forTesting(NativeDatabase.memory());
       addTearDown(db.close);
       final adapter = FakeAdapter();

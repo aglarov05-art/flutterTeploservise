@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pdf/widgets.dart' as pw;
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
@@ -84,6 +83,7 @@ ReceiptDataModel _sampleReceipt({
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('ReceiptDataModel parses personal QR 1 (?r=token) and all 3 info QRs regardless of debt', () {
     final zeroDebt = _sampleReceipt(totalDebt: 0.0);
     expect(zeroDebt.accountQrInviteToken, _sampleInviteToken);
@@ -251,7 +251,6 @@ void main() {
   });
 
   test('ReceiptPdfGenerator renders all 5 styles x 7 layouts with personal QR 1 and info QRs (debt, zero debt, overpayment)', () async {
-    final font = pw.Font.helvetica();
     final scenarios = <(double debt, double overpayment)>[
       (1000.0, 0.0),
       (0.0, 0.0),
@@ -265,8 +264,14 @@ void main() {
             data: data,
             layout: layout,
             style: style,
-            overrideFont: font,
-            overrideBoldFont: font,
+          );
+          // Exercise the production asset loader. The built-in Helvetica
+          // fallback can produce a non-empty PDF without any Cyrillic text.
+          final pdf = String.fromCharCodes(bytes);
+          expect(
+            pdf.contains('/FontFile2') && pdf.contains('/ToUnicode'),
+            isTrue,
+            reason: 'Missing embedded Unicode font for ${style.name}/${layout.name}',
           );
           expect(
             bytes.length,

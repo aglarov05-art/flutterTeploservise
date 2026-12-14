@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 
 /// Максимальный размер файла решения суда (25 МБ — зеркалирует backend).
@@ -141,19 +142,6 @@ enum LegalRecoveryMethod {
     }
     return null;
   }
-}
-
-int? _parseInt(dynamic v) {
-  if (v == null) return null;
-  if (v is int) return v;
-  if (v is num) return v.toInt();
-  return int.tryParse(v.toString());
-}
-
-double? _parseDouble(dynamic v) {
-  if (v == null) return null;
-  if (v is num) return v.toDouble();
-  return double.tryParse(v.toString().replaceAll(',', '.'));
 }
 
 bool _isPreviewableMimeOrName(String? mimeType, String? filename) {
@@ -312,52 +300,52 @@ class LegalCaseSummary {
         : (serverActive && stage == LegalCaseStage.courtDecision);
 
     return LegalCaseSummary(
-      id: _parseInt(json['id']),
-      organizationId: _parseInt(json['organization_id']),
-      accountId: _parseInt(json['account_id']),
-      locationId: _parseInt(json['location_id']),
-      cycleNumber: _parseInt(json['cycle_number']) ?? 1,
+      id: asIntOrNull(json['id']),
+      organizationId: asIntOrNull(json['organization_id']),
+      accountId: asIntOrNull(json['account_id']),
+      locationId: asIntOrNull(json['location_id']),
+      cycleNumber: asIntOrNull(json['cycle_number']) ?? 1,
       stage: stage,
       stageLabel: (json['stage_label'] as String?) ?? stage.label,
       pretrialSentDate: json['pretrial_sent_date']?.toString(),
-      pretrialSentById: _parseInt(json['pretrial_sent_by_id']),
+      pretrialSentById: asIntOrNull(json['pretrial_sent_by_id']),
       pretrialSentNote: json['pretrial_sent_note']?.toString(),
-      debtNoticeId: _parseInt(json['debt_notice_id']),
+      debtNoticeId: asIntOrNull(json['debt_notice_id']),
       pretrialDeliveredDate: json['pretrial_delivered_date']?.toString(),
-      pretrialDeliveredById: _parseInt(json['pretrial_delivered_by_id']),
+      pretrialDeliveredById: asIntOrNull(json['pretrial_delivered_by_id']),
       pretrialDeliveryMethod: json['pretrial_delivery_method']?.toString(),
       pretrialDeliveryMethodLabel:
           json['pretrial_delivery_method_label']?.toString(),
       pretrialDeliveredNote: json['pretrial_delivered_note']?.toString(),
       courtFiledDate: json['court_filed_date']?.toString(),
-      courtFiledById: _parseInt(json['court_filed_by_id']),
+      courtFiledById: asIntOrNull(json['court_filed_by_id']),
       courtName: json['court_name']?.toString(),
       caseNumber: json['case_number']?.toString(),
-      claimedPrincipal: _parseDouble(json['claimed_principal']),
-      claimedPenalty: _parseDouble(json['claimed_penalty']),
-      claimedStateDuty: _parseDouble(json['claimed_state_duty']),
+      claimedPrincipal: asDoubleOrNull(json['claimed_principal']),
+      claimedPenalty: asDoubleOrNull(json['claimed_penalty']),
+      claimedStateDuty: asDoubleOrNull(json['claimed_state_duty']),
       courtFiledNote: json['court_filed_note']?.toString(),
       hasCourtDecision: hasCourtDecision,
       courtDecisionDate: json['court_decision_date']?.toString(),
       courtDecisionNumber: json['court_decision_number']?.toString(),
-      courtDecisionById: _parseInt(json['court_decision_by_id']),
+      courtDecisionById: asIntOrNull(json['court_decision_by_id']),
       courtDecisionNote: json['court_decision_note']?.toString(),
       hasDecisionFile: json['has_decision_file'] == true,
       decisionFileOriginalName:
           json['decision_file_original_name']?.toString(),
       decisionFileMimeType: json['decision_file_mime_type']?.toString(),
-      decisionFileSizeBytes: _parseInt(json['decision_file_size_bytes']),
+      decisionFileSizeBytes: asIntOrNull(json['decision_file_size_bytes']),
       decisionFileUploadedAt: json['decision_file_uploaded_at']?.toString(),
       recoveryStatus: recoveryStatus,
       recoveryStatusLabel:
           (json['recovery_status_label'] as String?) ?? recoveryStatus.label,
       recoveredAt: json['recovered_at']?.toString(),
-      recoveredById: _parseInt(json['recovered_by_id']),
+      recoveredById: asIntOrNull(json['recovered_by_id']),
       recoveryMethod: json['recovery_method']?.toString(),
       recoveryMethodLabel: json['recovery_method_label']?.toString(),
       recoveryNote: json['recovery_note']?.toString(),
       autoRecoveredPeriodDate: json['auto_recovered_period_date']?.toString(),
-      autoRecoveredDocId: _parseInt(json['auto_recovered_doc_id']),
+      autoRecoveredDocId: asIntOrNull(json['auto_recovered_doc_id']),
       autoRecoveredTxGroupId: json['auto_recovered_tx_group_id']?.toString(),
       createdAt: json['created_at']?.toString(),
       updatedAt: json['updated_at']?.toString(),
@@ -516,10 +504,10 @@ class LegalCaseEventItem {
     final toRecRaw = json['to_recovery_status']?.toString();
 
     return LegalCaseEventItem(
-      id: _parseInt(json['id']) ?? 0,
-      legalCaseId: _parseInt(json['legal_case_id']),
-      accountId: _parseInt(json['account_id']),
-      cycleNumber: _parseInt(json['cycle_number']) ?? 1,
+      id: asIntOrNull(json['id']) ?? 0,
+      legalCaseId: asIntOrNull(json['legal_case_id']),
+      accountId: asIntOrNull(json['account_id']),
+      cycleNumber: asIntOrNull(json['cycle_number']) ?? 1,
       eventType: (json['event_type'] ?? 'stage_changed').toString(),
       fromStage: fromStageRaw != null && fromStageRaw.isNotEmpty
           ? LegalCaseStage.fromApi(fromStageRaw)
@@ -534,11 +522,11 @@ class LegalCaseEventItem {
           ? LegalRecoveryStatus.fromApi(toRecRaw)
           : null,
       sourceOp: json['source_op']?.toString(),
-      paymentDocumentId: _parseInt(json['payment_document_id']),
+      paymentDocumentId: asIntOrNull(json['payment_document_id']),
       txGroupId: json['tx_group_id']?.toString(),
-      debtSnapshot: _parseDouble(json['debt_snapshot']),
+      debtSnapshot: asDoubleOrNull(json['debt_snapshot']),
       comment: json['comment']?.toString(),
-      actorId: _parseInt(json['actor_id']),
+      actorId: asIntOrNull(json['actor_id']),
       actorName: json['actor_name']?.toString(),
       hasArchivedFile: json['has_archived_file'] == true,
       archivedFileOriginalName:
@@ -594,7 +582,7 @@ class LegalCaseDetail {
       fio: json['fio']?.toString(),
       address: json['address']?.toString(),
       locationName: json['location_name']?.toString(),
-      currentDebt: _parseDouble(json['current_debt']) ?? 0.0,
+      currentDebt: asDoubleOrNull(json['current_debt']) ?? 0.0,
       events: events,
     );
   }
@@ -641,7 +629,7 @@ class LegalCaseListItem {
       fio: json['fio']?.toString(),
       address: json['address']?.toString(),
       locationName: json['location_name']?.toString(),
-      currentDebt: _parseDouble(json['current_debt']) ?? 0.0,
+      currentDebt: asDoubleOrNull(json['current_debt']) ?? 0.0,
     );
   }
 }
@@ -674,16 +662,16 @@ class LegalCaseCounts {
 
   factory LegalCaseCounts.fromJson(Map<String, dynamic> json) {
     return LegalCaseCounts(
-      total: _parseInt(json['total']) ?? 0,
-      inWork: _parseInt(json['in_work']) ?? 0,
-      pretrialSent: _parseInt(json['pretrial_sent']) ?? 0,
-      pretrialDelivered: _parseInt(json['pretrial_delivered']) ?? 0,
-      courtFiled: _parseInt(json['court_filed']) ?? 0,
-      courtDecision: _parseInt(json['court_decision']) ?? 0,
-      activeCourtDecision: _parseInt(json['active_court_decision']) ?? 0,
-      recoveredManual: _parseInt(json['recovered_manual']) ?? 0,
-      recoveredAuto: _parseInt(json['recovered_auto']) ?? 0,
-      recoveredTotal: _parseInt(json['recovered_total']) ?? 0,
+      total: asIntOrNull(json['total']) ?? 0,
+      inWork: asIntOrNull(json['in_work']) ?? 0,
+      pretrialSent: asIntOrNull(json['pretrial_sent']) ?? 0,
+      pretrialDelivered: asIntOrNull(json['pretrial_delivered']) ?? 0,
+      courtFiled: asIntOrNull(json['court_filed']) ?? 0,
+      courtDecision: asIntOrNull(json['court_decision']) ?? 0,
+      activeCourtDecision: asIntOrNull(json['active_court_decision']) ?? 0,
+      recoveredManual: asIntOrNull(json['recovered_manual']) ?? 0,
+      recoveredAuto: asIntOrNull(json['recovered_auto']) ?? 0,
+      recoveredTotal: asIntOrNull(json['recovered_total']) ?? 0,
     );
   }
 }
@@ -718,9 +706,9 @@ class LegalCaseListResponse {
         : const LegalCaseCounts();
     return LegalCaseListResponse(
       items: items,
-      total: _parseInt(json['total']) ?? items.length,
-      skip: _parseInt(json['skip']) ?? 0,
-      limit: _parseInt(json['limit']) ?? 200,
+      total: asIntOrNull(json['total']) ?? items.length,
+      skip: asIntOrNull(json['skip']) ?? 0,
+      limit: asIntOrNull(json['limit']) ?? 200,
       counts: counts,
     );
   }

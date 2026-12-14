@@ -148,12 +148,13 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
     }
   }
 
-  Future<void> _applyDraftToGis(int incidentId) async {
+  Future<void> _applyDraftToGis(int incidentId, String? version) async {
     if (_busyIds.contains(incidentId)) return;
     setState(() => _busyIds.add(incidentId));
     try {
       await ref.read(telemetryServiceProvider).updateAppealTelemetryDecision(
             incidentId,
+            ifUnmodifiedSince: version,
             applyDraftToGisAnswer: true,
           );
       if (mounted) {
@@ -483,7 +484,7 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
                     fmtDateTime: _fmtDateTime,
                     fmtTime: _fmtTime,
                     onReverify: () => _reverify(item.incidentId),
-                    onApplyDraft: () => _applyDraftToGis(item.incidentId),
+                    onApplyDraft: () => _applyDraftToGis(item.incidentId, item.verification?.updatedAt),
                     onOpenIncident: widget.onOpenIncidentById != null
                         ? () => widget.onOpenIncidentById!(item.incidentId)
                         : null,
@@ -1240,6 +1241,7 @@ class _IncidentTelemetryVerificationCardState
     try {
       final v = await ref.read(telemetryServiceProvider).updateAppealTelemetryDecision(
             widget.incidentId,
+            ifUnmodifiedSince: _verif?.updatedAt,
             dispatchDecision: decision,
             dispatchJustification: justification,
           );
@@ -1266,6 +1268,7 @@ class _IncidentTelemetryVerificationCardState
     try {
       final v = await ref.read(telemetryServiceProvider).updateAppealTelemetryDecision(
             widget.incidentId,
+            ifUnmodifiedSince: _verif?.updatedAt,
             applyDraftToGisAnswer: true,
           );
       if (mounted) {

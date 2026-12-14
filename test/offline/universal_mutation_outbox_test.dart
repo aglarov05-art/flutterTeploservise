@@ -69,6 +69,19 @@ void main() {
     await db.close();
   });
 
+  test('запрос с ключом Groq не получает Idempotency-Key и не попадает в очередь', () async {
+    // Вторая проверка использует маршрут, который обычно доступен офлайн.
+    for (final path in ['/incidents/ai/settings', '/tariffs/1']) {
+      adapter.on('PUT', '/api/v1$path', (_) => const FakeReply.offline());
+      await expectLater(
+        dio.put(path, data: {'groq_api_key': 'test-only'}),
+        throwsA(isA<DioException>()),
+      );
+      expect(adapter.requests.last.headers.containsKey('Idempotency-Key'), isFalse);
+      expect(await pending(), isEmpty);
+    }
+  });
+
   test('после прерывания отправки сохраняется исходный ключ и нет дубля', () async {
     await dio.post('/tariffs/', data: {'name': 'Отопление'});
     final row = (await pending()).single;

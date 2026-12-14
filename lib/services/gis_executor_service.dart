@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../utils/offline_write.dart';
 import 'base_api_service.dart';
 import 'realtime_event_bus.dart';
@@ -73,12 +74,10 @@ final gisExecutorServiceProvider = Provider<GisExecutorService>((ref) {
 
 /// Справочник исполнителей организации (свой у каждого тенанта).
 ///
-/// Зависит от [currentOrganizationProvider]: провайдер не autoDispose, и
-/// без этой зависимости после выхода и входа в другую организацию в
-/// карточке обращения оставался список ПРЕЖНЕЙ компании (плюс текущий
-/// исполнитель отдельным пунктом «нет в справочнике»).
+/// Перечитывается при смене сервера, организации или сотрудника.
 final gisExecutorsProvider =
-    FutureProvider<List<GisExecutor>>((ref) async {
+    FutureProvider.autoDispose<List<GisExecutor>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus

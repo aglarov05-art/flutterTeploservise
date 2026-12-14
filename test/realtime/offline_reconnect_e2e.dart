@@ -6,7 +6,6 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -38,6 +37,7 @@ import 'package:teploservice_flutter/services/reconnect_sync.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'peer_device_database.dart';
 
 class _Loopback extends LiveTestWidgetsFlutterBinding {
   @override
@@ -81,7 +81,7 @@ class _Rights extends PermissionStateNotifier {
 final _ref = Provider<Ref>((ref) => ref);
 
 class _Reader {
-  final db = AppDatabase.forTesting(NativeDatabase.memory());
+  final db = PeerDeviceDatabase();
   final device = _DeviceId('reader');
   late final container = ProviderContainer(
     overrides: [
@@ -229,11 +229,6 @@ void main() {
     'Persistent offline queues recover from dropped commits and reach a second device',
     () async {
       SharedPreferences.setMockInitialValues({});
-      // The two independent devices never share SQLite executors.
-      final drift = driftRuntimeOptions;
-      final previous = drift.dontWarnAboutMultipleDatabases;
-      drift.dontWarnAboutMultipleDatabases = true;
-      addTearDown(() => drift.dontWarnAboutMultipleDatabases = previous);
       final file = File(env('DRIFT_FILE'));
       expect(file.existsSync(), isFalse);
       final actor = OutboxActorScope(
@@ -291,6 +286,7 @@ void main() {
 
       loseSignal();
       var db = AppDatabase.forTesting(NativeDatabase(file));
+      expect(reader.db.executor, isNot(same(db.executor)));
       var queue = OfflineOutboxRepository(db);
       var sync = SyncRepository(db);
       var cache = OfflineCacheStore(db);

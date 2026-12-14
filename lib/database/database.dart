@@ -149,6 +149,9 @@ class HousePhotos extends Table {
   Set<Column> get primaryKey => {backendId};
 }
 
+@TableIndex(name: 'incidents_bh_status', columns: {#boilerHouseId, #status})
+@TableIndex(name: 'incidents_pipe_seg', columns: {#pipeSegmentId})
+@TableIndex(name: 'incidents_eq_unit', columns: {#equipmentUnitId})
 @DataClassName('IncidentDb')
 class Incidents extends Table {
   IntColumn get backendId => integer().withDefault(const Constant(0))();
@@ -204,6 +207,22 @@ class Incidents extends Table {
   BoolColumn get gisAnswerAutoSend => boolean().nullable().withDefault(const Constant(true))();
   TextColumn get gisAnswerAt => text().nullable()();
 
+  // If-Unmodified-Since требует точность сервера, а dateTime() округляет до секунд.
+  TextColumn get gisServerUpdatedAt => text().nullable()();
+  IntColumn get accountId => integer().nullable()();
+  BoolColumn get gisAnswerPretrialEnabled => boolean().withDefault(const Constant(false))();
+  IntColumn get gisAnswerPretrialAttachmentId => integer().nullable()();
+  IntColumn get gisAnswerPretrialDebtNoticeId => integer().nullable()();
+  TextColumn get gisAnswerPretrialDeadline => text().nullable()();
+  RealColumn get gisAnswerPretrialAmount => real().nullable()();
+  TextColumn get gisAnswerPretrialText => text().nullable()();
+  TextColumn get gisAnswerPretrialGeneratedAt => text().nullable()();
+  TextColumn get gisAnswerFullText => text().nullable()();
+  BoolColumn get gisAnswerPretrialIncludeBreakdown => boolean().withDefault(const Constant(true))();
+  TextColumn get gisAnswerPretrialPeriodDate => text().nullable()();
+  TextColumn get gisAnswerPretrialPdfSha256 => text().nullable()();
+  TextColumn get gisAnswerPretrialStatus => text().nullable()();
+
   // ─── ГИС тепловых сетей: привязка инцидента к участку/узлу ───
   IntColumn get pipeSegmentId => integer().nullable()();
   IntColumn get networkNodeId => integer().nullable()();
@@ -250,6 +269,8 @@ class AffectedHouses extends Table {
   Set<Column> get primaryKey => {incidentId, savedLocationId};
 }
 
+@TableIndex(name: 'incident_comments_incident_created', columns: {#incidentId, #createdAt})
+@TableIndex(name: 'incident_comments_client_msg', columns: {#clientMessageId})
 @DataClassName('IncidentCommentDb')
 class IncidentComments extends Table {
   IntColumn get backendId => integer().withDefault(const Constant(0))();
@@ -315,6 +336,9 @@ class ManagementCompanies extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+@TableIndex(name: 'my_accounts_backend_id', columns: {#backendId})
+@TableIndex(name: 'my_accounts_location_id', columns: {#locationId})
+@TableIndex(name: 'my_accounts_loc_uuid_num', columns: {#locationUUID, #accountNumber})
 @DataClassName('MyAccountDb')
 class MyAccounts extends Table {
   TextColumn get accountNumber => text().nullable()();
@@ -371,6 +395,8 @@ class MyAccounts extends Table {
   IntColumn get id => integer().autoIncrement()();
 }
 
+@TableIndex(name: 'pending_changes_status_prio', columns: {#syncStatus, #priority, #createdAt})
+@TableIndex(name: 'pending_changes_entity', columns: {#entityType, #entityId})
 @DataClassName('PendingChangeDb')
 class PendingChanges extends Table {
   IntColumn get id => integer().autoIncrement()(); // SQLite requires a PK
@@ -395,6 +421,8 @@ class PendingChanges extends Table {
 /// справочники) читают сервер напрямую через Dio, а не из Drift. Чтобы
 /// они открывались без сети, ответ каждого успешного GET сохраняется
 /// здесь и отдаётся [OfflineCacheInterceptor], когда сервер недоступен.
+@TableIndex(name: 'http_cache_path', columns: {#path})
+@TableIndex(name: 'http_cache_saved_at', columns: {#savedAt})
 @DataClassName('HttpCacheEntryDb')
 class HttpCacheEntries extends Table {
   // Метод + путь + отсортированные query-параметры.
@@ -511,6 +539,7 @@ class SyncMetadata extends Table {
 // ----------------------------------------------------------------------
 // Платежные документы
 // ----------------------------------------------------------------------
+@TableIndex(name: 'payment_docs_account_period', columns: {#accountId, #periodDate})
 @DataClassName('PaymentDocumentDb')
 class PaymentDocumentsLocal extends Table {
   IntColumn get backendId => integer().withDefault(const Constant(0))();
@@ -559,6 +588,14 @@ class PaymentDocumentsLocal extends Table {
   RealColumn get recalcOdnWater => real().nullable().withDefault(const Constant(0.0))();
   RealColumn get debtOdnWaterEnd => real().nullable().withDefault(const Constant(0.0))();
   
+  // Дополнительные услуги
+  RealColumn get debtExtraStart => real().withDefault(const Constant(0.0))();
+  RealColumn get chargedExtra => real().withDefault(const Constant(0.0))();
+  RealColumn get paidExtra => real().withDefault(const Constant(0.0))();
+  RealColumn get recalcExtra => real().withDefault(const Constant(0.0))();
+  RealColumn get debtExtraEnd => real().withDefault(const Constant(0.0))();
+  TextColumn get updatedAt => text().nullable()();
+
   // Температура
   RealColumn get t30 => real().nullable().withDefault(const Constant(0.0))();
   RealColumn get t31 => real().nullable().withDefault(const Constant(0.0))();
@@ -986,64 +1023,41 @@ class AppDatabase extends _$AppDatabase {
   // 32: BOILER DIGITAL TWIN & TELEMETRY: локальный кэш boiler_telemetry_latest_local.
   // 33: 3D BOILER BUILDING FOOTPRINT: колонка additional_data_json в boiler_houses.
   // 34: 3D HOUSE BUILDING FOOTPRINT: колонки gis_house_kind и additional_data_json в saved_locations.
-  int get schemaVersion => 34;
+  // 35: суммы допуслуг и версия ПД, индексы для офлайн-запросов и очередей.
+  // 36: привязка ЛС и снимок досудебного уведомления в ответе ГИС ЖКХ.
+  int get schemaVersion => 36;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
     onCreate: (Migrator m) => m.createAll(),
-    onUpgrade: (Migrator m, int from, int to) async {
-      // Инкрементальная неразрушающая миграция v24..v33 -> v34:
-      // сохраняем весь локальный кэш пользователя (котельные, дома, инциденты,
-      // теплосети, оборудование, лицевые счета и очереди).
-      if (from >= 24 && from < 34) {
-        if (from < 25) {
-          await m.createTable(networkNodes);
-          await m.createTable(pipeSegments);
-          await m.createTable(heatingNetworkPhotosLocal);
-        }
-        if (from < 27) {
-          await m.createTable(pipeInspectionsLocal);
-        }
-        if (from < 29) {
-          await m.createTable(boilerEquipmentUnitsLocal);
-          await m.createTable(equipmentComponentsLocal);
-          await m.createTable(equipmentChangeLogsLocal);
-          await m.createTable(equipmentDocumentsLocal);
-        }
-        if (from < 32) {
-          await m.createTable(boilerTelemetryLatestLocal);
-        }
-        await _upgradeTableColumns(m, boilerHouses);
-        await _upgradeTableColumns(m, savedLocations);
-        await _upgradeTableColumns(m, networkNodes);
-        await _upgradeTableColumns(m, pipeSegments);
-        await _upgradeTableColumns(m, heatingNetworkPhotosLocal);
-        await _upgradeTableColumns(m, incidents);
-        await _upgradeTableColumns(m, pendingChanges);
-        await _upgradeTableColumns(m, offlineOutbox);
-        return;
+    onUpgrade: (Migrator m, int from, int to) => transaction(() async {
+      if (from > to) {
+        throw StateError('База версии $from требует более новой версии приложения');
       }
 
-      // Для более старых версий (< 24): пересоздаём кэш, сохраняя очереди офлайн-правок.
+      // До v24 схемы кэша несовместимы. Обе очереди сохраняем на всех версиях.
       for (final table in allTables) {
-        if (table.actualTableName == pendingChanges.actualTableName ||
-            table.actualTableName == offlineOutbox.actualTableName) {
-          continue;
+        if (from < 24 && table != pendingChanges && table != offlineOutbox) {
+          await m.deleteTable(table.actualTableName);
+          await m.createTable(table);
+        } else {
+          await _upgradeTableColumns(m, table);
         }
-        await m.deleteTable(table.actualTableName);
       }
-      // Пересоздаваемые индексы у сохранённых таблиц очередей убираем до createAll(),
-      // т.к. Drift генерирует CREATE INDEX без IF NOT EXISTS.
-      await customStatement('DROP INDEX IF EXISTS offline_outbox_scope_status');
-      // createAll создаёт только отсутствующие таблицы (IF NOT EXISTS),
-      // уцелевшие очереди не трогает.
-      await m.createAll();
-      await _upgradeTableColumns(m, pendingChanges);
-      await _upgradeTableColumns(m, offlineOutbox);
-    },
+
+      // Drift генерирует CREATE INDEX без IF NOT EXISTS. Досоздаём только
+      // отсутствующие индексы после обновления всех зависимых колонок.
+      final rows = await customSelect(
+        "SELECT name FROM sqlite_master WHERE type = 'index'",
+      ).get();
+      final existing = rows.map((row) => row.read<String>('name')).toSet();
+      for (final index in allSchemaEntities.whereType<Index>()) {
+        if (!existing.contains(index.entityName)) await m.createIndex(index);
+      }
+    }),
   );
 
-  /// Досоздаёт колонки сохранённой таблицы очереди без её пересоздания.
+  /// Добавляет отсутствующие колонки, сохраняя строки текущей таблицы.
   Future<void> _upgradeTableColumns(Migrator m, TableInfo table) async {
     final rows = await customSelect(
       'PRAGMA table_info(${table.actualTableName})',

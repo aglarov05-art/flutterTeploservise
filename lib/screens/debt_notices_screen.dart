@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show DateFormat;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
@@ -17,6 +18,7 @@ import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/safe_filename.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
@@ -26,6 +28,192 @@ import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
 import 'debt_recovery_guide_screen.dart';
 import 'whatsapp_broadcast_screen.dart';
+
+const _serviceLabels = {
+  'heating': 'Отопление',
+  'hot_water': 'Горячее водоснабжение',
+  'maintenance': 'Содержание и ремонт жилья',
+  'waste': 'Обращение с ТКО',
+  'odn_electricity': 'ОДН (электроэнергия)',
+  'odn_water': 'ОДН (водоснабжение)',
+  'extra': 'Дополнительные услуги',
+};
+
+double? _parseNoticeAmount(String input) {
+  final text = input.replaceAll(RegExp(r'\s+'), '').replaceAll(',', '.');
+  if (!RegExp(r'^\d+(?:\.\d{1,2})?$').hasMatch(text)) return null;
+  final amount = double.tryParse(text);
+  return amount != null && amount < 1e15 ? amount : null;
+}
+
+// Платёжный документ могли изменить после создания уведомления.
+// В печать и карточку выводим только согласованную с суммой разбивку.
+Map<String, num> _noticeBreakdown(Map<String, dynamic> notice) {
+  final raw = notice['debt_breakdown'] as Map<String, dynamic>? ?? {};
+  final lines = <String, num>{
+    for (final entry in raw.entries)
+      if (entry.value is num && entry.value != 0) entry.key: entry.value as num,
+  };
+  final total = lines.values.fold<int>(0, (s, v) => s + (v * 100).round());
+  final debt = notice['debt_amount'] as num? ?? 0;
+  return total == (debt * 100).round() ? lines : const {};
+}
+
+String _noticeServiceLabel(MapEntry<String, num> entry) {
+  final label = _serviceLabels[entry.key] ?? entry.key;
+  return entry.value < 0 ? '$label (переплата)' : label;
+}
+
+String _formatPeriod(DateTime d) {
+  const months = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  return '${months[d.month]} ${d.year}';
+}
+
+String _periodText(Map<String, dynamic> n) {
+  final from = DateTime.tryParse(n['period_from'] as String? ?? '');
+  final to = DateTime.tryParse(n['period_to'] as String? ?? '');
+  if (from != null && to != null && (from.year != to.year || from.month != to.month)) {
+    return '${_formatPeriod(from)} — ${_formatPeriod(to)}';
+  }
+  if (to != null) return _formatPeriod(to);
+  if (from != null) return 'с ${_formatPeriod(from)}';
+  return '—';
+}
+
+/// Каждый документ начинается с отдельного листа, длинный текст продолжается на следующем.
+Future<({Uint8List bytes, String fileName})> generateDebtNoticesPdf(
+    List<Map<String, dynamic>> notices) async {
+  // Загружаем кириллический шрифт
+  final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
+  final ttf = pw.Font.ttf(fontData);
+  final bold = pw.Font.ttf(await rootBundle.load('assets/fonts/Roboto-Bold.ttf'));
+
+  final pdf = pw.Document(
+    theme: pw.ThemeData.withFont(base: ttf, bold: bold),
+  );
+
+  for (final n in notices) {
+    final type = n['notice_type'] as String? ?? 'warning';
+    final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
+    final breakdown = _noticeBreakdown(n);
+    final title = switch (type) {
+      'warning' => 'УВЕДОМЛЕНИЕ О ЗАДОЛЖЕННОСТИ',
+      'pretrial' => 'ДОСУДЕБНАЯ ПРЕТЕНЗИЯ',
+      _ => 'УВЕДОМЛЕНИЕ О ПОДГОТОВКЕ ОБРАЩЕНИЯ В СУД',
+    };
+    var textContent = (n['text_content'] as String? ?? '').trim();
+    if (textContent.startsWith('$title\n') || textContent == title) {
+      textContent = textContent.substring(title.length).trimLeft();
+    }
+    final issued = DateTime.tryParse(n['issued_date'] as String? ?? '');
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.all(40),
+        theme: pw.ThemeData.withFont(base: ttf, bold: bold),
+        build: (context) => [
+          // Заголовок
+          pw.Center(
+            child: pw.Text(
+              title,
+              style: pw.TextStyle(font: bold, fontSize: 16),
+            ),
+          ),
+          pw.SizedBox(height: 6),
+          pw.Center(
+            child: pw.Text(
+              issued == null ? '—' : 'от ${DateFormat('dd.MM.yyyy').format(issued)}',
+              style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.grey700),
+            ),
+          ),
+          pw.SizedBox(height: 20),
+          pw.Divider(thickness: 1.5),
+          pw.SizedBox(height: 14),
+
+          // Данные
+          if (!textContent.contains('Кому:') && !textContent.contains('Должник:'))
+            _pdfInfoRow('Получатель:', n['fio'] ?? '—', ttf),
+          _pdfInfoRow('Лицевой счёт:', n['account_number'] ?? '—', ttf),
+          if (!textContent.contains('Адрес:'))
+            _pdfInfoRow('Адрес:', n['address'] ?? '—', ttf),
+          if (!textContent.contains('Период задолженности:') && !textContent.contains('Расчётный период:'))
+            _pdfInfoRow('Период:', _periodText(n), ttf),
+          pw.SizedBox(height: 14),
+
+          // Сумма
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('ОБЩАЯ ЗАДОЛЖЕННОСТЬ:', style: pw.TextStyle(font: bold, fontSize: 13)),
+              pw.Text('${debt.toStringAsFixed(2).replaceAll('.', ',')} руб.', style: pw.TextStyle(font: bold, fontSize: 13)),
+            ],
+          ),
+          pw.SizedBox(height: 12),
+
+          // Разбивка для pretrial и court
+          if (type != 'warning' && breakdown.isNotEmpty &&
+              !textContent.contains('Разбивка по услугам:')) ...[
+            pw.Text('Разбивка по услугам:', style: pw.TextStyle(font: bold, fontSize: 11)),
+            pw.SizedBox(height: 6),
+            pw.Table(
+              border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+              columnWidths: {
+                0: const pw.FlexColumnWidth(3),
+                1: const pw.FlexColumnWidth(1),
+              },
+              children: [
+                pw.TableRow(
+                  decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+                  children: [
+                    pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Услуга', style: pw.TextStyle(font: bold, fontSize: 10))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Долг', style: pw.TextStyle(font: bold, fontSize: 10), textAlign: pw.TextAlign.right)),
+                  ],
+                ),
+                ...breakdown.entries.map((e) => pw.TableRow(
+                  children: [
+                    pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text(_noticeServiceLabel(e), style: pw.TextStyle(font: ttf, fontSize: 10))),
+                    pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('${e.value.toStringAsFixed(2).replaceAll('.', ',')} р.', style: pw.TextStyle(font: ttf, fontSize: 10), textAlign: pw.TextAlign.right)),
+                  ],
+                )),
+              ],
+            ),
+            pw.SizedBox(height: 14),
+          ],
+
+          // Текст
+          if (textContent.isNotEmpty) ...[
+            pw.Divider(),
+            pw.SizedBox(height: 8),
+            pw.Text(
+              textContent,
+              overflow: pw.TextOverflow.span,
+              style: pw.TextStyle(font: ttf, fontSize: 11, lineSpacing: 2),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  final fileName = notices.length == 1
+      ? 'notice_${notices[0]['account_number'] ?? 'debt'}_${DateTime.now().millisecondsSinceEpoch}.pdf'
+      : 'notices_${notices.length}_${DateTime.now().millisecondsSinceEpoch}.pdf';
+  return (bytes: await pdf.save(), fileName: safeFileName(fileName));
+}
+
+pw.Widget _pdfInfoRow(String label, String value, pw.Font ttf) {
+  return pw.Padding(
+    padding: const pw.EdgeInsets.symmetric(vertical: 2),
+    child: pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.SizedBox(width: 120, child: pw.Text(label, style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.grey700))),
+        pw.Expanded(child: pw.Text(value, style: pw.TextStyle(font: ttf, fontSize: 10, fontWeight: pw.FontWeight.bold))),
+      ],
+    ),
+  );
+}
 
 /// Экран уведомлений о задолженности — переработанный.
 /// Разные шаблоны карточек по типам, массовые операции, PDF, WhatsApp.
@@ -90,16 +278,6 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       _ => Colors.grey,
     };
   }
-
-  // Метки услуг для разбивки
-  static const Map<String, String> _serviceLabels = {
-    'heating': 'Отопление',
-    'hot_water': 'Горячая вода',
-    'maintenance': 'Техобслуживание',
-    'waste': 'ТБО',
-    'odn_electricity': 'ОДН электр.',
-    'odn_water': 'ОДН вода',
-  };
 
   @override
   void initState() {
@@ -971,8 +1149,8 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   Widget _buildPretrialContent(Map<String, dynamic> n, ThemeData theme) {
     final red = AppTheme.red(context);
     final isDark = theme.brightness == Brightness.dark;
-    final breakdown = n['debt_breakdown'] as Map<String, dynamic>? ?? {};
-    final services = breakdown.entries.where((e) => (e.value as num?)?.toDouble() != null && (e.value as num).toDouble() > 0).toList();
+    final breakdown = _noticeBreakdown(n);
+    final services = breakdown.entries;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
@@ -1008,12 +1186,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                     const SizedBox(width: 18),
                     Expanded(
                       child: Text(
-                        _serviceLabels[e.key] ?? e.key,
+                        _noticeServiceLabel(e),
                         style: TextStyle(fontSize: 11.5, color: theme.colorScheme.onSurface.withAlpha(170)),
                       ),
                     ),
                     Text(
-                      '${(e.value as num).toDouble().toStringAsFixed(2)} ₽',
+                      '${e.value.toStringAsFixed(2)} ₽',
                       style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: red),
                     ),
                   ],
@@ -1033,9 +1211,8 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 
   Widget _buildCourtContent(Map<String, dynamic> n, ThemeData theme) {
     final isDark = theme.brightness == Brightness.dark;
-    final breakdown = n['debt_breakdown'] as Map<String, dynamic>? ?? {};
+    final breakdown = _noticeBreakdown(n);
     final totalFromBreakdown = breakdown.values
-        .whereType<num>()
         .fold<double>(0, (s, v) => s + v.toDouble());
 
     return Padding(
@@ -1057,7 +1234,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 SizedBox(width: 5),
                 Expanded(
                   child: Text(
-                    'Подготовка искового заявления',
+                    'Подготовка обращения в суд',
                     style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppTheme.systemPurple),
                   ),
                 ),
@@ -1065,8 +1242,9 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             ),
             const SizedBox(height: 6),
             _legalRef('Ст. 153, 155 ЖК РФ', 'обязанность оплаты', theme),
-            _legalRef('П. 14 ст. 155 ЖК РФ', 'начисление пени', theme),
-            _legalRef('Ст. 122 ГПК РФ', 'судебный приказ', theme),
+            _legalRef('Ч. 14 ст. 155 ЖК РФ', 'начисление пени', theme),
+            if ((n['debt_amount'] as num? ?? 0) <= 500000)
+              _legalRef('Ст. 121, 122 ГПК РФ', 'судебный приказ', theme),
             const SizedBox(height: 6),
             if (totalFromBreakdown > 0)
               Text(
@@ -1097,15 +1275,6 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     );
   }
 
-  String _periodText(Map<String, dynamic> n) {
-    final from = n['period_from'] as String?;
-    final to = n['period_to'] as String?;
-    if (from != null && to != null) return '$from — $to';
-    if (to != null) return to;
-    if (from != null) return from;
-    return '—';
-  }
-
   // ═══════════════════════════════════════════════════════════════════
   //  ДЕТАЛЬНЫЙ ПРОСМОТР (bottom sheet)
   // ═══════════════════════════════════════════════════════════════════
@@ -1117,7 +1286,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final status = n['status'] as String? ?? 'draft';
     final color = _typeColor(context, type);
     final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
-    final breakdown = n['debt_breakdown'] as Map<String, dynamic>? ?? {};
+    final breakdown = _noticeBreakdown(n);
     final textContent = n['text_content'] as String?;
     final accId = (n['account_id'] as num?)?.toInt();
     final legalCase = LegalCaseSummary.tryFromDynamic(n['legal_case']);
@@ -1282,15 +1451,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                         padding: const EdgeInsets.all(14),
                         child: Column(
                           children: breakdown.entries
-                              .where((e) => (e.value as num?)?.toDouble() != null && (e.value as num).toDouble() > 0)
                               .map((e) => Padding(
                                     padding: const EdgeInsets.only(bottom: 6),
                                     child: Row(
                                       children: [
                                         Container(width: 4, height: 16, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2))),
                                         const SizedBox(width: 8),
-                                        Expanded(child: Text(_serviceLabels[e.key] ?? e.key, style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurface))),
-                                        Text('${(e.value as num).toDouble().toStringAsFixed(2)} ₽', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: red)),
+                                        Expanded(child: Text(_noticeServiceLabel(e), style: TextStyle(fontSize: 13, color: theme.colorScheme.onSurface))),
+                                        Text('${e.value.toStringAsFixed(2)} ₽', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: red)),
                                       ],
                                     ),
                                   ))
@@ -1392,135 +1560,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   //  PDF ГЕНЕРАЦИЯ
   // ═══════════════════════════════════════════════════════════════════
 
-  Future<({Uint8List bytes, String fileName})> _generatePdfBytesForNotices(
-      List<Map<String, dynamic>> notices) async {
-    // Загружаем кириллический шрифт
-    final fontData = await rootBundle.load('assets/fonts/Roboto-Regular.ttf');
-    final ttf = pw.Font.ttf(fontData);
-
-    final pdf = pw.Document(
-      theme: pw.ThemeData.withFont(base: ttf, bold: ttf),
-    );
-
-    for (final n in notices) {
-      final type = n['notice_type'] as String? ?? 'warning';
-      final debt = (n['debt_amount'] as num?)?.toDouble() ?? 0;
-      final breakdown = n['debt_breakdown'] as Map<String, dynamic>? ?? {};
-      final textContent = n['text_content'] as String?;
-
-      pdf.addPage(
-        pw.Page(
-          pageFormat: PdfPageFormat.a4,
-          margin: const pw.EdgeInsets.all(40),
-          theme: pw.ThemeData.withFont(base: ttf, bold: ttf),
-          build: (pw.Context context) {
-            return pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                // Заголовок
-                pw.Center(
-                  child: pw.Text(
-                    type == 'warning' ? 'УВЕДОМЛЕНИЕ О ЗАДОЛЖЕННОСТИ'
-                      : type == 'pretrial' ? 'ДОСУДЕБНАЯ ПРЕТЕНЗИЯ'
-                      : 'СУДЕБНОЕ УВЕДОМЛЕНИЕ',
-                    style: pw.TextStyle(font: ttf, fontSize: 18, fontWeight: pw.FontWeight.bold),
-                  ),
-                ),
-                pw.SizedBox(height: 6),
-                pw.Center(
-                  child: pw.Text(
-                    'от ${n['issued_date'] ?? '—'}',
-                    style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.grey700),
-                  ),
-                ),
-                pw.SizedBox(height: 20),
-                pw.Divider(thickness: 1.5),
-                pw.SizedBox(height: 14),
-
-                // Данные
-                _pdfInfoRow('Кому:', n['fio'] ?? '—', ttf),
-                _pdfInfoRow('Лицевой счёт:', n['account_number'] ?? '—', ttf),
-                _pdfInfoRow('Адрес:', n['address'] ?? '—', ttf),
-                _pdfInfoRow('Период:', _periodText(n), ttf),
-                pw.SizedBox(height: 14),
-
-                // Сумма
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  children: [
-                    pw.Text('ОБЩАЯ ЗАДОЛЖЕННОСТЬ:', style: pw.TextStyle(font: ttf, fontSize: 14, fontWeight: pw.FontWeight.bold)),
-                    pw.Text('${debt.toStringAsFixed(2)} руб.', style: pw.TextStyle(font: ttf, fontSize: 14, fontWeight: pw.FontWeight.bold)),
-                  ],
-                ),
-                pw.SizedBox(height: 12),
-
-                // Разбивка для pretrial и court
-                if ((type == 'pretrial' || type == 'court') && breakdown.isNotEmpty) ...[
-                  pw.Text('Разбивка по услугам:', style: pw.TextStyle(font: ttf, fontSize: 11, fontWeight: pw.FontWeight.bold)),
-                  pw.SizedBox(height: 6),
-                  pw.Table(
-                    border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
-                    columnWidths: {
-                      0: const pw.FlexColumnWidth(3),
-                      1: const pw.FlexColumnWidth(1),
-                    },
-                    children: [
-                      pw.TableRow(
-                        decoration: const pw.BoxDecoration(color: PdfColors.grey200),
-                        children: [
-                          pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Услуга', style: pw.TextStyle(font: ttf, fontWeight: pw.FontWeight.bold, fontSize: 10))),
-                          pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('Долг', style: pw.TextStyle(font: ttf, fontWeight: pw.FontWeight.bold, fontSize: 10), textAlign: pw.TextAlign.right)),
-                        ],
-                      ),
-                      ...breakdown.entries.where((e) => (e.value as num?)?.toDouble() != null && (e.value as num).toDouble() > 0).map((e) => pw.TableRow(
-                        children: [
-                          pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text(_serviceLabels[e.key] ?? e.key, style: pw.TextStyle(font: ttf, fontSize: 10))),
-                          pw.Padding(padding: const pw.EdgeInsets.all(6), child: pw.Text('${(e.value as num).toDouble().toStringAsFixed(2)} р.', style: pw.TextStyle(font: ttf, fontSize: 10), textAlign: pw.TextAlign.right)),
-                        ],
-                      )),
-                    ],
-                  ),
-                  pw.SizedBox(height: 14),
-                ],
-
-                // Текст
-                if (textContent != null && textContent.isNotEmpty) ...[
-                  pw.Divider(),
-                  pw.SizedBox(height: 8),
-                  pw.Text(textContent, style: pw.TextStyle(font: ttf, fontSize: 10, lineSpacing: 4)),
-                ],
-              ],
-            );
-          },
-        ),
-      );
-    }
-
-    final fileName = notices.length == 1
-        ? 'notice_${notices[0]['account_number'] ?? 'debt'}_${DateTime.now().millisecondsSinceEpoch}.pdf'
-        : 'notices_${notices.length}_${DateTime.now().millisecondsSinceEpoch}.pdf';
-    return (bytes: await pdf.save(), fileName: fileName);
-  }
-
   Future<File> _generatePdfForNotices(List<Map<String, dynamic>> notices) async {
-    final generated = await _generatePdfBytesForNotices(notices);
+    final generated = await generateDebtNoticesPdf(notices);
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/${generated.fileName}');
     await file.writeAsBytes(generated.bytes);
     return file;
-  }
-
-  pw.Widget _pdfInfoRow(String label, String value, pw.Font ttf) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 2),
-      child: pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: [
-          pw.SizedBox(width: 120, child: pw.Text(label, style: pw.TextStyle(font: ttf, fontSize: 10, color: PdfColors.grey700))),
-          pw.Expanded(child: pw.Text(value, style: pw.TextStyle(font: ttf, fontSize: 10, fontWeight: pw.FontWeight.bold))),
-        ],
-      ),
-    );
   }
 
   // ═══════════════════════════════════════════════════════════════════
@@ -1543,7 +1588,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   Future<void> _exportSinglePdf(Map<String, dynamic> n) async {
     try {
       if (kIsWeb) {
-        final generated = await _generatePdfBytesForNotices([n]);
+        final generated = await generateDebtNoticesPdf([n]);
         await FileExportHelper.exportBytes(
           bytes: generated.bytes,
           fileName: generated.fileName,
@@ -1569,7 +1614,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     if (_selectedIds.isEmpty) return;
     try {
       if (kIsWeb) {
-        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        final generated = await generateDebtNoticesPdf(_selectedNotices);
         await FileExportHelper.exportBytes(
           bytes: generated.bytes,
           fileName: generated.fileName,
@@ -1595,7 +1640,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     if (_selectedIds.isEmpty) return;
     try {
       if (kIsWeb) {
-        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        final generated = await generateDebtNoticesPdf(_selectedNotices);
         await FileExportHelper.exportBytes(
           bytes: generated.bytes,
           fileName: generated.fileName,
@@ -1621,7 +1666,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     try {
       final phone = (n['phone'] as String?)?.replaceAll(RegExp(r'[^0-9]'), '') ?? '';
       if (kIsWeb) {
-        final generated = await _generatePdfBytesForNotices([n]);
+        final generated = await generateDebtNoticesPdf([n]);
         await FileExportHelper.exportBytes(
           bytes: generated.bytes,
           fileName: generated.fileName,
@@ -1679,7 +1724,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     if (_selectedIds.isEmpty) return;
     try {
       if (kIsWeb) {
-        final generated = await _generatePdfBytesForNotices(_selectedNotices);
+        final generated = await generateDebtNoticesPdf(_selectedNotices);
         await FileExportHelper.exportBytes(
           bytes: generated.bytes,
           fileName: generated.fileName,
@@ -1737,18 +1782,15 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   // ═══════════════════════════════════════════════════════════════════
 
   String _defaultAnnouncementTitleForNotices(List<Map<String, dynamic>> list) {
-    if (list.isEmpty) return 'Досудебное уведомление о задолженности';
     final types = list.map((n) => (n['notice_type'] as String?) ?? 'warning').toSet();
     if (types.length == 1) {
       final only = types.first;
       if (only == 'pretrial') return 'Досудебное уведомление о задолженности';
-      if (only == 'court') return 'Судебное уведомление о задолженности';
+      if (only == 'court') return 'Уведомление о подготовке обращения в суд';
       return 'Уведомление о задолженности';
     }
-    if (types.contains('pretrial')) {
-      return 'Досудебное уведомление о задолженности';
-    }
-    return 'Уведомление о задолженности';
+    // В смешанной выборке заголовок подбирает сервер для каждого типа.
+    return '';
   }
 
   String _extractDioError(Object e) {
@@ -1888,6 +1930,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     DateTime period = DateTime(DateTime.now().year, DateTime.now().month, 1);
     String noticeType = defaultSendAnnouncement ? 'pretrial' : 'warning';
     final minDebtCtrl = TextEditingController(text: '100');
+    String? minDebtError;
     final canSendAnnouncements = ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
@@ -1897,6 +1940,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, ss) => AlertDialog(
+          scrollable: true,
           icon: IosSquircleIcon(icon: Icons.flash_on_rounded, color: AppTheme.orange(ctx), size: 46),
           title: const Text('Массовое формирование'),
           content: SizedBox(
@@ -1922,7 +1966,16 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(controller: minDebtCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Мин. долг (₽)', isDense: true, prefixIcon: Icon(Icons.money_off_rounded, size: 19))),
+              TextField(
+                controller: minDebtCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: 'Мин. долг (₽)',
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.money_off_rounded, size: 19),
+                  errorText: minDebtError,
+                ),
+              ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: noticeType,
@@ -1951,7 +2004,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
             FilledButton.icon(
-              onPressed: () => Navigator.pop(ctx, true),
+              onPressed: () {
+                if (_parseNoticeAmount(minDebtCtrl.text) == null) {
+                  ss(() => minDebtError = 'Введите сумму от 0 с точностью до копеек');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
               icon: const Icon(Icons.flash_on_rounded),
               label: const Text('Сформировать'),
             ),
@@ -1965,7 +2024,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       final dio = ref.read(dioProvider);
       final resp = await dio.post('/debt-notices/mass-create', data: {
         'period_date': period.toIso8601String().substring(0, 10),
-        'min_debt': double.tryParse(minDebtCtrl.text) ?? 100,
+        'min_debt': _parseNoticeAmount(minDebtCtrl.text)!,
         'notice_type': noticeType,
       });
       final created = (resp.data?['created'] as num?)?.toInt() ?? 0;
@@ -2007,17 +2066,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     }
   }
 
-  String _formatPeriod(DateTime d) {
-    const months = ['', 'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
-    return '${months[d.month]} ${d.year}';
-  }
-
   Future<void> _edit(Map<String, dynamic>? existing) async {
     final isNew = existing == null;
     String noticeType = (existing?['notice_type'] as String?) ?? 'warning';
     final debtCtrl = TextEditingController(text: existing?['debt_amount']?.toString() ?? '');
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
     int? accountId = existing?['account_id'] as int?;
+    String? periodTo = existing?['period_to'] as String?;
+    String? debtError;
     String accountLabel = existing != null ? '${existing['fio'] ?? ''} (ЛС: ${existing['account_number'] ?? ''})' : 'Выберите ЛС';
 
     final result = await showDialog<bool>(
@@ -2031,12 +2087,12 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               if (isNew) ...[
                 InkWell(
                   borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-                  onTap: () => _pickAccount(ctx, (id, label, debt) => ss(() {
+                  onTap: () => _pickAccount(ctx, (id, label, debt, period) => ss(() {
                     accountId = id;
                     accountLabel = label;
-                    if (debt > 0 && debtCtrl.text.isEmpty) {
-                      debtCtrl.text = debt.toStringAsFixed(2);
-                    }
+                    periodTo = period;
+                    debtError = null;
+                    debtCtrl.text = debt > 0 ? debt.toStringAsFixed(2) : '';
                   })),
                   child: InputDecorator(
                     decoration: const InputDecoration(labelText: 'Лицевой счёт *', isDense: true, prefixIcon: Icon(Icons.person_rounded, size: 19)),
@@ -2045,8 +2101,18 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 ),
                 const SizedBox(height: 12),
               ],
-              TextField(controller: debtCtrl, keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Сумма задолженности *', isDense: true, prefixIcon: Icon(Icons.money_off_rounded, size: 19), suffixText: '₽')),
+              TextField(
+                controller: debtCtrl,
+                keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                decoration: InputDecoration(
+                  labelText: 'Сумма задолженности *',
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.money_off_rounded, size: 19),
+                  suffixText: '₽',
+                  errorText: debtError,
+                  helperText: periodTo == null ? null : 'Период ПД: ${_periodText({'period_to': periodTo})}',
+                ),
+              ),
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: noticeType,
@@ -2055,32 +2121,43 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                 onChanged: (v) => ss(() => noticeType = v!),
               ),
               const SizedBox(height: 12),
+              if (!isNew)
+                const Text(
+                  'При изменении суммы или типа текст уведомления будет сформирован заново.',
+                  style: TextStyle(fontSize: 12),
+                ),
               TextField(controller: noteCtrl, maxLines: 3, decoration: const InputDecoration(labelText: 'Примечание', isDense: true)),
             ])),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(isNew ? 'Создать' : 'Сохранить')),
+            FilledButton(
+              onPressed: () {
+                if (isNew && accountId == null) {
+                  ss(() => debtError = 'Выберите лицевой счёт');
+                  return;
+                }
+                if ((_parseNoticeAmount(debtCtrl.text) ?? 0) <= 0) {
+                  ss(() => debtError = 'Введите сумму больше нуля с точностью до копеек');
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: Text(isNew ? 'Создать' : 'Сохранить'),
+            ),
           ],
         ),
       ),
     );
     if (result != true) return;
-    if (isNew && accountId == null) {
-      if (mounted) _showSnack('❌ Выберите ЛС', AppTheme.red(context));
-      return;
-    }
-    final debtValue = double.tryParse(debtCtrl.text) ?? 0;
-    if (isNew && debtValue <= 0) {
-      if (mounted) _showSnack('❌ Укажите сумму задолженности больше 0', AppTheme.red(context));
-      return;
-    }
+    final debtValue = _parseNoticeAmount(debtCtrl.text)!;
 
     try {
       final dio = ref.read(dioProvider);
       if (isNew) {
         await dio.post('/debt-notices/', data: {
           'account_id': accountId,
+          'period_to': ?periodTo,
           'debt_amount': debtValue,
           'notice_type': noticeType,
           'issued_date': DateTime.now().toIso8601String().substring(0, 10),
@@ -2089,6 +2166,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       } else {
         await dio.put('/debt-notices/${existing['id']}', data: {
           'notice_type': noticeType,
+          if (debtValue != existing['debt_amount']) 'debt_amount': debtValue,
           'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
         });
       }
@@ -2113,7 +2191,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     }
   }
 
-  Future<void> _pickAccount(BuildContext ctx, void Function(int, String, double) onPick) async {
+  Future<void> _pickAccount(BuildContext ctx, void Function(int, String, double, String?) onPick) async {
     if (_isPickerOpen) return;
     _isPickerOpen = true;
 
@@ -2163,7 +2241,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
 class _AccountPickerDialog extends StatefulWidget {
   final List<Map<String, dynamic>>? cachedAccounts;
   final dynamic dio;
-  final void Function(int, String, double) onPick;
+  final void Function(int, String, double, String?) onPick;
   final void Function(List<Map<String, dynamic>>) onAccountsLoaded;
 
   const _AccountPickerDialog({
@@ -2316,8 +2394,10 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
                           title: Text('${a['fio'] ?? ''} (ЛС: ${a['account_number'] ?? ''})', style: const TextStyle(fontSize: 13)),
                           subtitle: Text(a['address'] ?? '', style: const TextStyle(fontSize: 11)),
                           onTap: () async {
-                            Navigator.pop(context);
+                            if (_isLoading) return;
+                            setState(() => _isLoading = true);
                             double debt = 0;
+                            String? period;
                             try {
                               final pdResp = await widget.dio.get('/payment-documents/', queryParameters: {
                                 'account_id': a['id'],
@@ -2326,15 +2406,21 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
                               if (pdResp.statusCode == 200) {
                                 final docs = pdResp.data is List ? pdResp.data as List : (pdResp.data['items'] ?? []) as List;
                                 if (docs.isNotEmpty) {
-                                  final doc = docs.last as Map<String, dynamic>;
-                                  debt = [
-                                    'debt_heating_end', 'debt_hot_water_end', 'debt_maintenance_end',
-                                    'debt_waste_end', 'debt_odn_electricity_end', 'debt_odn_water_end',
-                                  ].fold<double>(0, (sum, key) => sum + ((doc[key] as num?)?.toDouble() ?? 0));
+                                  final doc = docs.first as Map<String, dynamic>;
+                                  period = doc['period_date'] as String?;
+                                  debt = (doc['total_debt_end'] as num?)?.toDouble() ??
+                                      _serviceLabels.keys.fold<double>(
+                                        0,
+                                        (sum, key) => sum + ((doc['debt_${key}_end'] as num?) ?? 0),
+                                      );
                                 }
                               }
-                            } catch (_) {}
-                            widget.onPick(a['id'] as int, '${a['fio']} (ЛС: ${a['account_number']})', debt);
+                            } on DioException {
+                              // При недоступности ПД сумму можно ввести вручную.
+                            }
+                            if (!context.mounted || ModalRoute.of(context)?.isCurrent != true) return;
+                            widget.onPick(a['id'] as int, '${a['fio'] ?? ''} (ЛС: ${a['account_number'] ?? ''})', debt, period);
+                            Navigator.pop(context);
                           },
                         );
                       },
@@ -2418,7 +2504,9 @@ class _MassSendAnnouncementsDialogState
         : (widget.draftNotices.isNotEmpty ? 'drafts' : 'all');
     final initialTargets = _resolveTargets(_scope);
     _titleCtrl = TextEditingController(
-      text: widget.defaultTitleFor(initialTargets),
+      text: _isPreselected && initialTargets.length != widget.preselectedIds!.length
+          ? ''
+          : widget.defaultTitleFor(initialTargets),
     );
     _skipAlreadySent = initialTargets.isEmpty
         ? true
@@ -2510,14 +2598,13 @@ class _MassSendAnnouncementsDialogState
         .whereType<num>()
         .map((x) => x.toInt())
         .toSet();
-    final effectiveCount = _isPreselected
-        ? (targets.isNotEmpty ? targets.length : widget.preselectedIds!.length)
-        : targets.length;
+    final effectiveCount = _isPreselected ? widget.preselectedIds!.length : targets.length;
+    final allLoaded = targets.length == effectiveCount;
     final unsentCount = targets
         .where((n) => n['status'] != 'sent' && n['status'] != 'delivered')
         .length;
     final sendableCount =
-        _skipAlreadySent && targets.isNotEmpty ? unsentCount : effectiveCount;
+        _skipAlreadySent && allLoaded ? unsentCount : effectiveCount;
     final totalDebt = targets.fold<double>(
       0,
       (s, n) => s + ((n['debt_amount'] as num?)?.toDouble() ?? 0),
@@ -2599,8 +2686,8 @@ class _MassSendAnnouncementsDialogState
                     const SizedBox(height: 4),
                     Text(
                       'Уведомлений: $effectiveCount'
-                      '${uniqueAccIds.isNotEmpty ? ' · Уникальных ЛС: ${uniqueAccIds.length}' : ''}'
-                      '${totalDebt > 0 ? ' · Долг: ${totalDebt.toStringAsFixed(2)} ₽' : ''}',
+                      '${allLoaded && uniqueAccIds.isNotEmpty ? ' · Уникальных ЛС: ${uniqueAccIds.length}' : ''}'
+                      '${allLoaded && totalDebt > 0 ? ' · Долг: ${totalDebt.toStringAsFixed(2)} ₽' : ''}',
                       style: const TextStyle(fontSize: 12),
                     ),
                   ],
@@ -2677,7 +2764,7 @@ class _MassSendAnnouncementsDialogState
                   style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                 ),
                 subtitle: const Text(
-                  'Каждый жилец увидит своё досудебное уведомление с суммой долга и разбивкой по услугам',
+                  'Каждый жилец увидит текст своего уведомления',
                   style: TextStyle(fontSize: 11),
                 ),
                 value: _usePersonalText,

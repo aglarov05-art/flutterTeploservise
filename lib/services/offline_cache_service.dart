@@ -19,6 +19,7 @@ import 'realtime_scopes.dart';
 import 'tenant_service.dart';
 import 'location_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'snapshot_pagination.dart';
 import 'offline_cache_store.dart';
 import 'permission_service.dart';
 import 'user_service.dart';
@@ -993,6 +994,8 @@ class OfflineCacheService {
     if (!_hasPermission(permission)) return;
     final accounts = collection == OfflineCollections.account;
     final docs = collection == OfflineCollections.paymentDocument;
+    final companyCursor = collection == OfflineCollections.managementCompany
+        ? SnapshotCursor(limit: limit, company: true) : null;
     final token = _store.version(path);
     final stage = 'stage:${const Uuid().v4()}';
     final seen = <String>{};
@@ -1009,8 +1012,7 @@ class OfflineCacheService {
               'sort_by': 'account_number',
               'sort_order': 'asc',
             },
-            'skip': skip,
-            'limit': limit,
+            ...companyCursor?.parameters ?? {'skip': skip, 'limit': limit},
           },
           options: _noStore,
           cancelToken: _token,
@@ -1022,6 +1024,7 @@ class OfflineCacheService {
         final data = response.data;
         final items = docs && data is Map ? data['items'] : data;
         if (items is! List) throw FormatException('Invalid $collection page');
+        companyCursor?.advance(items);
         final records = switch (collection) {
           OfflineCollections.account => OfflineResolver.accountRecords(items),
           OfflineCollections.paymentDocument => OfflineResolver.paymentDocRecords(items),

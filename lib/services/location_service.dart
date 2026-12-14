@@ -8,6 +8,7 @@ import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
 import 'tenant_service.dart';
 import '../utils/api_json.dart';
@@ -54,39 +55,17 @@ class LocationService {
 
   Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) {
     return _allLocationsFlight.run(
-      fetch: (checkCurrent) async {
-        final allLocations = <SavedLocationResponse>[];
-        final ids = <int>{};
-        int skip = 0;
-        const int limit = 500;
-
-        while (true) {
-          final response = await _dio.get('/locations/', queryParameters: {
-            'skip': skip,
-            'limit': limit,
-            // Reconcile сверяет весь справочник. Снятые дома и их данные
-            // должны оставаться в Drift для просмотра без сети.
-            'off_balance': 'all',
-            if (forceRefresh) 'force_refresh': true,
-          });
-          checkCurrent();
-          if (response.extra[offlineCacheExtraKey] == true) {
-            throw StateError('Offline page is not an authoritative snapshot');
-          }
-          final batch = (response.data as List)
-              .map((e) => SavedLocationResponse.fromJson(e))
-              .toList();
-          if (batch.any((row) => !ids.add(row.id))) {
-            throw const FormatException('Pagination changed during refresh');
-          }
-          allLocations.addAll(batch);
-
-          if (batch.length < limit) break; // Last page
-          skip += limit;
-        }
-
-        return allLocations;
-      },
+      fetch: (checkCurrent) => readServerSnapshot(
+        _dio,
+        '/locations/',
+        checkCurrent: checkCurrent,
+        decode: SavedLocationResponse.fromJson,
+        query: {
+          // Reconciliation includes off-balance houses for offline access.
+          'off_balance': 'all',
+          if (forceRefresh) 'force_refresh': true,
+        },
+      ),
       install: (rows) async {
         await _syncRepository.upsertSavedLocations(rows);
         await _syncRepository.reconcileSavedLocations(rows.map((row) => row.id).toList());
@@ -107,9 +86,9 @@ class LocationService {
       if (q != null && q.isNotEmpty) 'q': q,
       'unassigned_only': unassignedOnly,
       // Только при выборе источника для привязки к котельной нужны
-      // снятые дома. Фильтруем на сервере до пагинации.
+      // снятые дома. Фильтруем на сервере до пагинации. Активный дом
+      // может быть без котельной даже у РСО после ручного возврата.
       'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
-      if (_hasRso && !unassignedOnly) 'assigned_only': true,
     });
     
     final locations = (response.data as List)

@@ -164,7 +164,7 @@ class MapData extends _$MapData {
     _fetching = null;
     _fetchRetryCount = 0;
     final syncRepo = ref.watch(syncRepositoryProvider);
-    final hasRso = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.hasRso));
+    final isRsoOnly = ref.watch(currentOrganizationFunctionProvider.select((fn) => fn.isRsoOnly));
     
     // 1. Subscribe to local DB streams for reactive updates
     final bhSub = syncRepo.watchAllBoilerHouses().listen((bhs) {
@@ -180,7 +180,7 @@ class MapData extends _$MapData {
     final locSub = syncRepo.watchAllLocations().listen((locs) {
       // До поиска и отбора по графу, чтобы ни один слой карты не включал
       // снятые дома, в том числе из кэша до миграции.
-      final activeLocs = locs.where((l) => !l.isOffBalanceFor(hasRso: hasRso)).toList();
+      final activeLocs = locs.where((l) => !l.isOffBalanceFor(isRsoOnly: isRsoOnly)).toList();
       if (!owner.mounted) return;
       _applyBatchUpdate((s) => _withRecomputedHighlights(
         s.copyWith(locations: activeLocs, isLoading: s.isLoading && _fetching != null && activeLocs.isEmpty),
@@ -555,13 +555,13 @@ List<String> mapSections(Ref ref) {
 
 /// Реактивный поток фотографий дома из Drift (`HousePhotos`).
 final housePhotosProvider =
-    StreamProvider.family<List<PhotoInfo>, int>((ref, houseId) {
+    StreamProvider.autoDispose.family<List<PhotoInfo>, int>((ref, houseId) {
   return ref.watch(syncRepositoryProvider).watchHousePhotos(houseId);
 });
 
 /// Реактивный поток фотографий котельной из Drift (`BoilerPhotos`).
 final boilerPhotosProvider =
-    StreamProvider.family<List<PhotoInfo>, int>((ref, boilerHouseId) {
+    StreamProvider.autoDispose.family<List<PhotoInfo>, int>((ref, boilerHouseId) {
   return ref.watch(syncRepositoryProvider).watchBoilerPhotos(boilerHouseId);
 });
 

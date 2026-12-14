@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 
 /// Максимальный размер файла скана чека (25 МБ — зеркалирует backend).
@@ -200,21 +201,6 @@ enum ReceiptRoundingMode {
   }
 }
 
-int? _parseInt(dynamic v) {
-  if (v == null) return null;
-  if (v is int) return v;
-  if (v is num) return v.toInt();
-  return int.tryParse(v.toString().trim());
-}
-
-double? _parseDouble(dynamic v) {
-  if (v == null) return null;
-  if (v is num) return v.toDouble();
-  final s = v.toString().trim().replaceAll(' ', '').replaceAll(',', '.');
-  if (s.isEmpty) return null;
-  return double.tryParse(s);
-}
-
 Map<String, dynamic> _asMap(dynamic v) {
   if (v is Map<String, dynamic>) return v;
   if (v is Map) return Map<String, dynamic>.from(v);
@@ -248,9 +234,9 @@ class ReceiptServiceLine {
     return ReceiptServiceLine(
       service: svc,
       label: rawLabel.isNotEmpty ? rawLabel : receiptServiceLabelRu(svc),
-      rate: _parseDouble(json['rate']),
-      monthlyCharge: _parseDouble(json['monthly_charge']),
-      paidAmount: _parseDouble(json['paid_amount']) ?? 0.0,
+      rate: asDoubleOrNull(json['rate']),
+      monthlyCharge: asDoubleOrNull(json['monthly_charge']),
+      paidAmount: asDoubleOrNull(json['paid_amount']) ?? 0.0,
     );
   }
 
@@ -302,7 +288,7 @@ class ReceiptMathCorrection {
       field: (json['field'] ?? '').toString(),
       service: json['service']?.toString(),
       ocrRaw: json['ocr_raw']?.toString(),
-      restoredValue: _parseDouble(json['restored_value'] ?? json['restored']),
+      restoredValue: asDoubleOrNull(json['restored_value'] ?? json['restored']),
       formula: json['formula']?.toString(),
       message: json['message']?.toString() ?? json['reason']?.toString(),
     );
@@ -385,10 +371,10 @@ class ReceiptMathValidation {
     ];
     return ReceiptMathValidation(
       valid: json['valid'] == true,
-      correctionsCount: _parseInt(json['corrections_count']) ?? corrections.length,
+      correctionsCount: asIntOrNull(json['corrections_count']) ?? corrections.length,
       corrections: corrections,
-      sumServicesMonthly: _parseDouble(json['sum_services_monthly']),
-      sumServicesPaid: _parseDouble(json['sum_services_paid']),
+      sumServicesMonthly: asDoubleOrNull(json['sum_services_monthly']),
+      sumServicesPaid: asDoubleOrNull(json['sum_services_paid']),
       totalPaidMatchesSum: json['total_paid_matches_sum'] is bool
           ? json['total_paid_matches_sum'] as bool
           : null,
@@ -427,11 +413,11 @@ class ReceiptDiffServiceBalance {
   ) {
     return ReceiptDiffServiceBalance(
       service: service,
-      debtStart: _parseDouble(json['debt_start']) ?? 0.0,
-      charged: _parseDouble(json['charged']) ?? 0.0,
-      paid: _parseDouble(json['paid']) ?? 0.0,
-      recalc: _parseDouble(json['recalc']) ?? 0.0,
-      debtEnd: _parseDouble(json['debt_end']) ?? 0.0,
+      debtStart: asDoubleOrNull(json['debt_start']) ?? 0.0,
+      charged: asDoubleOrNull(json['charged']) ?? 0.0,
+      paid: asDoubleOrNull(json['paid']) ?? 0.0,
+      recalc: asDoubleOrNull(json['recalc']) ?? 0.0,
+      debtEnd: asDoubleOrNull(json['debt_end']) ?? 0.0,
     );
   }
 }
@@ -475,7 +461,7 @@ class ReceiptDiffSnapshot {
     final rawTotals = _asMap(json['totals']);
     final totals = <String, double>{};
     rawTotals.forEach((key, val) {
-      final d = _parseDouble(val);
+      final d = asDoubleOrNull(val);
       if (d != null) totals[key] = d;
     });
 
@@ -488,8 +474,8 @@ class ReceiptDiffSnapshot {
       services: services,
       totals: totals,
       closedPeriodLabel: json['closed_period_label']?.toString(),
-      advanceAmount: _parseDouble(json['advance_amount']) ?? 0.0,
-      roundingResidual: _parseDouble(json['rounding_residual']) ?? 0.0,
+      advanceAmount: asDoubleOrNull(json['advance_amount']) ?? 0.0,
+      roundingResidual: asDoubleOrNull(json['rounding_residual']) ?? 0.0,
       affectedOperations: ops,
     );
   }
@@ -593,7 +579,7 @@ class ReceiptDiffState {
     Map<String, double> parseDoubleMap(dynamic raw) {
       final out = <String, double>{};
       _asMap(raw).forEach((k, v) {
-        final d = _parseDouble(v);
+        final d = asDoubleOrNull(v);
         if (d != null) out[k] = d;
       });
       return out;
@@ -604,9 +590,9 @@ class ReceiptDiffState {
       rawScenario: rawScen,
       canApply: json['can_apply'] == true,
       roundingMode: ReceiptRoundingMode.fromApi(json['rounding_mode']?.toString()),
-      accountId: _parseInt(json['account_id']),
+      accountId: asIntOrNull(json['account_id']),
       accountNumber: json['account_number']?.toString(),
-      targetDocId: _parseInt(json['target_doc_id']),
+      targetDocId: asIntOrNull(json['target_doc_id']),
       targetPeriodDate: json['target_period_date']?.toString(),
       effectivePayload: _asMap(json['effective_payload']),
       before: ReceiptDiffSnapshot.fromJson(_asMap(json['before'])),
@@ -777,10 +763,10 @@ class ReceiptReconcileItemModel {
       ocrParsed?['notice_number']?.toString();
 
   double? get effectiveTotalPaid =>
-      _parseDouble(diffPreview?.effectivePayload['total_paid']) ??
-      _parseDouble(editedPayload?['total_paid']) ??
+      asDoubleOrNull(diffPreview?.effectivePayload['total_paid']) ??
+      asDoubleOrNull(editedPayload?['total_paid']) ??
       recognizedTotalPaid ??
-      _parseDouble(ocrParsed?['total_paid']);
+      asDoubleOrNull(ocrParsed?['total_paid']);
 
   /// Список строк услуг (эффективный Diff → правки оператора → OCR).
   List<ReceiptServiceLine> get effectiveServices {
@@ -843,25 +829,25 @@ class ReceiptReconcileItemModel {
     final rawDocIds = _asList(json['applied_doc_ids_json']);
 
     return ReceiptReconcileItemModel(
-      id: _parseInt(json['id']) ?? 0,
-      organizationId: _parseInt(json['organization_id']),
-      batchId: _parseInt(json['batch_id']) ?? 0,
-      accountId: _parseInt(json['account_id']),
-      targetDocId: _parseInt(json['target_doc_id']),
+      id: asIntOrNull(json['id']) ?? 0,
+      organizationId: asIntOrNull(json['organization_id']),
+      batchId: asIntOrNull(json['batch_id']) ?? 0,
+      accountId: asIntOrNull(json['account_id']),
+      targetDocId: asIntOrNull(json['target_doc_id']),
       hasFile: json['has_file'] != false,
       fileOriginalName:
           (json['file_original_name'] ?? 'receipt.jpg').toString(),
       fileMimeType: (json['file_mime_type'] ?? 'image/jpeg').toString(),
-      fileSizeBytes: _parseInt(json['file_size_bytes']) ?? 0,
+      fileSizeBytes: asIntOrNull(json['file_size_bytes']) ?? 0,
       fileSha256: json['file_sha256']?.toString(),
       fileUrl: json['file_url']?.toString(),
       noticeNumber: json['notice_number']?.toString(),
       paymentDate: json['payment_date']?.toString(),
       periodFrom: json['period_from']?.toString(),
       periodTo: json['period_to']?.toString(),
-      recognizedTotalPaid: _parseDouble(json['recognized_total_paid']),
+      recognizedTotalPaid: asDoubleOrNull(json['recognized_total_paid']),
       ocrEngine: json['ocr_engine']?.toString(),
-      confidence: _parseDouble(json['confidence']),
+      confidence: asDoubleOrNull(json['confidence']),
       qrPayload: json['qr_payload_json'] is Map
           ? Map<String, dynamic>.from(json['qr_payload_json'] as Map)
           : null,
@@ -889,7 +875,7 @@ class ReceiptReconcileItemModel {
       appliedTxGroupIds: [for (final t in rawTx) t.toString()],
       appliedDocIds: [
         for (final d in rawDocIds)
-          if (_parseInt(d) != null) _parseInt(d)!,
+          if (asIntOrNull(d) != null) asIntOrNull(d)!,
       ],
       status: ReceiptReconcileStatus.fromApi(
         rawStatus,
@@ -897,9 +883,9 @@ class ReceiptReconcileItemModel {
       ),
       rawStatus: rawStatus,
       errorMessage: json['error_message']?.toString(),
-      appliedById: _parseInt(json['applied_by_id']),
+      appliedById: asIntOrNull(json['applied_by_id']),
       appliedAt: json['applied_at']?.toString(),
-      undoneById: _parseInt(json['undone_by_id']),
+      undoneById: asIntOrNull(json['undone_by_id']),
       undoneAt: json['undone_at']?.toString(),
       createdAt: json['created_at']?.toString(),
       updatedAt: json['updated_at']?.toString(),
@@ -1015,12 +1001,12 @@ class ReceiptReconcileBatchModel {
               ReceiptReconcileItemModel.fromJson(Map<String, dynamic>.from(it)),
         ];
     return ReceiptReconcileBatchModel(
-      id: _parseInt(json['id']) ?? 0,
-      organizationId: _parseInt(json['organization_id']),
-      createdById: _parseInt(json['created_by_id']),
+      id: asIntOrNull(json['id']) ?? 0,
+      organizationId: asIntOrNull(json['organization_id']),
+      createdById: asIntOrNull(json['created_by_id']),
       status: (json['status'] ?? 'ready').toString(),
-      totalFiles: _parseInt(json['total_files']) ?? parsedItems.length,
-      appliedCount: _parseInt(json['applied_count']) ?? 0,
+      totalFiles: asIntOrNull(json['total_files']) ?? parsedItems.length,
+      appliedCount: asIntOrNull(json['applied_count']) ?? 0,
       note: json['note']?.toString(),
       items: parsedItems,
       createdAt: json['created_at']?.toString(),
@@ -1073,9 +1059,9 @@ class ReceiptReconcileBatchListResponse {
           ReceiptReconcileBatchModel.fromJson(Map<String, dynamic>.from(b)),
     ];
     return ReceiptReconcileBatchListResponse(
-      total: _parseInt(json['total']) ?? items.length,
-      limit: _parseInt(json['limit']) ?? 30,
-      offset: _parseInt(json['offset']) ?? 0,
+      total: asIntOrNull(json['total']) ?? items.length,
+      limit: asIntOrNull(json['limit']) ?? 30,
+      offset: asIntOrNull(json['offset']) ?? 0,
       items: items,
     );
   }
@@ -1102,9 +1088,9 @@ class ReceiptReconcileItemListResponse {
           ReceiptReconcileItemModel.fromJson(Map<String, dynamic>.from(it)),
     ];
     return ReceiptReconcileItemListResponse(
-      total: _parseInt(json['total']) ?? items.length,
-      limit: _parseInt(json['limit']) ?? 50,
-      offset: _parseInt(json['offset']) ?? 0,
+      total: asIntOrNull(json['total']) ?? items.length,
+      limit: asIntOrNull(json['limit']) ?? 50,
+      offset: asIntOrNull(json['offset']) ?? 0,
       items: items,
     );
   }
@@ -1146,11 +1132,11 @@ class ReceiptApplyResponse {
       item: ReceiptReconcileItemModel.fromJson(_asMap(json['item'])),
       affectedDocIds: [
         for (final d in _asList(json['affected_doc_ids']))
-          if (_parseInt(d) != null) _parseInt(d)!,
+          if (asIntOrNull(d) != null) asIntOrNull(d)!,
       ],
       createdOpIds: [
         for (final o in _asList(json['created_op_ids']))
-          if (_parseInt(o) != null) _parseInt(o)!,
+          if (asIntOrNull(o) != null) asIntOrNull(o)!,
       ],
     );
   }
@@ -1174,13 +1160,13 @@ class ReceiptBatchApplyItemResult {
 
   factory ReceiptBatchApplyItemResult.fromJson(Map<String, dynamic> json) {
     return ReceiptBatchApplyItemResult(
-      itemId: _parseInt(json['item_id']) ?? 0,
+      itemId: asIntOrNull(json['item_id']) ?? 0,
       status: (json['status'] ?? '').toString(),
       scenario: json['scenario']?.toString(),
       detail: json['detail']?.toString(),
       affectedDocIds: [
         for (final d in _asList(json['affected_doc_ids']))
-          if (_parseInt(d) != null) _parseInt(d)!,
+          if (asIntOrNull(d) != null) asIntOrNull(d)!,
       ],
     );
   }
@@ -1207,10 +1193,10 @@ class ReceiptBatchApplyResponse {
   factory ReceiptBatchApplyResponse.fromJson(Map<String, dynamic> json) {
     return ReceiptBatchApplyResponse(
       batch: ReceiptReconcileBatchModel.fromJson(_asMap(json['batch'])),
-      totalItems: _parseInt(json['total_items']) ?? 0,
-      appliedCount: _parseInt(json['applied_count']) ?? 0,
-      skippedCount: _parseInt(json['skipped_count']) ?? 0,
-      errorCount: _parseInt(json['error_count']) ?? 0,
+      totalItems: asIntOrNull(json['total_items']) ?? 0,
+      appliedCount: asIntOrNull(json['applied_count']) ?? 0,
+      skippedCount: asIntOrNull(json['skipped_count']) ?? 0,
+      errorCount: asIntOrNull(json['error_count']) ?? 0,
       results: [
         for (final r in _asList(json['results']))
           if (r is Map)
@@ -1238,7 +1224,7 @@ class ReceiptUndoResponse {
       item: ReceiptReconcileItemModel.fromJson(_asMap(json['item'])),
       restoredDocIds: [
         for (final d in _asList(json['restored_doc_ids']))
-          if (_parseInt(d) != null) _parseInt(d)!,
+          if (asIntOrNull(d) != null) asIntOrNull(d)!,
       ],
     );
   }
@@ -1303,14 +1289,14 @@ class OrgAnomalyItem {
       label: (json['label'] ?? json['anomaly_type'] ?? '').toString(),
       severity: (json['severity'] ?? 'medium').toString().toLowerCase(),
       subReason: json['sub_reason']?.toString(),
-      accountId: _parseInt(json['account_id']),
+      accountId: asIntOrNull(json['account_id']),
       accountNumber: json['account_number']?.toString(),
       fio: json['fio']?.toString(),
       address: json['address']?.toString(),
-      area: _parseDouble(json['area']),
-      locationId: _parseInt(json['location_id']),
+      area: asDoubleOrNull(json['area']),
+      locationId: asIntOrNull(json['location_id']),
       locationName: json['location_name']?.toString(),
-      paymentDocumentId: _parseInt(json['payment_document_id']),
+      paymentDocumentId: asIntOrNull(json['payment_document_id']),
       periodDate: json['period_date']?.toString(),
       details: _asMap(json['details']),
       explanation: (json['explanation'] ?? '').toString(),
@@ -1347,18 +1333,18 @@ class OrgDiagnosticsReport {
   factory OrgDiagnosticsReport.fromJson(Map<String, dynamic> json) {
     final summary = <String, int>{};
     _asMap(json['summary']).forEach((k, v) {
-      summary[k] = _parseInt(v) ?? 0;
+      summary[k] = asIntOrNull(v) ?? 0;
     });
 
     return OrgDiagnosticsReport(
-      organizationId: _parseInt(json['organization_id']) ?? 0,
+      organizationId: asIntOrNull(json['organization_id']) ?? 0,
       filters: _asMap(json['filters']),
-      checkedAccountsCount: _parseInt(json['checked_accounts_count']) ?? 0,
-      checkedDocumentsCount: _parseInt(json['checked_documents_count']) ?? 0,
-      totalAnomalies: _parseInt(json['total_anomalies']) ?? 0,
-      totalAllAnomalies: _parseInt(json['total_all_anomalies']) ??
-          (_parseInt(json['total_anomalies']) ?? 0),
-      affectedAccountsCount: _parseInt(json['affected_accounts_count']) ?? 0,
+      checkedAccountsCount: asIntOrNull(json['checked_accounts_count']) ?? 0,
+      checkedDocumentsCount: asIntOrNull(json['checked_documents_count']) ?? 0,
+      totalAnomalies: asIntOrNull(json['total_anomalies']) ?? 0,
+      totalAllAnomalies: asIntOrNull(json['total_all_anomalies']) ??
+          (asIntOrNull(json['total_anomalies']) ?? 0),
+      affectedAccountsCount: asIntOrNull(json['affected_accounts_count']) ?? 0,
       summary: summary,
       tariffAnomalies: [
         for (final t in _asList(json['tariff_anomalies']))
@@ -1420,31 +1406,31 @@ class OrgPeriodShiftPreview {
 
   factory OrgPeriodShiftPreview.fromJson(Map<String, dynamic> json) {
     return OrgPeriodShiftPreview(
-      organizationId: _parseInt(json['organization_id']) ?? 0,
-      locationId: _parseInt(json['location_id']),
+      organizationId: asIntOrNull(json['organization_id']) ?? 0,
+      locationId: asIntOrNull(json['location_id']),
       fromPeriodDate: (json['from_period_date'] ?? '').toString(),
       toPeriodDate: (json['to_period_date'] ?? '').toString(),
       fromPeriodLabel: (json['from_period_label'] ?? '').toString(),
       toPeriodLabel: (json['to_period_label'] ?? '').toString(),
       canApply: json['can_apply'] == true,
-      sourceDocsCount: _parseInt(json['source_docs_count']) ?? 0,
-      affectedAccountsCount: _parseInt(json['affected_accounts_count']) ?? 0,
-      conflictsCount: _parseInt(json['conflicts_count']) ?? 0,
+      sourceDocsCount: asIntOrNull(json['source_docs_count']) ?? 0,
+      affectedAccountsCount: asIntOrNull(json['affected_accounts_count']) ?? 0,
+      conflictsCount: asIntOrNull(json['conflicts_count']) ?? 0,
       conflictAccountIds: [
         for (final id in _asList(json['conflict_account_ids']))
-          if (_parseInt(id) != null) _parseInt(id)!,
+          if (asIntOrNull(id) != null) asIntOrNull(id)!,
       ],
       backfillDocsToRemoveCount:
-          _parseInt(json['backfill_docs_to_remove_count']) ?? 0,
-      xlsDetailsToShiftCount: _parseInt(json['xls_details_to_shift_count']) ?? 0,
-      cashierOpsCount: _parseInt(json['cashier_ops_count']) ?? 0,
+          asIntOrNull(json['backfill_docs_to_remove_count']) ?? 0,
+      xlsDetailsToShiftCount: asIntOrNull(json['xls_details_to_shift_count']) ?? 0,
+      cashierOpsCount: asIntOrNull(json['cashier_ops_count']) ?? 0,
       bundledTariffs: [
         for (final t in _asList(json['bundled_tariffs']))
           if (t is Map) Map<String, dynamic>.from(t),
       ],
       bundledTariffIds: [
         for (final id in _asList(json['bundled_tariff_ids']))
-          if (_parseInt(id) != null) _parseInt(id)!,
+          if (asIntOrNull(id) != null) asIntOrNull(id)!,
       ],
       deactivateBundledTariffs: json['deactivate_bundled_tariffs'] == true,
       rebuildBackfill: json['rebuild_backfill'] != false,
@@ -1489,18 +1475,18 @@ class OrgPeriodShiftResult {
     final rawBackfill = json['backfill_rebuilt'];
     return OrgPeriodShiftResult(
       status: (json['status'] ?? 'applied').toString(),
-      organizationId: _parseInt(json['organization_id']) ?? 0,
-      locationId: _parseInt(json['location_id']),
+      organizationId: asIntOrNull(json['organization_id']) ?? 0,
+      locationId: asIntOrNull(json['location_id']),
       fromPeriodDate: (json['from_period_date'] ?? '').toString(),
       toPeriodDate: (json['to_period_date'] ?? '').toString(),
-      shiftedDocsCount: _parseInt(json['shifted_docs_count']) ?? 0,
-      affectedAccountsCount: _parseInt(json['affected_accounts_count']) ?? 0,
+      shiftedDocsCount: asIntOrNull(json['shifted_docs_count']) ?? 0,
+      affectedAccountsCount: asIntOrNull(json['affected_accounts_count']) ?? 0,
       deletedOldBackfillCount:
-          _parseInt(json['deleted_old_backfill_count']) ?? 0,
-      xlsShiftedCount: _parseInt(json['xls_shifted_count']) ?? 0,
+          asIntOrNull(json['deleted_old_backfill_count']) ?? 0,
+      xlsShiftedCount: asIntOrNull(json['xls_shifted_count']) ?? 0,
       deactivatedTariffIds: [
         for (final id in _asList(json['deactivated_tariff_ids']))
-          if (_parseInt(id) != null) _parseInt(id)!,
+          if (asIntOrNull(id) != null) asIntOrNull(id)!,
       ],
       backfillRebuilt: rawBackfill is Map
           ? Map<String, dynamic>.from(rawBackfill)

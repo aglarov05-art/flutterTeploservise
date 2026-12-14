@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 
 import 'package:dio/dio.dart';
+import 'package:drift/drift.dart' show ApplyInterceptor, QueryExecutor, QueryInterceptor;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -44,20 +45,32 @@ class _Storage extends SecureStorageService {
   }
 }
 
+class _TrackClose extends QueryInterceptor {
+  _TrackClose(this.onClosed);
+  final void Function() onClosed;
+
+  @override
+  Future<void> close(QueryExecutor inner) async {
+    await inner.close();
+    onClosed();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  late AppDatabase db;
-  late OfflineCacheStore store;
+  AppDatabase memoryDatabase() {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    return db;
+  }
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     await TenantService.setOrganization(5);
-    db = AppDatabase.forTesting(NativeDatabase.memory());
-    store = OfflineCacheStore(db);
   });
   tearDown(() async {
     await UserCacheService.clear();
     await TenantService.clear();
-    await db.close();
   });
 
   test(
@@ -65,30 +78,58 @@ void main() {
     () async {
       final dir = await Directory.systemTemp.createTemp('teplo-offline-db');
       addTearDown(() => dir.delete(recursive: true));
-      AppDatabase open() => AppDatabase.forTesting(
-        NativeDatabase(File('${dir.path}/outbox.sqlite')),
-      );
-      final repo = OfflineOutboxRepository(db);
-      for (final (org, user) in [(5, 13), (5, 10), (2, 13)]) {
-        await repo.enqueue(
-          organizationId: org,
-          userId: user,
-          operationType: 'cashier_payment',
-          endpoint: '/cashier',
-          title: 'Платёж',
-          payload: {'amount': 30},
-          idempotencyKey: 'test-$org-$user',
+      String? active;
+      AppDatabase open(String name) {
+        expect(active, isNull, reason: 'Close the previous database before opening $name');
+        active = name;
+        final file = File('${dir.path}/$name.sqlite');
+        return AppDatabase.forTesting(
+          NativeDatabase(file).interceptWith(_TrackClose(() => active = null)),
         );
       }
-      for (var i = 0; i < 2; i++) {
-        await OfflineIdentityNotifier.copyLegacyOutbox(db, open, 5, 13);
+      final source = open('legacy');
+      try {
+        final repo = OfflineOutboxRepository(source);
+        await source.customStatement(
+          "INSERT INTO sync_metadata (sync_key, last_action_id) VALUES ('offline_owner', 10)",
+        );
+        for (final (org, user) in [(5, 13), (5, 10), (2, 13)]) {
+          await repo.enqueue(
+            organizationId: org,
+            userId: user,
+            operationType: 'cashier_payment',
+            endpoint: '/cashier',
+            title: 'Платёж',
+            payload: {'amount': 30},
+            idempotencyKey: 'test-$org-$user',
+          );
+        }
+      } finally {
+        await source.close();
       }
-      final result = open();
-      addTearDown(result.close);
-      final copied = await result.select(result.offlineOutbox).get();
-      expect(copied.single.idempotencyKey, 'test-5-13');
-      expect(copied.single.status, 'pending');
-      expect(await db.select(db.offlineOutbox).get(), hasLength(3));
+      Future<int> copy(int user) => OfflineIdentityNotifier.copyLegacyOutbox(
+        openSource: () => open('legacy'),
+        openDestination: () => user == 13 ? open('outbox') : fail('Unexpected destination'),
+        organizationId: 5,
+        userId: user,
+      );
+      expect(await copy(10), 10); // Owner continues to use the legacy file.
+      expect(await copy(15), 10); // No pending rows, no new database.
+      for (var i = 0; i < 2; i++) {
+        expect(await copy(13), 10);
+        expect(active, isNull);
+      }
+      final result = open('outbox');
+      try {
+        final copied = await result.select(result.offlineOutbox).get();
+        expect(copied.single.idempotencyKey, 'test-5-13');
+        expect(copied.single.status, 'pending');
+      } finally {
+        await result.close();
+      }
+      final original = open('legacy');
+      addTearDown(original.close);
+      expect(await original.select(original.offlineOutbox).get(), hasLength(3));
     },
   );
 
@@ -96,6 +137,7 @@ void main() {
     test(
       'Dead Wi-Fi restores a read-only employee (expired=$expired) and keeps queues at logout',
       () async {
+        final db = memoryDatabase();
         final adapter = FakeAdapter();
         final storage = _Storage(expired);
         await UserCacheService.saveUser(
@@ -197,6 +239,7 @@ void main() {
   test(
     'Unknown connection reads locally, first failure skips retries, 403 never falls back',
     () async {
+      final store = OfflineCacheStore(memoryDatabase());
       final adapter = FakeAdapter();
       final dio = fakeDio(adapter);
       var uncertain = false;
@@ -238,6 +281,7 @@ void main() {
   test(
     'A warm list opens before online refresh and explicit reload sees the server',
     () async {
+      final store = OfflineCacheStore(memoryDatabase());
       await store.putRecords(OfflineCollections.tariff, [
         const OfflineRecord('1', {'id': 1, 'rate': 42, 'is_active': true}),
       ]);

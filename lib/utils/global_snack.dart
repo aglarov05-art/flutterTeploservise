@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
-import '../main.dart';
+
+final GlobalKey<ScaffoldMessengerState> scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 /// Уведомление из кода без BuildContext (контроллеры, фоновые сервисы).
 void showGlobalSnack(String message, {Color? color, Duration? duration}) {

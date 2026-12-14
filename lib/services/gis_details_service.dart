@@ -10,6 +10,7 @@ library;
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/gis_details_models.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
@@ -19,9 +20,10 @@ final gisDetailsServiceProvider = Provider<GisDetailsService>((ref) {
   return GisDetailsService(ref.watch(dioProvider));
 });
 
-/// Каталог параметров — грузится один раз на сессию: он одинаков для
+/// Каталог параметров — доступен в текущей сессии: он одинаков для
 /// всей организации и меняется только вместе с шаблоном на сервере.
-final gisCatalogProvider = FutureProvider<List<GisParamGroup>>((ref) async {
+final gisCatalogProvider = FutureProvider.autoDispose<List<GisParamGroup>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   return ref.watch(gisDetailsServiceProvider).getCatalog();
 });
 

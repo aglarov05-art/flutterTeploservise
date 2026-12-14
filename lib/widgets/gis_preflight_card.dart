@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../services/gis_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
@@ -13,6 +14,7 @@ typedef GisPdPeriod = ({DateTime? period, DateTime? from, DateTime? to});
 
 final gisPreflightProvider = FutureProvider.autoDispose
     .family<GisPreflight, GisPdPeriod>((ref, selection) {
+      ref.watch(offlineIdentityProvider);
       ref.watch(currentOrganizationProvider);
       final token = CancelToken();
       ref.onDispose(token.cancel);

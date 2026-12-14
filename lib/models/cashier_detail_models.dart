@@ -1,23 +1,15 @@
 import 'dart:convert';
 
 import '../database/database.dart';
+import '../utils/api_json.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/money_format.dart';
 import 'legal_case_models.dart';
 
-double _toDouble(dynamic v) {
-  if (v == null) return 0.0;
-  if (v is num) return v.toDouble();
-  return double.tryParse(v.toString().replaceAll(',', '.')) ?? 0.0;
-}
+double _toDouble(dynamic v) => asDoubleOrNull(v) ?? 0.0;
 
-int _toInt(dynamic v, [int fallback = 0]) {
-  if (v == null) return fallback;
-  if (v is int) return v;
-  if (v is num) return v.toInt();
-  return int.tryParse(v.toString()) ?? fallback;
-}
+int _toInt(dynamic v, [int fallback = 0]) => asIntOrNull(v) ?? fallback;
 
 double _round2(double v) => (v * 100).roundToDouble() / 100.0;
 

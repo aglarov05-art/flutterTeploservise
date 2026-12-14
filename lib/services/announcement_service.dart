@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/announcement_models.dart';
 import 'base_api_service.dart';
+import 'snapshot_pagination.dart';
 
 class AnnouncementService {
   final Dio _dio;
@@ -85,14 +86,8 @@ class AnnouncementService {
   }
 
   /// Поиск домов своей организации для таргетинга.
-  Future<List<Map<String, dynamic>>> fetchLocations() async {
-    final resp = await _dio.get('/locations/');
-    final raw = resp.data;
-    final list = raw is List ? raw : (raw is Map ? (raw['items'] ?? raw['locations'] ?? const []) : const []);
-    return (list as List)
-        .map((e) => (e as Map).cast<String, dynamic>())
-        .toList();
-  }
+  Future<List<Map<String, dynamic>>> fetchLocations() =>
+      readDirectoryRows(_dio, '/locations/');
 
   /// Поиск лицевых счетов по ЛС / ФИО / адресу для персонального объявления.
   Future<List<Map<String, dynamic>>> searchAccounts(String query) async {

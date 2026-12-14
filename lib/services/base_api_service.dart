@@ -510,6 +510,7 @@ class AuthInterceptor extends Interceptor {
       opts.path,
       data: retryData,
       queryParameters: queryParams,
+      cancelToken: opts.cancelToken,
       options: Options(
         method: opts.method,
         responseType: opts.responseType,
@@ -593,6 +594,11 @@ class AuthInterceptor extends Interceptor {
     if (err.response?.statusCode == 403) {
       final detail = err.response?.data;
       final rawDetail = detail is Map ? detail['detail'] : null;
+      if (!_isPublicOrAuthPath(options.path) &&
+          (rawDetail == 'user_inactive' || rawDetail == 'organization_inactive')) {
+        await _rejectSession(options);
+        return handler.next(err);
+      }
       final isPermissionDenied =
           (rawDetail is String && rawDetail.startsWith('permission_denied')) ||
               (rawDetail is Map && rawDetail['code'] == 'permission_denied');
@@ -694,9 +700,8 @@ class AuthInterceptor extends Interceptor {
         } catch (retryError) {
           if (!_sameSession(options)) return handler.next(_cancelled(options));
           if (retryError is DioException) {
-            final detail = retryError.response?.data;
             logDebug(
-              '❌ [AuthInterceptor] Retry STILL ${retryError.response?.statusCode} on $path — server says: $detail',
+              '❌ [AuthInterceptor] Retry ${retryError.response?.statusCode} on $path',
             );
             return handler.next(retryError);
           }

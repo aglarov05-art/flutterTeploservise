@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../database/offline_identity.dart';
 import '../models/api_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/permission_key.dart';
@@ -20,7 +21,8 @@ import '../utils/heating_network_styles.dart';
 import '../widgets/ios_ui.dart';
 
 final emergencySegmentsAnalyticsProvider =
-    FutureProvider.family<List<EmergencySegmentAnalyticsModel>, int>((ref, years) async {
+    FutureProvider.autoDispose.family<List<EmergencySegmentAnalyticsModel>, int>((ref, years) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -36,7 +38,8 @@ final emergencySegmentsAnalyticsProvider =
 });
 
 final activeTemporaryRepairsProvider =
-    FutureProvider<List<TemporaryRepairItemModel>>((ref) async {
+    FutureProvider.autoDispose<List<TemporaryRepairItemModel>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -51,7 +54,8 @@ final activeTemporaryRepairsProvider =
       .listTemporaryRepairs(activeOnly: true);
 });
 
-final summary1TepProvider = FutureProvider<Summary1TepModel>((ref) async {
+final summary1TepProvider = FutureProvider.autoDispose<Summary1TepModel>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -64,7 +68,8 @@ final summary1TepProvider = FutureProvider<Summary1TepModel>((ref) async {
   return ref.watch(heatingNetworkServiceProvider).getSummary1Tep();
 });
 
-final networkHeatLoadsProvider = FutureProvider<NetworkLoadsAnalyticsModel>((ref) async {
+final networkHeatLoadsProvider = FutureProvider.autoDispose<NetworkLoadsAnalyticsModel>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus
@@ -77,7 +82,8 @@ final networkHeatLoadsProvider = FutureProvider<NetworkLoadsAnalyticsModel>((ref
   return ref.watch(heatingNetworkServiceProvider).getNetworkHeatLoads();
 });
 
-final shiftsProvider = FutureProvider<List<ShiftInfo>>((ref) async {
+final shiftsProvider = FutureProvider.autoDispose<List<ShiftInfo>>((ref) async {
+  ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider); // сброс кэша при смене организации
   final bus = ref.read(realtimeEventBusProvider);
   final sub = bus

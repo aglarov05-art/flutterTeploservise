@@ -36,8 +36,14 @@ def generate(directory, verify):
     version = hashlib.sha256(manifest).hexdigest()
     template = (ROOT / 'web/offline_sw.js').read_text()
     worker = template.replace('__PULSE_VERSION__', version).encode()
-    for name, data in [('pwa_assets.json', manifest), ('offline_sw.js', worker)]:
+    # Pulse registers only offline_sw.js. Keep Flutter's legacy URL inert
+    # even on SDKs that still generate their own offline-first worker.
+    files = [('pwa_assets.json', manifest), ('offline_sw.js', worker),
+             ('flutter_service_worker.js', b'')]
+    for name, data in files:
         target = directory / name
+        if target.is_symlink():
+            raise SystemExit(f'Unexpected symlink for {name}')
         if verify:
             if not target.exists() or target.read_bytes() != data:
                 raise SystemExit(f'Stale or missing {name}')

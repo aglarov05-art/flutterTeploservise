@@ -818,6 +818,7 @@ class EquipmentDocumentModel {
   final bool isPrimarySchematic;
   final int? createdBy;
   final String? createdAt;
+  final String? updatedAt;
 
   const EquipmentDocumentModel({
     required this.id,
@@ -835,6 +836,7 @@ class EquipmentDocumentModel {
     this.isPrimarySchematic = false,
     this.createdBy,
     this.createdAt,
+    this.updatedAt,
   });
 
   bool get isPdf =>
@@ -861,6 +863,7 @@ class EquipmentDocumentModel {
       isPrimarySchematic: json['is_primary_schematic'] == true,
       createdBy: _toInt(json['created_by']),
       createdAt: json['created_at']?.toString(),
+      updatedAt: json['updated_at']?.toString(),
     );
   }
 }

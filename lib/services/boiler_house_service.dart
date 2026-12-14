@@ -8,6 +8,7 @@ import '../repositories/sync_repository.dart';
 import '../utils/heating_network_geometry.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
 import 'device_id_service.dart';
 import '../utils/api_json.dart';
@@ -68,35 +69,12 @@ class BoilerHouseService {
 
   Future<List<BoilerHouseResponse>> getAllBoilerHouses({bool forceRefresh = false}) {
     return _allBoilerHousesFlight.run(
-      fetch: (checkCurrent) async {
-        final allBhs = <BoilerHouseResponse>[];
-        final ids = <int>{};
-        int skip = 0;
-        const int limit = 500;
-
-        while (true) {
-          final response = await _dio.get('/boiler-houses/', queryParameters: {
-            'skip': skip,
-            'limit': limit,
-          });
-          checkCurrent();
-          if (response.extra[offlineCacheExtraKey] == true) {
-            throw StateError('Offline page is not an authoritative snapshot');
-          }
-          final batch = (response.data as List)
-              .map((e) => BoilerHouseResponse.fromJson(e))
-              .toList();
-          if (batch.any((row) => !ids.add(row.id))) {
-            throw const FormatException('Pagination changed during refresh');
-          }
-          allBhs.addAll(batch);
-
-          if (batch.length < limit) break;
-          skip += limit;
-        }
-
-        return allBhs;
-      },
+      fetch: (checkCurrent) => readServerSnapshot(
+        _dio,
+        '/boiler-houses/',
+        checkCurrent: checkCurrent,
+        decode: BoilerHouseResponse.fromJson,
+      ),
       install: (rows) async {
         await _syncRepository.upsertBoilerHouses(rows);
         await _syncRepository.reconcileBoilerHouses(rows.map((row) => row.id).toList());

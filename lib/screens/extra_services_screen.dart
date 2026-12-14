@@ -7,6 +7,8 @@ import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../services/snapshot_pagination.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -319,7 +321,8 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
     bool isActive = existing?['is_active'] ?? true;
     String? saveError;
 
-    final saved = await showDialog<bool>(
+    final saved = await showControlledDialog<bool>(
+      controllers: [codeCtrl, nameCtrl, noteCtrl],
       context: context,
       builder: (ctx) => LiveBillingForm(
         entity: 'extra_service',
@@ -496,7 +499,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
       ),
     );
 
-    if (saved == true) {
+    if (mounted && saved == true) {
       _toast(isNew ? 'Услуга создана' : 'Сохранено');
       await _load();
     }
@@ -602,22 +605,23 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
     final dio = ref.read(dioProvider);
     List<Map<String, dynamic>> houses;
     try {
-      final resp = await dio.get('/locations/', queryParameters: {
-        'limit': 1000,
-        'assigned_only': true,
-      });
-      houses = (resp.data as List).cast<Map<String, dynamic>>();
+      houses = await readDirectoryRows(
+        dio,
+        '/locations/',
+        isCurrent: () => mounted,
+      );
     } catch (e) {
       _toast(ErrorMessageMapper.map(e), error: true);
       return;
     }
     if (!mounted) return;
 
-    final picked = await showDialog<Map<String, dynamic>>(
+    final searchCtrl = TextEditingController();
+    var filtered = houses;
+    final picked = await showControlledDialog<Map<String, dynamic>>(
+      controllers: [searchCtrl],
       context: context,
       builder: (ctx) {
-        final searchCtrl = TextEditingController();
-        var filtered = houses;
         return StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
             title: const Text('Подключить всем счетам дома'),
@@ -670,7 +674,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
         );
       },
     );
-    if (picked == null) return;
+    if (!mounted || picked == null) return;
 
     try {
       final resp = await dio.post(
@@ -689,7 +693,8 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
 
   Future<void> _addByAccountNumber() async {
     final ctrl = TextEditingController();
-    final number = await showDialog<String>(
+    final number = await showControlledDialog<String>(
+      controllers: [ctrl],
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Подключить лицевому счёту'),
@@ -714,7 +719,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
         ],
       ),
     );
-    if (number == null || number.isEmpty) return;
+    if (!mounted || number == null || number.isEmpty) return;
 
     final dio = ref.read(dioProvider);
     try {
