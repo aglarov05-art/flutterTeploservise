@@ -51,6 +51,7 @@ class IncidentAiSettings {
     required this.fallbackOrder,
     required this.geminiModel,
     required this.gigachatModel,
+    this.gigachatKeyConfigured,
     required this.groqModel,
     required this.groqKeyConfigured,
     required this.maskPii,
@@ -70,6 +71,8 @@ class IncidentAiSettings {
   final List<IncidentAiEngine> fallbackOrder;
   final String geminiModel;
   final String gigachatModel;
+  // Старый сервер не сообщает флаг и не умеет принимать ключ организации.
+  final bool? gigachatKeyConfigured;
   final String groqModel;
   final bool groqKeyConfigured;
   final bool maskPii;
@@ -97,6 +100,7 @@ class IncidentAiSettings {
       fallbackOrder: order.toList(),
       geminiModel: json['gemini_model'] as String? ?? geminiModels.first,
       gigachatModel: json['gigachat_model'] as String? ?? 'GigaChat-2',
+      gigachatKeyConfigured: json['gigachat_key_configured'] as bool?,
       groqModel: json['groq_model'] as String? ?? groqModels.first,
       groqKeyConfigured: json['groq_key_configured'] == true,
       maskPii: json['mask_pii'] as bool,

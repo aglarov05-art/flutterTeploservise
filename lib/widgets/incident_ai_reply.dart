@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -386,7 +387,7 @@ class _IncidentAiReplySheetState
                     if (initialStatus case final status?)
                       status
                     else if (_verification case final frame?)
-                      _GoogleVerificationPane(frame, key: ObjectKey(frame))
+                      _GoogleVerificationPane(frame)
                     else
                       ..._form(theme, settings!),
                     const SizedBox(height: 8),
@@ -582,7 +583,7 @@ class _IncidentAiReplySheetState
 }
 
 class _GoogleVerificationPane extends StatefulWidget {
-  const _GoogleVerificationPane(this.frame, {required super.key});
+  const _GoogleVerificationPane(this.frame);
 
   final IncidentAiVerificationFrame frame;
 
@@ -592,57 +593,83 @@ class _GoogleVerificationPane extends StatefulWidget {
 }
 
 class _GoogleVerificationPaneState extends State<_GoogleVerificationPane> {
-  ui.Image? _image;
+  ({IncidentAiVerificationFrame frame, ui.Image image})? _shown;
   bool _failed = false;
-  bool _tapped = false;
+  void Function(double, double)? _lastTap;
 
   @override
   void initState() {
     super.initState();
-    // Кадр привязан к этому виджету и не попадает в общий ImageCache.
-    decodeImageFromList(widget.frame.image).then(
-      (image) {
-        if (mounted) {
-          setState(() => _image = image);
-        } else {
-          image.dispose();
-        }
-      },
-      onError: (Object _) {
-        if (mounted) setState(() => _failed = true);
-      },
+    _decode(widget.frame);
+  }
+
+  @override
+  void didUpdateWidget(_GoogleVerificationPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final next = widget.frame;
+    if (next == oldWidget.frame) return;
+    final shown = _shown;
+    // После нажатия та же картинка может получить другую версию.
+    if (shown != null && listEquals(shown.frame.image, next.image)) {
+      _shown = (frame: next, image: shown.image);
+      return;
+    }
+    _decode(next);
+  }
+
+  void _decode(IncidentAiVerificationFrame frame) {
+    // Пока готовится новый кадр, сохраняем старую картинку с её размерами.
+    // Задание не должно попадать в общий ImageCache.
+    decodeImageFromList(frame.image).then(
+      (image) => _show(frame, image),
+      onError: (Object _) => _show(frame, null),
     );
+  }
+
+  void _show(IncidentAiVerificationFrame frame, ui.Image? image) {
+    if (!mounted || frame != widget.frame) {
+      image?.dispose();
+      return;
+    }
+    final previous = _shown;
+    setState(() {
+      _shown = image == null ? null : (frame: frame, image: image);
+      _failed = image == null;
+    });
+    previous?.image.dispose();
   }
 
   @override
   void dispose() {
-    _image?.dispose();
+    _shown?.image.dispose();
     super.dispose();
   }
 
   Widget _buildImage(BuildContext context, BoxConstraints constraints) {
     final size = constraints.biggest;
+    final shown = _shown!;
+    final tap = shown.frame.tap;
+    bool available() => tap != _lastTap && tap == widget.frame.tap;
     return MouseRegion(
-      cursor: _tapped ? SystemMouseCursors.wait : SystemMouseCursors.click,
+      // Сохраняем жест при перерисовке, сбрасываем при смене задания.
+      key: ObjectKey(tap),
+      cursor: available() ? SystemMouseCursors.click : SystemMouseCursors.wait,
       child: GestureDetector(
         key: const Key('incident_ai_verification_image'),
         onTapUp: (details) {
           final point = details.localPosition;
-          if (_tapped || !size.contains(point)) return;
-          setState(() => _tapped = true);
-          widget.frame.tap(point.dx / size.width, point.dy / size.height);
+          if (!available() || !size.contains(point)) return;
+          setState(() => _lastTap = tap);
+          tap(point.dx / size.width, point.dy / size.height);
         },
-        child: Opacity(
-          opacity: _tapped ? 0.65 : 1,
-          child: RawImage(image: _image, fit: BoxFit.fill),
-        ),
+        child: RawImage(image: shown.image, fit: BoxFit.fill),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final frame = widget.frame;
+    final frame = _shown?.frame ?? widget.frame;
     final text = Theme.of(context).textTheme;
     return Column(
       children: [
@@ -673,7 +700,7 @@ class _GoogleVerificationPaneState extends State<_GoogleVerificationPane> {
               ),
               child: AspectRatio(
                 aspectRatio: frame.width / frame.height,
-                child: _image == null
+                child: _shown == null
                     ? const Center(child: CircularProgressIndicator())
                     : LayoutBuilder(builder: _buildImage),
               ),

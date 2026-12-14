@@ -4,6 +4,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/incident_ai_reply.dart';
@@ -50,13 +51,45 @@ class IncidentAiReplyService {
     return IncidentAiSettings.fromJson(response.data!);
   }
 
+  static final _basic = RegExp(r'^Basic[ \t]+', caseSensitive: false);
+  static final _base64Key = RegExp(r'^[a-zA-Z0-9+/]+={0,2}$');
+
+  static String? normalizeGigachatKey(String? value) {
+    final key = (value ?? '').trim().replaceFirst(_basic, '');
+    if (key.length < 16 || key.length > 512 || !_base64Key.hasMatch(key)) {
+      return null;
+    }
+    try {
+      final bytes = base64Decode(base64.normalize(key));
+      final colon = bytes.indexOf(0x3a);
+      if (colon < 1 ||
+          colon == bytes.length - 1 ||
+          bytes.any((c) => c < 33 || c > 126)) {
+        return null;
+      }
+      return base64Encode(bytes);
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<IncidentAiSettings> saveSettings(
     IncidentAiSettings settings,
     CancelToken cancelToken, {
     String? groqApiKey,
+    String? gigachatAuthKey,
   }) async {
     // Ключ передаём только при явном изменении. Пустая строка удаляет ключ.
     final body = settings.toJson();
+    if (gigachatAuthKey != null) {
+      final key = gigachatAuthKey.isEmpty
+          ? ''
+          : normalizeGigachatKey(gigachatAuthKey);
+      if (settings.gigachatKeyConfigured == null || key == null) {
+        throw const FormatException();
+      }
+      body['gigachat_auth_key'] = key;
+    }
     if (groqApiKey != null) body['groq_api_key'] = groqApiKey;
     try {
       final response = await _dio.put<Map<String, dynamic>>(
@@ -65,13 +98,21 @@ class IncidentAiReplyService {
         options: _options(),
         cancelToken: cancelToken,
       );
-      return IncidentAiSettings.fromJson(response.data!);
+      final updated = IncidentAiSettings.fromJson(response.data!);
+      if (gigachatAuthKey != null &&
+          updated.gigachatKeyConfigured != gigachatAuthKey.isNotEmpty) {
+        throw const FormatException();
+      }
+      return updated;
     } on DioException catch (error) {
       // Ошибки валидации могут содержать введённые данные.
-      if (groqApiKey != null) error.response?.data = null;
+      if (groqApiKey != null || gigachatAuthKey != null) {
+        error.response?.data = null;
+      }
       rethrow;
     } finally {
       body.remove('groq_api_key');
+      body.remove('gigachat_auth_key');
     }
   }
 
@@ -175,18 +216,22 @@ class IncidentAiReplyService {
   }
 }
 
-/// Доступен только фрагмент страницы с заданием и одно нажатие для этого кадра.
+/// Доступен только фрагмент страницы с заданием и одно нажатие на ревизию.
 class IncidentAiVerificationFrame {
   const IncidentAiVerificationFrame._(
+    this._revision,
     this.image,
     this.width,
     this.height,
     this.tap,
   );
 
+  final String _revision;
   final Uint8List image;
   final int width;
   final int height;
+
+  /// Обновление картинки в пределах одной ревизии сохраняет этот обработчик.
   final void Function(double x, double y) tap;
 }
 
@@ -209,7 +254,7 @@ class _GoogleVerification {
   final _session = TenantService.sessionGeneration;
   late Timer _timer;
   Future<void>? _polling;
-  String? _revision;
+  IncidentAiVerificationFrame? _frame;
   bool _tapped = false;
   bool _retryingStatus = false;
 
@@ -222,8 +267,8 @@ class _GoogleVerification {
     if (_cancel.isCancelled) return;
     _timer.cancel();
     _cancel.cancel();
-    if (_revision != null && !_draft.isCancelled) _onFrame(null);
-    _revision = null;
+    if (_frame != null && !_draft.isCancelled) _onFrame(null);
+    _frame = null;
   }
 
   void _poll() {
@@ -232,11 +277,11 @@ class _GoogleVerification {
 
   Future<void> _tap(String revision, double x, double y) async {
     if (!_active) return stop();
-    if (_tapped || revision != _revision) return;
+    if (_tapped || revision != _frame?._revision) return;
     _tapped = true;
     // Если уже получаем статус, дождёмся ответа и сверим кадр ещё раз.
     await _polling;
-    if (!_active || revision != _revision) return;
+    if (!_active || revision != _frame?._revision) return;
     _timer.cancel();
     await _send({'action': 'tap', 'x': x, 'y': y, 'revision': revision});
   }
@@ -254,8 +299,8 @@ class _GoogleVerification {
       _retryingStatus = false;
       switch (response.data) {
         case {'state': 'idle'}:
-          if (_revision != null) _onFrame(null);
-          _revision = null;
+          if (_frame != null) _onFrame(null);
+          _frame = null;
         case {
               'state': 'captcha',
               'revision': String revision,
@@ -266,27 +311,34 @@ class _GoogleVerification {
             when width > 0 &&
                 height > 0 &&
                 RegExp(r'^[0-9a-f]+$').hasMatch(revision):
-          // После нажатия сервер может ещё показывать прежний кадр.
-          if (revision != _revision) {
-            final bytes = base64Decode(image);
-            _revision = revision;
-            _tapped = false;
-            _onFrame(
-              IncidentAiVerificationFrame._(
-                bytes,
-                width,
-                height,
-                (x, y) => _tap(revision, x, y),
-              ),
+          final previous = _frame;
+          final same = previous != null && revision == previous._revision;
+          // Изменение геометрии требует новой ревизии от сервера.
+          if (same && (width != previous.width || height != previous.height)) {
+            return stop();
+          }
+          final bytes = base64Decode(image);
+          if (!same || !listEquals(bytes, previous.image)) {
+            if (!same) _tapped = false;
+            _frame = IncidentAiVerificationFrame._(
+              revision,
+              bytes,
+              width,
+              height,
+              same ? previous.tap : (x, y) => _tap(revision, x, y),
             );
+            _onFrame(_frame);
           }
         default:
           return stop();
       }
-      _timer = Timer(
-        Duration(milliseconds: _revision == null ? 1500 : 600),
-        _poll,
-      );
+      // Если нажатие ещё не отразилось на экране, один раз сверимся раньше.
+      final delay = _frame == null
+          ? 1500
+          : action['revision'] == _frame!._revision
+          ? 120
+          : 600;
+      _timer = Timer(Duration(milliseconds: delay), _poll);
     } on DioException catch (error) {
       // Пропускаем один сетевой сбой при опросе. Нажатия не повторяем.
       if (_active &&

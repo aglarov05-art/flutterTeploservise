@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/incident_ai_reply.dart';
+import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/incident_ai_controls.dart';
@@ -15,7 +16,31 @@ class IncidentAiSettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<IncidentAiSettingsScreen> createState() => _SettingsState();
 }
 
-enum _GroqKeyAction { keep, replace, remove }
+enum _KeyAction { keep, replace, remove }
+
+class _KeyEdit {
+  _KeyEdit(this.engine);
+
+  final IncidentAiEngine engine;
+  final controller = TextEditingController();
+  _KeyAction action = _KeyAction.keep;
+
+  String? get change => switch (action) {
+    _KeyAction.keep => null,
+    _KeyAction.replace => controller.text.trim(),
+    _KeyAction.remove => '',
+  };
+
+  void clear() {
+    controller.clear();
+    action = _KeyAction.keep;
+  }
+
+  void dispose() {
+    clear();
+    controller.dispose();
+  }
+}
 
 class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   static const _custom = 'custom';
@@ -24,8 +49,8 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   final _form = GlobalKey<FormState>();
   final _gemini = TextEditingController();
   final _gigachat = TextEditingController();
-  final _groqKey = TextEditingController();
-  _GroqKeyAction _keyAction = _GroqKeyAction.keep;
+  final _gigachatKey = _KeyEdit(IncidentAiEngine.gigaChat);
+  final _groqKey = _KeyEdit(IncidentAiEngine.groq);
   late IncidentAiEngine _default;
   late IncidentAiTone _tone;
   late List<IncidentAiEngine> _order;
@@ -52,12 +77,17 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     _groqModel = value.groqModel;
   }
 
+  void _clearKeys() {
+    _gigachatKey.clear();
+    _groqKey.clear();
+  }
+
   @override
-  void onAccessLost() => _groqKey.clear();
+  void onAccessLost() => _clearKeys();
 
   @override
   void dispose() {
-    _groqKey.clear();
+    _gigachatKey.dispose();
     _groqKey.dispose();
     _gemini.dispose();
     _gigachat.dispose();
@@ -84,6 +114,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
       fallbackOrder: _order,
       geminiModel: _geminiModel == _custom ? _gemini.text : _geminiModel,
       gigachatModel: _gigachat.text,
+      gigachatKeyConfigured: settings!.gigachatKeyConfigured,
       groqModel: _groqModel,
       groqKeyConfigured: settings!.groqKeyConfigured,
       maskPii: _mask,
@@ -92,14 +123,16 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
       canConfigure: true,
       providers: settings!.providers,
     );
-    final key = switch (_keyAction) {
-      _GroqKeyAction.keep => null,
-      _GroqKeyAction.replace => _groqKey.text.trim(),
-      _GroqKeyAction.remove => '',
-    };
-    _cancelKeyChange();
+    final gigachat = _gigachatKey.change;
+    final groq = _groqKey.change;
+    setState(_clearKeys);
     await request<IncidentAiSettings>(
-      (api, token) => api.saveSettings(next, token, groqApiKey: key),
+      (api, token) => api.saveSettings(
+        next,
+        token,
+        groqApiKey: groq,
+        gigachatAuthKey: gigachat,
+      ),
       (value) {
         settings = value;
         initialize(value);
@@ -110,24 +143,20 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     );
   }
 
-  void _cancelKeyChange() {
-    _groqKey.clear();
-    setState(() => _keyAction = _GroqKeyAction.keep);
-  }
-
-  Future<void> _confirmKeyRemoval() async {
+  Future<void> _confirmKeyRemoval(_KeyEdit edit) async {
+    final service = edit.engine.title;
     final confirmed = await showIosConfirmDialog(
       context,
-      title: 'Удалить ключ Groq?',
+      title: 'Удалить ключ $service?',
       message:
-          'После сохранения настроек сотрудники этой организации не смогут использовать Groq, пока вы не добавите новый ключ.',
+          'После сохранения настроек сотрудники этой организации не смогут использовать $service, пока вы не добавите новый ключ.',
       confirmLabel: 'Удалить',
       isDestructive: true,
     );
     if (!confirmed || !mounted || settings?.canConfigure != true || busy) {
       return;
     }
-    setState(() => _keyAction = _GroqKeyAction.remove);
+    setState(() => edit.action = _KeyAction.remove);
   }
 
   void _move(int index, int delta) {
@@ -242,7 +271,8 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                         style: theme.textTheme.bodySmall,
                       ),
                     ]),
-                    _groqKeySection(config.groqKeyConfigured),
+                    _keySection(_gigachatKey, config.gigachatKeyConfigured),
+                    _keySection(_groqKey, config.groqKeyConfigured),
                     _section('Стиль ответа в инцидентах', [
                       IncidentAiTonePicker(
                         value: _tone,
@@ -303,7 +333,8 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     );
   }
 
-  Widget _section(String title, List<Widget> children) => Padding(
+  Widget _section(String title, List<Widget> children, {Key? key}) => Padding(
+    key: key,
     padding: const EdgeInsets.only(bottom: 12),
     child: IosGlassCard(
       padding: const EdgeInsets.all(16),
@@ -318,69 +349,95 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     ),
   );
 
-  Widget _groqKeySection(bool configured) => _section('Ключ API Groq', [
-    Text(
-      configured
-          ? 'Для этой организации ключ настроен.'
-          : 'Для этой организации ключ не задан.',
-    ),
-    if (_keyAction == _GroqKeyAction.keep)
-      Wrap(
-        spacing: 8,
-        children: [
-          TextButton(
-            onPressed: busy
-                ? null
-                : () => setState(() => _keyAction = _GroqKeyAction.replace),
-            child: Text(configured ? 'Заменить ключ' : 'Добавить ключ'),
-          ),
-          if (configured)
-            TextButton(
-              onPressed: busy ? null : _confirmKeyRemoval,
-              style: TextButton.styleFrom(
-                foregroundColor: AppTheme.red(context),
-              ),
-              child: const Text('Удалить ключ'),
-            ),
-        ],
-      )
-    else ...[
-      if (_keyAction == _GroqKeyAction.replace)
-        TextFormField(
-          key: const ValueKey('incident_ai_groq_api_key'),
-          controller: _groqKey,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          enableIMEPersonalizedLearning: false,
-          autofillHints: null,
-          keyboardType: TextInputType.visiblePassword,
-          decoration: const InputDecoration(
-            labelText: 'Новый ключ Groq',
-            hintText: 'gsk_…',
-            helperText: 'После сохранения ключ нельзя посмотреть в приложении.',
-            helperMaxLines: 3,
-            errorMaxLines: 4,
-          ),
-          validator: (value) => _groqKeyFormat.hasMatch(value?.trim() ?? '')
-              ? null
-              : 'Введите ключ Groq с префиксом gsk_ и ещё 32–150 символами.',
-        )
-      else
+  Widget _keySection(_KeyEdit edit, bool? configured) {
+    final service = edit.engine.title;
+    final giga = edit.engine == IncidentAiEngine.gigaChat;
+    final title = 'Ключ API $service';
+    if (configured == null) {
+      return _section(title, [
         Text(
-          'Ключ будет удалён при сохранении настроек.',
-          style: TextStyle(color: AppTheme.red(context)),
+          'Для настройки ключа $service в приложении обновите сервер Teplo4.',
         ),
-      TextButton(
-        onPressed: _cancelKeyChange,
-        child: Text(
-          _keyAction == _GroqKeyAction.remove
-              ? 'Отменить удаление'
-              : 'Отменить ввод',
-        ),
+      ]);
+    }
+    return _section(title, [
+      Text(
+        configured
+            ? 'Для этой организации ключ настроен.'
+            : 'Для этой организации ключ не задан.',
       ),
-    ],
-  ]);
+      if (edit.action == _KeyAction.keep)
+        Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: busy
+                  ? null
+                  : () => setState(() => edit.action = _KeyAction.replace),
+              child: Text(configured ? 'Заменить ключ' : 'Добавить ключ'),
+            ),
+            if (configured)
+              TextButton(
+                onPressed: busy ? null : () => _confirmKeyRemoval(edit),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.red(context),
+                ),
+                child: const Text('Удалить ключ'),
+              ),
+          ],
+        )
+      else ...[
+        if (edit.action == _KeyAction.replace)
+          TextFormField(
+            key: ValueKey(
+              giga
+                  ? 'incident_ai_gigachat_auth_key'
+                  : 'incident_ai_groq_api_key',
+            ),
+            controller: edit.controller,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            enableIMEPersonalizedLearning: false,
+            autofillHints: null,
+            keyboardType: TextInputType.visiblePassword,
+            decoration: InputDecoration(
+              labelText: 'Новый ключ $service',
+              hintText: giga ? 'Ключ авторизации в Base64' : 'gsk_…',
+              helperText: giga
+                  ? 'Вставьте ключ авторизации из кабинета GigaChat. После сохранения будет виден только статус ключа.'
+                  : 'После сохранения ключ нельзя посмотреть в приложении.',
+              helperMaxLines: 6,
+              errorMaxLines: 4,
+            ),
+            validator: (value) {
+              if (giga) {
+                return IncidentAiReplyService.normalizeGigachatKey(value) !=
+                        null
+                    ? null
+                    : 'Введите ключ авторизации GigaChat в формате Base64. Префикс Basic необязателен.';
+              }
+              return _groqKeyFormat.hasMatch(value?.trim() ?? '')
+                  ? null
+                  : 'Введите ключ Groq с префиксом gsk_ и ещё 32–150 символами.';
+            },
+          )
+        else
+          Text(
+            'Ключ будет удалён при сохранении настроек.',
+            style: TextStyle(color: AppTheme.red(context)),
+          ),
+        TextButton(
+          onPressed: () => setState(edit.clear),
+          child: Text(
+            edit.action == _KeyAction.remove
+                ? 'Отменить удаление'
+                : 'Отменить ввод',
+          ),
+        ),
+      ],
+    ], key: ValueKey('incident_ai_${edit.engine.id}_credentials'));
+  }
 
   Widget _modelPicker({
     required String key,

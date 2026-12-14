@@ -112,6 +112,7 @@ class _Api implements HttpClientAdapter {
   bool failDraft = false;
   bool rejectKey = false;
   final groqKeyWrites = <int>[];
+  final gigachatKeyWrites = <int>[];
   bool fallback = false;
   String draft = _draft;
   bool cancelled = false;
@@ -150,6 +151,12 @@ class _Api implements HttpClientAdapter {
       final changes = Map<String, dynamic>.of(
         options.data as Map<String, dynamic>,
       );
+      if (changes.containsKey('gigachat_auth_key')) {
+        final key = changes.remove('gigachat_auth_key') as String;
+        gigachatKeyWrites.add(key.length);
+        if (rejectKey) return json({'detail': 'Ошибка в поле $key'}, 422);
+        settings['gigachat_key_configured'] = key.isNotEmpty;
+      }
       if (changes.containsKey('groq_api_key')) {
         final key = changes.remove('groq_api_key') as String;
         groqKeyWrites.add(key.length);
@@ -269,10 +276,19 @@ Future<_Api> _open(
   return api;
 }
 
-Future<void> _tap(WidgetTester tester, String label) async {
+Future<void> _tap(
+  WidgetTester tester,
+  String label, {
+  String? keySection,
+}) async {
   await _settle(tester);
   final chip = find.widgetWithText(ChoiceChip, label);
-  final target = chip.evaluate().isEmpty ? find.text(label) : chip;
+  final target = keySection == null
+      ? (chip.evaluate().isEmpty ? find.text(label) : chip)
+      : find.descendant(
+          of: _key('incident_ai_${keySection}_credentials'),
+          matching: find.text(label),
+        );
   await tester.ensureVisible(target);
   await _settle(tester);
   await tester.tap(target);
@@ -309,7 +325,144 @@ Future<void> _startPending(WidgetTester tester, _Api api) async {
   expect(find.byType(LinearProgressIndicator), findsOneWidget);
 }
 
+// Тот же размер и ревизия, другие байты JPEG за счёт сегмента комментария.
+final _refreshedFrame = {
+  ...fakeGoogleFrame,
+  'image': base64Encode([
+    0xff,
+    0xd8,
+    0xff,
+    0xfe,
+    0,
+    3,
+    65,
+    ...base64Decode(fakeGoogleFrame['image'] as String).skip(2),
+  ]),
+};
+
 void main() {
+  testWidgets(
+    'Перерисовка в одной ревизии сохраняет жест и не разрешает второе нажатие',
+    (tester) async {
+      final api = _Api.google();
+      await _open(tester, server: api);
+      await _startPending(tester, api);
+      final image = _key('incident_ai_verification_image');
+      final pixels = find.descendant(
+        of: image,
+        matching: find.byType(RawImage),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await pumpVerificationUntil(tester, () => pixels.evaluate().isNotEmpty);
+      final first = tester.widget<RawImage>(pixels).image!;
+      final gesture = await tester.startGesture(tester.getCenter(image));
+      api.verification = _refreshedFrame;
+      await tester.pump(const Duration(milliseconds: 600));
+      await pumpVerificationUntil(
+        tester,
+        () => tester.widget<RawImage>(pixels).image != first,
+      );
+      final second = tester.widget<RawImage>(pixels).image!;
+      await gesture.up();
+      await pumpVerificationUntil(tester, () => api.requests.length == 5);
+      expect(api.requests.last.data, containsPair('action', 'tap'));
+      expect(api.requests.last.data, containsPair('revision', 'da7a'));
+
+      api.verification = fakeGoogleFrame;
+      await tester.pump(const Duration(milliseconds: 120));
+      await pumpVerificationUntil(
+        tester,
+        () => tester.widget<RawImage>(pixels).image != second,
+      );
+      expect(api.requests.last.data, containsPair('action', 'status'));
+      await tester.tap(image);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.requests, hasLength(6));
+      api.wait!.complete();
+      await _settle(tester);
+    },
+  );
+
+  testWidgets(
+    'При обновлении JPEG во время опроса уходит ровно одно ожидающее нажатие',
+    (tester) async {
+      final api = _Api.google();
+      await _open(tester, server: api);
+      await _startPending(tester, api);
+      final image = _key('incident_ai_verification_image');
+      await tester.pump(const Duration(seconds: 1));
+      await pumpVerificationUntil(
+        tester,
+        () => image.hitTestable().evaluate().isNotEmpty,
+      );
+      api.waitVerification = Completer<void>();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(image);
+      await tester.tap(image);
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.requests, hasLength(4));
+      api.verification = _refreshedFrame;
+      api.waitVerification!.complete();
+      await pumpVerificationUntil(tester, () => api.requests.length == 5);
+      expect(api.requests.last.data, {
+        'request_id': api.requests[1].headers[_verificationHeader],
+        'action': 'tap',
+        'revision': 'da7a',
+        'x': .5,
+        'y': .5,
+      });
+      await tester.tap(image);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(api.requests, hasLength(5));
+      api.wait!.complete();
+      await _settle(tester);
+    },
+  );
+
+  testWidgets(
+    'Проверка Google обновляет картинку без пустого кадра и переноса нажатия',
+    (tester) async {
+      final api = _Api.google();
+      await _open(tester, server: api);
+      await _startPending(tester, api);
+      final image = _key('incident_ai_verification_image');
+      final pixels = find.descendant(
+        of: image,
+        matching: find.byType(RawImage),
+      );
+      await tester.pump(const Duration(seconds: 1));
+      await pumpVerificationUntil(tester, () => pixels.evaluate().isNotEmpty);
+      final first = tester.widget<RawImage>(pixels).image!;
+      final start = tester.getSize(image);
+      final gesture = await tester.startGesture(tester.getCenter(image));
+      api.verification = {
+        ...fakeGoogleFrame,
+        'revision': 'a1',
+        // Однопиксельная картинка отличается от первого тестового JPEG.
+        'image':
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      };
+      bool swapped() {
+        expect(pixels, findsOneWidget);
+        expect(tester.getSize(image), start);
+        final current = tester.widget<RawImage>(pixels).image;
+        expect(current, isNotNull);
+        return current != first;
+      }
+
+      await tester.pump(const Duration(milliseconds: 600));
+      if (!swapped()) await pumpVerificationUntil(tester, swapped);
+      await gesture.up();
+      await tester.pump();
+      expect(api.requests, hasLength(4));
+      await tester.tap(image);
+      await pumpVerificationUntil(tester, () => api.requests.length == 5);
+      expect((api.requests.last.data as Map)['revision'], 'a1');
+      api.wait!.complete();
+      await _settle(tester);
+    },
+  );
+
   testWidgets(
     'Google на 320 px принимает одно ручное нажатие на кадр и возвращает черновик',
     (tester) async {
@@ -331,6 +484,11 @@ void main() {
       );
       expect(api.requests.last.path, _verification);
       expect(api.requests.last.data, {'request_id': id, 'action': 'status'});
+      final pixels = find.descendant(
+        of: image,
+        matching: find.byType(RawImage),
+      );
+      final first = tester.widget<RawImage>(pixels).image!;
       final bounds = tester.getRect(image);
       expect(bounds.width, lessThan(304));
       expect(bounds.width / bounds.height, closeTo(4, .001));
@@ -364,10 +522,11 @@ void main() {
         'height': 580,
       };
       await tester.pump(const Duration(milliseconds: 600));
-      await pumpVerificationUntil(
-        tester,
-        () => image.evaluate().isNotEmpty && tester.getSize(image).height > 300,
-      );
+      await pumpVerificationUntil(tester, () {
+        // Те же байты, но новая версия с другими размерами и новым нажатием.
+        expect(tester.widget<RawImage>(pixels).image, same(first));
+        return tester.getSize(image).height > 300;
+      });
       await tester.tap(image);
       await pumpVerificationUntil(tester, () => api.requests.length == 6);
       expect((api.requests.last.data as Map)['revision'], 'abc0');
@@ -936,7 +1095,9 @@ void main() {
   });
 
   testWidgets('Настройки учитывают серверный can_configure', (tester) async {
-    final api = _Api()..settings['can_configure'] = false;
+    final api = _Api()
+      ..settings['gigachat_key_configured'] = true
+      ..settings['can_configure'] = false;
     await _open(
       tester,
       server: api,
@@ -945,7 +1106,152 @@ void main() {
     );
     expect(find.text('Сохранить настройки'), findsNothing);
     expect(find.text('Ключ API Groq'), findsNothing);
+    expect(find.text('Ключ API GigaChat'), findsNothing);
     expect(api.requests.single.method, 'GET');
+  });
+
+  testWidgets('Старому серверу нельзя отправить ключ GigaChat', (tester) async {
+    final api = await _open(
+      tester,
+      rights: _permission.copyWith(isAdmin: true),
+      page: const IncidentAiSettingsScreen(),
+    );
+    expect(find.textContaining('обновите сервер Teplo4'), findsOneWidget);
+    expect(_key('incident_ai_gigachat_credentials'), findsNothing);
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.gigachatKeyWrites, isEmpty);
+    expect(api.requests.last.data, isNot(contains('gigachat_key_configured')));
+    expect(find.text('Настройки ИИ сохранены'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Ввод и замена ключа GigaChat на 320 px, без повторной отправки',
+    (tester) async {
+      final api = _Api()..settings['gigachat_key_configured'] = false;
+      await _open(
+        tester,
+        server: api,
+        width: 320,
+        rights: _permission.copyWith(isAdmin: true),
+        page: const IncidentAiSettingsScreen(),
+      );
+      await _tap(tester, 'Добавить ключ', keySection: 'gigachat');
+      final field = _key('incident_ai_gigachat_auth_key');
+      final input = tester.widget<TextField>(
+        find.descendant(of: field, matching: find.byType(TextField)),
+      );
+      expect(input.obscureText, isTrue);
+      expect(input.autocorrect, isFalse);
+      expect(input.enableSuggestions, isFalse);
+      expect(input.enableIMEPersonalizedLearning, isFalse);
+      expect(input.autofillHints, isNull);
+      String encoded(String pair) => base64Encode(utf8.encode(pair));
+      for (final invalid in [
+        '',
+        'Basic ',
+        'a' * 17,
+        encoded('no delimiter here'),
+        encoded('nodelimiterhere'),
+        encoded(':empty-client'),
+        encoded('empty-secret:'),
+        encoded('demo:has spaces'),
+        encoded('demo:проверка'),
+        encoded('demo:${'x' * 380}'),
+        'gsk_${'z' * 32}',
+      ]) {
+        await tester.enterText(field, invalid);
+        await _tap(tester, 'Сохранить настройки');
+        expect(find.textContaining('Введите ключ авторизации'), findsOneWidget);
+        expect(api.requests, hasLength(1));
+      }
+      final first = encoded('demo:temporary');
+      await tester.enterText(field, '  bAsIc  ${first.replaceAll('=', '')}  ');
+      await _tap(tester, 'Сохранить настройки');
+      expect(input.controller!.text, isEmpty);
+      expect(field, findsNothing);
+      expect(api.gigachatKeyWrites, [first.length]);
+      expect(api.groqKeyWrites, isEmpty);
+      final request = api.requests.last;
+      expect(request.method, 'PUT');
+      expect(request.path, '/incidents/ai/settings');
+      expect(request.headers['Cache-Control'], 'no-store');
+      expect(request.headers.containsKey('Idempotency-Key'), isFalse);
+      expect(request.extra[offlineBypassExtraKey], isTrue);
+      expect(request.extra[offlineNoStoreExtraKey], isTrue);
+      expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
+      expect(request.extra[retrySkipExtraKey], isTrue);
+      expect(request.data, isNot(contains('gigachat_auth_key')));
+      expect(request.data, isNot(contains('gigachat_key_configured')));
+      await _tap(tester, 'Заменить ключ', keySection: 'gigachat');
+      expect(tester.widget<TextFormField>(field).controller!.text, isEmpty);
+      final next = encoded('demo:longer:secret');
+      await tester.enterText(field, next);
+      await _tap(tester, 'Сохранить настройки');
+      await _tap(tester, 'Кратко жильцу');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.gigachatKeyWrites, [first.length, next.length]);
+      expect(api.settings['gigachat_key_configured'], isTrue);
+      expect(api.groqKeyWrites, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Удаление GigaChat и замена Groq независимы в одном запросе', (
+    tester,
+  ) async {
+    final api = _Api()..settings['gigachat_key_configured'] = true;
+    await _open(
+      tester,
+      server: api,
+      rights: _permission.copyWith(isAdmin: true),
+      page: const IncidentAiSettingsScreen(),
+    );
+    await _tap(tester, 'Заменить ключ', keySection: 'groq');
+    await tester.enterText(_key('incident_ai_groq_api_key'), 'gsk_${'a' * 32}');
+    await _tap(tester, 'Удалить ключ', keySection: 'gigachat');
+    expect(find.text('Удалить ключ GigaChat?'), findsOneWidget);
+    await _tap(tester, 'Отмена');
+    expect(find.text('Отменить удаление'), findsNothing);
+    await _tap(tester, 'Удалить ключ', keySection: 'gigachat');
+    await _tap(tester, 'Удалить');
+    await _tap(tester, 'Отменить удаление');
+    await _tap(tester, 'Удалить ключ', keySection: 'gigachat');
+    await _tap(tester, 'Удалить');
+    expect(api.gigachatKeyWrites, isEmpty);
+    expect(api.groqKeyWrites, isEmpty);
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.gigachatKeyWrites, [0]);
+    expect(api.groqKeyWrites, [36]);
+    expect(api.requests.map((r) => r.method), ['GET', 'PUT']);
+    expect(api.settings['gigachat_key_configured'], isFalse);
+    expect(api.settings['groq_key_configured'], isTrue);
+    expect(api.requests.last.data, isNot(contains('gigachat_auth_key')));
+    expect(api.requests.last.data, isNot(contains('groq_api_key')));
+  });
+
+  testWidgets('Ошибка сохранения GigaChat скрывает ключ и очищает поле', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..settings['gigachat_key_configured'] = false
+      ..rejectKey = true;
+    await _open(
+      tester,
+      server: api,
+      rights: _permission.copyWith(isAdmin: true),
+      page: const IncidentAiSettingsScreen(),
+    );
+    await _tap(tester, 'Добавить ключ', keySection: 'gigachat');
+    final field = _key('incident_ai_gigachat_auth_key');
+    final controller = tester.widget<TextFormField>(field).controller!;
+    final value = base64Encode(utf8.encode('demo:temporary'));
+    await tester.enterText(field, value);
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.gigachatKeyWrites, [value.length]);
+    expect(controller.text, isEmpty);
+    expect(find.textContaining(value), findsNothing);
+    expect(api.requests.last.data, isNot(contains('gigachat_auth_key')));
+    expect(find.textContaining('Сервис ИИ недоступен'), findsOneWidget);
   });
 
   testWidgets(
@@ -1062,13 +1368,22 @@ void main() {
     expect(find.textContaining('Сервис ИИ недоступен'), findsOneWidget);
   });
 
-  testWidgets('Смена организации очищает несохранённый ключ Groq', (
+  testWidgets('Смена организации очищает несохранённые ключи Groq и GigaChat', (
     tester,
   ) async {
-    final api = await _open(
+    final api = _Api()..settings['gigachat_key_configured'] = false;
+    await _open(
       tester,
+      server: api,
       rights: _permission.copyWith(isAdmin: true),
       page: const IncidentAiSettingsScreen(),
+    );
+    await _tap(tester, 'Добавить ключ', keySection: 'gigachat');
+    final gigaField = _key('incident_ai_gigachat_auth_key');
+    final gigaInput = tester.widget<TextFormField>(gigaField).controller!;
+    await tester.enterText(
+      gigaField,
+      base64Encode(utf8.encode('demo:temporary')),
     );
     await _tap(tester, 'Заменить ключ');
     final field = _key('incident_ai_groq_api_key');
@@ -1080,6 +1395,8 @@ void main() {
     );
     scope.read(currentOrganizationProvider.notifier).set(8);
     await _settle(tester);
+    expect(gigaInput.text, isEmpty);
+    expect(gigaField, findsNothing);
     expect(controller.text, isEmpty);
     expect(field, findsNothing);
     expect(find.text('Сохранить настройки'), findsNothing);

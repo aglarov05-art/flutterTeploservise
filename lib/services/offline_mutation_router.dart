@@ -452,6 +452,7 @@ class OfflineMutationInterceptor extends Interceptor {
             'access_token',
             'refresh_token',
             'groq_api_key',
+            'gigachat_auth_key',
           }.contains(k),
         )) {
       return null;
