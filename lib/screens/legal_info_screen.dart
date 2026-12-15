@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -342,6 +343,35 @@ class LegalInfoScreen extends StatelessWidget {
               '${AppLegalConfig.appName} — ${AppLegalConfig.appSubtitle}\n'
               'Версия: ${AppLegalConfig.appVersion}',
         ),
+        if (kIsWeb) ...[
+          const SizedBox(height: 12),
+          IosGroupedSection(
+            header: 'Скачать приложение',
+            dividerIndent: 52,
+            children: [
+              IosNavTile(
+                icon: Icons.desktop_windows_rounded,
+                iconColor: Colors.blue,
+                title: 'Скачать для Windows',
+                subtitle: 'Последний релиз установщика (.exe)',
+                onTap: () => _openExternalUrl(
+                  context,
+                  Uri.base.resolve('/api/v1/downloads/windows/latest').toString(),
+                ),
+              ),
+              IosNavTile(
+                icon: Icons.android_rounded,
+                iconColor: Colors.green,
+                title: 'Скачать для Android',
+                subtitle: 'Последний релиз приложения (.apk)',
+                onTap: () => _openExternalUrl(
+                  context,
+                  Uri.base.resolve('/api/v1/downloads/android/latest').toString(),
+                ),
+              ),
+            ],
+          ),
+        ],
       ],
     );
   }
