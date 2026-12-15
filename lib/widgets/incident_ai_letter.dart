@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/incident_ai_letter_diff.dart';
 import '../models/incident_ai_reply.dart';
 import '../utils/app_theme.dart';
+import 'incident_ai_dictation.dart';
 
 /// В свёрнутом виде ExpansionTile не строит этот дочерний виджет. Сравнение
 /// работает с сохранёнными версиями и не обращается к контроллеру редактора.
@@ -87,6 +88,8 @@ class IncidentAiLetterDialog extends StatelessWidget {
     required this.instruction,
     required this.onRefine,
     this.onDictate,
+    required this.onRecording,
+    required this.recording,
     required this.busy,
     required this.retry,
   });
@@ -96,6 +99,8 @@ class IncidentAiLetterDialog extends StatelessWidget {
   final TextEditingController instruction;
   final ValueChanged<String> onRefine;
   final VoidCallback? onDictate;
+  final ValueChanged<bool> onRecording;
+  final bool recording;
   final bool busy;
   final bool retry;
 
@@ -136,7 +141,7 @@ class IncidentAiLetterDialog extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: FilledButton.tonalIcon(
               key: const ValueKey('incident_ai_dictate_refine'),
-              onPressed: busy ? null : onDictate,
+              onPressed: busy || recording ? null : onDictate,
               icon: const Icon(Icons.mic_rounded),
               label: const Text('Надиктовать правки'),
             ),
@@ -165,29 +170,24 @@ class IncidentAiLetterDialog extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 tooltip: prompt,
-                onPressed: busy ? null : () => onRefine(prompt),
+                onPressed: busy || recording ? null : () => onRefine(prompt),
               ),
           ],
         ),
         const SizedBox(height: 12),
-        TextField(
-          key: const ValueKey('incident_ai_refine_instruction'),
+        IncidentAiDictation.inline(
+          fieldId: 'incident_ai_refine_instruction',
           controller: instruction,
           enabled: !busy,
-          minLines: 1,
-          maxLines: 4,
-          maxLength: 1000,
-          decoration: const InputDecoration(
-            labelText: 'Что изменить в ответе?',
-            border: OutlineInputBorder(),
-          ),
+          refining: true,
+          onRecording: onRecording,
         ),
         Align(
           alignment: Alignment.centerRight,
           child: ValueListenableBuilder(
             valueListenable: instruction,
             builder: (_, value, _) => FilledButton.tonalIcon(
-              onPressed: busy || value.text.trim().isEmpty
+              onPressed: busy || recording || value.text.trim().isEmpty
                   ? null
                   : () => onRefine(value.text),
               icon: Icon(

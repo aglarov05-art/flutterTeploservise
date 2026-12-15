@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Обновление Pulse</title>
+  <link rel="icon" href="favicon.png">
+  <style>
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center;
+      background: #0d121f; color: #f2f5fa; font: 16px/1.5 system-ui, sans-serif; }
+    main { max-width: 24rem; padding: 2rem; }
+    img { border-radius: 14px; }
+    h1 { font-size: 1.5rem; margin: 1rem 0 0; }
+    p { margin: .6rem 0 1.4rem; color: #c6d1e4; }
+    button, a { display: inline-block; font: inherit; font-weight: 600; color: #87bbff; }
+    button { border: 0; border-radius: 12px; padding: .8rem 1.1rem; margin: 0 1rem 1rem 0;
+      background: #2665ce; color: white; cursor: pointer; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+<main>
+  <img src="icons/Icon-192.png" width="56" height="56" alt="">
+  <h1>Обновление Pulse</h1>
+  <p id="status" role="status">Проверяем версию сайта…</p>
+  <button type="button" hidden>Обновить сейчас</button>
+  <a href="./">Открыть Pulse</a>
+</main>
+<script>
+  const message = document.querySelector('#status');
+  const button = document.querySelector('button');
+  function failed() {
+    message.textContent = 'Не удалось применить обновление. Проверьте подключение и повторите попытку.';
+    button.textContent = 'Повторить';
+    button.onclick = () => location.reload();
+    button.hidden = false;
+  }
+  async function check() {
+    if (!('serviceWorker' in navigator)) {
+      message.textContent = 'В этом браузере сайт обновляется при открытии.';
+      return;
+    }
+    const registration = await navigator.serviceWorker.register('offline_sw.js', {updateViaCache: 'none'});
+    if (!registration.installing && registration.active) await registration.update();
+    const installing = registration.installing;
+    if (installing) {
+      message.textContent = 'Загружаем и проверяем файлы обновления…';
+      await new Promise((resolve, reject) => {
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'redundant') reject();
+          else if (installing.state !== 'installing') resolve();
+        });
+      });
+    }
+    const worker = registration.waiting;
+    if (!worker) {
+      message.textContent = 'Установлена актуальная версия. Можно открыть приложение.';
+      return;
+    }
+    message.textContent = 'Новая версия готова. Сохраните изменения в других вкладках Pulse. После обновления откройте их заново.';
+    button.hidden = false;
+    button.onclick = () => {
+      button.hidden = true;
+      message.textContent = 'Применяем обновление…';
+      const deadline = setTimeout(failed, 30000);
+      function changed() {
+        if (worker.state !== 'activated' && worker.state !== 'redundant') return;
+        clearTimeout(deadline);
+        worker.removeEventListener('statechange', changed);
+        if (worker.state === 'activated') location.replace('./');
+        else failed();
+      }
+      worker.addEventListener('statechange', changed);
+      if (worker.state === 'installed') worker.postMessage('pulse:apply-update');
+      changed();
+    };
+  }
+  check().catch(failed);
+</script>
+</body>
+</html>

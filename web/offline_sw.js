@@ -59,6 +59,14 @@ self.addEventListener('install', event => event.waitUntil((async () => {
   // Let open tabs finish using their existing build before activating updates.
 })()));
 
+// Only an explicit click on Pulse's update page may activate a waiting build.
+// The install event must still finish verifying every asset successfully.
+self.addEventListener('message', event => {
+  if (event.data !== 'pulse:apply-update' || event.source?.type !== 'window' ||
+      event.source.url !== url('update.html') || event.source.frameType !== 'top-level') return;
+  event.waitUntil(self.skipWaiting());
+});
+
 self.addEventListener('activate', event => event.waitUntil((async () => {
   const names = await caches.keys();
   await Promise.all(names.filter(n => n.startsWith(prefix) && n !== shell).map(n => caches.delete(n)));

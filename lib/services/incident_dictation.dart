@@ -5,8 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import '../utils/platform_info.dart';
+import 'incident_dictation_stub.dart'
+    if (dart.library.js_interop) 'incident_dictation_web.dart';
 
 abstract interface class IncidentDictation {
+  /// Уровень от 0 до 1 для индикатора микрофона во время диктовки.
+  ValueListenable<double> get level;
+
   /// Каждое обновление заменяет весь текст текущей записи.
   Future<void> start({
     required ValueChanged<String> onText,
@@ -21,9 +26,11 @@ abstract interface class IncidentDictation {
   Future<void> cancel();
 }
 
-// Плагин сохраняет обработчики первого успешного initialize на всё время
+// На телефоне плагин сохраняет обработчики первого успешного initialize на всё время
 // работы приложения, даже если изменились экран или контейнер Riverpod.
-final _dictation = _PhoneDictation();
+final IncidentDictation _dictation = kIsWeb
+    ? createBrowserDictation()
+    : _PhoneDictation();
 final incidentDictationProvider = Provider<IncidentDictation>(
   (ref) => _dictation,
 );
@@ -37,6 +44,7 @@ class _Recording {
   final id = Object();
   bool started = false;
   bool listening = false;
+  bool finishing = false;
   Timer? deadline;
 }
 
@@ -47,7 +55,11 @@ class _PhoneDictation implements IncidentDictation {
       'Разрешите доступ к микрофону и распознаванию речи в настройках телефона.';
   static const _busy = 'Микрофон занят. Повторите попытку.';
   final _speech = SpeechToText();
+  final _level = ValueNotifier<double>(0);
   _Recording? _current;
+
+  @override
+  ValueListenable<double> get level => _level;
 
   // Не запускаем следующую запись до завершения предыдущего вызова плагина.
   Future<void>? _pending;
@@ -97,6 +109,7 @@ class _PhoneDictation implements IncidentDictation {
               pauseFor: const Duration(seconds: 6),
             ),
             onResult: _resultListener(id),
+            onSoundLevelChange: _levelListener(id),
           )
           .timeout(const Duration(seconds: 8));
       // Подтверждение микрофона иногда приходит позже возврата listen.
@@ -123,6 +136,20 @@ class _PhoneDictation implements IncidentDictation {
     final words = result.recognizedWords.trim();
     if (words.isNotEmpty) recording.onText(words);
     if (result.finalResult) _finish(recording);
+  };
+
+  SpeechSoundLevelChange _levelListener(Object id) => (double value) {
+    final recording = _current;
+    if (recording == null ||
+        recording.id != id ||
+        !recording.listening ||
+        recording.finishing) {
+      return;
+    }
+    // iOS вычисляет 20 log10(RMS) по PCM, Android отдаёт onRmsChanged
+    // распознавателя. Шкалы подобраны для индикации обычной речи.
+    final normalized = AppPlatform.isIOS ? (value + 60) / 50 : value / 12;
+    _level.value = normalized.isFinite ? normalized.clamp(0.0, 1.0) : 0;
   };
 
   void _onStatus(String status) {
@@ -162,6 +189,9 @@ class _PhoneDictation implements IncidentDictation {
   // Android может прислать doneNoResult при остановке до первой расшифровки.
   // Дожидаемся результата, даже если уже получили статус завершения.
   void _waitForFinal(_Recording recording) {
+    if (recording.finishing) return;
+    recording.finishing = true;
+    _level.value = 0;
     recording.deadline?.cancel();
     recording.deadline = Timer(
       const Duration(seconds: 3),
@@ -172,7 +202,7 @@ class _PhoneDictation implements IncidentDictation {
   @override
   Future<void> stop() async {
     final recording = _current;
-    if (recording == null) return;
+    if (recording == null || recording.finishing) return;
     if (!recording.listening) return _finish(recording);
     _waitForFinal(recording);
     return _enqueue(() async {
@@ -199,6 +229,7 @@ class _PhoneDictation implements IncidentDictation {
   Future<void> cancel() async {
     final recording = _current;
     _current = null;
+    _level.value = 0;
     recording?.deadline?.cancel();
     if (recording == null || !recording.started) return;
     return _enqueue(() async {

@@ -12,12 +12,14 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/whatsapp_dialog_chat_sheet.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/incident_dictation.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/whatsapp_drafts.dart';
 
+import 'ai_dictation_fake.dart';
 import 'incident_ai_verification_fixture.dart';
 
 const _dialog = '/whatsapp/dialogs/17';
@@ -182,6 +184,7 @@ Future<void> _open(
   bool canCreate = true,
   bool offline = false,
   bool authorized = true,
+  IncidentDictation? dictation,
 }) async {
   SharedPreferences.setMockInitialValues({});
   final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid/api/v1'))
@@ -195,6 +198,8 @@ Future<void> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
+        if (dictation != null)
+          incidentDictationProvider.overrideWithValue(dictation),
         isOfflineProvider.overrideWithValue(offline),
         currentOrganizationProvider.overrideWithBuild((_, _) => 7),
         whatsappDraftsProvider.overrideWithValue(null),
@@ -261,6 +266,174 @@ void _expectNoStore(Iterable<RequestOptions> requests) {
 }
 
 void main() {
+  group('Диктовка в WhatsApp', () {
+    const instruction = 'wa_dialog_ai_instruction';
+    const refine = 'incident_ai_refine_instruction';
+
+    TextField field(WidgetTester tester, String name) =>
+        tester.widget<TextField>(find.byKey(Key(name)));
+
+    Future<void> start(WidgetTester tester, String name) async {
+      final mic = find.byKey(Key('${name}_mic'));
+      await _settle(tester);
+      await tester.ensureVisible(mic);
+      await _settle(tester);
+      await tester.tap(mic);
+      await tester.pump(const Duration(milliseconds: 200));
+    }
+
+    testWidgets(
+      'Микрофон заполняет указания и правку в той же сессии Google без отправки жильцу',
+      (tester) async {
+        final speech = AiDictationFake();
+        final api = _Api()
+          ..verifyGoogle = true
+          ..letterSessions = true;
+        await _open(tester, api, dictation: speech);
+        await _tap(tester, _button);
+        await _tap(tester, 'AI Mode');
+        expect(speech.starts, 0);
+        await start(tester, instruction);
+        expect(speech.starts, 1);
+        expect(speech.stops, 0);
+        speech.words('Уточни');
+        await tester.pump();
+        expect(field(tester, instruction).controller!.text, 'Уточни');
+        speech.words('Уточни тип счётчика');
+        speech.done();
+        await _settle(tester);
+        expect(
+          field(tester, instruction).controller!.text,
+          'Уточни тип счётчика',
+        );
+        expect(field(tester, instruction).readOnly, isFalse);
+        expect(api.sessionCalls, isEmpty);
+        await tester.enterText(
+          find.byKey(const Key(instruction)),
+          'Уточни тип счётчика воды',
+        );
+        await _tap(tester, 'Сформировать');
+        expect(api.sessionCalls.single.path, _sessions);
+        expect(api.sessionCalls.single.data, {
+          'message_id': 9,
+          'provider': 'google_chromium',
+          'extra_instruction': 'Уточни тип счётчика воды',
+          'force_regenerate': false,
+          'ai_mode': false,
+        });
+
+        const manual = 'Подскажите, пожалуйста, модель прибора.';
+        await tester.enterText(find.byKey(_draftField), manual);
+        await start(tester, refine);
+        expect(speech.starts, 2);
+        speech.words('Сделай ответ');
+        await tester.pump();
+        expect(field(tester, refine).controller!.text, 'Сделай ответ');
+        const edit = 'Сделай ответ короче';
+        speech.words(edit);
+        speech.done();
+        await _settle(tester);
+        expect(field(tester, refine).controller!.text, edit);
+        expect(field(tester, refine).readOnly, isFalse);
+        expect(api.sessionCalls, hasLength(1));
+        await _tap(tester, 'Доработать');
+        expect(api.sessionCalls, hasLength(2));
+        expect(api.sessionCalls.last.path, '$_session/refine');
+        expect(api.sessionCalls.last.data, {
+          'ai_mode': false,
+          'expected_version': 1,
+          'instruction': edit,
+          'current_letter_text': manual,
+        });
+        expect(_text(tester), isEmpty);
+        await _tap(tester, _accept);
+        expect(_text(tester), 'Ответ №2');
+        expect(api.sent, isEmpty);
+        _expectNoStore(api.sessionCalls);
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets(
+      'Надиктовать правки в WhatsApp сохраняет выбранный режим и письмо',
+      (tester) async {
+        final speech = AiDictationFake();
+        final api = _Api()
+          ..verifyGoogle = true
+          ..letterSessions = true;
+        await _open(tester, api, dictation: speech);
+        await _tap(tester, _button);
+        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Сформировать');
+        await _tap(tester, 'Надиктовать правки');
+        expect(speech.starts, 1);
+        speech.words('Сделай тон более деловым');
+        speech.done();
+        await _settle(tester);
+        expect(api.sessionCalls, hasLength(1));
+        await _tap(tester, 'Доработать ответ');
+        expect(api.sessionCalls.last.path, '$_session/refine');
+        expect(api.sessionCalls.last.data, {
+          'ai_mode': false,
+          'expected_version': 1,
+          'instruction': 'Сделай тон более деловым',
+          'current_letter_text': 'Ответ №1',
+        });
+        expect(find.text('Ответ №2'), findsOneWidget);
+        expect(api.sent, isEmpty);
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    for (final (name, stage) in [
+      (instruction, 'указаний'),
+      (refine, 'правок'),
+    ]) {
+      testWidgets(
+        'Новый вопрос отменяет диктовку $stage и отбрасывает запоздалый результат',
+        (tester) async {
+          final speech = AiDictationFake();
+          final api = _Api()
+            ..verifyGoogle = true
+            ..letterSessions = true;
+          await _open(tester, api, dictation: speech);
+          await tester.enterText(find.byKey(_field), 'Текст оператора');
+          await _tap(tester, _button);
+          if (name == refine) await _tap(tester, 'Сформировать');
+          await start(tester, name);
+          speech.words('Для старого вопроса');
+          await tester.pump();
+          expect(field(tester, name).controller!.text, 'Для старого вопроса');
+          api.messages.add(_incoming(20, 'Новый вопрос'));
+          await tester.pump(const Duration(seconds: 5));
+          await _settle(tester);
+          expect(speech.cancellations, 1);
+          expect(
+            find.textContaining('Сообщение жильца изменилось'),
+            findsOneWidget,
+          );
+          expect(find.byKey(Key(name)), findsNothing);
+          await _tap(tester, 'Отмена');
+          await _tap(tester, _button);
+          speech.words('Запоздалый результат');
+          speech.done();
+          await _settle(tester);
+          expect(field(tester, instruction).controller!.text, isEmpty);
+          expect(_text(tester), 'Текст оператора');
+          expect(api.sessionCalls.map((r) => r.path), [
+            if (name == refine) ...[_sessions, '$_session/close'],
+          ]);
+          expect(api.sent, isEmpty);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+  });
+
   testWidgets(
     'WhatsApp и Google на 320 px: две правки, смена режима, восстановление и откат без отправки',
     (tester) async {
@@ -386,6 +559,8 @@ void main() {
     (tester) async {
       final api = await _openGoogle(tester);
       await tester.enterText(find.byKey(_draftField), 'Моя правка');
+      // После ручного ввода появляются кнопки возврата к версии письма.
+      await _settle(tester);
       api.history.add({
         ...api.history.single,
         'version': 2,

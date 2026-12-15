@@ -10,6 +10,33 @@ const source = readFileSync(path.join(__dirname, '../web/offline_sw.js'), 'utf8'
 const scope = 'https://example.test/app/';
 const family = 'https://fonts.gstatic.com/s/notosans/';
 
+test('only the top-level Pulse update page can request activation', async () => {
+  let onMessage;
+  let requested = 0;
+  const self = {
+    registration: {scope},
+    addEventListener(type, handler) {
+      if (type === 'message') onMessage = handler;
+    },
+    async skipWaiting() { requested++; },
+  };
+  vm.runInNewContext(source, {self, URL});
+  const page = {type: 'window', url: scope + 'update.html', frameType: 'top-level'};
+  const apply = (source, data = 'pulse:apply-update') => {
+    let task;
+    onMessage({source, data, waitUntil(promise) { task = promise; }});
+    return task;
+  };
+  for (const other of [null, {...page, type: 'worker'}, {...page, frameType: 'nested'},
+    {...page, url: scope}, {...page, url: 'https://other.test/app/update.html'}]) {
+    assert.equal(apply(other), undefined);
+  }
+  assert.equal(apply(page, 'unrelated'), undefined);
+  assert.equal(requested, 0);
+  await apply(page);
+  assert.equal(requested, 1);
+});
+
 function dispatch(url, options, hasFont = true) {
   let onFetch;
   const self = {

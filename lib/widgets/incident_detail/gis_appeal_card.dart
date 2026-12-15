@@ -387,17 +387,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
-  void _insertAiDraft() {
-    // Вставка меняет только локальную форму. Флаг выгрузки оператор
-    // сможет включить заново явно, когда проверит текст.
-    if (!_autoSend) return;
-    _conflictCtrl.markDirty('gis_answer_auto_send');
-    setState(() {
-      _autoSend = false;
-      _dirty = true;
-    });
-  }
-
   Future<bool> _confirmLoss({required bool clear}) async {
     final result = await showDialog<bool>(
       context: context,
@@ -1055,7 +1044,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 controller: _answer,
                 gis: true,
                 enabled: _canWrite,
-                onInserted: _insertAiDraft,
               ),
             ),
           ),

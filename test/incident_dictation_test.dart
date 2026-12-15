@@ -14,6 +14,9 @@ class _Phone {
     : messenger = tester.binding.defaultBinaryMessenger {
     messenger.setMockMethodCallHandler(_channel, (call) async {
       calls.add(call);
+      if (call.method == 'initialize') {
+        expect(call.arguments['noBluetooth'], isTrue);
+      }
       if (call.method == 'has_permission') return permission;
       if (call.method == 'listen' && !deferListening) {
         await emit('notifyStatus', 'listening');
@@ -35,7 +38,7 @@ class _Phone {
     onError: (message) => events.add('error $message'),
   );
 
-  Future<void> emit(String method, String data) async {
+  Future<void> emit(String method, Object data) async {
     await messenger.handlePlatformMessage(
       _channel.name,
       _channel.codec.encodeMethodCall(MethodCall(method, data)),
@@ -56,15 +59,65 @@ class _Phone {
 
 void main() {
   group('Системное распознавание речи', () {
+    testWidgets(
+      'громкость зависит от микрофона и обнуляется при отпускании и отмене',
+      (tester) async {
+        final phone = _Phone(tester);
+        final level = phone.service.level;
+        final ios = defaultTargetPlatform == TargetPlatform.iOS;
+        expect(level.value, 0);
+        await phone.start();
+        await phone.emit('soundLevelChange', ios ? -35.0 : 6.0);
+        expect(level.value, closeTo(.5, .01));
+        await phone.emit('soundLevelChange', ios ? -5.0 : 40.0);
+        expect(level.value, 1);
+        await phone.emit('soundLevelChange', double.negativeInfinity);
+        expect(level.value, 0);
+        await phone.emit('soundLevelChange', ios ? -20.0 : 10.0);
+        expect(level.value, greaterThan(0));
+        final stopped = phone.service.stop();
+        expect(level.value, 0);
+        await phone.emit('soundLevelChange', 12.0);
+        await stopped;
+        expect(level.value, 0);
+        await phone.text('Готово', finalResult: true);
+        expect(phone.events, ['Готово', 'done']);
+        await phone.start();
+        await phone.emit('soundLevelChange', ios ? -30.0 : 5.0);
+        expect(level.value, greaterThan(0));
+        await phone.service.cancel();
+        await phone.emit('notifyStatus', 'listening');
+        await phone.emit('soundLevelChange', 12.0);
+        await phone.emit('notifyStatus', 'notListening');
+        expect(level.value, 0);
+        expect(phone.events, ['Готово', 'done']);
+      },
+      variant: TargetPlatformVariant({
+        TargetPlatform.android,
+        TargetPlatform.iOS,
+      }),
+    );
+
+    testWidgets('отпускание до разрешения не запускает запись позже', (
+      tester,
+    ) async {
+      final permission = Completer<bool>();
+      final phone = _Phone(tester)..permission = permission.future;
+      final starting = phone.start();
+      await tester.pump();
+      await phone.service.stop();
+      permission.complete(true);
+      await starting;
+      expect(phone.calls.any((c) => c.method == 'listen'), isFalse);
+      expect(phone.events, ['done']);
+    });
+
     testWidgets('дожидается старта и финального текста после stop', (
       tester,
     ) async {
       final phone = _Phone(tester)..deferListening = true;
       expect(phone.calls, isEmpty);
       await phone.start();
-      for (final call in phone.calls.where((c) => c.method == 'initialize')) {
-        expect(call.arguments['noBluetooth'], isTrue);
-      }
       final listen = phone.calls.singleWhere((c) => c.method == 'listen');
       expect(listen.arguments['localeId'], 'ru_RU');
       expect(listen.arguments['partialResults'], isTrue);
@@ -111,8 +164,10 @@ void main() {
       await cancelled;
       await restarting;
       await next.emit('notifyStatus', 'listening');
+      await next.emit('soundLevelChange', 8.0);
       await next.text('Сделай короче', finalResult: true);
       await tester.pump();
+      expect(next.service.level.value, 0);
       expect(phone.events, isEmpty);
       expect(next.events, ['Сделай короче', 'done']);
     });

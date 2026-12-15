@@ -15,7 +15,6 @@ import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
-import '../utils/platform_info.dart';
 import 'incident_ai_controls.dart';
 import 'incident_ai_dictation.dart';
 import 'incident_ai_letter.dart';
@@ -47,7 +46,6 @@ class IncidentAiReplyButton extends ConsumerStatefulWidget {
     required this.controller,
     this.gis = false,
     this.enabled = true,
-    this.onInserted,
   }) : whatsapp = null;
 
   const IncidentAiReplyButton.whatsapp({
@@ -57,15 +55,13 @@ class IncidentAiReplyButton extends ConsumerStatefulWidget {
     this.enabled = true,
   }) : whatsapp = source,
        incidentId = null,
-       gis = false,
-       onInserted = null;
+       gis = false;
 
   final int? incidentId;
   final WhatsappReplySource? whatsapp;
   final TextEditingController controller;
   final bool gis;
   final bool enabled;
-  final VoidCallback? onInserted;
 
   bool allowed(PermissionSnapshot rights) => whatsapp != null
       ? rights.canDraftWhatsappReply
@@ -213,7 +209,6 @@ class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
         if (action == _Insertion.append) text = appended;
       }
 
-      widget.onInserted?.call();
       target.value = TextEditingValue(
         text: text,
         selection: TextSelection.collapsed(offset: text.length),
@@ -303,7 +298,12 @@ class _IncidentAiReplySheetState
   @override
   bool get whatsapp => widget.source != null;
 
-  bool get _supportsDictation => !whatsapp && AppPlatform.isMobile;
+  bool _recording = false;
+  bool get _locked => busy || _recording;
+
+  void _onRecording(bool value) {
+    if (mounted && settings != null) setState(() => _recording = value);
+  }
 
   late final _target = widget.source == null
       ? AiReplyTarget.incident(widget.incidentId!)
@@ -444,6 +444,7 @@ class _IncidentAiReplySheetState
 
   @override
   void onAccessLost() {
+    _recording = false;
     _recentId = null;
     _instruction.clear();
     _setDraft();
@@ -539,7 +540,7 @@ class _IncidentAiReplySheetState
   }
 
   void _openDictation() {
-    if (busy || !_supportsDictation) return;
+    if (_locked || !showIncidentDictation) return;
     FocusScope.of(context).unfocus();
     setState(() {
       error = null;
@@ -564,12 +565,11 @@ class _IncidentAiReplySheetState
       setState(() {
         _dictationText = null;
         _followUp.text = text;
-        _aiMode = true;
       });
       await _refine(text);
       return;
     }
-    if (!config.canDraftFromNotes) return;
+    if (whatsapp || !config.canDraftFromNotes) return;
     _dictationText = text;
     _restoring = false;
     final id = _requestId((
@@ -594,7 +594,7 @@ class _IncidentAiReplySheetState
     final letter = _draft?.letter;
     final text = _reply.text;
     final prompt = instruction.trim();
-    if (busy || letter == null || prompt.isEmpty || _tooLong(text)) return;
+    if (_locked || letter == null || prompt.isEmpty || _tooLong(text)) return;
     if (prompt.runes.length > 1000 ||
         text.trim().isEmpty ||
         text.runes.length > 34000) {
@@ -645,7 +645,7 @@ class _IncidentAiReplySheetState
   }
 
   void _selectVariant(String? value) {
-    if (busy || value == null || value == _selectedVariant) return;
+    if (_locked || value == null || value == _selectedVariant) return;
     setState(() {
       if (_selectedVariant case final previous?) {
         _edits[previous] = _reply.value.copyWith(composing: TextRange.empty);
@@ -657,7 +657,7 @@ class _IncidentAiReplySheetState
 
   Future<void> _generate() async {
     final config = settings!;
-    if (busy || _loadingPreferences || !config.available(_engine)) return;
+    if (_locked || _loadingPreferences || !config.available(_engine)) return;
     if (_instruction.text.runes.length > 1000) {
       setState(() => error = 'Сократите указания до 1000 символов.');
       return;
@@ -722,7 +722,7 @@ class _IncidentAiReplySheetState
 
   void _insert(IncidentAiDraft draft) {
     final text = _reply.text;
-    if (busy || draft != _draft || text.trim().isEmpty || _tooLong(text)) {
+    if (_locked || draft != _draft || text.trim().isEmpty || _tooLong(text)) {
       return;
     }
     Navigator.pop<_ChosenDraft>(context, (
@@ -771,8 +771,10 @@ class _IncidentAiReplySheetState
                         const LinearProgressIndicator(),
                       ] else
                         IncidentAiDictation(
+                          key: const ValueKey('incident_ai_dictation_panel'),
                           initialText: notes,
                           refining: draft != null,
+                          whatsapp: whatsapp,
                           requestError: error,
                           onCancel: _cancelDictation,
                           onSubmit: _submitDictation,
@@ -809,7 +811,7 @@ class _IncidentAiReplySheetState
                                 ),
                               ),
                             if (settings != null &&
-                                !busy &&
+                                !_locked &&
                                 !_loadingPreferences) ...[
                               if (draft == null)
                                 FilledButton(
@@ -876,7 +878,7 @@ class _IncidentAiReplySheetState
       ].join(' '),
     ),
     value: _aiMode,
-    onChanged: busy ? null : _changeMode,
+    onChanged: _locked ? null : _changeMode,
   );
 
   List<Widget> _letterForm(ThemeData theme, IncidentAiLetter letter) {
@@ -892,7 +894,7 @@ class _IncidentAiReplySheetState
             style: theme.textTheme.titleMedium,
           ),
           TextButton(
-            onPressed: busy ? null : () => setState(_setDraft),
+            onPressed: _locked ? null : () => setState(_setDraft),
             child: const Text('Новый черновик'),
           ),
         ],
@@ -909,7 +911,9 @@ class _IncidentAiReplySheetState
                 label: Text('v${item.version}'),
                 selected: item.version == _version,
                 showCheckmark: false,
-                onSelected: busy ? null : (_) => _selectVersion(item.version),
+                onSelected: _locked
+                    ? null
+                    : (_) => _selectVersion(item.version),
               ),
           ],
         ),
@@ -937,12 +941,14 @@ class _IncidentAiReplySheetState
             if (selected.currentLetterText case final original?
                 when original.trim().isNotEmpty && value.text != original)
               TextButton(
-                onPressed: () => _reply.text = original,
+                onPressed: _recording ? null : () => _reply.text = original,
                 child: const Text('До правки ИИ'),
               ),
             if (value.text != selected.text)
               TextButton(
-                onPressed: () => _reply.text = selected.text,
+                onPressed: _recording
+                    ? null
+                    : () => _reply.text = selected.text,
                 child: Text('Вернуть v$_version без ручных правок'),
               ),
           ],
@@ -970,7 +976,9 @@ class _IncidentAiReplySheetState
         selected: selected,
         instruction: _followUp,
         onRefine: _refine,
-        onDictate: _supportsDictation ? _openDictation : null,
+        onDictate: showIncidentDictation ? _openDictation : null,
+        recording: _recording,
+        onRecording: _onRecording,
         busy: busy,
         retry: error != null && _attempt != null,
       ),
@@ -985,7 +993,10 @@ class _IncidentAiReplySheetState
       if (error != null) ...[
         Text(error!, style: TextStyle(color: theme.colorScheme.error)),
         if (_recentId != null)
-          TextButton(onPressed: _resume, child: const Text('Обновить историю')),
+          TextButton(
+            onPressed: _locked ? null : _resume,
+            child: const Text('Обновить историю'),
+          ),
       ],
       const SizedBox(height: 8),
       Text(
@@ -1005,10 +1016,13 @@ class _IncidentAiReplySheetState
         config.maskPii ||
         (googleLetter && _engine == IncidentAiEngine.browser);
     return [
-      if (_draft == null && _supportsDictation && config.canDraftFromNotes) ...[
+      if (!whatsapp &&
+          _draft == null &&
+          showIncidentDictation &&
+          config.canDraftFromNotes) ...[
         ListTile(
           key: const ValueKey('incident_ai_dictate_letter'),
-          enabled: !busy,
+          enabled: !_locked,
           onTap: _openDictation,
           contentPadding: const EdgeInsets.symmetric(horizontal: 12),
           shape: RoundedRectangleBorder(
@@ -1028,7 +1042,7 @@ class _IncidentAiReplySheetState
       ],
       if (_recentId != null && _draft == null)
         OutlinedButton.icon(
-          onPressed: busy ? null : _resume,
+          onPressed: _locked ? null : _resume,
           icon: const Icon(Icons.history_rounded),
           label: const Text('Продолжить диалог с ИИ'),
         ),
@@ -1049,7 +1063,7 @@ class _IncidentAiReplySheetState
         value: _engine,
         locked: !config.allowUserOverride,
         onUnavailable: (reason) => setState(() => _reason = reason),
-        onSelected: busy
+        onSelected: _locked
             ? null
             : (engine) => setState(() {
                 _reason = null;
@@ -1084,7 +1098,7 @@ class _IncidentAiReplySheetState
         Text('Стиль', style: theme.textTheme.titleSmall),
         IncidentAiTonePicker(
           value: _tone,
-          onSelected: busy
+          onSelected: _locked
               ? null
               : (tone) => setState(() {
                   _tone = tone;
@@ -1093,21 +1107,14 @@ class _IncidentAiReplySheetState
         ),
       ],
       const SizedBox(height: 12),
-      TextField(
-        key: ValueKey(
-          whatsapp ? 'wa_dialog_ai_instruction' : 'incident_ai_instruction',
-        ),
+      IncidentAiDictation.inline(
+        fieldId: whatsapp
+            ? 'wa_dialog_ai_instruction'
+            : 'incident_ai_instruction',
         controller: _instruction,
         enabled: !busy,
-        minLines: 1,
-        maxLines: 4,
-        maxLength: 1000,
-        decoration: const InputDecoration(
-          labelText: 'Что учесть в ответе?',
-          hintText: 'Необязательно',
-          border: OutlineInputBorder(),
-        ),
-        onChanged: (_) {
+        onRecording: _onRecording,
+        onChanged: () {
           if (_draft != null || error != null) setState(_setDraft);
         },
       ),
@@ -1180,7 +1187,7 @@ class _IncidentAiReplySheetState
       TextField(
         key: const ValueKey('incident_ai_reply_text'),
         controller: _reply,
-        enabled: !busy || _version != null,
+        enabled: !_recording && (!busy || _version != null),
         keyboardType: TextInputType.multiline,
         textInputAction: TextInputAction.newline,
         style: const TextStyle(fontSize: 16, height: 1.45),
@@ -1205,7 +1212,7 @@ class _IncidentAiReplySheetState
       IncidentTextActions(
         controller: _reply,
         title: 'Редактировать ответ',
-        enabled: !busy,
+        enabled: !_locked,
         characterLimit: whatsapp ? _whatsappLimit : null,
       ),
     ],
@@ -1242,7 +1249,7 @@ class _IncidentAiReplySheetState
         children: [
           RadioListTile<String>(
             value: text,
-            enabled: !busy,
+            enabled: !_locked,
             selected: selected,
             activeColor: colors.primary,
             titleAlignment: ListTileTitleAlignment.top,

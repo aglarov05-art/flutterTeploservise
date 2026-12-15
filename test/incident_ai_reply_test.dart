@@ -30,6 +30,7 @@ import 'package:teploservice_flutter/widgets/incident_detail/gis_appeal_card.dar
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
 import 'package:uuid/uuid.dart';
 
+import 'ai_dictation_fake.dart';
 import 'incident_ai_verification_fixture.dart';
 
 const _permission = PermissionSnapshot(
@@ -221,33 +222,6 @@ const _requestId = 'X-AI-Request-ID';
 const _accept = 'Принять и использовать письмо';
 const _suggestion = 'Уточнить сроки';
 
-class _Dictation implements IncidentDictation {
-  int starts = 0;
-  int stops = 0;
-  int cancellations = 0;
-  String? denied;
-  late ValueChanged<String> words;
-  late VoidCallback done;
-
-  @override
-  Future<void> start({
-    required ValueChanged<String> onText,
-    required VoidCallback onDone,
-    required ValueChanged<String> onError,
-  }) async {
-    starts++;
-    words = onText;
-    done = onDone;
-    if (denied case final message?) onError(message);
-  }
-
-  @override
-  Future<void> stop() async => stops++;
-
-  @override
-  Future<void> cancel() async => cancellations++;
-}
-
 class _LetterApi extends _Api {
   _LetterApi() : super.google() {
     settings['ai_letter_sessions'] = true;
@@ -394,7 +368,6 @@ Future<_Api> _open(
                     id: 21,
                     gisAppealGuid: 'test',
                     gisAnswerText: text,
-                    gisAnswerAutoSend: true,
                     updatedAt: '2026-12-14T00:00:00Z',
                   ),
                 ),
@@ -490,6 +463,215 @@ void main() {
       String words(WidgetTester tester) =>
           tester.widget<TextField>(transcript).controller!.text;
 
+      final initial = _key('incident_ai_instruction');
+      final mic = _key('incident_ai_instruction_mic');
+
+      Future<TestGesture> hold(WidgetTester tester, Finder target) async {
+        await _settle(tester);
+        await tester.ensureVisible(target);
+        await _settle(tester);
+        final gesture = await tester.startGesture(tester.getCenter(target));
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump();
+        return gesture;
+      }
+
+      testWidgets(
+        'Удержание распознаёт до отпускания, свайп вверх закрепляет правку в этом же диалоге',
+        (tester) async {
+          final api = _LetterApi();
+          final speech = AiDictationFake();
+          await _open(tester, server: api, width: 320, dictation: speech);
+          await _tap(tester, _openLabel);
+          final input = tester.widget<TextField>(initial).controller!;
+          final first = await hold(tester, mic);
+          expect(speech.starts, 1);
+          expect(find.textContaining('Закрепить'), findsOneWidget);
+          speech.words('Проверили');
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.text('0:01'), findsOneWidget);
+          expect(input.text, 'Проверили');
+          await first.up();
+          await tester.pump();
+          expect(speech.stops, 1);
+          expect(find.text('Сформировать'), findsNothing);
+          speech.words('Проверили подвал.');
+          speech.done();
+          await _settle(tester);
+          expect(input.text, 'Проверили подвал.');
+          expect(api.history, isEmpty);
+          await _tap(tester, 'Сформировать');
+          expect(api.requests.last.data['extra_instruction'], input.text);
+          expect(api.requests.last.data.containsKey('director_notes'), isFalse);
+
+          final second = await hold(
+            tester,
+            _key('incident_ai_refine_instruction_mic'),
+          );
+          await second.moveBy(const Offset(0, -72));
+          await second.up();
+          await _settle(tester);
+          expect(speech.stops, 1);
+          expect(find.textContaining('Закрепить'), findsNothing);
+          speech.words('Не обещай выезд');
+          await _tap(tester, 'Готово');
+          expect(speech.stops, 2);
+          expect(api.history, hasLength(1));
+          speech.words('Не обещай выезд без заявки');
+          speech.done();
+          await _settle(tester);
+          await _tap(tester, 'Доработать');
+          expect(api.requests.last.path, '$_letter/refine');
+          expect(
+            api.requests.last.data['instruction'],
+            'Не обещай выезд без заявки',
+          );
+          expect(body(tester), 'Письмо №2');
+          expect(_text(tester), isEmpty);
+          await _tap(tester, 'Отмена');
+        },
+        variant: TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
+
+      testWidgets(
+        'В длинной диктовке видно последнюю строку, превышение лимита не обрезает слова',
+        (tester) async {
+          final speech = AiDictationFake();
+          final api = _LetterApi();
+          await _open(tester, server: api, width: 320, dictation: speech);
+          await _tap(tester, _openLabel);
+          await tester.ensureVisible(mic);
+          await tester.tap(mic);
+          await _settle(tester);
+          final long =
+              'Работы по заявке выполнены. ' * 40 + 'Сроки не указывай.';
+          speech.words(long);
+          await _settle(tester);
+          final scroll = tester
+              .state<ScrollableState>(
+                find.descendant(of: initial, matching: find.byType(Scrollable)),
+              )
+              .position;
+          expect(scroll.maxScrollExtent, greaterThan(0));
+          expect(scroll.pixels, closeTo(scroll.maxScrollExtent, 1));
+          speech.done();
+          await _settle(tester);
+          await _tap(tester, 'Сформировать');
+          expect(
+            find.text('Сократите указания до 1000 символов.'),
+            findsOneWidget,
+          );
+          expect(api.history, isEmpty);
+          final input = tester.widget<TextField>(initial).controller!;
+          expect(input.text, long);
+          await tester.enterText(initial, 'Сроки не указывай.');
+          await _tap(tester, 'Сформировать');
+          expect(
+            api.requests.last.data['extra_instruction'],
+            'Сроки не указывай.',
+          );
+          await _tap(tester, 'Отмена');
+        },
+      );
+
+      testWidgets(
+        'Отпускание до разрешения микрофона не запускает отложенную запись',
+        (tester) async {
+          final permission = Completer<void>();
+          final speech = AiDictationFake()..permission = permission.future;
+          final api = _LetterApi();
+          await _open(tester, server: api, width: 320, dictation: speech);
+          await _tap(tester, _openLabel);
+          final input = tester.widget<TextField>(initial).controller!;
+          input.text = 'Оставить как есть';
+          final gesture = await hold(tester, mic);
+          expect(find.text('Подключаем микрофон…'), findsOneWidget);
+          await gesture.up();
+          permission.complete();
+          await _settle(tester);
+          speech.words('Лишняя фраза');
+          speech.done();
+          await _settle(tester);
+          expect(speech.cancellations, 1);
+          expect(speech.stops, 0);
+          expect(input.text, 'Оставить как есть');
+          expect(tester.widget<TextField>(initial).readOnly, isFalse);
+          expect(api.history, isEmpty);
+          await _tap(tester, 'Отмена');
+        },
+      );
+
+      testWidgets(
+        'Свайп влево возвращает исходное выделение, повтор заменяет только выделенный фрагмент',
+        (tester) async {
+          final api = _LetterApi();
+          final speech = AiDictationFake();
+          await _open(tester, server: api, width: 320, dictation: speech);
+          await _tap(tester, _openLabel);
+          final input = tester.widget<TextField>(initial).controller!;
+          const original = TextEditingValue(
+            text: 'Работы начали вчера.',
+            selection: TextSelection(baseOffset: 7, extentOffset: 13),
+          );
+          input.value = original;
+          final first = await hold(tester, mic);
+          speech.words('завершили');
+          expect(input.text, 'Работы завершили вчера.');
+          final delayed = speech.words;
+          final end = speech.done;
+          await first.moveBy(const Offset(-86, 0));
+          await first.up();
+          await _settle(tester);
+          expect(input.value, original);
+          expect(speech.cancellations, 1);
+          expect(speech.stops, 0);
+          await tester.ensureVisible(mic);
+          await tester.tap(mic);
+          await _settle(tester);
+          speech.words('окончили');
+          delayed('Лишняя старая запись');
+          end();
+          speech.done();
+          await _settle(tester);
+          expect(input.text, 'Работы окончили вчера.');
+          expect(api.history, isEmpty);
+          await _tap(tester, 'Отмена');
+        },
+      );
+
+      testWidgets(
+        'После отмены фразы остаётся готовый черновик, после подтверждения — новый запрос',
+        (tester) async {
+          final speech = AiDictationFake();
+          final api = await _open(tester, dictation: speech);
+          await _tap(tester, _openLabel);
+          await _tap(tester, 'Сформировать');
+          await tester.enterText(editor, 'Отредактированный ответ');
+          await _settle(tester);
+          await tester.ensureVisible(mic);
+          await tester.tap(mic);
+          await _settle(tester);
+          speech.words('Добавь сроки');
+          await tester.tap(find.byTooltip('Отменить фразу'));
+          await _settle(tester);
+          expect(body(tester), 'Отредактированный ответ');
+          expect(api.requests, hasLength(2));
+          await tester.ensureVisible(mic);
+          await tester.tap(mic);
+          await _settle(tester);
+          speech.words('Короче');
+          speech.done();
+          await _settle(tester);
+          expect(editor, findsNothing);
+          await _tap(tester, 'Сформировать');
+          expect(api.requests.last.data['extra_instruction'], 'Короче');
+          expect(_text(tester), isEmpty);
+        },
+      );
+
       testWidgets(
         'Набросок и голосовая правка идут в один диалог Google',
         (tester) async {
@@ -497,7 +679,7 @@ void main() {
             ..settings['ai_director_notes'] = true
             ..settings['default_provider'] = 'groq'
             ..settings['default_tone'] = 'short_resident';
-          final speech = _Dictation();
+          final speech = AiDictationFake();
           await _open(tester, server: api, width: 320, dictation: speech);
           await _tap(tester, _openLabel);
           expect(speech.starts, 0);
@@ -560,7 +742,7 @@ void main() {
           expect(_text(tester), isEmpty);
           await _tap(tester, _accept);
           expect(_text(tester), 'Письмо №2');
-          expect(_autoSend(tester), isFalse);
+          expect(_autoSend(tester), isTrue);
         },
         variant: TargetPlatformVariant({
           TargetPlatform.android,
@@ -575,7 +757,7 @@ void main() {
             ..settings['ai_director_notes'] = true
             ..settings['allow_user_override'] = false
             ..timeout = true;
-          final speech = _Dictation()..denied = 'Нет доступа к микрофону';
+          final speech = AiDictationFake()..denied = 'Нет доступа к микрофону';
           await _open(tester, server: api, dictation: speech);
           await _tap(tester, _openLabel);
           await _tap(tester, dictate);
@@ -611,7 +793,7 @@ void main() {
         tester,
       ) async {
         final api = _LetterApi()..settings['ai_director_notes'] = true;
-        final speech = _Dictation();
+        final speech = AiDictationFake();
         await _open(tester, server: api, dictation: speech);
         await _tap(tester, _openLabel);
         await _tap(tester, dictate);
@@ -671,7 +853,7 @@ void main() {
           expect(find.text('Сформировать'), findsOneWidget);
         },
       );
-    }, skip: kIsWeb);
+    });
 
     testWidgets(
       'AI Mode сохраняется по сотруднику, переключается без потери текста и учитывается при повторе',
@@ -890,7 +1072,7 @@ void main() {
       await _tap(tester, _accept);
       expect(api.requests.last.path, '$_letter/close');
       expect(_text(tester), 'Итоговое письмо');
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       for (final r in api.requests) {
         expect(r.headers['Cache-Control'], 'no-store');
         expect(r.extra[offlineBypassExtraKey], isTrue);
@@ -1482,7 +1664,7 @@ void main() {
       expect(find.text(_nextDraft), findsOneWidget);
       await _tap(tester, 'Вставить');
       expect(_text(tester), _nextDraft);
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       expect(
         find.textContaining('Черновик от GigaChat (Сбер) готов'),
         findsOneWidget,
@@ -1584,7 +1766,7 @@ void main() {
       expect(_autoSend(tester), isTrue);
       await _tap(tester, 'Вставить');
       expect(_text(tester), edited);
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       final reopen = _key('incident_composer_expand');
       await tester.ensureVisible(reopen);
       await _settle(tester);
@@ -1596,7 +1778,7 @@ void main() {
       await tester.enterText(expanded, finalText);
       await _tap(tester, 'Готово');
       expect(_text(tester), finalText);
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       expect(api.requests, hasLength(2));
     },
   );
@@ -1658,11 +1840,36 @@ void main() {
       expect(_text(tester), _initialText);
       await _tap(tester, 'Заменить');
       expect(_text(tester), edited);
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       expect(api.requests.map((r) => r.method), ['GET', 'POST', 'POST']);
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final manual in [false, true]) {
+    testWidgets(
+      'Вставка ИИ сохраняет оба флага ГИС (изменены вручную: $manual)',
+      (tester) async {
+        final api = await _open(tester);
+        const done = 'Отметить обращение исполненным';
+        const automatic = 'Отправить ответ заявителю автоматически';
+        bool marked() => tester
+            .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, done))
+            .value;
+        expect(marked(), isTrue);
+        expect(_autoSend(tester), isTrue);
+        if (manual) {
+          await _tap(tester, done);
+          await _tap(tester, automatic);
+        }
+        await _insert(tester);
+        expect(_text(tester), _draft);
+        expect(marked(), !manual);
+        expect(_autoSend(tester), !manual);
+        expect(api.requests.map((r) => r.method), ['GET', 'POST']);
+      },
+    );
+  }
 
   for (final (label, expected) in [
     ('Отмена', _initialText),
@@ -1675,7 +1882,7 @@ void main() {
       expect(_text(tester), _initialText);
       await _tap(tester, label);
       expect(_text(tester), expected);
-      expect(_autoSend(tester), label == 'Отмена');
+      expect(_autoSend(tester), isTrue);
       expect(api.requests, hasLength(2));
       expect(jsonEncode(api.requests.last.data), isNot(contains(_initialText)));
     });
@@ -1791,7 +1998,7 @@ void main() {
       expect(_text(tester), isEmpty);
       await _tap(tester, 'Вставить');
       expect(_text(tester), _draft);
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
       expect(api.requests.map((r) => r.method), ['GET', 'POST']);
       expect(tester.takeException(), isNull);
     },
@@ -1864,7 +2071,7 @@ void main() {
         findsOneWidget,
       );
       expect(api.requests, hasLength(2));
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
     },
   );
 
