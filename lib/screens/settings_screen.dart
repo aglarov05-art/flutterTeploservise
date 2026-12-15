@@ -2020,6 +2020,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   const LegalInfoScreen(mode: LegalInfoMode.support),
                 ),
               ),
+              if (kIsWeb) ...[
+                SettingsEntry(
+                  id: 'download_windows_app',
+                  title: 'Скачать для Windows',
+                  subtitle: 'Последний релиз установщика (.exe)',
+                  icon: Icons.desktop_windows_rounded,
+                  iconColor: Colors.blue,
+                  keywords: const [
+                    'windows', 'скачать', 'установщик', 'exe', 'приложение', 'десктоп', 'релиз',
+                  ],
+                  onTap: () async {
+                    final uri = Uri.base.resolve('/api/v1/downloads/windows/latest');
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  },
+                ),
+                SettingsEntry(
+                  id: 'download_android_app',
+                  title: 'Скачать для Android',
+                  subtitle: 'Последний релиз приложения (.apk)',
+                  icon: Icons.android_rounded,
+                  iconColor: Colors.green,
+                  keywords: const [
+                    'android', 'скачать', 'apk', 'андроид', 'приложение', 'телефон', 'релиз',
+                  ],
+                  onTap: () async {
+                    final uri = Uri.base.resolve('/api/v1/downloads/android/latest');
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  },
+                ),
+              ],
             ],
           ),
           SettingsSubgroup(

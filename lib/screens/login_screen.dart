@@ -1,5 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../providers/auth_providers.dart';
 import '../services/server_manager.dart';
 import '../services/saved_credentials_service.dart';
@@ -321,6 +323,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
 
                         // ── Login button ──
                         _buildLoginButton(authState, isDark, accentCyan),
+                        if (kIsWeb) ...[
+                          const SizedBox(height: 12),
+                          _buildDownloadWindowsButton(accentCyan),
+                        ],
                         const SizedBox(height: 16),
 
                         // ── B2B access note & legal links (Guidelines 1.5, 5.1.1(i)) ──
@@ -450,6 +456,65 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildDownloadWindowsButton(Color accentCyan) {
+    final buttonStyle = OutlinedButton.styleFrom(
+      side: BorderSide(color: accentCyan.withValues(alpha: 0.55)),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+    );
+    return Row(
+      children: [
+        Expanded(
+          child: SizedBox(
+            height: 46,
+            child: OutlinedButton.icon(
+              key: const ValueKey('login_download_windows_button'),
+              onPressed: () async {
+                final uri = Uri.base.resolve('/api/v1/downloads/windows/latest');
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              },
+              icon: Icon(Icons.desktop_windows_rounded, size: 18, color: accentCyan),
+              label: Text(
+                'Windows',
+                style: TextStyle(
+                  color: accentCyan,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+              ),
+              style: buttonStyle,
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: SizedBox(
+            height: 46,
+            child: OutlinedButton.icon(
+              key: const ValueKey('login_download_android_button'),
+              onPressed: () async {
+                final uri = Uri.base.resolve('/api/v1/downloads/android/latest');
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              },
+              icon: Icon(Icons.android_rounded, size: 18, color: accentCyan),
+              label: Text(
+                'Android',
+                style: TextStyle(
+                  color: accentCyan,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+              ),
+              style: buttonStyle,
+            ),
+          ),
+        ),
+      ],
     );
   }
 
