@@ -7,6 +7,34 @@ import '../widgets/cashier_financial_guard.dart';
 import '../widgets/ios_ui.dart';
 import 'add_server_screen.dart';
 
+class ServerPickerSheet extends StatelessWidget {
+  const ServerPickerSheet({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      // Заголовку и действию внизу нужно место даже в альбомном окне.
+      final h = constraints.maxHeight;
+      Widget panel(ScrollController? controller) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(AppTheme.sheetCornerRadius),
+        ),
+        child: ServerListScreen(scrollController: controller),
+      );
+      if (h < 450) {
+        return FractionallySizedBox(heightFactor: 0.98, child: panel(null));
+      }
+      return DraggableScrollableSheet(
+        initialChildSize: (410 / h).clamp(0.55, 0.9),
+        minChildSize: (310 / h).clamp(0.35, 0.9),
+        maxChildSize: 0.9,
+        expand: false,
+        builder: (_, controller) => panel(controller),
+      );
+    });
+  }
+}
+
 class ServerListScreen extends ConsumerWidget {
   final ScrollController? scrollController;
 
@@ -27,7 +55,9 @@ class ServerListScreen extends ConsumerWidget {
           children: [
             IosSheetHeader(
               title: 'Выбор сервера',
-              subtitle: servers.isEmpty
+              subtitle: MediaQuery.sizeOf(context).height < 450
+                  ? null
+                  : servers.isEmpty
                   ? 'Добавьте сервер организации'
                   : 'Выберите сервер или откройте меню действий справа',
               subtitleMaxLines: 2,
@@ -154,6 +184,7 @@ class _ServerTile extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
     final green = AppTheme.green(context);
+    final narrow = MediaQuery.sizeOf(context).width < 480;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -199,20 +230,20 @@ class _ServerTile extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
             child: Row(
               children: [
-                IosSquircleIcon(
-                  icon: Icons.dns_rounded,
-                  color: isActive ? green : accent,
-                  size: 38,
-                ),
-                const SizedBox(width: 13),
+                if (!narrow) ...[
+                  IosSquircleIcon(
+                    icon: Icons.dns_rounded,
+                    color: isActive ? green : accent,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 13),
+                ],
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         server.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: colorScheme.onSurface,
                           fontSize: 15.5,
@@ -223,17 +254,19 @@ class _ServerTile extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         server.displayURL,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: colorScheme.onSurface.withAlpha(140),
                           fontSize: 12.5,
                         ),
                       ),
+                      if (isActive && narrow) ...[
+                        const SizedBox(height: 4),
+                        IosStatusPill(label: 'Активен', color: green, showDot: true),
+                      ],
                     ],
                   ),
                 ),
-                if (isActive) ...[
+                if (isActive && !narrow) ...[
                   const SizedBox(width: 8),
                   IosStatusPill(label: 'Активен', color: green, showDot: true),
                 ],

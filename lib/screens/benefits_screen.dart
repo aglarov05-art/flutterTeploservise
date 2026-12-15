@@ -876,15 +876,9 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
             Future.microtask(fetch);
           }
 
-          final q = searchCtrl.text.trim().toLowerCase();
-          final visible = q.isEmpty
-              ? items
-              : items
-                  .where((a) =>
-                      '${a['fio'] ?? ''} ${a['account_number'] ?? ''} ${a['address'] ?? ''} ${a['gis_els'] ?? ''}'
-                          .toLowerCase()
-                          .contains(q))
-                  .toList();
+          // Поиск уже выполнен источником данных. Совпадение может быть
+          // по названию дома или идентификатору, которого нет в ответе.
+          final visible = items;
 
           return AlertDialog(
             title: const Text('Выбор лицевого счёта'),
@@ -897,8 +891,12 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                     controller: searchCtrl,
                     hintText: 'Поиск по ФИО, Л/С, адресу...',
                     onChanged: (_) {
-                      ss(() {});
                       debounce?.cancel();
+                      // Отменяем предыдущую выдачу уже на время паузы ввода.
+                      ss(() {
+                        ++reqId;
+                        loading = true;
+                      });
                       debounce = Timer(const Duration(milliseconds: 300), () {
                         if (dlg.mounted) fetch();
                       });
@@ -996,6 +994,10 @@ class _BenefitsScreenState extends ConsumerState<BenefitsScreen>
                                               const TextStyle(fontSize: 11.5),
                                         ),
                                         onTap: () {
+                                          if (loading ||
+                                              !identical(visible, items)) {
+                                            return;
+                                          }
                                           onPick(
                                             a['id'] as int,
                                             '${a['fio'] ?? ''} (ЛС: ${a['account_number'] ?? ''})',

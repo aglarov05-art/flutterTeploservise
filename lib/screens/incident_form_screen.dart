@@ -257,7 +257,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           if (val != null) ctrl.updateStatus(IncidentStatus.fromAny(val));
           break;
         case 'severity':
-          if (val != null) ctrl.updateSeverity(val.toString());
+          if (val != null) ctrl.updateSeverity(val.toString(), fromServer: true);
           break;
         case 'boiler_house_id':
           if (val is int) ctrl.updateBoilerHouse(val);
@@ -281,11 +281,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
           break;
         case 'started_at':
           final dt = DateTime.tryParse(val?.toString() ?? '');
-          if (dt != null) ctrl.updateStartedAt(dt.toLocal());
+          if (dt != null) ctrl.updateStartedAt(dt.toLocal(), fromServer: true);
           break;
         case 'finished_at':
           final dt = DateTime.tryParse(val?.toString() ?? '');
-          ctrl.updateFinishedAt(dt?.toLocal());
+          ctrl.updateFinishedAt(dt?.toLocal(), fromServer: true);
           break;
         case 'resolved_at':
           final dt = DateTime.tryParse(val?.toString() ?? '');
@@ -417,7 +417,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   Widget _saveButton(IncidentFormController controller) => FilledButton(
         onPressed: _conflictCtrl?.canSave == false ? null : () => _save(controller),
         style: FilledButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: MediaQuery.sizeOf(context).width < 440 ? 6 : 16,
+            vertical: 8,
+          ),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         ),
         child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -433,10 +436,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     // через .when, где элементы уже типизированы.
     AsyncValue usersAsync,
   ) {
+    final compact = MediaQuery.sizeOf(context).width < 440;
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Text(widget.initialIncident == null ? 'Новый инцидент' : 'Редактирование'),
+        leadingWidth: compact ? 48 : null,
+        titleSpacing: compact ? 0 : null,
+        toolbarHeight: compact ? 64 : null,
+        title: Text(
+          widget.initialIncident == null ? 'Новый инцидент' : 'Редактирование',
+          maxLines: compact ? 2 : 1,
+          softWrap: true,
+          style: compact ? const TextStyle(fontSize: 15, fontWeight: FontWeight.w600) : null,
+        ),
         actions: [
           if (state.isSaving)
             const Center(
@@ -451,7 +463,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             )
           else
             Padding(
-              padding: const EdgeInsets.only(right: 12),
+              padding: EdgeInsets.only(right: compact ? 6 : 12),
               child: _conflictCtrl == null
                   ? _saveButton(controller)
                   : ListenableBuilder(
@@ -572,6 +584,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           ? state.boilerHouseId
                           : null,
                       isExpanded: true,
+                      isDense: false,
                       itemHeight: null,
                       dropdownColor: Theme.of(context).colorScheme.surface,
                       decoration: _inputDecoration('Котельная (необязательно для УК)'),
@@ -789,45 +802,40 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Row(
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     for (final item in [
                       ('1', '1 · Критическая', AppTheme.red(context)),
                       ('2', '2 · Высокая', AppTheme.orange(context)),
                       ('3', '3 · Обычная', AppTheme.accent(context)),
-                    ]) ...[
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => controller.updateSeverity(item.$1),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 160),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: state.severity == item.$1
-                                  ? item.$3
-                                  : item.$3.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
-                              borderRadius: BorderRadius.circular(14),
-                              border: Border.all(
-                                color: state.severity == item.$1 ? item.$3 : item.$3.withAlpha(95),
-                                width: 1,
-                              ),
+                    ])
+                      GestureDetector(
+                        onTap: () => controller.updateSeverity(item.$1),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 160),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                          decoration: BoxDecoration(
+                            color: state.severity == item.$1
+                                ? item.$3
+                                : item.$3.withAlpha(Theme.of(context).brightness == Brightness.dark ? 28 : 18),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: state.severity == item.$1 ? item.$3 : item.$3.withAlpha(95),
+                              width: 1,
                             ),
-                            child: Text(
-                              item.$2,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: state.severity == item.$1 ? Colors.white : item.$3,
-                              ),
+                          ),
+                          child: Text(
+                            item.$2,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: state.severity == item.$1 ? Colors.white : item.$3,
                             ),
                           ),
                         ),
                       ),
-                      if (item.$1 != '3') const SizedBox(width: 8),
-                    ],
                   ],
                 ),
               ],
@@ -845,17 +853,19 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           ? state.assignedTo
                           : null,
                       isExpanded: true,
+                      isDense: false,
+                      itemHeight: null,
                       dropdownColor: Theme.of(context).colorScheme.surface,
                       decoration: _inputDecoration('Ответственный'),
                       items: [
                         DropdownMenuItem<int>(
                           value: null,
-                          child: Text('Не назначен', overflow: TextOverflow.ellipsis, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 14)),
+                          child: Text('Не назначен', softWrap: true, style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(180), fontSize: 14)),
                         ),
                         ...users.map((u) {
                           return DropdownMenuItem<int>(
                             value: u.id,
-                            child: Text(u.formattedDisplayName, overflow: TextOverflow.ellipsis, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14)),
+                            child: Text(u.formattedDisplayName, softWrap: true, style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14)),
                           );
                         }),
                       ],

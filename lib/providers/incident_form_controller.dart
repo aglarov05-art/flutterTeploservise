@@ -37,6 +37,22 @@ class IncidentFormController extends _$IncidentFormController {
   bool? _hotWaterBeforeFullStop;
   bool? _heatingBeforeFullStop;
 
+  // В локальном снимке время округлено до секунд, а medium хранится как 3.
+  // При правке других полей оставляем на сервере его исходные значения.
+  String? _savedSeverity;
+  DateTime? _savedStart;
+  DateTime? _savedFinish;
+
+  static String _severityOption(String value) =>
+      incidentSeverityCode(value)?.toString() ?? value;
+
+  static String? _changedTime(DateTime? value, DateTime? saved) {
+    if (value == null || (saved != null && value.isAtSameMomentAs(saved))) {
+      return null;
+    }
+    return value.toUtc().toIso8601String();
+  }
+
   @override
   IncidentFormState build(IncidentResponse? initialIncident) {
     if (initialIncident != null) {
@@ -47,14 +63,14 @@ class IncidentFormController extends _$IncidentFormController {
       final total = initialIncident.boilerHouse?.totalBoilersCount ?? 0;
       final derived = total > 0 && inactive.length >= total;
       final hydratedImpacts = _hydrateInitialUnitImpacts(initialIncident, inactive);
-      return IncidentFormState(
+      final initial = IncidentFormState(
         supplyFullyStoppedIsDerived: derived,
         id: initialIncident.id,
         boilerHouseId: initialIncident.boilerHouseId,
         title: initialIncident.title ?? '',
         description: initialIncident.description ?? '',
         status: initialIncident.status ?? IncidentStatus.open,
-        severity: initialIncident.severity ?? '1',
+        severity: _severityOption(initialIncident.severity ?? '1'),
         stopHotWater: initialIncident.resourceHotWaterStopped == 1,
         stopHeating: initialIncident.resourceHeatingStopped == 1,
         affectedHouseIds: initialIncident.affectedHouseIds?.toSet() ?? {},
@@ -109,6 +125,10 @@ class IncidentFormController extends _$IncidentFormController {
             )
             .toList(),
       );
+      _savedSeverity = initial.severity;
+      _savedStart = initial.startedAt;
+      _savedFinish = initial.finishedAt;
+      return initial;
     }
     return IncidentFormState(
       id: null,
@@ -131,7 +151,11 @@ class IncidentFormController extends _$IncidentFormController {
       resolvedAt: isFinished ? (state.resolvedAt ?? DateTime.now()) : null,
     );
   }
-  void updateSeverity(String value) => state = state.copyWith(severity: value);
+  void updateSeverity(String value, {bool fromServer = false}) {
+    final severity = state.id == null ? value : _severityOption(value);
+    if (fromServer) _savedSeverity = severity;
+    state = state.copyWith(severity: severity);
+  }
   // ─────────────────────────────────────────────────────────────────────
   // Инженерная связка: ресурсы (ГВС / Отопление) ↔ подача ↔ котлы:
   //
@@ -1103,8 +1127,12 @@ class IncidentFormController extends _$IncidentFormController {
   }
   void updateCreatedAt(DateTime time) => state = state.copyWith(createdAt: time);
   void updateResolvedAt(DateTime? time) => state = state.copyWith(resolvedAt: time);
-  void updateStartedAt(DateTime time) => state = state.copyWith(startedAt: time);
-  void updateFinishedAt(DateTime? time) {
+  void updateStartedAt(DateTime time, {bool fromServer = false}) {
+    if (fromServer) _savedStart = time;
+    state = state.copyWith(startedAt: time);
+  }
+  void updateFinishedAt(DateTime? time, {bool fromServer = false}) {
+    if (fromServer) _savedFinish = time;
     // Убрали время завершения → авто-завершению нечего ждать. Тумблер в UI
     // при этом скрывается, поэтому включённым он оставался невидимо: форма
     // отправляла autoResolveOnFinish=true для бессрочного инцидента.
@@ -1376,7 +1404,7 @@ class IncidentFormController extends _$IncidentFormController {
           title: state.title,
           description: state.description,
           status: state.status,
-          severity: state.severity,
+          severity: state.severity == _savedSeverity ? null : state.severity,
           resourceHotWaterStopped: state.stopHotWater ? 1 : 0,
           resourceHeatingStopped: state.stopHeating ? 1 : 0,
           affectedHouseIds: state.affectedHouseIds.toList(),
@@ -1385,8 +1413,8 @@ class IncidentFormController extends _$IncidentFormController {
           notificationConfig: state.notificationConfig,
           createdAt: state.createdAt.toUtc().toIso8601String(),
           resolvedAt: state.resolvedAt?.toUtc().toIso8601String(),
-          startedAt: (state.startedAt ?? state.createdAt).toUtc().toIso8601String(),
-          finishedAt: state.finishedAt?.toUtc().toIso8601String(),
+          startedAt: _changedTime(state.startedAt, _savedStart),
+          finishedAt: _changedTime(state.finishedAt, _savedFinish),
           autoResolveOnFinish: state.autoResolveOnFinish,
           inactiveBoilerNumbers: hasBoilerHouse ? state.inactiveBoilers.toList() : const [],
           supplyFullyStopped: hasBoilerHouse ? state.supplyFullyStopped : false,

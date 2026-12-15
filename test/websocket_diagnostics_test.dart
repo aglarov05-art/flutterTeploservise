@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/action_log_models.dart';
@@ -83,6 +84,47 @@ void main() {
   });
 
   group('WebSocketDiagnosticsSheet widget', () {
+    testWidgets('На 320×568 длинные подписи показателей переносятся целиком', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: WebSocketDiagnosticsSheet(
+                cursorLoader: () async => null,
+                statsLoader: () async => {
+                  'summary': {
+                    'online_users': 1,
+                    'online_devices': 1,
+                    'pending_messages': 0,
+                    'total_disconnects': 0,
+                  },
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      for (final label in ['Сотрудников онлайн', 'В очереди доставки']) {
+        final paragraph = tester.renderObject<RenderParagraph>(find.text(label));
+        expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+        expect(paragraph.overflow, isNot(TextOverflow.ellipsis));
+        final boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: label.length),
+        );
+        expect(boxes.last.top, greaterThan(boxes.first.top), reason: label);
+        expect(boxes.last.bottom, lessThanOrEqualTo(paragraph.size.height));
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('отображает обогащённый ответ без переполнений и сырых ID', (
       tester,
     ) async {

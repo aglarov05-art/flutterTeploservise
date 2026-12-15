@@ -61,6 +61,7 @@ class _IncidentAttachmentsCardState
   int _loadVersion = 0;
   bool _refreshing = false;
   bool _loading = true;
+  bool _loadFailed = false;
   bool _busy = false;
 
   /// id вложения, которое сейчас скачивается — показываем спиннер в его
@@ -103,6 +104,7 @@ class _IncidentAttachmentsCardState
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
       _items = const [];
+      _loadFailed = false;
       _loading = true;
       _load();
       _subscribeRealtime();
@@ -129,9 +131,14 @@ class _IncidentAttachmentsCardState
       setState(() {
         _items = (resp.data as List).cast<Map<String, dynamic>>();
         _loading = false;
+        _loadFailed = false;
       });
     } catch (_) {
-      if (mounted && version == _loadVersion) setState(() => _loading = false);
+      if (!mounted || version != _loadVersion) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
     } finally {
       if (version == _loadVersion) _refreshing = false;
     }
@@ -186,17 +193,31 @@ class _IncidentAttachmentsCardState
   Future<void> _remove(Map<String, dynamic> item) async {
     final pretrial = item['gis_pretrial'] == true;
     final incidentId = widget.incidentId;
-    final ok = await showIosConfirmDialog(
-      context,
-      title: pretrial ? 'Снять досудебное уведомление?' : 'Удалить документ?',
-      message: pretrial
-          ? 'PDF и текст уведомления будут удалены из ответа. Текст оператора и другие документы сохранятся.'
-          : '«${item['filename']}» больше не уедет в портал.',
-      confirmLabel: 'Удалить',
-      isDestructive: true,
-      icon: Icons.delete_outline_rounded,
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        // В альбомном окне длинное имя должно быть видно до подтверждения.
+        scrollable: true,
+        title: Text(pretrial
+            ? 'Снять досудебное уведомление?'
+            : 'Удалить документ?'),
+        content: Text(pretrial
+            ? 'PDF и текст уведомления будут удалены из ответа. Текст оператора и другие документы сохранятся.'
+            : 'Файл «${item['filename']}» больше не будет включён в архив ответа.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
     );
-    if (!ok || !mounted || incidentId != widget.incidentId) return;
+    if (ok != true || !mounted || incidentId != widget.incidentId) return;
     try {
       await ref.read(dioProvider).delete(
         '/incidents/$incidentId/attachments/${item['id']}',
@@ -404,8 +425,6 @@ class _IncidentAttachmentsCardState
                         Flexible(
                           child: Text(
                             'Документы инцидента',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontWeight: FontWeight.w700,
                             ),
@@ -475,10 +494,29 @@ class _IncidentAttachmentsCardState
                 ),
               ),
             )
-          else if (items.isEmpty)
-            _buildEmptyState(context, isDark, onSurface, accent, canUpload)
-          else
-            _buildFileList(context, items, canDelete, perms.hasPermission(PermissionKey.incidentUpdate)),
+          else ...[
+            if (_loadFailed) ...[
+              Text(
+                items.isEmpty
+                    ? 'Не удалось загрузить список документов'
+                    : 'Не удалось обновить документы. Показан предыдущий список.',
+                style: TextStyle(color: AppTheme.red(context)),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  setState(() => _loading = true);
+                  _load();
+                },
+                icon: const Icon(Icons.refresh_rounded),
+                label: const Text('Повторить'),
+              ),
+            ],
+            if (items.isNotEmpty)
+              _buildFileList(context, items, canDelete,
+                  perms.hasPermission(PermissionKey.incidentUpdate))
+            else if (!_loadFailed)
+              _buildEmptyState(context, isDark, onSurface, accent, canUpload),
+          ],
         ],
       ),
     );
@@ -608,102 +646,118 @@ class _IncidentAttachmentsCardState
     final metadata =
         dateText != null ? '$sizeText · $dateText' : sizeText;
 
+    final actions = Wrap(
+      alignment: WrapAlignment.end,
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        if (loading)
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: accent.withAlpha(24),
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: SizedBox(
+              width: 15,
+              height: 15,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: accent,
+              ),
+            ),
+          )
+        else
+          IosCircleIconButton(
+            icon: Icons.open_in_new_rounded,
+            iconColor: accent,
+            tooltip: _isDesktop ? 'Открыть' : 'Открыть / Поделиться',
+            size: 32,
+            iconSize: 16,
+            onPressed: locked ? null : () => _open(item),
+          ),
+        IosCircleIconButton(
+          icon: _isDesktop
+              ? Icons.download_rounded
+              : Icons.ios_share_rounded,
+          iconColor: accent,
+          tooltip: _isDesktop ? 'Сохранить' : 'Сохранить / Поделиться',
+          size: 32,
+          iconSize: 16,
+          onPressed: locked ? null : () => _save(item),
+        ),
+        if (canDelete) ...[
+          IosCircleIconButton(
+            icon: Icons.delete_outline_rounded,
+            iconColor: AppTheme.red(context),
+            tooltip: 'Удалить',
+            size: 32,
+            iconSize: 16,
+            onPressed: locked ? null : () => _remove(item),
+          ),
+        ],
+      ],
+    );
+
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: locked ? null : () => _open(item),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              IosSquircleIcon(
-                icon: fileVisual.icon,
-                color: fileVisual.color,
-                size: 36,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Tooltip(
-                      message: name,
-                      child: Text(
-                        name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: onSurface,
-                          letterSpacing: -0.1,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 420;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Row(
+                    children: [
+                      IosSquircleIcon(
+                        icon: fileVisual.icon,
+                        color: fileVisual.color,
+                        size: 36,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              name,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: onSurface,
+                                letterSpacing: -0.1,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              metadata,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: onSurface.withAlpha(135),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      metadata,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: onSurface.withAlpha(135),
-                      ),
-                    ),
+                      if (!compact) ...[
+                        const SizedBox(width: 8),
+                        actions,
+                      ],
+                    ],
+                  ),
+                  if (compact) ...[
+                    const SizedBox(height: 8),
+                    actions,
                   ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (loading)
-                Container(
-                  width: 32,
-                  height: 32,
-                  decoration: BoxDecoration(
-                    color: accent.withAlpha(24),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: accent,
-                    ),
-                  ),
-                )
-              else
-                IosCircleIconButton(
-                  icon: Icons.open_in_new_rounded,
-                  iconColor: accent,
-                  tooltip: _isDesktop ? 'Открыть' : 'Открыть / Поделиться',
-                  size: 32,
-                  iconSize: 16,
-                  onPressed: locked ? null : () => _open(item),
-                ),
-              const SizedBox(width: 6),
-              IosCircleIconButton(
-                icon: _isDesktop
-                    ? Icons.download_rounded
-                    : Icons.ios_share_rounded,
-                iconColor: accent,
-                tooltip: _isDesktop ? 'Сохранить' : 'Сохранить / Поделиться',
-                size: 32,
-                iconSize: 16,
-                onPressed: locked ? null : () => _save(item),
-              ),
-              if (canDelete) ...[
-                const SizedBox(width: 6),
-                IosCircleIconButton(
-                  icon: Icons.delete_outline_rounded,
-                  iconColor: AppTheme.red(context),
-                  tooltip: 'Удалить',
-                  size: 32,
-                  iconSize: 16,
-                  onPressed: locked ? null : () => _remove(item),
-                ),
-              ],
-            ],
+                ],
+              );
+            },
           ),
         ),
       ),

@@ -13,13 +13,24 @@ import '../../services/realtime_event_bus.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
+import '../month_year_picker_dialog.dart';
 import 'meter_help_sheet.dart';
 import 'meter_verification_badge.dart';
+
+/// Расчётный месяц ведомости не обязательно совпадает с датой снятия.
+typedef BulkReadingContext = ({
+  DateTime period,
+  DateTime readingDate,
+  String readingType,
+  MeterPreviousReading previous,
+  (String, String, String) draft,
+});
 
 Future<MeterValueModel?> showMeterReadingSheet(
   BuildContext context, {
   required MeterModel meter,
   MeterResourceModel? initialResource,
+  BulkReadingContext? bulk,
   String source = 'cashier',
 }) {
   return showModalBottomSheet<MeterValueModel>(
@@ -35,6 +46,7 @@ Future<MeterValueModel?> showMeterReadingSheet(
     builder: (_) => MeterReadingSheet(
       meter: meter,
       initialResource: initialResource,
+      bulk: bulk,
       source: source,
     ),
   );
@@ -43,12 +55,14 @@ Future<MeterValueModel?> showMeterReadingSheet(
 class MeterReadingSheet extends ConsumerStatefulWidget {
   final MeterModel meter;
   final MeterResourceModel? initialResource;
+  final BulkReadingContext? bulk;
   final String source;
 
   const MeterReadingSheet({
     super.key,
     required this.meter,
     this.initialResource,
+    this.bulk,
     this.source = 'cashier',
   });
 
@@ -85,6 +99,13 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
   void initState() {
     super.initState();
     _meter = widget.meter;
+    if (widget.bulk case final bulk?) {
+      _readingDate = bulk.readingDate;
+      _readingType = bulk.readingType;
+      _t1Ctrl.text = bulk.draft.$1;
+      _t2Ctrl.text = bulk.draft.$2;
+      _t3Ctrl.text = bulk.draft.$3;
+    }
     _selectedResource = widget.initialResource ??
         _meter.primaryResource ??
         const MeterResourceModel(
@@ -353,6 +374,7 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
         _meter.id,
         meterResourceId: _selectedResource.id > 0 ? _selectedResource.id : null,
         resource: _selectedResource.resource,
+        period: widget.bulk?.period,
         readingDate: _readingDate,
         readingType: _readingType,
         valueT1: calc.t1.parsed!.toApiString(),
@@ -385,10 +407,11 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
-    final previous = _selectedResource.previousReading(
-      _readingDate,
-      history: _history ?? const [],
-    );
+    final previous = widget.bulk?.previous ??
+        _selectedResource.previousReading(
+          _readingDate,
+          history: _history ?? const [],
+        );
     final calc = _compute(previous);
     final unit = _selectedResource.shortUnit;
     final resColor = MeterUiHelper.resourceColor(_selectedResource.resource);
@@ -465,7 +488,15 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
             ),
 
             // ── Выбор ресурса для мульти-ресурсного ПУ ──
-            if (_meter.resources.length > 1 || _resourceChanged) ...[
+            if (widget.bulk case final bulk?) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Ведомость · ${formatMonthYearRu(bulk.period)}\n'
+                '${_selectedResource.resourceLabel} · '
+                '${MeterUiHelper.formatIsoDateRu(MeterUiHelper.toIsoDate(_readingDate))} · '
+                '${_readingType == 'control' ? 'Контрольное' : 'Текущее'}',
+              ),
+            ] else if (_meter.resources.length > 1 || _resourceChanged) ...[
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
@@ -867,81 +898,83 @@ class _MeterReadingSheetState extends ConsumerState<MeterReadingSheet>
             const SizedBox(height: 10),
 
             // ── Дата снятия и тип показания ──
-            Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: _loadingHistory || _submitting ? null : _pickDate,
-                    borderRadius: BorderRadius.circular(12),
-                    child: InputDecorator(
+            if (widget.bulk == null) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: InkWell(
+                      onTap: _loadingHistory || _submitting ? null : _pickDate,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'Дата снятия',
+                          isDense: true,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            if (_loadingHistory)
+                              const SizedBox.square(
+                                dimension: 15,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            else
+                              const Icon(Icons.calendar_today_rounded, size: 15),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                MeterUiHelper.formatIsoDateRu(
+                                  MeterUiHelper.toIsoDate(_readingDate),
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 13),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: _readingType,
+                      isDense: true,
                       decoration: InputDecoration(
-                        labelText: 'Дата снятия',
+                        labelText: 'Тип',
                         isDense: true,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          if (_loadingHistory)
-                            const SizedBox.square(
-                              dimension: 15,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          else
-                            const Icon(Icons.calendar_today_rounded, size: 15),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              MeterUiHelper.formatIsoDateRu(
-                                MeterUiHelper.toIsoDate(_readingDate),
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 13),
-                            ),
-                          ),
-                        ],
-                      ),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'current',
+                          child: Text('Текущее'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'control',
+                          child: Text('Контрольное'),
+                        ),
+                        DropdownMenuItem(
+                          value: 'verification',
+                          child: Text('Поверочное'),
+                        ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _readingType = v);
+                      },
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    initialValue: _readingType,
-                    isDense: true,
-                    decoration: InputDecoration(
-                      labelText: 'Тип',
-                      isDense: true,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    items: const [
-                      DropdownMenuItem(
-                        value: 'current',
-                        child: Text('Текущее'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'control',
-                        child: Text('Контрольное'),
-                      ),
-                      DropdownMenuItem(
-                        value: 'verification',
-                        child: Text('Поверочное'),
-                      ),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _readingType = v);
-                    },
-                  ),
-                ),
-              ],
-            ),
-            const MeterFieldHint(
-              'Дата фактического снятия. Тип: «Текущее» — обычная сдача; «Контрольное» — обход сотрудника или правка показания, уже ушедшего в ГИС ЖКХ',
-            ),
+                ],
+              ),
+              const MeterFieldHint(
+                'Дата фактического снятия. Тип: «Текущее» — обычная сдача; «Контрольное» — обход сотрудника или правка показания, уже ушедшего в ГИС ЖКХ',
+              ),
+            ],
 
             const SizedBox(height: 10),
 

@@ -17,10 +17,11 @@ Future<void> _open(
   WidgetTester tester,
   Map<String, dynamic> changes, {
   String action = 'update',
+  String entity = 'incident',
 }) async {
   final activity = IncidentActivity.fromJson({
     'id': 12,
-    'entity_type': 'incident',
+    'entity_type': entity,
     'action_type': action,
     'entity_id': 2395,
     'user_id': 3,
@@ -51,6 +52,30 @@ Future<void> _open(
 }
 
 void main() {
+  for (final (entity, action, label) in [
+    ('incident_comment', 'create', 'Оставил комментарий'),
+    ('comment', 'update', 'Изменил комментарий'),
+    ('incident_comment', 'delete', 'Удалил комментарий'),
+    ('incident_photo', 'create', 'Добавил фото'),
+    ('incident_attachment', 'delete', 'Удалил вложение'),
+  ]) {
+    testWidgets('История отличает $entity / $action от инцидента', (
+      tester,
+    ) async {
+      await _open(
+        tester,
+        {'parent_type': 'incident', 'parent_id': 2395},
+        action: action,
+        entity: entity,
+      );
+      expect(find.text(label), findsOneWidget);
+      expect(find.text('Создал инцидент'), findsNothing);
+      expect(find.text('Удалил инцидент'), findsNothing);
+      expect(find.text('Изменил параметры инцидента'), findsNothing);
+      expect(find.textContaining('parent_id'), findsNothing);
+    });
+  }
+
   testWidgets(
     'Данные карточки рядом со сменой статуса не считаются переходом из пустого поля',
     (tester) async {

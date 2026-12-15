@@ -29,6 +29,7 @@ class IncidentHeaderCard extends ConsumerWidget {
   final bool showRsoDetails;
   final VoidCallback? onStatusToggle;
   final VoidCallback? onEdit;
+  final VoidCallback? onOpenGisAppeal;
   final bool isTogglingStatus;
 
   const IncidentHeaderCard({
@@ -37,6 +38,7 @@ class IncidentHeaderCard extends ConsumerWidget {
     this.showRsoDetails = true,
     this.onStatusToggle,
     this.onEdit,
+    this.onOpenGisAppeal,
     this.isTogglingStatus = false,
   });
 
@@ -214,12 +216,14 @@ class IncidentHeaderCard extends ConsumerWidget {
 
     return BaseCard(
       padding: EdgeInsets.zero,
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Container(
-              width: 4,
+      child: Stack(
+        children: [
+          Positioned(
+            top: 0,
+            bottom: 0,
+            left: 0,
+            width: 4,
+            child: DecoratedBox(
               decoration: BoxDecoration(
                 color: isOverdue ? orange : statusColor,
                 borderRadius: const BorderRadius.only(
@@ -228,374 +232,373 @@ class IncidentHeaderCard extends ConsumerWidget {
                 ),
               ),
             ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 14, 16, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // ── Статус, серьёзность, флаги и затронутое население ──
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        IosStatusPill(
-                          label: statusLabel,
-                          color: statusColor,
-                          showDot: true,
-                        ),
-                        if (sevBadge != null)
-                          IosStatusPill(
-                            label: sevBadge.$1,
-                            color: sevBadge.$2,
-                            icon: Icons.priority_high_rounded,
-                          ),
-                        if (isOverdue)
-                          IosStatusPill(
-                            label: 'Просрочен',
-                            color: orange,
-                            icon: Icons.warning_amber_rounded,
-                          ),
-                        if (incident.autoResolveOnFinish && !isClosed)
-                          IosStatusPill(
-                            label: 'Автозакрытие',
-                            color: indigo,
-                            icon: Icons.auto_mode_rounded,
-                          ),
-                        if (showRsoDetails && outage.affectedResidentsLabel != null)
-                          IosStatusPill(
-                            label: outage.affectedResidentsLabel!,
-                            color: outage.isFullOutage || isFullStop ? red : orange,
-                            icon: Icons.people_alt_rounded,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // ── Заголовок ──
-                    SelectableText(
-                      incident.title ?? 'Без названия',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.35,
-                        color: cs.onSurface,
-                        height: 1.22,
+          ),
+          SizedBox(
+            width: double.infinity,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // ── Статус, серьёзность, флаги и затронутое население ──
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      IosStatusPill(
+                        label: statusLabel,
+                        color: statusColor,
+                        showDot: true,
                       ),
-                    ),
-                    if (showRsoDetails &&
-                        incident.boilerHouse?.address != null &&
-                        incident.boilerHouse!.address.trim().isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.location_on_outlined,
-                            size: 15,
-                            color: cs.onSurfaceVariant,
+                      if (incident.isGisAppeal && onOpenGisAppeal != null)
+                        FilledButton.tonalIcon(
+                          key: const Key('incident_gis_jump'),
+                          onPressed: onOpenGisAppeal,
+                          icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                          label: const Text('К обращению ГИС ЖКХ'),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
                           ),
-                          const SizedBox(width: 4),
-                          Expanded(
-                            child: Text(
-                              incident.boilerHouse!.address,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                color: cs.onSurfaceVariant,
-                              ),
+                        ),
+                      if (sevBadge != null)
+                        IosStatusPill(
+                          label: sevBadge.$1,
+                          color: sevBadge.$2,
+                          icon: Icons.priority_high_rounded,
+                        ),
+                      if (isOverdue)
+                        IosStatusPill(
+                          label: 'Просрочен',
+                          color: orange,
+                          icon: Icons.warning_amber_rounded,
+                        ),
+                      if (incident.autoResolveOnFinish && !isClosed)
+                        IosStatusPill(
+                          label: 'Автозакрытие',
+                          color: indigo,
+                          icon: Icons.auto_mode_rounded,
+                        ),
+                      if (showRsoDetails && outage.affectedResidentsLabel != null)
+                        IosStatusPill(
+                          label: outage.affectedResidentsLabel!,
+                          color: outage.isFullOutage || isFullStop ? red : orange,
+                          icon: Icons.people_alt_rounded,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  // ── Заголовок ──
+                  SelectableText(
+                    incident.title ?? 'Без названия',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.35,
+                      color: cs.onSurface,
+                      height: 1.22,
+                    ),
+                  ),
+                  if (showRsoDetails &&
+                      incident.boilerHouse?.address != null &&
+                      incident.boilerHouse!.address.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.location_on_outlined,
+                          size: 15,
+                          color: cs.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(
+                            incident.boilerHouse!.address,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              color: cs.onSurfaceVariant,
                             ),
                           ),
-                        ],
-                      ),
-                    ],
+                        ),
+                      ],
+                    ),
+                  ],
 
-                    // ── Временная шкала в компактной стеклянной плитке ──
-                    if (timelineItems.isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTheme.subtleFill(context),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: AppTheme.glassBorder(context),
-                            width: AppTheme.cardBorderWidth,
-                          ),
-                        ),
-                        child: Wrap(
-                          spacing: 18,
-                          runSpacing: 10,
-                          children: timelineItems
-                              .map(
-                                (item) => Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      item.icon,
-                                      size: 15,
-                                      color: item.color ?? cs.onSurfaceVariant,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          item.label,
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w500,
-                                            color: cs.onSurfaceVariant,
-                                          ),
-                                        ),
-                                        Text(
-                                          item.value,
-                                          style: TextStyle(
-                                            fontSize: 12.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: item.color ?? cs.onSurface,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                              )
-                              .toList(),
-                        ),
-                      ),
-                    ],
-
+                  // ── Временная шкала в компактной стеклянной плитке ──
+                  if (timelineItems.isNotEmpty) ...[
                     const SizedBox(height: 14),
-                    Divider(
-                      height: 0.75,
-                      thickness: 0.75,
-                      color: AppTheme.glassBorder(context),
-                    ),
-                    const SizedBox(height: 6),
-
-                    // ── Ответственный ──
-                    _buildMetaRow(
-                      context: context,
-                      icon: Icons.person_rounded,
-                      iconColor: accent,
-                      label: 'Ответственный',
-                      value: getUsername(incident.assignedTo),
-                      valueWeight: FontWeight.w600,
-                      onTap: hasAssigneeProfile
-                          ? () => showUserProfile(incident.assignedTo)
-                          : null,
-                    ),
-
-                    if (showAuthorRow) ...[
-                      Divider(
-                        height: 0.75,
-                        thickness: 0.75,
-                        indent: 46,
-                        color: AppTheme.glassBorder(context),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                      _buildMetaRow(
-                        context: context,
-                        icon: Icons.badge_rounded,
-                        iconColor: indigo,
-                        label: 'Автор',
-                        value: getUsername(incident.reportedBy),
-                        onTap: hasAuthorProfile
-                            ? () => showUserProfile(incident.reportedBy)
-                            : null,
+                      decoration: BoxDecoration(
+                        color: AppTheme.subtleFill(context),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: AppTheme.glassBorder(context),
+                          width: AppTheme.cardBorderWidth,
+                        ),
                       ),
-                    ],
+                      child: Wrap(
+                        spacing: 18,
+                        runSpacing: 10,
+                        children: timelineItems
+                            .map(
+                              (item) => Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    item.icon,
+                                    size: 15,
+                                    color: item.color ?? cs.onSurfaceVariant,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        item.label,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w500,
+                                          color: cs.onSurfaceVariant,
+                                        ),
+                                      ),
+                                      Text(
+                                        item.value,
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: item.color ?? cs.onSurface,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ),
+                  ],
 
+                  const SizedBox(height: 14),
+                  Divider(
+                    height: 0.75,
+                    thickness: 0.75,
+                    color: AppTheme.glassBorder(context),
+                  ),
+                  const SizedBox(height: 6),
+
+                  // ── Ответственный ──
+                  _buildMetaRow(
+                    context: context,
+                    icon: Icons.person_rounded,
+                    iconColor: accent,
+                    label: 'Ответственный',
+                    value: getUsername(incident.assignedTo),
+                    valueWeight: FontWeight.w600,
+                    onTap: hasAssigneeProfile
+                        ? () => showUserProfile(incident.assignedTo)
+                        : null,
+                  ),
+
+                  if (showAuthorRow) ...[
                     Divider(
                       height: 0.75,
                       thickness: 0.75,
                       indent: 46,
                       color: AppTheme.glassBorder(context),
                     ),
-
-                    // ── Оповещение ──
                     _buildMetaRow(
                       context: context,
-                      icon: Icons.campaign_rounded,
-                      iconColor: AppTheme.systemPurple,
-                      label: 'Оповещение',
-                      value: getNotificationTarget(),
+                      icon: Icons.badge_rounded,
+                      iconColor: indigo,
+                      label: 'Автор',
+                      value: getUsername(incident.reportedBy),
+                      onTap: hasAuthorProfile
+                          ? () => showUserProfile(incident.reportedBy)
+                          : null,
                     ),
-
-                    // ── Состояние подачи ресурсов (отключённые + подаваемые) ──
-                    if (showRsoDetails &&
-                        (stopHotWater ||
-                            stopHeating ||
-                            outage.workingServicesLabel != null)) ...[
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          if (stopHotWater)
-                            IosStatusPill(
-                              label: 'ГВС остановлено',
-                              color: accent,
-                              icon: Icons.water_drop_rounded,
-                            ),
-                          if (stopHeating)
-                            IosStatusPill(
-                              label: 'Отопление остановлено',
-                              color: red,
-                              icon: Icons.local_fire_department_rounded,
-                            ),
-                          if (outage.workingServicesLabel != null)
-                            IosStatusPill(
-                              label: outage.workingServicesLabel!,
-                              color: green,
-                              icon: Icons.check_circle_outline_rounded,
-                            ),
-                        ],
-                      ),
-                    ],
-
-                    // ── Состояние котлов ──
-                    if (boilersTitle != null) ...[
-                      const SizedBox(height: 12),
-                      IosGlassCard(
-                        tintColor: isFullStop ? red : orange,
-                        borderRadius: 14,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          children: [
-                            IosSquircleIcon(
-                              icon: isFullStop
-                                  ? Icons.error_rounded
-                                  : Icons.warning_amber_rounded,
-                              color: isFullStop ? red : orange,
-                              size: 28,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    boilersTitle,
-                                    style: TextStyle(
-                                      color: isFullStop ? red : orange,
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  if (boilersSub != null)
-                                    Text(
-                                      boilersSub,
-                                      style: TextStyle(
-                                        color: cs.onSurfaceVariant,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-
-                    // ── Кнопки действий ──
-                    if (showActions) ...[
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          if (onEdit != null)
-                            Expanded(
-                              child: SizedBox(
-                                height: 44,
-                                child: OutlinedButton.icon(
-                                  onPressed: onEdit,
-                                  style: OutlinedButton.styleFrom(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                  ),
-                                  icon: const Icon(Icons.edit_rounded, size: 17),
-                                  label: const Text(
-                                    'Редактировать',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (onEdit != null && onStatusToggle != null)
-                            const SizedBox(width: 10),
-                          if (onStatusToggle != null)
-                            Expanded(
-                              child: SizedBox(
-                                height: 44,
-                                child: FilledButton.icon(
-                                  onPressed: (isScheduled || isTogglingStatus)
-                                      ? null
-                                      : onStatusToggle,
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: isScheduled
-                                        ? indigo
-                                        : (isActive ? green : accent),
-                                    disabledBackgroundColor: isScheduled
-                                        ? indigo.withAlpha(110)
-                                        : (isActive ? green : accent)
-                                            .withAlpha(155),
-                                    foregroundColor: Colors.white,
-                                    disabledForegroundColor:
-                                        Colors.white.withAlpha(220),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 12,
-                                    ),
-                                  ),
-                                  icon: isTogglingStatus
-                                      ? const SizedBox(
-                                          width: 16,
-                                          height: 16,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: Colors.white,
-                                          ),
-                                        )
-                                      : Icon(
-                                          isScheduled
-                                              ? Icons.schedule_rounded
-                                              : (isActive
-                                                  ? Icons
-                                                      .check_circle_outline_rounded
-                                                  : Icons.replay_rounded),
-                                          size: 18,
-                                        ),
-                                  label: Text(
-                                    isScheduled
-                                        ? 'Ожидает старта'
-                                        : (isActive
-                                            ? 'Закрыть инцидент'
-                                            : 'Открыть повторно'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
                   ],
-                ),
+
+                  Divider(
+                    height: 0.75,
+                    thickness: 0.75,
+                    indent: 46,
+                    color: AppTheme.glassBorder(context),
+                  ),
+
+                  // ── Оповещение ──
+                  _buildMetaRow(
+                    context: context,
+                    icon: Icons.campaign_rounded,
+                    iconColor: AppTheme.systemPurple,
+                    label: 'Оповещение',
+                    value: getNotificationTarget(),
+                  ),
+
+                  // ── Состояние подачи ресурсов (отключённые + подаваемые) ──
+                  if (showRsoDetails &&
+                      (stopHotWater ||
+                          stopHeating ||
+                          outage.workingServicesLabel != null)) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (stopHotWater)
+                          IosStatusPill(
+                            label: 'ГВС остановлено',
+                            color: accent,
+                            icon: Icons.water_drop_rounded,
+                          ),
+                        if (stopHeating)
+                          IosStatusPill(
+                            label: 'Отопление остановлено',
+                            color: red,
+                            icon: Icons.local_fire_department_rounded,
+                          ),
+                        if (outage.workingServicesLabel != null)
+                          IosStatusPill(
+                            label: outage.workingServicesLabel!,
+                            color: green,
+                            icon: Icons.check_circle_outline_rounded,
+                          ),
+                      ],
+                    ),
+                  ],
+
+                  // ── Состояние котлов ──
+                  if (boilersTitle != null) ...[
+                    const SizedBox(height: 12),
+                    IosGlassCard(
+                      tintColor: isFullStop ? red : orange,
+                      borderRadius: 14,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: isFullStop
+                                ? Icons.error_rounded
+                                : Icons.warning_amber_rounded,
+                            color: isFullStop ? red : orange,
+                            size: 28,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  boilersTitle,
+                                  style: TextStyle(
+                                    color: isFullStop ? red : orange,
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (boilersSub != null)
+                                  Text(
+                                    boilersSub,
+                                    style: TextStyle(
+                                      color: cs.onSurfaceVariant,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+
+                  // ── Кнопки действий ──
+                  if (showActions) ...[
+                    const SizedBox(height: 16),
+                    OverflowBar(
+                      spacing: 10,
+                      overflowSpacing: 8,
+                      alignment: MainAxisAlignment.center,
+                      overflowAlignment: OverflowBarAlignment.center,
+                      children: [
+                        if (onEdit != null)
+                          OutlinedButton.icon(
+                            onPressed: onEdit,
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(216, 44),
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                            ),
+                            icon: const Icon(Icons.edit_rounded, size: 17),
+                            label: const Text('Редактировать'),
+                          ),
+                        if (onStatusToggle != null)
+                          FilledButton.icon(
+                            onPressed: (isScheduled || isTogglingStatus)
+                                ? null
+                                : onStatusToggle,
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size(216, 44),
+                              backgroundColor: isScheduled
+                                  ? indigo
+                                  : (isActive ? green : accent),
+                              disabledBackgroundColor: isScheduled
+                                  ? indigo.withAlpha(110)
+                                  : (isActive ? green : accent)
+                                      .withAlpha(155),
+                              foregroundColor: Colors.white,
+                              disabledForegroundColor:
+                                  Colors.white.withAlpha(220),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                            ),
+                            icon: isTogglingStatus
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : Icon(
+                                    isScheduled
+                                        ? Icons.schedule_rounded
+                                        : (isActive
+                                            ? Icons
+                                                .check_circle_outline_rounded
+                                            : Icons.replay_rounded),
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              isScheduled
+                                  ? 'Ожидает старта'
+                                  : (isActive
+                                      ? 'Закрыть инцидент'
+                                      : 'Открыть повторно'),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

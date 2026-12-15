@@ -56,8 +56,9 @@ class _BulkRowEditors {
   String initialT1;
   String initialT2;
   String initialT3;
-  bool isRollover = false;
+  MeterValueModel? initialReading;
   String? serverError;
+  String? refreshWarning;
   bool justSaved = false;
   final conflicts = <int>{};
 
@@ -79,6 +80,11 @@ class _BulkRowEditors {
     initialT1 = next[0];
     initialT2 = next[1];
     initialT3 = next[2];
+    refreshWarning = null;
+    if (initialReading != null && initialReading!.id != row.current?.id) {
+      justSaved = false;
+    }
+    initialReading = row.current;
   }
 
   void acceptRemote() {
@@ -90,6 +96,7 @@ class _BulkRowEditors {
   }
 
   _BulkRowEditors({
+    this.initialReading,
     String? curT1,
     String? curT2,
     String? curT3,
@@ -138,6 +145,7 @@ class _MeterBulkReadingsScreenState
   int _locationsSeq = 0;
   bool _loadingSheet = false;
   bool _saving = false;
+  int? _individualResourceId;
   String? _error;
   int _loadSeq = 0;
   bool _refreshQueued = false;
@@ -322,6 +330,7 @@ class _MeterBulkReadingsScreenState
           continue;
         }
         final ed = _BulkRowEditors(
+          initialReading: row.current,
           curT1: row.current?.valueT1,
           curT2: row.current?.valueT2,
           curT3: row.current?.valueT3,
@@ -387,6 +396,15 @@ class _MeterBulkReadingsScreenState
     MeterBulkSheetRow row,
     _BulkRowEditors ed,
   ) {
+    // Для уже проведённого перехода берём расход из ответа. Новая правка
+    // требует отдельного подтверждения перехода в индивидуальной форме.
+    if (ed.initialReading?.isRollover == true && !ed.isDirty) {
+      return (
+        totalDelta: ed.initialReading!.totalDelta,
+        error: null,
+        isDecreased: false,
+      );
+    }
     final raw1 = ed.t1.text.trim();
     final raw2Check = row.tariffCount >= 2 ? ed.t2.text.trim() : '';
     final raw3Check = row.tariffCount >= 3 ? ed.t3.text.trim() : '';
@@ -412,7 +430,7 @@ class _MeterBulkReadingsScreenState
         current: v1,
         coeff: coeff,
         volumeMode: row.autoCalcVolume,
-        rollover: ed.isRollover,
+        rollover: false,
         digitCapacity: row.digitCapacity,
       );
       if (d1 != null) sum = d1;
@@ -435,7 +453,7 @@ class _MeterBulkReadingsScreenState
           current: v2,
           coeff: coeff,
           volumeMode: row.autoCalcVolume,
-          rollover: ed.isRollover,
+          rollover: false,
           digitCapacity: row.digitCapacity,
         );
         if (d2 != null) sum = sum == null ? d2 : sum + d2;
@@ -459,7 +477,7 @@ class _MeterBulkReadingsScreenState
           current: v3,
           coeff: coeff,
           volumeMode: row.autoCalcVolume,
-          rollover: ed.isRollover,
+          rollover: false,
           digitCapacity: row.digitCapacity,
         );
         if (d3 != null) sum = sum == null ? d3 : sum + d3;
@@ -479,24 +497,64 @@ class _MeterBulkReadingsScreenState
     MeterBulkSheetRow row,
     _BulkRowEditors ed,
   ) async {
+    if (!_canSave) return;
+    setState(() {
+      _saving = true;
+      _individualResourceId = row.meterResourceId;
+    });
     try {
       final meter = await ref.read(meterServiceProvider).getMeter(row.meterId);
-      if (!mounted) return;
-      MeterResourceModel? res;
-      for (final r in meter.resources) {
-        if (r.id == row.meterResourceId || r.resource == row.resource) {
-          res = r;
-          break;
-        }
+      if (!mounted || _houseRemoved) return;
+      final res = meter.resources
+          .where((r) =>
+              r.id == row.meterResourceId && r.resource == row.resource)
+          .firstOrNull;
+      if (meter.id != row.meterId || res == null) {
+        setState(() {
+          ed.refreshWarning = 'Ресурс прибора изменился. Обновите ведомость.';
+          _refreshFailed = true;
+        });
+        return;
       }
+      final previous = row.previous;
       final saved = await showMeterReadingSheet(
         context,
         meter: meter,
         initialResource: res,
+        bulk: (
+          period: _period,
+          readingDate: _readingDate,
+          readingType: _readingType,
+          previous: (
+            date: previous?.readingDate,
+            t1: previous?.valueT1,
+            t2: previous?.valueT2,
+            t3: previous?.valueT3,
+            delta: previous?.totalDelta,
+          ),
+          draft: (ed.t1.text, ed.t2.text, ed.t3.text),
+        ),
         source: 'api',
       );
       if (!mounted || saved == null) return;
+      if (saved.id <= 0 ||
+          saved.status != 'active' ||
+          saved.meterId != row.meterId ||
+          saved.meterResourceId != row.meterResourceId ||
+          (saved.resource != null && saved.resource != row.resource) ||
+          saved.period != MeterUiHelper.toIsoDate(_period) ||
+          saved.readingDate != MeterUiHelper.toIsoDate(_readingDate) ||
+          saved.readingType != _readingType) {
+        setState(() {
+          ed.justSaved = false;
+          ed.refreshWarning = 'Ответ не соответствует строке. Обновите ведомость '
+              'и проверьте показание перед повторным вводом.';
+          _refreshFailed = true;
+        });
+        return;
+      }
       setState(() {
+        ed.initialReading = saved;
         ed.initialT1 = saved.valueT1;
         ed.initialT2 = saved.valueT2 ?? '';
         ed.initialT3 = saved.valueT3 ?? '';
@@ -506,6 +564,7 @@ class _MeterBulkReadingsScreenState
         ed.serverError = null;
         ed.conflicts.clear();
         ed.justSaved = true;
+        _refreshQueued = true;
       });
     } catch (e) {
       if (!mounted) return;
@@ -515,6 +574,14 @@ class _MeterBulkReadingsScreenState
           backgroundColor: AppTheme.red(context),
         ),
       );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _individualResourceId = null;
+          _saving = false;
+        });
+        _flushRefresh();
+      }
     }
   }
 
@@ -556,9 +623,7 @@ class _MeterBulkReadingsScreenState
         'value_t1': v1.toApiString(),
         if (v2 != null) 'value_t2': v2.toApiString(),
         if (v3 != null) 'value_t3': v3.toApiString(),
-        'is_rollover': ed.isRollover,
-        if (ed.isRollover && row.digitCapacity != null)
-          'digit_capacity': row.digitCapacity,
+        'is_rollover': false,
       });
       resIdsSent.add(row.meterResourceId);
       sent[row.meterResourceId] = (ed.t1.text, ed.t2.text, ed.t3.text);
@@ -604,6 +669,7 @@ class _MeterBulkReadingsScreenState
           ed.initialT1 = values.$1;
           ed.initialT2 = values.$2;
           ed.initialT3 = values.$3;
+          ed.initialReading = null;
           ed.serverError = null;
           ed.justSaved = !ed.isDirty;
         } else if ((ed.t1.text, ed.t2.text, ed.t3.text) == values) {
@@ -707,7 +773,7 @@ class _MeterBulkReadingsScreenState
     final dirty = _dirtyCount;
     final compactBar = MediaQuery.sizeOf(context).width < 560;
     final save = _canSave && dirty > 0 ? _saveBulk : null;
-    final saveIcon = _saving
+    final saveIcon = _saving && _individualResourceId == null
         ? const SizedBox(
             width: 15, height: 15,
             child: CircularProgressIndicator(strokeWidth: 2),
@@ -1011,7 +1077,7 @@ class _MeterBulkReadingsScreenState
               final row = rows[i];
               final ed = _editors[row.meterResourceId]!;
               final eval = _evalRow(row, ed);
-              final errText = ed.serverError ?? eval.error;
+              final errText = ed.refreshWarning ?? ed.serverError ?? eval.error;
               final unit = MeterUiHelper.unitLabel(row.resource, row.unitCode);
 
               return Focus(
@@ -1113,7 +1179,8 @@ class _MeterBulkReadingsScreenState
                               key: Key('bulk_input_t${tariff}_${row.meterResourceId}'),
                               controller: [ed.t1, ed.t2, ed.t3][tariff - 1],
                               focusNode: [ed.focusT1, ed.focusT2, ed.focusT3][tariff - 1],
-                              enabled: canReadings,
+                              enabled: canReadings &&
+                                  _individualResourceId != row.meterResourceId,
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               textInputAction: tariff < row.tariffCount
                                   ? TextInputAction.next
@@ -1200,8 +1267,9 @@ class _MeterBulkReadingsScreenState
                                 TextButton.icon(
                                   key: Key(
                                       'bulk_rollover_btn_${row.meterResourceId}'),
-                                  onPressed: () =>
-                                      _openIndividualReading(row, ed),
+                                  onPressed: _canSave
+                                      ? () => _openIndividualReading(row, ed)
+                                      : null,
                                   style: TextButton.styleFrom(
                                     visualDensity: VisualDensity.compact,
                                     padding: const EdgeInsets.symmetric(

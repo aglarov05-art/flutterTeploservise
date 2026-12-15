@@ -225,6 +225,37 @@ void main() {
   );
 
   test(
+    'Дежурство не показывает отрицательное время при досрочной отмене',
+    () async {
+      final begin = DateTime.utc(2025, 1, 5, 12);
+      for (final id in [1, 2, 3]) {
+        await db
+            .into(db.incidents)
+            .insert(
+              IncidentsCompanion(
+                backendId: Value(id),
+                type: const Value('Плановые работы'),
+                status: const Value('closed'),
+                startedAt: Value(begin),
+                resolvedAt: Value(
+                  begin.add(Duration(seconds: [-1, 0, 3660][id - 1])),
+                ),
+              ),
+            );
+      }
+      final result =
+          await OfflineResolver.resolve(store, '/incident-reports/shift', {
+                'shift_date': '2025-01-05',
+              })
+              as Map;
+      final durations = {
+        for (final row in result['incidents']) row['id']: row['duration'],
+      };
+      expect(durations, {1: '—', 2: '0 ч 0 мин', 3: '1 ч 1 мин'});
+    },
+  );
+
+  test(
     'Noon Moscow shift includes inherited incidents, excludes exact left close and right open',
     () async {
       final start = DateTime.utc(2025, 1, 5, 9);

@@ -28,6 +28,11 @@ class _Api implements HttpClientAdapter {
   int houses = 1;
   String? sent;
   String? sentPeriod;
+  bool rolloverCase = false;
+  int resourceId = 15;
+  Map<String, dynamic>? individualRequest;
+  Map<String, dynamic>? individualResult;
+  Map<String, dynamic> responseOverrides = {};
 
   @override
   void close({bool force = false}) {}
@@ -53,7 +58,7 @@ class _Api implements HttpClientAdapter {
         'location_name': 'Дом 1',
         'period': o.queryParameters['period'],
         'scope': 'ipu',
-        'rows_count': 1,
+        'rows_count': rolloverCase ? 2 : 1,
         'rows': [
           {
             'meter_id': 11,
@@ -66,16 +71,49 @@ class _Api implements HttpClientAdapter {
             'unit_code': '112',
             'tariff_count': 1,
             'account_number': '001',
+            if (rolloverCase) 'digit_capacity': 5,
+            if (individualResult != null) 'current': individualResult,
             'previous': {
               'id': 21,
               'meter_id': 11,
               'meter_resource_id': 15,
               'reading_date': '2026-10-20',
-              'value_t1': '100',
+              'value_t1': rolloverCase ? '99999' : '100',
             },
           },
+          if (rolloverCase)
+            {
+              'meter_id': 11,
+              'meter_resource_id': 16,
+              'resource': 'hot_water',
+              'serial_number': 'TEST-11',
+              'tariff_count': 1,
+            },
         ],
         'balance': [],
+      };
+    } else if (o.path == '/meters/11') {
+      data = {
+        'id': 11,
+        'serial_number': 'TEST-11',
+        'digit_capacity': 5,
+        'resources': [
+          {'id': 16, 'resource': 'hot_water', 'is_primary': true},
+          {
+            'id': resourceId,
+            'resource': 'cold_water',
+            'latest_value': {'value_t1': '1'},
+          },
+        ],
+      };
+    } else if (o.path == '/meters/11/values' && o.method == 'POST') {
+      individualRequest = o.data;
+      data = individualResult = {
+        ...individualRequest!,
+        'id': 70,
+        'meter_id': 11,
+        'delta_t1': '6',
+        ...responseOverrides,
       };
     } else if (o.path == '/meters/values/bulk') {
       sent = o.data['items'][0]['value_t1'];
@@ -110,11 +148,18 @@ class _Api implements HttpClientAdapter {
   }
 }
 
-Future<_Api> _openSheet(WidgetTester tester, {int houses = 1}) async {
+Future<_Api> _openSheet(
+  WidgetTester tester, {
+  int houses = 1,
+  bool rolloverCase = false,
+}) async {
   tester.view.physicalSize = const Size(1200, 900);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
-  final api = _Api()..houses = houses;
+  final api = _Api()
+    ..houses = houses
+    ..rolloverCase = rolloverCase;
+  if (rolloverCase) api.completeReload.complete();
   final dio = Dio()..httpClientAdapter = api;
   await tester.pumpWidget(
     ProviderScope(
@@ -122,7 +167,11 @@ Future<_Api> _openSheet(WidgetTester tester, {int houses = 1}) async {
         dioProvider.overrideWithValue(dio),
         permissionStateProvider.overrideWith(_Permissions.new),
       ],
-      child: const MaterialApp(home: MeterBulkReadingsScreen()),
+      child: MaterialApp(
+        home: MeterBulkReadingsScreen(
+          initialPeriod: rolloverCase ? DateTime(2026, 11) : null,
+        ),
+      ),
     ),
   );
   await tester.pumpAndSettle();
@@ -133,6 +182,140 @@ Future<_Api> _openSheet(WidgetTester tester, {int houses = 1}) async {
 void main() {
   final field = find.byKey(const Key('bulk_input_t1_15'));
   final save = find.byKey(const Key('bulk_save_btn'));
+  final other = find.byKey(const Key('bulk_input_t1_16'));
+  final rollover = find.byKey(const Key('bulk_rollover_btn_15'));
+  final submit = find.byKey(const Key('meter_reading_submit_btn'));
+
+  Future<void> startRollover(WidgetTester tester) async {
+    await tester.enterText(other, '42');
+    await tester.enterText(field, '00005');
+    await tester.pumpAndSettle();
+    await tester.tap(rollover);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> confirmRollover(WidgetTester tester) async {
+    final checkbox = find.byKey(const Key('meter_reading_rollover_checkbox'));
+    await tester.ensureVisible(checkbox);
+    await tester.tap(checkbox);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(submit);
+    await tester.tap(submit);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+    'Переход через 0 сохраняет месяц, дату, тип, ресурс и соседний черновик',
+    (tester) async {
+      final api = await _openSheet(tester, rolloverCase: true);
+      await tester.tap(find.text('Текущие'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Контрольные').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('Дата: '));
+      await tester.pumpAndSettle();
+      final today = DateTime.now();
+      final day = today.day == 2 ? 3 : 2;
+      await tester.tap(find.text('$day').last);
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await startRollover(tester);
+      expect(find.textContaining('Ведомость · Ноябрь 2026'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNothing);
+      final input = find.byKey(const Key('meter_reading_t1_field'));
+      expect(tester.widget<TextField>(input).controller!.text, '00005');
+      expect(tester.widget<FilledButton>(submit).onPressed, isNull);
+      await confirmRollover(tester);
+      expect(api.individualRequest, {
+        'meter_resource_id': 15,
+        'resource': 'cold_water',
+        'period': '2026-11-01',
+        'reading_date': DateTime(
+          today.year,
+          today.month,
+          day,
+        ).toIso8601String().split('T').first,
+        'reading_type': 'control',
+        'value_t1': '5',
+        'digit_capacity': 5,
+        'source': 'api',
+        'is_rollover': true,
+      });
+      expect(api.sheets, 2);
+      expect(tester.widget<TextField>(other).controller!.text, '42');
+      expect(find.text('✓ Сохранено'), findsOneWidget);
+      expect(find.text('Δ 6'), findsOneWidget);
+      expect(rollover, findsNothing);
+      await tester.enterText(field, '6');
+      await tester.pump();
+      expect(rollover, findsOneWidget);
+      expect(find.text('✓ Сохранено'), findsNothing);
+    },
+  );
+
+  testWidgets('Смена идентификатора ресурса блокирует подмену показания', (
+    tester,
+  ) async {
+    final api = await _openSheet(tester, rolloverCase: true);
+    api.resourceId = 17;
+    await startRollover(tester);
+    expect(submit, findsNothing);
+    expect(api.individualRequest, isNull);
+    expect(find.textContaining('Ресурс прибора изменился'), findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, '00005');
+    expect(tester.widget<TextField>(other).controller!.text, '42');
+  });
+
+  testWidgets('Отмена индивидуального ввода не заменяет черновики', (
+    tester,
+  ) async {
+    final api = await _openSheet(tester, rolloverCase: true);
+    await startRollover(tester);
+    await tester.enterText(
+      find.byKey(const Key('meter_reading_t1_field')),
+      '7',
+    );
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
+    expect(api.individualRequest, isNull);
+    expect(tester.widget<TextField>(field).controller!.text, '00005');
+    expect(tester.widget<TextField>(other).controller!.text, '42');
+    expect(tester.widget<TextButton>(rollover).onPressed, isNotNull);
+  });
+
+  for (final mismatch in [
+    {'meter_resource_id': 16},
+    {'reading_date': '2000-01-02'},
+    {'period': '2026-10-01'},
+  ]) {
+    testWidgets('Чужой ответ ${mismatch.keys.single} не подтверждает строку', (
+      tester,
+    ) async {
+      final api = await _openSheet(tester, rolloverCase: true);
+      api.responseOverrides = mismatch;
+      await startRollover(tester);
+      await confirmRollover(tester);
+      expect(api.individualRequest, isNotNull);
+      expect(
+        find.textContaining('Ответ не соответствует строке'),
+        findsOneWidget,
+      );
+      expect(find.text('✓ Сохранено'), findsNothing);
+      expect(tester.widget<TextField>(field).controller!.text, '00005');
+      expect(tester.widget<TextField>(other).controller!.text, '42');
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      api.individualResult = null;
+      await tester.tap(find.text('Ведомость изменилась. Повторить загрузку'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Ответ не соответствует строке'),
+        findsNothing,
+      );
+      expect(tester.widget<TextField>(field).controller!.text, '00005');
+      expect(tester.widget<TextField>(other).controller!.text, '42');
+      expect(tester.widget<TextButton>(rollover).onPressed, isNotNull);
+    });
+  }
   testWidgets('Правка во время сохранения остаётся несохранённой', (
     tester,
   ) async {

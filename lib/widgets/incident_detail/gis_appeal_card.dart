@@ -48,6 +48,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late GisPretrialDraft _notice;
   bool _saving = false;
   bool _dirty = false;
+  String? _answerError;
   bool _suppressDirty = false;
   late LiveConflictController _conflictCtrl;
 
@@ -115,7 +116,33 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   void _applyAllServerData(Map<String, dynamic> data) {
     if (!mounted) return;
     _applyCleanFields(data);
-    setState(() => _dirty = false);
+    setState(() {
+      _dirty = false;
+      _answerError = null;
+    });
+  }
+
+  // Событие изменения ответа может прийти до обновления всей карточки.
+  String _savedText(String key, String? original) {
+    final remote = _conflictCtrl.lastServerData;
+    return (remote.containsKey(key) ? remote[key] : original)?.toString() ?? '';
+  }
+
+  String get _previousAnswer => _savedText('gis_answer_text', _saved.gisAnswerText);
+  bool get _changedSettings =>
+      _conflictCtrl.dirtyFields.any((field) => field != 'gis_answer_text');
+
+  void _trackAnswerField(String key, bool changed) {
+    if (_suppressDirty) return;
+    if (changed) {
+      _conflictCtrl.markDirty(key);
+    } else {
+      _conflictCtrl.markClean(key);
+    }
+    setState(() {
+      _answerError = null;
+      _dirty = _conflictCtrl.isDirty || _notice.regenerate;
+    });
   }
 
   @override
@@ -135,27 +162,19 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     _initConflictController();
 
     _execName.addListener(() {
-      if (_suppressDirty) return;
-      _conflictCtrl.markDirty('gis_answer_executor_name');
-      if (!_dirty) setState(() => _dirty = true);
+      _trackAnswerField('gis_answer_executor_name',
+          _execName.text != _savedText('gis_answer_executor_name', _saved.gisAnswerExecutorName));
     });
     _execGuid.addListener(() {
-      if (_suppressDirty) return;
-      _conflictCtrl.markDirty('gis_answer_executor_guid');
-      if (!_dirty) setState(() => _dirty = true);
+      _trackAnswerField('gis_answer_executor_guid',
+          _execGuid.text != _savedText('gis_answer_executor_guid', _saved.gisAnswerExecutorGuid));
     });
     var previousAnswer = _answer.text;
     _answer.addListener(() {
       // Перемещение курсора и выделение не изменяют черновик.
       if (previousAnswer == _answer.text) return;
       previousAnswer = _answer.text;
-      if (_suppressDirty) return;
-      if (_answer.text != (_saved.gisAnswerText ?? '')) {
-        _conflictCtrl.markDirty('gis_answer_text');
-      } else {
-        _conflictCtrl.markClean('gis_answer_text');
-      }
-      setState(() => _dirty = _conflictCtrl.isDirty || _notice.regenerate);
+      _trackAnswerField('gis_answer_text', _answer.text != _previousAnswer);
     });
   }
 
@@ -170,6 +189,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       _saved = nextInc;
       _notice = GisPretrialDraft.fromIncident(nextInc);
       _saving = false;
+      _answerError = null;
       _suppressDirty = true;
       _answer.text = nextInc.gisAnswerText ?? '';
       _execName.text = nextInc.gisAnswerExecutorName ?? '';
@@ -183,6 +203,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
 
     final serverChanged =
+        oldInc.gisAppealStatus != nextInc.gisAppealStatus ||
         oldInc.gisAnswerText != nextInc.gisAnswerText ||
         oldInc.gisAnswerExecutorName != nextInc.gisAnswerExecutorName ||
         oldInc.gisAnswerExecutorGuid != nextInc.gisAnswerExecutorGuid ||
@@ -377,17 +398,66 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     });
   }
 
+  Future<bool> _confirmLoss({required bool clear}) async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: Text(clear ? 'Очистить сохранённый ответ?' : 'Выйти из обращения?'),
+        content: Text(clear
+            ? 'Вместо сохранённого текста останется пустой ответ.'
+            : 'Несохранённые изменения ответа будут потеряны.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(clear ? 'Отмена' : 'Продолжить правку'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(clear ? 'Очистить ответ' : 'Выйти без сохранения'),
+          ),
+        ],
+      ),
+    );
+    return result == true;
+  }
+
+  Future<void> _leaveEditor() async {
+    if (_saving || !_dirty || ModalRoute.of(context)?.isCurrent != true) return;
+    final id = _saved.id;
+    if (await _confirmLoss(clear: false) && mounted && !_saving &&
+        _saved.id == id && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
+  }
+
   Future<void> _save(GisPretrialReview? review) async {
-    if (!_canWrite || review?.canSave == false) return;
+    if (!_canWrite || !_dirty || review?.canSave == false) return;
+    final id = _saved.id;
+    final text = _answer.text.trim();
+    final clearing = text.isEmpty && _previousAnswer.trim().isNotEmpty;
+    if (text.isEmpty && !clearing && !_changedSettings) return;
+    if (clearing) {
+      final version = _conflictCtrl.baseVersion;
+      if (!await _confirmLoss(clear: true) || !mounted || !_canWrite ||
+          _saved.id != id || _conflictCtrl.baseVersion != version ||
+          _answer.text.trim().isNotEmpty) {
+        return;
+      }
+    }
+    if (ref.read(isOfflineProvider)) return;
     if (!ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate)) {
       _toast('Нет прав на редактирование инцидентов', AppTheme.red(context));
       return;
     }
-    final id = _saved.id;
     final withNotice = review?.sendSettings == true && _notice.enabled;
-    setState(() => _saving = true);
+    setState(() {
+      _answerError = null;
+      _saving = true;
+    });
     try {
       final updated = await ref
           .read(incidentServiceProvider)
@@ -395,7 +465,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             id,
             IncidentUpdate(
               id: id,
-              gisAnswerText: _answer.text.trim(),
+              gisAnswerText: text,
               gisAnswerExecutorName: _execName.text.trim(),
               gisAnswerExecutorGuid: _execGuid.text.trim(),
               gisAnswerMarkDone: _markDone,
@@ -422,6 +492,14 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           );
       if (!mounted || _saved.id != id) return;
       final savedText = updated.gisAnswerText ?? '';
+      // Даже при ответе 200 проверяем, что сервер вернул именно эту правку.
+      if (updated.id != id || savedText.trim() != text) {
+        setState(() {
+          _answerError = 'Сохранение не подтверждено. Сервер вернул другой ответ. '
+              'Ваш текст остался в форме.';
+        });
+        return;
+      }
       if (_answer.text != savedText) {
         _suppressDirty = true;
         _answer.text = savedText;
@@ -436,7 +514,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       });
       _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
       _toast(
-        'Ответ сохранён. Выгрузите его в «ГИС ЖКХ → Ответы на обращения»',
+        savedText.trim().isEmpty
+            ? (clearing
+                ? 'Ответ очищен. Текста для выгрузки нет.'
+                : 'Настройки сохранены. Текста для выгрузки нет.')
+            : !_isAnswerable(updated.gisAppealStatus)
+                ? 'Ответ сохранён в приложении. Текущий статус обращения не допускает выгрузку.'
+                : 'Ответ сохранён в приложении. Для выгрузки откройте «ГИС ЖКХ → Ответы на обращения».',
         AppTheme.green(context),
       );
     } catch (error) {
@@ -444,7 +528,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         if (error is DioException && error.response?.statusCode == 409) {
           review?.refresh(ref);
         }
-        _handleWriteError(error, 'Не удалось сохранить ответ');
+        if (_conflictCtrl.handleHttpConflict(error)) return;
+        final data = error is DioException ? error.response?.data : null;
+        setState(() {
+          _answerError = data is Map && data['detail'] is String
+              ? data['detail'] as String
+              : 'Сохранение не подтверждено. Проверьте ответ перед повтором.';
+        });
       }
     } finally {
       if (mounted && _saved.id == id) setState(() => _saving = false);
@@ -645,11 +735,59 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
+  Widget _metadataRow({
+    required IconData icon,
+    Color? iconColor,
+    required String label,
+    required String value,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(14.5) / 14.5;
+        if (constraints.maxWidth >= 440 * scale) {
+          return IosDetailRow(
+            icon: icon,
+            iconColor: iconColor,
+            label: label,
+            value: value,
+          );
+        }
+        // На телефоне длинная подпись может вытеснить даже дату целиком.
+        final colors = Theme.of(context).colorScheme;
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(icon, size: 16, color: iconColor ?? colors.onSurfaceVariant),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                value,
+                style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   List<Widget> _buildMetadataRows(IncidentResponse inc) {
     final rows = <Widget>[];
     if (inc.gisAppealNumber != null && inc.gisAppealNumber!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.confirmation_number_rounded,
           iconColor: AppTheme.systemTeal,
           label: 'Номер',
@@ -659,7 +797,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisAppealDate != null && inc.gisAppealDate!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.event_rounded,
           label: 'Дата обращения',
           value: _date(inc.gisAppealDate),
@@ -668,7 +806,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisThemeName != null && inc.gisThemeName!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.topic_rounded,
           label: 'Тема',
           value:
@@ -679,7 +817,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisApplicantName != null && inc.gisApplicantName!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.person_rounded,
           label: 'Заявитель',
           value: inc.gisApplicantName!,
@@ -688,7 +826,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisApplicantEmail != null && inc.gisApplicantEmail!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.email_rounded,
           label: 'E-mail',
           value: inc.gisApplicantEmail!,
@@ -697,7 +835,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisApplicantPhone != null && inc.gisApplicantPhone!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.phone_rounded,
           label: 'Телефон',
           value: inc.gisApplicantPhone!,
@@ -706,7 +844,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisAddress != null && inc.gisAddress!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.location_on_rounded,
           label: 'Адрес',
           value:
@@ -717,7 +855,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if (inc.gisDueDate != null && inc.gisDueDate!.isNotEmpty) {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.schedule_rounded,
           iconColor: AppTheme.orange(context),
           label: 'Срок исполнения',
@@ -727,7 +865,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     if ((inc.gisCollective ?? '').toLowerCase() == 'да') {
       rows.add(
-        IosDetailRow(
+        _metadataRow(
           icon: Icons.groups_rounded,
           iconColor: AppTheme.systemIndigo,
           label: 'Коллективное',
@@ -756,16 +894,18 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         children: [
           Row(
             children: [
-              Text(
-                'ТЕКСТ ОБРАЩЕНИЯ',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                  color: onSurface.withAlpha(135),
+              Expanded(
+                child: Text(
+                  'ТЕКСТ ОБРАЩЕНИЯ',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
+                    color: onSurface.withAlpha(135),
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               IosCircleIconButton(
                 icon: Icons.copy_rounded,
                 tooltip: 'Копировать текст обращения',
@@ -785,9 +925,23 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     );
   }
 
-  Widget _answerBlock(ThemeData theme) {
+  Widget _answerBlock(ThemeData theme) => PopScope<Object?>(
+    canPop: !_saving && !_dirty,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop) _leaveEditor();
+    },
+    child: _answerEditor(theme),
+  );
+
+  Widget _answerEditor(ThemeData theme) {
     final onSurface = theme.colorScheme.onSurface;
     final accent = AppTheme.accent(context);
+    final size = MediaQuery.sizeOf(context);
+    final short = size.height - MediaQuery.viewInsetsOf(context).bottom < 420;
+    final offline = ref.watch(isOfflineProvider);
+    final emptyAnswer = _answer.text.trim().isEmpty;
+    final clearing = emptyAnswer && _previousAnswer.trim().isNotEmpty;
+    final missingText = emptyAnswer && !clearing && !_changedSettings;
     final rights = ref.watch(permissionStateProvider);
     final accountRequired =
         _saved.gisAnswerPretrialEnabled &&
@@ -798,6 +952,19 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         _saved.isGisAppeal && rights.hasPermission(PermissionKey.accountRead)
         ? GisPretrialReview.watch(ref, _saved, _notice, _answer.text)
         : null;
+    final overLimit = review == null ? _answer.text.trim().runes.length - 10000 : 0;
+    final String draftMessage;
+    if (_answerError != null) {
+      draftMessage = _answerError!;
+    } else if (offline) {
+      draftMessage = 'Нет сети. Изменения остались в форме. Подключитесь, чтобы сохранить ответ.';
+    } else if (overLimit > 0) {
+      draftMessage = 'Сократите ответ на $overLimit симв.';
+    } else if (clearing) {
+      draftMessage = 'Текст удалён. При сохранении прежний ответ будет очищен.';
+    } else {
+      draftMessage = missingText ? 'Введите текст ответа.' : 'Изменения ответа не сохранены.';
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -856,8 +1023,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           controller: _answer,
           focusNode: _answerFocusNode,
           readOnly: !canEdit || _saving,
-          maxLines: MediaQuery.sizeOf(context).width >= 760 ? 22 : 14,
-          minLines: 6,
+          maxLines: short ? 5 : (size.width >= 760 ? 22 : 14),
+          minLines: short ? 3 : 6,
           keyboardType: TextInputType.multiline,
           textInputAction: TextInputAction.newline,
           textCapitalization: TextCapitalization.sentences,
@@ -897,7 +1064,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         // подставляется сам: в шаблон уезжает только он (колонка E), а
         // вбивать 36 символов руками в каждое обращение — верный способ
         // получить отказ портала уже после загрузки файла.
-        IgnorePointer(ignoring: !canEdit, child: _executorPicker(theme)),
+        _executorPicker(theme, enabled: canEdit && !_saving),
         const SizedBox(height: 12),
         if (accountRequired)
           const Text(
@@ -939,14 +1106,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 ),
                 dense: true,
                 value: _markDone,
-                onChanged: !canEdit
+                onChanged: !canEdit || _saving
                     ? null
                     : (v) {
-                        setState(() {
-                          _markDone = v;
-                          _dirty = true;
-                        });
-                        _conflictCtrl.markDirty('gis_answer_mark_done');
+                        _markDone = v;
+                        _trackAnswerField('gis_answer_mark_done',
+                            v != (_conflictCtrl.lastServerData['gis_answer_mark_done'] ??
+                                _saved.gisAnswerMarkDone ?? true));
                       },
                 title: Text(
                   'Отметить обращение исполненным',
@@ -957,7 +1123,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   ),
                 ),
                 subtitle: Text(
-                  'портал закроет обращение после приёма ответа',
+                  'При сохранении непустого ответа инцидент будет решён в приложении. '
+                  'Для закрытия обращения в ГИС ЖКХ нужен импорт ответа на портале.',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: onSurface.withAlpha(135),
@@ -978,14 +1145,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 ),
                 dense: true,
                 value: _autoSend,
-                onChanged: !canEdit
+                onChanged: !canEdit || _saving
                     ? null
                     : (v) {
-                        setState(() {
-                          _autoSend = v;
-                          _dirty = true;
-                        });
-                        _conflictCtrl.markDirty('gis_answer_auto_send');
+                        _autoSend = v;
+                        _trackAnswerField('gis_answer_auto_send',
+                            v != (_conflictCtrl.lastServerData['gis_answer_auto_send'] ??
+                                _saved.gisAnswerAutoSend ?? true));
                       },
                 title: Text(
                   'Отправить ответ заявителю автоматически',
@@ -996,7 +1162,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   ),
                 ),
                 subtitle: Text(
-                  'иначе ответ только добавится, без отправки',
+                  'При импорте файла на портале. Если выключить, ответ добавится без отправки.',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: onSurface.withAlpha(135),
@@ -1007,18 +1173,29 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ),
         ),
         const SizedBox(height: 14),
-        SizedBox(
-          width: double.infinity,
-          height: 46,
+        if (_dirty && !_saving) ...[
+          Text(
+            draftMessage,
+            style: TextStyle(
+              color: _answerError != null || clearing || overLimit > 0
+                  ? AppTheme.red(context) : onSurface,
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: double.infinity, minHeight: 46),
           child: ListenableBuilder(
             listenable: _conflictCtrl,
             builder: (_, _) => FilledButton.icon(
               onPressed:
                   !canEdit ||
+                      offline ||
+                      missingText ||
                       !_canWrite ||
                       !_dirty ||
-                      !(review?.canSave ??
-                          (_answer.text.trim().runes.length <= 10000))
+                      overLimit > 0 ||
+                      review?.canSave == false
                   ? null
                   : () => _save(review),
               style: FilledButton.styleFrom(
@@ -1044,8 +1221,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Готовый файл для портала: Настройки → ГИС ЖКХ → '
-          '«Ответы на обращения» (выберите период).',
+          _isAnswerable(_saved.gisAppealStatus)
+              ? 'Сохранение не отправляет ответ заявителю. Для выгрузки выберите период в «ГИС ЖКХ → Ответы на обращения».'
+              : 'Этот статус пока не допускает выгрузку. Ответ можно сохранить в приложении.',
           style: TextStyle(
             fontSize: 11.5,
             height: 1.35,
@@ -1060,9 +1238,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   ///
   /// Справочник у каждой компании свой (tenant), поэтому список приходит
   /// с сервера как есть — фильтровать на клиенте нечего.
-  Widget _executorPicker(ThemeData theme) {
+  Widget _executorPicker(ThemeData theme, {required bool enabled}) {
     final async = ref.watch(gisExecutorsProvider);
     final onSurface = theme.colorScheme.onSurface;
+    final retained = _execName.text.trim().isEmpty ? _execGuid.text : _execName.text;
+    final executorHint = _execGuid.text.trim().isEmpty
+        ? 'При импорте файла ответ оформит текущий пользователь портала.'
+        : 'В ответе останется выбранный исполнитель — $retained.';
 
     return async.when(
       loading: () => Padding(
@@ -1072,7 +1254,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           child: const LinearProgressIndicator(minHeight: 3),
         ),
       ),
-      error: (e, _) => IosGlassCard(
+      error: (_, _) => IosGlassCard(
         tintColor: AppTheme.red(context),
         borderRadius: 14,
         padding: const EdgeInsets.all(12),
@@ -1090,7 +1272,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Не удалось загрузить исполнителей: $e',
+                    'Не удалось загрузить исполнителей.',
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w500,
@@ -1098,14 +1280,16 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                     ),
                   ),
                   const SizedBox(height: 3),
-                  // Запас на случай недоступного справочника: ответ всё равно
-                  // можно отправить от текущего пользователя портала.
                   Text(
-                    'Ответ уйдёт от текущего пользователя портала',
+                    executorHint,
                     style: TextStyle(
                       fontSize: 11.5,
                       color: onSurface.withAlpha(140),
                     ),
+                  ),
+                  TextButton(
+                    onPressed: () => ref.invalidate(gisExecutorsProvider),
+                    child: const Text('Повторить загрузку'),
                   ),
                 ],
               ),
@@ -1142,9 +1326,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                       ),
                       const SizedBox(height: 3),
                       Text(
-                        'Идентификаторы берутся из личного кабинета портала. '
-                        'Без исполнителя ответ уйдёт от текущего пользователя '
-                        'портала — это тоже допустимо.',
+                        executorHint,
                         style: TextStyle(
                           fontSize: 11.5,
                           height: 1.35,
@@ -1158,7 +1340,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                         type: MaterialType.transparency,
                         child: InkWell(
                           borderRadius: BorderRadius.circular(10),
-                          onTap: () => Navigator.push(
+                          onTap: !enabled ? null : () => Navigator.push(
                             context,
                             MaterialPageRoute(
                               builder: (_) => const GisExecutorsScreen(),
@@ -1207,11 +1389,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         return DropdownButtonFormField<String?>(
           initialValue: known ? current : (current == null ? null : '__kept__'),
           isExpanded: true,
+          isDense: false,
+          itemHeight: null,
           borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
           decoration: InputDecoration(
             labelText: 'Исполнитель',
-            helperText: 'Пусто — ответ уйдёт от текущего пользователя портала',
-            helperMaxLines: 2,
+            helperText: 'Без выбора исполнителя ответ оформит текущий пользователь портала.',
+            helperMaxLines: 6,
             helperStyle: TextStyle(
               fontSize: 11.5,
               color: onSurface.withAlpha(130),
@@ -1233,7 +1417,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   '${_execName.text.isEmpty ? "Прежний исполнитель" : _execName.text}'
                   ' (нет в справочнике)',
                   style: TextStyle(fontSize: 13.5, color: onSurface),
-                  overflow: TextOverflow.ellipsis,
+                  softWrap: true,
                 ),
               ),
             for (final ex in list)
@@ -1246,7 +1430,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                     Text(
                       ex.fullName,
                       style: TextStyle(fontSize: 13.5, color: onSurface),
-                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
                     ),
                     if (ex.subtitle.isNotEmpty)
                       Text(
@@ -1255,13 +1439,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                           fontSize: 11,
                           color: onSurface.withAlpha(140),
                         ),
-                        overflow: TextOverflow.ellipsis,
+                        softWrap: true,
                       ),
                   ],
                 ),
               ),
           ],
-          onChanged: (value) {
+          onChanged: !enabled ? null : (value) {
             if (value == '__kept__') return;
             setState(() {
               if (value == null) {
@@ -1272,7 +1456,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 _execGuid.text = picked.gisGuid;
                 _execName.text = picked.fullName;
               }
-              _dirty = true;
             });
           },
         );

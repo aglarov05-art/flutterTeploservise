@@ -259,17 +259,22 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
   }
 
   Future<void> _askCustom({String? initial}) async {
-    final ctrl = TextEditingController(text: initial ?? '');
+    final field = GlobalKey<FormFieldState<String>>();
     final value = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Свой тип инцидента'),
-        content: TextField(
-          controller: ctrl,
+        content: TextFormField(
+          key: field,
+          initialValue: initial,
+          autovalidateMode: AutovalidateMode.onUserInteraction,
+          validator: (text) => (text ?? '').trim().isEmpty ? 'Укажите тип инцидента' : null,
           autofocus: true,
           maxLines: 3,
           decoration: const InputDecoration(
             hintText: 'Коротко: что случилось',
+            errorMaxLines: 3,
           ),
         ),
         actions: [
@@ -278,8 +283,8 @@ class _IncidentTypePickerState extends State<IncidentTypePicker>
               child: const Text('Отмена')),
           FilledButton(
             onPressed: () {
-              final text = ctrl.text.trim();
-              if (text.isNotEmpty) Navigator.pop(ctx, text);
+              final input = field.currentState;
+              if (input != null && input.validate()) Navigator.pop(ctx, input.value!.trim());
             },
             child: const Text('Применить'),
           ),

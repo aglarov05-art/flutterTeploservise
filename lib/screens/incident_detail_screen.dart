@@ -64,8 +64,19 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
   final ScrollController _detailScrollController = ScrollController();
   final GlobalKey _chatSectionKey = GlobalKey();
+  final GlobalKey _gisSectionKey = GlobalKey();
   bool _chatEntered = false;
   bool _isWideLayout = false;
+
+  void _openGisAppeal() {
+    final target = _gisSectionKey.currentContext;
+    if (target == null) return;
+    Scrollable.ensureVisible(
+      target,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   void _setChatVisible(bool visible) {
     if (visible == _chatEntered) return;
@@ -916,6 +927,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     final headerCard = IncidentHeaderCard(
                       incident: incident,
                       showRsoDetails: hasRso,
+                      onOpenGisAppeal: incident.isGisAppeal ? _openGisAppeal : null,
                       onStatusToggle:
                           canEdit ? () => _toggleStatus(incident) : null,
                       onEdit: canEdit ? () => _openEdit(incident) : null,
@@ -1127,7 +1139,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                       ],
                       if (incident.isGisAppeal) ...[
                         const SizedBox(height: 14),
-                        GisAppealCard(incident: incident),
+                        GisAppealCard(key: _gisSectionKey, incident: incident),
                       ],
                       const SizedBox(height: 14),
                       IncidentAttachmentsCard(

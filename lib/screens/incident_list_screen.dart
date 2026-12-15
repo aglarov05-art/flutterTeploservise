@@ -196,6 +196,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWideScreen = screenWidth >= 880;
     final shortWindow = MediaQuery.sizeOf(context).height < 440;
+    final createBySearch = canCreate && !isWideScreen && !shortWindow;
     final scopeSubtitle = _scopeLocationName != null
         ? 'Дом: $_scopeLocationName'
         : (hasRso && _scopeBoilerHouseName != null ? 'Котельная: $_scopeBoilerHouseName' : null);
@@ -366,7 +367,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
           final searchWidget = IosSearchBar(
             controller: _searchController,
-            hintText: 'Поиск по типу, дому, описанию...',
+            hintText: createBySearch && width < 400
+                ? 'Тип, дом, описание'
+                : 'Поиск по типу, дому, описанию...',
             height: isDesktopRow ? 42 : 40,
             onChanged: (value) {
               setState(() {});
@@ -400,7 +403,23 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                       )
                     : Column(
                         children: [
-                          searchWidget,
+                          if (createBySearch)
+                            Row(
+                              children: [
+                                Expanded(child: searchWidget),
+                                const SizedBox(width: 8),
+                                SizedBox.square(
+                                  dimension: 40,
+                                  child: IconButton.filled(
+                                    tooltip: 'Создать инцидент',
+                                    onPressed: _createIncident,
+                                    icon: const Icon(Icons.add_rounded),
+                                  ),
+                                ),
+                              ],
+                            )
+                          else
+                            searchWidget,
                           const SizedBox(height: 8),
                           segmentWidget,
                         ],
@@ -447,16 +466,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         },
         ),
       ),
-      floatingActionButton: canCreate && !isWideScreen && !shortWindow
-          ? FloatingActionButton.extended(
-              onPressed: _createIncident,
-              icon: const Icon(Icons.add_rounded, color: Colors.white),
-              label: const Text(
-                'Инцидент',
-                style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-              ),
-            )
-          : null,
     );
   }
 
@@ -727,7 +736,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           _scopeBoilerHouseId != null;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 88),
+        padding: const EdgeInsets.only(bottom: 32),
         children: [
           if (MediaQuery.sizeOf(context).height >= 700) const SizedBox(height: 60),
           IosEmptyState(
@@ -778,7 +787,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     if (columns == 1) {
       return ListView.builder(
-        padding: const EdgeInsets.fromLTRB(0, 4, 0, 88),
+        padding: const EdgeInsets.fromLTRB(0, 4, 0, 32),
         itemCount: sorted.length,
         itemBuilder: (context, index) => _buildSlidableItem(sorted[index], unreadCounts),
       );
@@ -992,6 +1001,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       key: ValueKey('incident_card_${inc.id}'),
       margin: margin,
       trailingMenu: popupMenu,
+      isGisAppeal: inc.isGisAppeal,
+      gisAppealNumber: inc.gisAppealNumber,
+      gisDueDate: inc.gisDueDate,
       fieldVisibility: ref.read(incidentCardSettingsProvider),
       title: inc.title ?? 'Инцидент №${inc.id}',
       location: hasRso

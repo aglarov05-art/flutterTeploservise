@@ -149,6 +149,40 @@ void main() {
         });
   }
 
+  testWidgets('Из инцидентов подтверждаем обращения ГИС, без реквизитов ПД', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 1);
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.gisExtraTemplates,
+        initialGisExtraKind: 'appeals',
+        lockedSingleScenario: true,
+        initialBoilerHouseId: 1,
+        initialFiles: [UploadFile(name: 'gis-demo.xlsx', bytes: Uint8List(4))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final apply = find.text('Применить загрузку');
+    await tester.scrollUntilVisible(apply, 100,
+      scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first);
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(find.text('Загрузить обращения ГИС ЖКХ?'), findsOneWidget);
+    expect(find.textContaining('Котельная №1 Север'), findsWidgets);
+    expect(find.textContaining('Сохранённый ответ останется'), findsOneWidget);
+    expect(find.textContaining('ПД, квитирование'), findsNothing);
+    expect(find.textContaining('Полей в режиме'), findsNothing);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('gis-demo.xlsx'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [320.0, 360.0]) {
     testWidgets('Импорт XLS показывает шаг и название на ширине $width', (tester) async {
       tester.view.physicalSize = Size(width, 568);

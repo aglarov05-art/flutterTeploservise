@@ -2,6 +2,7 @@ import 'package:universal_io/universal_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -49,13 +50,9 @@ class IncidentChatScreen extends ConsumerStatefulWidget {
 
 class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   final TextEditingController _controller = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
 
   bool _sending = false;
-  int _lastCommentCount = -1;
-  bool _isNearBottom = true;
-  int _pendingNewCount = 0;
   String? _pendingAttachmentPath;
   Uint8List? _pendingAttachmentBytes;
   String? _pendingAttachmentName;
@@ -77,21 +74,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     Future.microtask(() {
       _unreadNotifier.enterIncident(widget.incidentId);
     });
-    _scrollController.addListener(_onScrollPositionChanged);
     _controller.addListener(_onDraftChanged);
     _restoreDraft();
-  }
-
-  void _onScrollPositionChanged() {
-    if (!_scrollController.hasClients) return;
-    final pos = _scrollController.position;
-    final near = (pos.maxScrollExtent - pos.pixels) <= 80;
-    if (near != _isNearBottom || (near && _pendingNewCount > 0)) {
-      setState(() {
-        _isNearBottom = near;
-        if (near) _pendingNewCount = 0;
-      });
-    }
   }
 
   Future<void> _restoreDraft() async {
@@ -119,22 +103,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     );
   }
 
-  void _scrollToBottom({bool animated = true}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
-      if (animated) {
-        _scrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-        );
-      } else {
-        _scrollController.jumpTo(target);
-      }
-    });
-  }
-
   @override
   void didUpdateWidget(covariant IncidentChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -143,9 +111,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
       Future.microtask(() {
         _unreadNotifier.enterIncident(widget.incidentId);
       });
-      _lastCommentCount = -1;
-      _isNearBottom = true;
-      _pendingNewCount = 0;
       _pendingAttachmentPath = null;
       _pendingAttachmentBytes = null;
       _pendingAttachmentName = null;
@@ -159,10 +124,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   @override
   void dispose() {
     _unreadNotifier.leaveIncident(widget.incidentId);
-    _scrollController.removeListener(_onScrollPositionChanged);
     _controller.removeListener(_onDraftChanged);
     _controller.dispose();
-    _scrollController.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -173,6 +136,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (ctx) => Container(
         decoration: BoxDecoration(
           color: Theme.of(ctx).scaffoldBackgroundColor,
@@ -186,45 +150,49 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
           16,
           MediaQuery.of(ctx).padding.bottom + 16,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const IosSheetHeader(
-              title: 'Прикрепить к сообщению',
-              subtitle: 'Файл сохранится локально даже без сети',
-              icon: Icons.attach_file_rounded,
-            ),
-            const SizedBox(height: 8),
-            ListTile(
-              leading: IosSquircleIcon(
-                icon: Icons.photo_library_rounded,
-                color: AppTheme.accent(ctx),
-                size: 34,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const IosSheetHeader(
+                title: 'Прикрепить к сообщению',
+                titleMaxLines: 2,
+                subtitleMaxLines: 2,
+                subtitle: 'Файл сохранится локально даже без сети',
+                icon: Icons.attach_file_rounded,
               ),
-              title: const Text('Фото из галереи'),
-              onTap: () => Navigator.pop(ctx, 'gallery'),
-            ),
-            if (AppPlatform.isMobile)
+              const SizedBox(height: 8),
               ListTile(
                 leading: IosSquircleIcon(
-                  icon: Icons.photo_camera_rounded,
-                  color: AppTheme.green(ctx),
+                  icon: Icons.photo_library_rounded,
+                  color: AppTheme.accent(ctx),
                   size: 34,
                 ),
-                title: const Text('Сделать фото'),
-                onTap: () => Navigator.pop(ctx, 'camera'),
+                title: const Text('Фото из галереи'),
+                onTap: () => Navigator.pop(ctx, 'gallery'),
               ),
-            ListTile(
-              leading: IosSquircleIcon(
-                icon: Icons.insert_drive_file_rounded,
-                color: AppTheme.orange(ctx),
-                size: 34,
+              if (AppPlatform.isMobile)
+                ListTile(
+                  leading: IosSquircleIcon(
+                    icon: Icons.photo_camera_rounded,
+                    color: AppTheme.green(ctx),
+                    size: 34,
+                  ),
+                  title: const Text('Сделать фото'),
+                  onTap: () => Navigator.pop(ctx, 'camera'),
+                ),
+              ListTile(
+                leading: IosSquircleIcon(
+                  icon: Icons.insert_drive_file_rounded,
+                  color: AppTheme.orange(ctx),
+                  size: 34,
+                ),
+                title: const Text('Документ или файл'),
+                subtitle: const Text('PDF, DOC, XLS, JPG, PNG, ZIP до 20 МБ'),
+                onTap: () => Navigator.pop(ctx, 'file'),
               ),
-              title: const Text('Документ или файл'),
-              subtitle: const Text('PDF, DOC, XLS, JPG, PNG, ZIP до 20 МБ'),
-              onTap: () => Navigator.pop(ctx, 'file'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -419,8 +387,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
               child: chatState.when(
                 data: (comments) {
                   if (comments.isEmpty) {
-                    _lastCommentCount = 0;
-                    _pendingNewCount = 0;
                     return IosEmptyState(
                       icon: Icons.chat_bubble_outline_rounded,
                       iconColor: accent,
@@ -432,102 +398,60 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                               : 'Сообщений по инциденту пока нет'),
                     );
                   }
-                  if (comments.length != _lastCommentCount) {
-                    final initial = _lastCommentCount < 0;
-                    final prevCount = _lastCommentCount;
-                    _lastCommentCount = comments.length;
-                    if (initial) {
-                      _scrollToBottom(animated: false);
-                    } else if (_isNearBottom && comments.length > prevCount) {
-                      _scrollToBottom(animated: true);
-                    } else if (!_isNearBottom && comments.length > prevCount) {
-                      final added = comments.length - prevCount;
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) {
-                          setState(() => _pendingNewCount += added);
-                        }
-                      });
-                    }
-                  }
-                  return Stack(
-                    children: [
-                      ListView.builder(
-                        controller: _scrollController,
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-                        itemCount: comments.length,
-                        itemBuilder: (context, index) {
-                          final comment = comments[index];
-                          final showDate = index == 0 ||
-                              _shouldShowDateSeparator(
-                                comments[index - 1].createdAt,
-                                comment.createdAt,
-                              );
-
-                          if (comment.isSystemMessage) {
-                            return Column(
-                              children: [
-                                if (showDate) _buildDateSeparator(comment.createdAt),
-                                _buildSystemMessage(comment),
-                              ],
-                            );
-                          }
-
-                          final isMine = (myId != null &&
-                                  comment.userId != null &&
-                                  comment.userId == myId) ||
-                              comment.localOutboxId != null;
-
-                          final prev = index > 0 ? comments[index - 1] : null;
-                          final showAvatar = !isMine &&
-                              (prev == null ||
-                                  showDate ||
-                                  prev.isSystemMessage ||
-                                  prev.userId != comment.userId ||
-                                  prev.residentId != comment.residentId);
-
-                          final canDelete = isMine || canDeleteAny;
-                          final canEdit = isMine &&
-                              canCreate &&
-                              !comment.isPendingLocal &&
-                              !comment.isFailedLocal &&
-                              comment.id > 0;
-
-                          return Column(
-                            children: [
-                              if (showDate) _buildDateSeparator(comment.createdAt),
-                              _buildBubble(
-                                comment,
-                                isMine: isMine,
-                                showAvatar: showAvatar,
-                                canEdit: canEdit,
-                                canDelete: canDelete,
-                              ),
-                            ],
+                  return IncidentChatHistory(
+                    key: ValueKey(widget.incidentId),
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                    itemCount: comments.length,
+                    itemBuilder: (context, index) {
+                      final comment = comments[index];
+                      final showDate = index == 0 ||
+                          _shouldShowDateSeparator(
+                            comments[index - 1].createdAt,
+                            comment.createdAt,
                           );
-                        },
-                      ),
-                      if (!_isNearBottom)
-                        Positioned(
-                          right: 12,
-                          bottom: 12,
-                          child: FilledButton.tonalIcon(
-                            key: const Key('chat_jump_to_latest_btn'),
-                            onPressed: () {
-                              setState(() {
-                                _pendingNewCount = 0;
-                                _isNearBottom = true;
-                              });
-                              _scrollToBottom(animated: true);
-                            },
-                            icon: const Icon(Icons.arrow_downward_rounded, size: 16),
-                            label: Text(
-                              _pendingNewCount > 0
-                                  ? 'Новые ($_pendingNewCount)'
-                                  : 'В конец',
-                            ),
+
+                      if (comment.isSystemMessage) {
+                        return Column(
+                          children: [
+                            if (showDate) _buildDateSeparator(comment.createdAt),
+                            _buildSystemMessage(comment),
+                          ],
+                        );
+                      }
+
+                      final isMine = (myId != null &&
+                              comment.userId != null &&
+                              comment.userId == myId) ||
+                          comment.localOutboxId != null;
+
+                      final prev = index > 0 ? comments[index - 1] : null;
+                      final showAvatar = !isMine &&
+                          (prev == null ||
+                              showDate ||
+                              prev.isSystemMessage ||
+                              prev.userId != comment.userId ||
+                              prev.residentId != comment.residentId);
+
+                      final canDelete = isMine || canDeleteAny;
+                      final canEdit = isMine &&
+                          canCreate &&
+                          !comment.isPendingLocal &&
+                          !comment.isFailedLocal &&
+                          comment.id > 0;
+
+                      return Column(
+                        children: [
+                          if (showDate) _buildDateSeparator(comment.createdAt),
+                          _buildBubble(
+                            comment,
+                            isMine: isMine,
+                            showAvatar: showAvatar,
+                            canEdit: canEdit,
+                            canDelete: canDelete,
                           ),
-                        ),
-                    ],
+                        ],
+                      );
+                    },
                   );
                 },
                 loading: () => const Center(child: CircularProgressIndicator()),
@@ -603,7 +527,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                     Flexible(
                       child: Text(
                         _pendingAttachmentName ?? 'Файл',
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12.5,
@@ -972,8 +896,6 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
             Flexible(
               child: Text(
                 name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
@@ -1256,8 +1178,10 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                       const SizedBox(height: 3),
                       Align(
                         alignment: Alignment.centerRight,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          runSpacing: 4,
                           children: [
                             if (canCopy)
                               Tooltip(
@@ -1359,8 +1283,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                           ),
                         ],
                         const SizedBox(height: 6),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          runSpacing: 6,
                           children: [
                             TextButton.icon(
                               key: Key('chat_retry_${comment.localOutboxId}'),
@@ -1827,5 +1751,124 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     } catch (_) {
       return '';
     }
+  }
+}
+
+/// Общая прокрутка для чата в карточке и на отдельном экране.
+class IncidentChatHistory extends StatefulWidget {
+  const IncidentChatHistory({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    required this.padding,
+    this.shrinkWrap = false,
+  });
+
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final EdgeInsets padding;
+  final bool shrinkWrap;
+
+  @override
+  State<IncidentChatHistory> createState() => _IncidentChatHistoryState();
+}
+
+class _IncidentChatHistoryState extends State<IncidentChatHistory> {
+  final _scroll = ScrollController();
+  var _nearEnd = true;
+  var _pending = 0;
+  int _scrollRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_onScroll);
+    _toEnd(animated: false);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onScroll() {
+    final nearEnd = _scroll.position.extentAfter <= 80;
+    if (nearEnd == _nearEnd) return;
+    setState(() {
+      _nearEnd = nearEnd;
+      if (nearEnd) _pending = 0;
+    });
+  }
+
+  @override
+  void didUpdateWidget(IncidentChatHistory oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final added = widget.itemCount - oldWidget.itemCount;
+    if (added <= 0) return;
+    if (_nearEnd) {
+      _toEnd();
+    } else {
+      _pending += added;
+    }
+  }
+
+  void _toEnd({bool animated = true}) {
+    final request = ++_scrollRequest;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
+      final target = _scroll.position.maxScrollExtent;
+      if (animated) {
+        await _scroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        _scroll.jumpTo(target);
+      }
+      // Пока длинное сообщение ещё не построено, ListView только оценивает
+      // его высоту. Уточняем конец после раскладки, если читатель не ушёл.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_scroll.hasClients || request != _scrollRequest) return;
+        final pos = _scroll.position;
+        if (pos.extentAfter > 1) _scroll.jumpTo(pos.maxScrollExtent);
+      });
+      WidgetsBinding.instance.scheduleFrame();
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        NotificationListener<UserScrollNotification>(
+          onNotification: (event) {
+            if (event.depth == 0 && event.direction != ScrollDirection.idle) {
+              ++_scrollRequest;
+            }
+            return false;
+          },
+          child: ListView.builder(
+            controller: _scroll,
+            shrinkWrap: widget.shrinkWrap,
+            padding: widget.padding,
+            itemCount: widget.itemCount,
+            itemBuilder: widget.itemBuilder,
+          ),
+        ),
+        if (!_nearEnd)
+          Positioned(
+            right: 12,
+            bottom: 12,
+            child: FilledButton.tonalIcon(
+              key: const Key('chat_jump_to_latest_btn'),
+              onPressed: _toEnd,
+              icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+              label: Text(_pending > 0 ? 'Новые ($_pending)' : 'В конец'),
+            ),
+          ),
+      ],
+    );
   }
 }

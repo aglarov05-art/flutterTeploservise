@@ -35,11 +35,9 @@ class IncidentChatCard extends ConsumerStatefulWidget {
 
 class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   final TextEditingController _controller = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
   final FocusNode _focusNode = FocusNode();
 
   bool _sending = false;
-  int _lastCommentCount = -1;
   final Set<int> _temporarilyRevealedIds = {};
   bool _restoringDraft = false;
   IncidentComment? _editingComment;
@@ -83,7 +81,6 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   void didUpdateWidget(covariant IncidentChatCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.incidentId != widget.incidentId) {
-      _lastCommentCount = -1;
       _editingComment = null;
       _savedDraftBeforeEdit = null;
       _controller.clear();
@@ -95,25 +92,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
   void dispose() {
     _controller.removeListener(_onDraftChanged);
     _controller.dispose();
-    _scrollController.dispose();
     _focusNode.dispose();
     super.dispose();
-  }
-
-  void _scrollToBottom({bool animated = true}) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
-      if (animated) {
-        _scrollController.animateTo(
-          target,
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-        );
-      } else {
-        _scrollController.jumpTo(target);
-      }
-    });
   }
 
   void _openFullScreenChat() {
@@ -231,13 +211,7 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
           chatState.when(
             data: (comments) {
               if (comments.isEmpty) {
-                _lastCommentCount = 0;
                 return _buildEmptyState(context, accent, onSurface);
-              }
-              if (comments.length != _lastCommentCount) {
-                final initial = _lastCommentCount < 0;
-                _lastCommentCount = comments.length;
-                _scrollToBottom(animated: !initial);
               }
               return _buildMessageList(
                 context,
@@ -385,8 +359,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
         border: Border.all(color: AppTheme.glassBorder(context), width: 0.7),
       ),
       clipBehavior: Clip.antiAlias,
-      child: ListView.builder(
-        controller: _scrollController,
+      child: IncidentChatHistory(
+        key: ValueKey(widget.incidentId),
         shrinkWrap: true,
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
         itemCount: comments.length,
@@ -763,8 +737,6 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                               Flexible(
                                 child: Text(
                                   comment.attachmentName ?? 'Вложение',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
@@ -786,8 +758,10 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                       const SizedBox(height: 3),
                       Align(
                         alignment: Alignment.centerRight,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        child: Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          runSpacing: 4,
                           children: [
                             if (canCopy)
                               Tooltip(
@@ -862,8 +836,8 @@ class _IncidentChatCardState extends ConsumerState<IncidentChatCard> {
                       ),
                       if (comment.isFailedLocal && comment.localOutboxId != null) ...[
                         const SizedBox(height: 4),
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          runSpacing: 6,
                           children: [
                             InkWell(
                               onTap: () => ref

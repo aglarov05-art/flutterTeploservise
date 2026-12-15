@@ -634,49 +634,34 @@ class _WebSocketDiagnosticsSheetState
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
             children: [
-              // ── 2×2 KPI карточки (без переносов слов) ──
-              Row(
-                children: [
-                  Expanded(
-                    child: _KpiCard(
-                      label: 'Сотрудников онлайн',
-                      value: parsed.onlineUsers,
-                      icon: Icons.people_alt_outlined,
-                      accent: AppTheme.green(context),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _KpiCard(
-                      label: 'Устройств в сети',
-                      value: parsed.onlineDevices,
-                      icon: Icons.devices_outlined,
-                      accent: AppTheme.accent(context),
-                    ),
-                  ),
-                ],
+              _kpiRow(
+                _KpiCard(
+                  label: 'Сотрудников онлайн',
+                  value: parsed.onlineUsers,
+                  icon: Icons.people_alt_outlined,
+                  accent: AppTheme.green(context),
+                ),
+                _KpiCard(
+                  label: 'Устройств в сети',
+                  value: parsed.onlineDevices,
+                  icon: Icons.devices_outlined,
+                  accent: AppTheme.accent(context),
+                ),
               ),
               const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: _KpiCard(
-                      label: 'В очереди доставки',
-                      value: parsed.pendingMessages,
-                      icon: Icons.mark_chat_unread_outlined,
-                      accent: AppTheme.orange(context),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: _KpiCard(
-                      label: 'Разрывов связи',
-                      value: parsed.totalDisconnects,
-                      icon: Icons.link_off_rounded,
-                      accent: AppTheme.red(context),
-                    ),
-                  ),
-                ],
+              _kpiRow(
+                _KpiCard(
+                  label: 'В очереди доставки',
+                  value: parsed.pendingMessages,
+                  icon: Icons.mark_chat_unread_outlined,
+                  accent: AppTheme.orange(context),
+                ),
+                _KpiCard(
+                  label: 'Разрывов связи',
+                  value: parsed.totalDisconnects,
+                  icon: Icons.link_off_rounded,
+                  accent: AppTheme.red(context),
+                ),
               ),
 
               if (journal != null) ...[
@@ -1130,6 +1115,18 @@ class _WsDisconnectEvent {
   });
 }
 
+// Высота пары определяется более длинной подписью.
+Widget _kpiRow(_KpiCard left, _KpiCard right) => IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: left),
+          const SizedBox(width: 10),
+          Expanded(child: right),
+        ],
+      ),
+    );
+
 class _KpiCard extends StatelessWidget {
   final String label;
   final int value;
@@ -1178,8 +1175,7 @@ class _KpiCard extends StatelessWidget {
               fontWeight: FontWeight.w500,
               color: subtle,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: true,
           ),
         ],
       ),

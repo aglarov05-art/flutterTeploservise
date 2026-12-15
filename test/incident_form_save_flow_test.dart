@@ -2,11 +2,14 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/telemetry_models.dart';
+import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/boiler_digital_twin_provider.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_form_controller.dart';
@@ -113,14 +116,19 @@ class _Fixture {
   final bus = RealtimeEventBus();
   final result = <bool?>[];
   late final ProviderContainer container;
-  final original = IncidentResponse(
-    id: 45,
-    status: IncidentStatus.open,
-    title: 'Порыв',
-    updatedAt: '2026-12-15T12:00:00Z',
-    description: 'Учебное описание',
-    severity: '1',
-  );
+  _Fixture({String? severity = '1', String? startedAt, String? finishedAt})
+    : original = IncidentResponse(
+        id: 45,
+        status: IncidentStatus.open,
+        title: 'Порыв',
+        updatedAt: '2026-12-15T12:00:00Z',
+        description: 'Учебное описание',
+        severity: severity,
+        startedAt: startedAt,
+        finishedAt: finishedAt,
+      );
+  final IncidentResponse original;
+
   IncidentResponse get updated => IncidentResponse(
     id: 45,
     status: IncidentStatus.inProgress,
@@ -133,18 +141,18 @@ class _Fixture {
     bool create = false,
     bool offline = false,
     bool allowOfflineEdit = true,
+    OrganizationFunction org = OrganizationFunction.uk,
+    List<APIUserResponse> users = const [],
   }) async {
     addTearDown(bus.dispose);
     final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          currentOrganizationFunctionProvider.overrideWithBuild(
-            (_, _) => OrganizationFunction.uk,
-          ),
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => org),
           permissionStateProvider.overrideWith(_Permissions.new),
           mapDataProvider.overrideWith(_Map.new),
-          usersProvider.overrideWithValue(const AsyncData([])),
+          usersProvider.overrideWithValue(AsyncData(users)),
           telemetryOverviewProvider.overrideWith(_Overview.new),
           incidentVerificationsSummaryProvider.overrideWith(_Summary.new),
           incidentServiceProvider.overrideWithValue(service),
@@ -223,6 +231,255 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  for (final create in [true, false]) {
+    testWidgets(
+      '320×568 — заголовок, котельная, серьёзность и ФИО, создание=$create',
+      (t) async {
+        t.view.physicalSize = const Size(320, 568);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.reset);
+        final user = APIUserResponse(
+          id: 21,
+          username: 'demo',
+          email: 'demo@example.org',
+          fullName: 'Учебный Администратор',
+          role: UserRole.admin,
+          createdAt: '2026-01-01',
+        );
+        await f.open(
+          t,
+          create: create,
+          org: OrganizationFunction.both,
+          users: [user],
+        );
+        final provider = incidentFormControllerProvider(
+          create ? null : f.original,
+        );
+        final control = f.container.read(provider.notifier);
+        control.updateTitle('Учебный инцидент');
+        await t.pumpAndSettle();
+        final unassigned = find.text('Не назначен');
+        await t.ensureVisible(unassigned);
+        await t.pumpAndSettle();
+        await t.tap(unassigned);
+        await t.pumpAndSettle();
+        final option = find.text(user.formattedDisplayName).hitTestable();
+        expect(
+          t.renderObject<RenderParagraph>(option).didExceedMaxLines,
+          isFalse,
+        );
+        await t.tap(option);
+        await t.pumpAndSettle();
+        for (final label in [
+          create ? 'Новый инцидент' : 'Редактирование',
+          'Без котельной (УК / общедомовой)',
+          '1 · Критическая',
+          '2 · Высокая',
+          '3 · Обычная',
+          user.formattedDisplayName,
+        ]) {
+          final field = find.text(label);
+          await t.ensureVisible(field);
+          await t.pumpAndSettle();
+          final paragraph = t.renderObject<RenderParagraph>(field);
+          expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+          final boxes = paragraph.getBoxesForSelection(
+            TextSelection(baseOffset: 0, extentOffset: label.length),
+          );
+          expect(
+            boxes.last.bottom,
+            lessThanOrEqualTo(paragraph.size.height + 0.1),
+            reason: label,
+          );
+          if (label.startsWith('Без котельной') ||
+              label == user.formattedDisplayName) {
+            final container = find
+                .ancestor(of: field, matching: find.byType(InputDecorator))
+                .first;
+            expect(
+              t.getBottomRight(field).dy,
+              lessThanOrEqualTo(t.getBottomRight(container).dy),
+              reason: label,
+            );
+          }
+          expect(field.hitTestable(), findsOneWidget, reason: label);
+        }
+        final severity = find.text('2 · Высокая');
+        await t.ensureVisible(severity);
+        await t.pumpAndSettle();
+        await t.tap(severity);
+        await t.pumpAndSettle();
+        await t.binding.handlePopRoute();
+        await t.pumpAndSettle();
+        expect(find.text('Выйти без сохранения?'), findsOneWidget);
+        await t.tap(find.text('Продолжить правку'));
+        await t.pumpAndSettle();
+        final draft = f.container.read(provider);
+        expect(draft.severity, '2');
+        expect(draft.assignedTo, user.id);
+        expect(draft.title, 'Учебный инцидент');
+        expect(find.text('Сохранить').hitTestable(), findsOneWidget);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'Свой тип — пробелы не меняют черновик, после исправления подсказка исчезает',
+    (t) async {
+      t.view.physicalSize = const Size(320, 568);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await f.open(t, org: OrganizationFunction.both);
+      final provider = incidentFormControllerProvider(f.original);
+      final type = find.text('Порыв');
+      await t.ensureVisible(type);
+      await t.pumpAndSettle();
+      await t.tap(type);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Свой'));
+      await t.pumpAndSettle();
+      final input = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await t.enterText(input, '   ');
+      await t.tap(find.text('Применить'));
+      await t.pumpAndSettle();
+      expect(find.text('Укажите тип инцидента'), findsOneWidget);
+      expect(f.container.read(provider).title, 'Порыв');
+      await t.enterText(input, '  Новый случай  ');
+      await t.pumpAndSettle();
+      expect(find.text('Укажите тип инцидента'), findsNothing);
+      await t.tap(find.text('Применить'));
+      await t.pumpAndSettle();
+      expect(f.container.read(provider).title, 'Новый случай');
+      await f.unsaved(t);
+      expect(f.container.read(provider).title, 'Новый случай');
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  void expectNoScheduleOrSeverity(IncidentUpdate update) {
+    final json = update.toJson();
+    expect(json['status'], 'in_progress');
+    for (final field in ['severity', 'started_at', 'finished_at']) {
+      expect(json.containsKey(field), isFalse, reason: field);
+    }
+  }
+
+  for (final offline in [false, true]) {
+    testWidgets(
+      'Только статус из кэша не меняет точность времени или уровень, offline=$offline',
+      (t) async {
+        f = _Fixture(
+          severity: '3',
+          startedAt: '2026-12-15T17:46:11',
+          finishedAt: '2026-12-15T21:40:00',
+        );
+        await f.open(t, offline: offline);
+        await f.save(t);
+        final patch = offline
+            ? f.local.queued.single
+            : f.service.edits.single.$2;
+        expectNoScheduleOrSeverity(patch);
+        final server = <String, dynamic>{
+          'severity': 'medium',
+          'started_at': '2026-12-15T17:46:11.448Z',
+          'finished_at': '2026-12-15T21:40:00.123456Z',
+        };
+        final updated = {...server, ...patch.toJson()};
+        for (final entry in server.entries) {
+          expect(updated[entry.key], entry.value);
+        }
+        if (offline) {
+          f.local.done.complete();
+        } else {
+          f.service.done.complete(f.updated);
+        }
+        await f.closed(t);
+      },
+    );
+  }
+
+  testWidgets(
+    'Возврат к исходному уровню и времени не подменяет medium числом и не меняет часовой пояс',
+    (t) async {
+      f = _Fixture(
+        severity: 'medium',
+        startedAt: '2026-12-15T17:46:11.448+03:00',
+        finishedAt: '2026-12-15T21:40:00.123456Z',
+      );
+      await f.open(t);
+      final ctrl = f.container.read(
+        incidentFormControllerProvider(f.original).notifier,
+      );
+      ctrl.updateSeverity('2');
+      ctrl.updateSeverity('3');
+      ctrl.updateStartedAt(
+        DateTime.parse('2026-12-15T14:46:11.448Z').toLocal(),
+      );
+      await f.save(t);
+      expectNoScheduleOrSeverity(f.service.edits.single.$2);
+      f.service.done.complete(f.updated);
+      await f.closed(t);
+    },
+  );
+
+  testWidgets(
+    'Явные изменения времени и уровня отправляются точно, в том числе микросекунды',
+    (t) async {
+      f = _Fixture(severity: 'medium', startedAt: '2026-12-15T14:46:11Z');
+      await f.open(t);
+      final ctrl = f.container.read(
+        incidentFormControllerProvider(f.original).notifier,
+      );
+      ctrl.updateSeverity('2');
+      ctrl.updateStartedAt(DateTime.parse('2026-12-15T17:46:11.448+03:00'));
+      ctrl.updateFinishedAt(DateTime.parse('2026-12-15T21:40:00.123456Z'));
+      await f.save(t);
+      final json = f.service.edits.single.$2.toJson();
+      expect(json['severity'], '2');
+      expect(json['started_at'], '2026-12-15T14:46:11.448Z');
+      expect(json['finished_at'], '2026-12-15T21:40:00.123456Z');
+      f.service.done.complete(f.updated);
+      await f.closed(t);
+    },
+  );
+
+  testWidgets(
+    'Входящее изменение уровня и времени становится основой сохранения статуса',
+    (t) async {
+      await f.open(t);
+      f.bus.publish(
+        RealtimeDomainEvent(
+          entityType: 'incident',
+          entityId: '45',
+          entityIdInt: 45,
+          action: RealtimeAction.update,
+          rawAction: 'update',
+          receivedAt: DateTime.now(),
+          entityData: const {
+            'severity': 'medium',
+            'started_at': '2026-12-15T14:46:11.448Z',
+            'finished_at': '2026-12-15T21:40:00.888Z',
+          },
+        ),
+      );
+      await t.pumpAndSettle();
+      final state = f.container.read(
+        incidentFormControllerProvider(f.original),
+      );
+      expect(state.startedAt?.millisecond, 448);
+      expect(state.finishedAt?.millisecond, 888);
+      expect(incidentSeverityCode(state.severity), 3);
+      await f.save(t);
+      expectNoScheduleOrSeverity(f.service.edits.single.$2);
+      f.service.done.complete(f.updated);
+      await f.closed(t);
+    },
+  );
 
   testWidgets(
     'Открыт → В работе, один запрос и возврат в карточку после ответа',

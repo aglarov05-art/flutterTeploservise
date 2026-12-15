@@ -91,7 +91,8 @@ Future<Object?> localIncidentReport(
       for (final h in links) {
         byHouse.update(h, (v) => v + 1, ifAbsent: () => 1);
       }
-      final duration = (stillActive ? end : closed).difference(begin).inMinutes;
+      final elapsed = (stillActive ? end : closed).difference(begin);
+      final duration = elapsed.inMinutes;
       rows.add({
         'id': i.backendId,
         'title': i.type ?? i.details ?? 'Инцидент №${i.backendId}',
@@ -104,7 +105,9 @@ Future<Object?> localIncidentReport(
         'still_active': stillActive,
         'heating_stopped': i.resourceHeatingStopped,
         'hot_water_stopped': i.resourceHotWaterStopped,
-        'duration': '${duration ~/ 60} ч ${duration % 60} мин',
+        'duration': elapsed.isNegative
+            ? '—'
+            : '${duration ~/ 60} ч ${duration % 60} мин',
         'houses': [
           for (final id in links)
             if (houses[id] != null) houses[id],

@@ -4,6 +4,9 @@ import 'ios_ui.dart';
 
 class IncidentCard extends StatefulWidget {
   final String title;
+  final bool isGisAppeal;
+  final String? gisAppealNumber;
+  final String? gisDueDate;
   final String location;
   final String timestamp;
   final String statusText;
@@ -48,6 +51,9 @@ class IncidentCard extends StatefulWidget {
   const IncidentCard({
     super.key,
     required this.title,
+    this.isGisAppeal = false,
+    this.gisAppealNumber,
+    this.gisDueDate,
     required this.location,
     required this.timestamp,
     required this.statusText,
@@ -219,6 +225,13 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     final accent = _resolvedAccentColor(context);
     final rawLocation = widget.boilerHouseDetail ?? widget.location;
     final cleanLoc = _cleanLocation(rawLocation);
+    final number = widget.gisAppealNumber?.trim() ?? '';
+    final due = widget.gisDueDate?.trim() ?? '';
+    final suffix = ' ($number)';
+    final title = widget.isGisAppeal && number.isNotEmpty &&
+            widget.title.endsWith(suffix) && widget.title.length > suffix.length
+        ? widget.title.substring(0, widget.title.length - suffix.length)
+        : widget.title;
 
     final Widget cardWidget = Container(
       margin: widget.margin ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -303,6 +316,34 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                           ],
                         ),
 
+                        if (widget.isGisAppeal) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              const IosStatusPill(
+                                label: 'ГИС ЖКХ',
+                                color: AppTheme.systemTeal,
+                                icon: Icons.account_balance_rounded,
+                              ),
+                              if (due.isNotEmpty)
+                                Text('Срок: $due', style: const TextStyle(fontSize: 13)),
+                            ],
+                          ),
+                          if (number.isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              '№ $number',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ],
+
                         // ── Дата (если включена) ──
                         if (_shows('timestamp') && widget.timestamp.isNotEmpty) ...[
                           const SizedBox(height: 6),
@@ -334,7 +375,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
                         // ── Заголовок ──
                         Text(
-                          widget.title,
+                          title,
                           style: TextStyle(
                             fontSize: 16.5,
                             fontWeight: FontWeight.w700,

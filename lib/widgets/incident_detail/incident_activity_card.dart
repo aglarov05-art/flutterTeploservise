@@ -26,8 +26,9 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
 
   @override
   Widget build(BuildContext context) {
-    final activityState =
-        ref.watch(incidentActivityFeedProvider(widget.incidentId));
+    final activityState = ref.watch(
+      incidentActivityFeedProvider(widget.incidentId),
+    );
     final usersMap = ref.watch(usersMapProvider).value ?? {};
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final totalCount = activityState.value?.length ?? 0;
@@ -224,11 +225,19 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
     final reference = <ActivityChange>[];
     for (final change in activity.parsedChanges) {
       final field = change.field;
-      if (field == '_entity_name' || _sameTimestamp(change)) continue;
+      if (const {'_entity_name', 'parent_type', 'parent_id'}.contains(field) ||
+          _sameTimestamp(change)) {
+        continue;
+      }
       // Старый ответ журнала мог дополняться текущими полями карточки.
       // Скалярный статус «closed» сам по себе не доказывает закрытие.
       if (activity.actionType.toLowerCase() == 'update' &&
-          const {'title', 'status', 'severity', 'description'}.contains(field) &&
+          const {
+            'title',
+            'status',
+            'severity',
+            'description',
+          }.contains(field) &&
           activity.changesData?[field] is! Map) {
         reference.add(change);
       } else {
@@ -335,23 +344,27 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
                   ),
                   if (changeChips.isNotEmpty) ...[
                     const SizedBox(height: 7),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: changeChips,
-                    ),
+                    Wrap(spacing: 6, runSpacing: 6, children: changeChips),
                   ],
                   if (reference.isNotEmpty) ...[
                     const SizedBox(height: 7),
                     Text(
                       'Данные без сравнения',
-                      style: TextStyle(fontSize: 12, color: onSurface.withAlpha(180)),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: onSurface.withAlpha(180),
+                      ),
                     ),
                     const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
-                      children: _buildChangeChips(context, activity, reference, usersMap),
+                      children: _buildChangeChips(
+                        context,
+                        activity,
+                        reference,
+                        usersMap,
+                      ),
                     ),
                   ],
                 ],
@@ -388,6 +401,33 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
     List<ActivityChange> changes,
   ) {
     final type = activity.actionType.toLowerCase();
+
+    // В ленту из WebSocket попадают также события дочерних объектов.
+    // Например, create комментария не означает создание инцидента.
+    final child = switch (activity.entityType.toLowerCase()) {
+      'incident_comment' ||
+      'comment' => ('комментарий', Icons.chat_bubble_outline_rounded),
+      'incident_photo' => ('фото', Icons.photo_outlined),
+      'incident_attachment' => ('вложение', Icons.attach_file_rounded),
+      _ => null,
+    };
+    if (child != null) {
+      final (name, icon) = child;
+      final label = switch (type) {
+        'create' || 'comment' =>
+          name == 'комментарий' ? 'Оставил комментарий' : 'Добавил $name',
+        'delete' => 'Удалил $name',
+        'update' || 'edit' => 'Изменил $name',
+        _ => 'Действие с записью • $name',
+      };
+      return _ActivityMeta(
+        icon: icon,
+        color: type == 'delete'
+            ? AppTheme.red(context)
+            : AppTheme.accent(context),
+        label: label,
+      );
+    }
 
     switch (type) {
       case 'create':
@@ -538,7 +578,8 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
       final newVal = change.newValue;
       final raw = activity.changesData?[field];
       // Отсутствие old отличается от явно переданного old: null.
-      final hasPrevious = raw is Map &&
+      final hasPrevious =
+          raw is Map &&
           (raw.containsKey('old') || raw.containsKey('old_value')) &&
           !(isCreate && oldVal == null);
 
@@ -631,8 +672,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
         );
       } else if (field == 'status') {
         final newText = _formatFieldValue(field, newVal);
-        final oldText =
-            hasPrevious ? _formatFieldValue(field, oldVal) : null;
+        final oldText = hasPrevious ? _formatFieldValue(field, oldVal) : null;
         chips.add(
           _buildTransitionChip(
             context,
@@ -645,8 +685,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
         );
       } else if (field == 'severity' || field == 'priority') {
         final newText = _formatFieldValue(field, newVal);
-        final oldText =
-            hasPrevious ? _formatFieldValue(field, oldVal) : null;
+        final oldText = hasPrevious ? _formatFieldValue(field, oldVal) : null;
         chips.add(
           _buildTransitionChip(
             context,
@@ -788,9 +827,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
             if (oldText != null) ...[
               TextSpan(
                 text: oldText,
-                style: TextStyle(
-                  color: onSurface.withAlpha(145),
-                ),
+                style: TextStyle(color: onSurface.withAlpha(145)),
               ),
               TextSpan(
                 text: ' → ',
@@ -802,10 +839,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
             ],
             TextSpan(
               text: newText,
-              style: TextStyle(
-                color: onSurface,
-                fontWeight: FontWeight.w600,
-              ),
+              style: TextStyle(color: onSurface, fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -976,18 +1010,31 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
   // Flutter Web хранит DateTime с точностью до миллисекунд. Проверяем
   // исходную дробную часть отдельно, чтобы сохранить реальные микросекунды.
   String _fraction(String iso) =>
-      RegExp(r':\d\d[.,](\d+)').firstMatch(iso)?.group(1)?.replaceFirst(RegExp(r'0+$'), '') ?? '';
+      RegExp(
+        r':\d\d[.,](\d+)',
+      ).firstMatch(iso)?.group(1)?.replaceFirst(RegExp(r'0+$'), '') ??
+      '';
 
   bool _sameTimestamp(ActivityChange change) {
-    if (!const {'started_at', 'finished_at', 'resolved_at'}.contains(change.field)) return false;
+    if (!const {
+      'started_at',
+      'finished_at',
+      'resolved_at',
+    }.contains(change.field)) {
+      return false;
+    }
     final before = change.oldValue;
     final after = change.newValue;
     if (before is! String || after is! String) return false;
     if (before == after) return true;
     final a = DateTime.tryParse(before);
     final b = DateTime.tryParse(after);
-    return a != null && b != null && a.isUtc && b.isUtc &&
-        a.isAtSameMomentAs(b) && _fraction(before) == _fraction(after);
+    return a != null &&
+        b != null &&
+        a.isUtc &&
+        b.isUtc &&
+        a.isAtSameMomentAs(b) &&
+        _fraction(before) == _fraction(after);
   }
 
   String _formatDateValue(dynamic value, {bool precise = false}) {

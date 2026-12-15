@@ -766,9 +766,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   String get _periodStr =>
       '${_selectedPeriod.year}-${_selectedPeriod.month.toString().padLeft(2, '0')}-01';
 
-  bool get _supportsDryRun =>
-      !(_scenario == ImportScenario.gisExtraTemplates &&
-          _gisExtraKind == 'appeals');
+  bool get _isAppealsImport =>
+      _scenario == ImportScenario.gisExtraTemplates && _gisExtraKind == 'appeals';
+
+  bool get _supportsDryRun => !_isAppealsImport;
 
   void _showQueuedCheck() {
     setState(() {
@@ -1259,6 +1260,31 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     ImportUpdatePolicy policy, {
     List<XlsDiagnosticItem> criticalDiagnostics = const [],
   }) async {
+    // Для обращений ImportCenterService не отправляет политику ПД и
+    // использует fill_empty_only=false. Всегда подтверждаем реальную запись.
+    if (_isAppealsImport) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const ValueKey('import_apply_confirm_dialog'),
+          scrollable: true,
+          title: const Text('Загрузить обращения ГИС ЖКХ?'),
+          content: Text(
+            'Новые обращения появятся в журнале инцидентов. '
+            'Выбранная котельная — ${_boilerName(_selectedBoilerHouseId)}.\n\n'
+            'При повторной загрузке обновятся данные ГИС, заголовок и описание. '
+            'Может измениться привязка к дому и лицевому счёту. '
+            'Сохранённый ответ останется в карточке.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Загрузить')),
+          ],
+        ),
+      );
+      return confirmed == true;
+    }
+
     final entities = _schema.entitiesForScenario(_scenario.scenarioTag);
     final counts = policy.countModes(entities);
     final hasOverwrite = counts.overwrite > 0;
@@ -2064,6 +2090,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         'Шаг 2. Загрузка шаблона «Лицевые счета» ГИС ЖКХ (Основные сведения, Помещения, Основания). Без сиротских ЛС при выключенном автосоздании домов.',
       ImportScenario.gisPortalBundle =>
         'Шаг 3. Приложите до 3 выгрузок ЛК ГИС ЖКХ (ОЖФ, ЕЛС, Экспорт ЛС). Обогатит базу по выбранной политике и создаст двусторонние сверки домов и ЛС.',
+      ImportScenario.gisExtraTemplates when _isAppealsImport =>
+        'Выберите котельную для новых обращений. После загрузки проверьте замечания и откройте журнал инцидентов.',
       ImportScenario.gisExtraTemplates =>
         'Шаг 3. Догрузка шаблонов ПД, квитирования, извещений об оплате и обращений ГИС ЖКХ.',
       ImportScenario.billingXls =>
@@ -2674,7 +2702,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Автообогащение Л/С: при загрузке обращений ГИС ЖКХ программа сама привяжет жалобы к лицевым счетам и дозаполнит ФИО, телефоны, доп. номера, email, ИНН и историю обращений в досье 360°.',
+                    'Если удастся найти лицевой счёт, программа свяжет с ним обращение и дополнит данные в досье. Проверьте адрес и сведения заявителя после загрузки.',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: cs.onSurface.withAlpha(185),
@@ -3278,7 +3306,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           if (res.warnings.isNotEmpty) ...[
             const Divider(height: 20),
             CopyableReasons(
-              title: 'Замечания (${res.warningsTotal})',
+              title: 'Замечания',
               items: res.warnings,
               total: res.warningsTotal,
             ),
@@ -3286,7 +3314,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           if (res.errors.isNotEmpty) ...[
             const Divider(height: 20),
             CopyableReasons(
-              title: 'Ошибки (${res.errors.length})',
+              title: 'Ошибки',
               items: res.errors,
             ),
           ],

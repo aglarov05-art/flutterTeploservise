@@ -82,28 +82,30 @@ class _CopyableReasonsState extends State<CopyableReasons> {
         ),
       ),
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _search,
-                style: const TextStyle(fontSize: 12.5),
-                onChanged: (v) => setState(() => _query = v),
-                decoration: InputDecoration(
-                  isDense: true,
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  hintText: 'Поиск: квартира, номер, слово…',
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(18)),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(18),
-                    borderSide: BorderSide(color: cs.onSurface.withAlpha(28)),
-                  ),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final search = TextField(
+              controller: _search,
+              style: const TextStyle(fontSize: 12.5),
+              onChanged: (v) => setState(() => _query = v),
+              decoration: InputDecoration(
+                isDense: true,
+                prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                hintText: 'Поиск по тексту',
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  borderSide: BorderSide(color: cs.onSurface.withAlpha(28)),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            FilledButton.tonalIcon(
+            );
+            final copy = FilledButton.tonalIcon(
               onPressed: visible.isEmpty ? null : () => _copy(visible),
               icon: const Icon(Icons.copy_all_rounded, size: 17),
               label: Text(
@@ -112,8 +114,22 @@ class _CopyableReasonsState extends State<CopyableReasons> {
                     : 'Копировать найденные (${visible.length})',
                 style: const TextStyle(fontSize: 12),
               ),
-            ),
-          ],
+            );
+            if (constraints.maxWidth < 480 ||
+                MediaQuery.textScalerOf(context).scale(12) > 15) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [search, const SizedBox(height: 8), copy],
+              );
+            }
+            return Row(
+              children: [
+                Expanded(child: search),
+                const SizedBox(width: 8),
+                copy,
+              ],
+            );
+          },
         ),
         if (cut)
           Padding(
@@ -134,8 +150,10 @@ class _CopyableReasonsState extends State<CopyableReasons> {
           child: visible.isEmpty
               ? const Padding(
                   padding: EdgeInsets.all(12),
-                  child: Text('Ничего не найдено',
-                      style: TextStyle(fontSize: 12)),
+                  child: Text(
+                    'Ничего не найдено',
+                    style: TextStyle(fontSize: 12),
+                  ),
                 )
               : ListView.builder(
                   shrinkWrap: true,
@@ -155,4 +173,3 @@ class _CopyableReasonsState extends State<CopyableReasons> {
     );
   }
 }
-

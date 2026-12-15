@@ -104,17 +104,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => DraggableScrollableSheet(
-        initialChildSize: 0.55,
-        minChildSize: 0.35,
-        maxChildSize: 0.85,
-        builder: (_, controller) => ClipRRect(
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(AppTheme.sheetCornerRadius),
-          ),
-          child: ServerListScreen(scrollController: controller),
-        ),
-      ),
+      builder: (_) => const ServerPickerSheet(),
     );
   }
 
