@@ -220,7 +220,22 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
   }) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final meta = _resolveActionMeta(context, activity);
+    final changes = <ActivityChange>[];
+    final reference = <ActivityChange>[];
+    for (final change in activity.parsedChanges) {
+      final field = change.field;
+      if (field == '_entity_name' || _sameTimestamp(change)) continue;
+      // Старый ответ журнала мог дополняться текущими полями карточки.
+      // Скалярный статус «closed» сам по себе не доказывает закрытие.
+      if (activity.actionType.toLowerCase() == 'update' &&
+          const {'title', 'status', 'severity', 'description'}.contains(field) &&
+          activity.changesData?[field] is! Map) {
+        reference.add(change);
+      } else {
+        changes.add(change);
+      }
+    }
+    final meta = _resolveActionMeta(context, activity, changes);
     final activityUserId = activity.userId;
 
     String? avatarUrl;
@@ -230,7 +245,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
 
     final displayName = _resolveAuthorName(activity, usersMap);
     final formattedTime = _formatTime(activity.timestamp);
-    final changeChips = _buildChangeChips(context, activity, usersMap);
+    final changeChips = _buildChangeChips(context, activity, changes, usersMap);
 
     return IntrinsicHeight(
       child: Row(
@@ -326,6 +341,19 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
                       children: changeChips,
                     ),
                   ],
+                  if (reference.isNotEmpty) ...[
+                    const SizedBox(height: 7),
+                    Text(
+                      'Данные без сравнения',
+                      style: TextStyle(fontSize: 12, color: onSurface.withAlpha(180)),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: _buildChangeChips(context, activity, reference, usersMap),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -357,9 +385,9 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
   _ActivityMeta _resolveActionMeta(
     BuildContext context,
     IncidentActivity activity,
+    List<ActivityChange> changes,
   ) {
     final type = activity.actionType.toLowerCase();
-    final changes = activity.parsedChanges;
 
     switch (type) {
       case 'create':
@@ -406,18 +434,14 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
         final statusChange = _findChange(changes, 'status');
         if (statusChange != null) {
           final statusStr = statusChange.newValue?.toString().toLowerCase();
-          if (statusStr == 'closed' || statusStr == 'resolved') {
+          if (statusStr == 'closed' && changes.length > 1) {
             return _ActivityMeta(
               icon: Icons.check_rounded,
               color: AppTheme.green(context),
-              label: changes.length == 1
-                  ? (statusStr == 'closed'
-                      ? 'Закрыл инцидент'
-                      : 'Отметил инцидент решённым')
-                  : 'Обновил и закрыл инцидент',
+              label: 'Обновил и закрыл инцидент',
             );
           }
-          if (changes.length == 1) {
+          if (changes.length == 1 || statusStr == 'resolved') {
             return _resolveStatusMeta(context, statusChange.newValue);
           }
         }
@@ -502,16 +526,21 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
   List<Widget> _buildChangeChips(
     BuildContext context,
     IncidentActivity activity,
+    List<ActivityChange> changes,
     Map<int, dynamic> usersMap,
   ) {
     final chips = <Widget>[];
-    final changes = activity.parsedChanges;
     final isCreate = activity.actionType.toLowerCase() == 'create';
 
     for (final change in changes) {
       final field = change.field;
       final oldVal = change.oldValue;
       final newVal = change.newValue;
+      final raw = activity.changesData?[field];
+      // Отсутствие old отличается от явно переданного old: null.
+      final hasPrevious = raw is Map &&
+          (raw.containsKey('old') || raw.containsKey('old_value')) &&
+          !(isCreate && oldVal == null);
 
       if (field == 'affected_house_ids') {
         final houseLabel = _formatAffectedHouses(oldVal, newVal);
@@ -587,7 +616,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
         }
       } else if (field == 'assigned_to') {
         final newText = _formatUserValue(newVal, usersMap);
-        final oldText = isCreate && oldVal == null
+        final oldText = !hasPrevious
             ? null
             : _formatUserValue(oldVal, usersMap);
         chips.add(
@@ -603,7 +632,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
       } else if (field == 'status') {
         final newText = _formatFieldValue(field, newVal);
         final oldText =
-            isCreate && oldVal == null ? null : _formatFieldValue(field, oldVal);
+            hasPrevious ? _formatFieldValue(field, oldVal) : null;
         chips.add(
           _buildTransitionChip(
             context,
@@ -617,7 +646,7 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
       } else if (field == 'severity' || field == 'priority') {
         final newText = _formatFieldValue(field, newVal);
         final oldText =
-            isCreate && oldVal == null ? null : _formatFieldValue(field, oldVal);
+            hasPrevious ? _formatFieldValue(field, oldVal) : null;
         chips.add(
           _buildTransitionChip(
             context,
@@ -629,10 +658,14 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
           ),
         );
       } else if (field == 'title' || field == 'description') {
-        final newText = _truncate(_formatFieldValue(field, newVal), 44);
-        final oldText = isCreate && oldVal == null
-            ? null
-            : _truncate(_formatFieldValue(field, oldVal), 44);
+        final before = hasPrevious ? _formatFieldValue(field, oldVal) : null;
+        final after = _formatFieldValue(field, newVal);
+        var newText = _truncate(after, 44);
+        var oldText = before == null ? null : _truncate(before, 44);
+        if (oldText == newText && before != after) {
+          oldText = before;
+          newText = after;
+        }
         chips.add(
           _buildTransitionChip(
             context,
@@ -646,9 +679,16 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
       } else if (field == 'started_at' ||
           field == 'finished_at' ||
           field == 'resolved_at') {
-        final newText = _formatDateValue(newVal);
-        final oldText =
-            isCreate && oldVal == null ? null : _formatDateValue(oldVal);
+        var newText = _formatDateValue(newVal);
+        var oldText = hasPrevious ? _formatDateValue(oldVal) : null;
+        if (oldText == newText && oldVal != newVal) {
+          oldText = _formatDateValue(oldVal, precise: true);
+          newText = _formatDateValue(newVal, precise: true);
+          if (oldText == newText) {
+            oldText = oldVal.toString();
+            newText = newVal.toString();
+          }
+        }
         chips.add(
           _buildTransitionChip(
             context,
@@ -933,11 +973,33 @@ class _IncidentActivityCardState extends ConsumerState<IncidentActivityCard> {
     return value.toString();
   }
 
-  String _formatDateValue(dynamic value) {
+  // Flutter Web хранит DateTime с точностью до миллисекунд. Проверяем
+  // исходную дробную часть отдельно, чтобы сохранить реальные микросекунды.
+  String _fraction(String iso) =>
+      RegExp(r':\d\d[.,](\d+)').firstMatch(iso)?.group(1)?.replaceFirst(RegExp(r'0+$'), '') ?? '';
+
+  bool _sameTimestamp(ActivityChange change) {
+    if (!const {'started_at', 'finished_at', 'resolved_at'}.contains(change.field)) return false;
+    final before = change.oldValue;
+    final after = change.newValue;
+    if (before is! String || after is! String) return false;
+    if (before == after) return true;
+    final a = DateTime.tryParse(before);
+    final b = DateTime.tryParse(after);
+    return a != null && b != null && a.isUtc && b.isUtc &&
+        a.isAtSameMomentAs(b) && _fraction(before) == _fraction(after);
+  }
+
+  String _formatDateValue(dynamic value, {bool precise = false}) {
     if (value == null || value.toString().trim().isEmpty) return 'Не указано';
-    final parsed = DateTime.tryParse(value.toString());
-    if (parsed == null) return value.toString();
-    return DateFormat('dd.MM.yyyy, HH:mm').format(parsed.toLocal());
+    final raw = value.toString();
+    final parsed = DateTime.tryParse(raw);
+    if (parsed == null) return raw;
+    final dt = parsed.toLocal();
+    if (!precise) return DateFormat('dd.MM.yyyy, HH:mm').format(dt);
+    final fraction = _fraction(raw);
+    final seconds = DateFormat('dd.MM.yyyy, HH:mm:ss').format(dt);
+    return fraction.isEmpty ? seconds : '$seconds.$fraction';
   }
 
   String _truncate(String value, int maxLen) {

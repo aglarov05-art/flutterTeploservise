@@ -8,7 +8,9 @@ import '../widgets/ios_ui.dart';
 import 'add_server_screen.dart';
 
 class ServerListScreen extends ConsumerWidget {
-  const ServerListScreen({super.key});
+  final ScrollController? scrollController;
+
+  const ServerListScreen({super.key, this.scrollController});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -27,7 +29,8 @@ class ServerListScreen extends ConsumerWidget {
               title: 'Выбор сервера',
               subtitle: servers.isEmpty
                   ? 'Добавьте сервер организации'
-                  : 'Свайпните влево, чтобы изменить или удалить',
+                  : 'Выберите сервер или откройте меню действий справа',
+              subtitleMaxLines: 2,
               icon: Icons.dns_rounded,
               iconColor: AppTheme.accent(context),
             ),
@@ -35,14 +38,18 @@ class ServerListScreen extends ConsumerWidget {
             // Server list or empty state
             Expanded(
               child: servers.isEmpty
-                  ? IosEmptyState(
-                      icon: Icons.dns_rounded,
-                      iconColor: AppTheme.accent(context),
-                      title: 'Нет сохранённых серверов',
-                      subtitle:
-                          'Добавьте сервер теплоснабжающей организации для начала работы',
+                  ? SingleChildScrollView(
+                      controller: scrollController,
+                      child: IosEmptyState(
+                        icon: Icons.dns_rounded,
+                        iconColor: AppTheme.accent(context),
+                        title: 'Нет сохранённых серверов',
+                        subtitle:
+                            'Добавьте сервер теплоснабжающей организации для начала работы',
+                      ),
                     )
                   : ListView.builder(
+                      controller: scrollController,
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
                       itemCount: servers.length,
                       itemBuilder: (context, index) {
@@ -229,12 +236,46 @@ class _ServerTile extends StatelessWidget {
                 if (isActive) ...[
                   const SizedBox(width: 8),
                   IosStatusPill(label: 'Активен', color: green, showDot: true),
-                ] else
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    color: colorScheme.onSurface.withAlpha(85),
-                    size: 20,
-                  ),
+                ],
+                const SizedBox(width: 6),
+                IosCirclePopupMenuButton<String>(
+                  key: ValueKey('server_actions_${server.id}'),
+                  icon: Icons.more_horiz_rounded,
+                  tooltip: 'Действия с сервером',
+                  size: 30,
+                  iconSize: 17,
+                  onSelected: (action) {
+                    if (action == 'edit') onEdit();
+                    if (action == 'delete') onDelete();
+                  },
+                  itemBuilder: (ctx) => [
+                    PopupMenuItem(
+                      value: 'edit',
+                      child: Row(
+                        children: [
+                          Icon(Icons.edit_rounded,
+                              size: 18, color: AppTheme.orange(ctx)),
+                          const SizedBox(width: 10),
+                          const Text('Изменить'),
+                        ],
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'delete',
+                      child: Row(
+                        children: [
+                          Icon(Icons.delete_outline_rounded,
+                              size: 18, color: AppTheme.red(ctx)),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Удалить',
+                            style: TextStyle(color: AppTheme.red(ctx)),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),

@@ -9,6 +9,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/receipt_reconcile_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/money_format.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/private_document_viewer.dart';
@@ -22,7 +23,7 @@ class ReceiptReconcileScreen extends ConsumerStatefulWidget {
   /// Опциональный override выбора файлов для автотестов без нативного FilePicker.
   final Future<List<PickedReceiptFile>?> Function()? filePickerOverride;
 
-  /// Начальная вкладка: 0 — «Новая пакетная сверка», 1 — «История сверок».
+  /// Начальная вкладка: 0 — «Новая сверка», 1 — «История».
   final int initialTabIndex;
 
   const ReceiptReconcileScreen({
@@ -41,7 +42,7 @@ class _ReceiptReconcileScreenState
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
 
-  // Вкладка 1: Новая пакетная сверка
+  // Вкладка 1: Новая сверка
   static const int _maxFilesPerScanRequest = 50;
   final _batchNoteCtrl = TextEditingController();
   final List<ReceiptReconcileBatchModel> _activeBatches = [];
@@ -57,7 +58,7 @@ class _ReceiptReconcileScreenState
   String? _batchError;
   String? _batchDropNotice;
 
-  // Вкладка 2: История сверок
+  // Вкладка 2: История
   final _searchCtrl = TextEditingController();
   ReceiptReconcileStatus? _statusFilter;
   List<ReceiptReconcileItemModel> _historyItems = [];
@@ -514,15 +515,30 @@ class _ReceiptReconcileScreenState
 
   Future<void> _undoFromHistory(ReceiptReconcileItemModel item) async {
     if (_undoingIds.contains(item.id) || !item.canUndo) return;
+    final service = ref.read(receiptReconcileServiceProvider);
+    final account = item.effectiveAccountNumber;
+    final total = item.effectiveTotalPaid;
+    final from = item.effectivePeriodFrom;
+    final to = item.effectivePeriodTo;
+    final details = [
+      if (account != null) 'ЛС $account' else if (item.accountId != null) 'ID ЛС ${item.accountId}',
+      if (total != null) formatRub(total),
+      if (from != null && to != null && from != to)
+        '${formatPeriodRu(from)} — ${formatPeriodRu(to)}'
+      else if (from != null || to != null)
+        formatPeriodRu(from ?? to),
+    ];
 
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Откатить сверку чека (Undo)?'),
-        content: Text(
-          'Откатить сверку #${item.id} (${item.fileOriginalName})? '
+        content: Text([
+          'Сверка #${item.id} (${item.fileOriginalName})',
+          if (details.isNotEmpty) details.join(' · '),
           'Платёжные документы и кассовые операции будут восстановлены.',
-        ),
+        ].join('\n\n')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -537,11 +553,23 @@ class _ReceiptReconcileScreenState
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted || _undoingIds.contains(item.id)) return;
 
+    final matches = [..._historyItems, ..._batchItems].where((row) => row.id == item.id);
+    final canUndo = ref.read(permissionStateProvider).hasPermission(PermissionKey.receiptReconcileUndo);
+    if (!canUndo || !identical(service, ref.read(receiptReconcileServiceProvider)) ||
+        matches.isEmpty || matches.any((row) =>
+            !row.canUndo || row.updatedAt != item.updatedAt ||
+            row.accountId != item.accountId || row.targetDocId != item.targetDocId)) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(canUndo
+            ? 'Сверка изменилась. Проверьте актуальные данные перед откатом.'
+            : 'Нет права на откат сверки.'),
+      ));
+      return;
+    }
     setState(() => _undoingIds.add(item.id));
     try {
-      final service = ref.read(receiptReconcileServiceProvider);
       final resp = await service.undoItem(
         item.id,
         ifUnmodifiedSince: item.updatedAt,
@@ -605,7 +633,8 @@ class _ReceiptReconcileScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Сверка по чекам'),
+        titleSpacing: MediaQuery.sizeOf(context).width < 420 ? 4 : null,
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Сверка по чекам')),
         actions: [
           if (canRead)
             IconButton(
@@ -626,16 +655,17 @@ class _ReceiptReconcileScreenState
         ],
         bottom: TabBar(
           controller: _tabController,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 6),
           tabs: const [
             Tab(
               key: Key('reconcile_tab_batch'),
               icon: Icon(Icons.document_scanner_rounded, size: 18),
-              text: 'Новая пакетная сверка',
+              child: FittedBox(fit: BoxFit.scaleDown, child: Text('Новая сверка')),
             ),
             Tab(
               key: Key('reconcile_tab_history'),
               icon: Icon(Icons.history_rounded, size: 18),
-              text: 'История сверок',
+              text: 'История',
             ),
           ],
         ),
@@ -667,7 +697,7 @@ class _ReceiptReconcileScreenState
     );
   }
 
-  // ── Вкладка 1: Новая пакетная сверка ─────────────────────────────────────
+  // ── Вкладка 1: Новая сверка ─────────────────────────────────────
 
   Widget _buildBatchTab(
     BuildContext context, {
@@ -1031,7 +1061,7 @@ class _ReceiptReconcileScreenState
     );
   }
 
-  // ── Вкладка 2: История сверок ────────────────────────────────────────────
+  // ── Вкладка 2: История ────────────────────────────────────────────
 
   Widget _buildHistoryTab(
     BuildContext context, {
@@ -1049,7 +1079,7 @@ class _ReceiptReconcileScreenState
 
     final filtered = _filteredHistory;
 
-    return Column(
+    final header = Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -1059,7 +1089,9 @@ class _ReceiptReconcileScreenState
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search_rounded),
-              hintText: 'Поиск по ЛС, ФИО, № извещения, файлу...',
+              hintText: 'Поиск в истории',
+              helperText: 'ЛС, ФИО, № извещения, файл, заметки или #ID',
+              helperMaxLines: 3,
               isDense: true,
               border: const OutlineInputBorder(),
               suffixIcon: _searchCtrl.text.isNotEmpty
@@ -1074,78 +1106,110 @@ class _ReceiptReconcileScreenState
             ),
           ),
         ),
-        SizedBox(
-          height: 42,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
+        if (MediaQuery.sizeOf(context).width < 900)
+          Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: FilterChip(
+            child: DropdownButton<ReceiptReconcileStatus?>(
+              key: const Key('reconcile_status_menu'),
+              value: _statusFilter,
+              isExpanded: true,
+              items: [
+                DropdownMenuItem(
                   key: const Key('reconcile_filter_all'),
-                  selected: _statusFilter == null,
-                  label: Text('Все (${_historyItems.length})'),
-                  onSelected: (_) => setState(() => _statusFilter = null),
+                  child: Text('Все статусы (${_historyItems.length})'),
                 ),
-              ),
-              for (final st in ReceiptReconcileStatus.values)
+                for (final status in ReceiptReconcileStatus.values)
+                  DropdownMenuItem(
+                    key: Key('reconcile_filter_${status.name}'),
+                    value: status,
+                    child: Text(status.shortLabel),
+                  ),
+              ],
+              onChanged: (status) => setState(() => _statusFilter = status),
+            ),
+          )
+        else
+          SizedBox(
+            height: 42,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              children: [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: FilterChip(
-                    key: Key('reconcile_filter_${st.name}'),
-                    selected: _statusFilter == st,
-                    label: Text(st.shortLabel),
-                    onSelected: (selected) => setState(
-                      () => _statusFilter = selected ? st : null,
-                    ),
+                    key: const Key('reconcile_filter_all'),
+                    selected: _statusFilter == null,
+                    label: Text('Все (${_historyItems.length})'),
+                    onSelected: (_) => setState(() => _statusFilter = null),
                   ),
                 ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 6),
-        Expanded(
-          child: _loadingHistory
-              ? const Center(child: CircularProgressIndicator())
-              : _historyError != null
-                  ? IosEmptyState(
-                      icon: Icons.error_outline_rounded,
-                      iconColor: AppTheme.red(context),
-                      title: 'Не удалось загрузить историю',
-                      subtitle: _historyError!,
-                      action: FilledButton.icon(
-                        onPressed: _loadHistory,
-                        icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Повторить'),
+                for (final st in ReceiptReconcileStatus.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilterChip(
+                      key: Key('reconcile_filter_${st.name}'),
+                      selected: _statusFilter == st,
+                      label: Text(st.shortLabel),
+                      onSelected: (selected) => setState(
+                        () => _statusFilter = selected ? st : null,
                       ),
-                    )
-                  : filtered.isEmpty
-                      ? IosEmptyState(
-                          icon: Icons.receipt_long_outlined,
-                          iconColor: AppTheme.accent(context),
-                          title: 'Сверок не найдено',
-                          subtitle: _historyItems.isEmpty
-                              ? 'Загрузите первый скан на вкладке «Новая пакетная сверка».'
-                              : 'Попробуйте сбросить фильтр или строку поиска.',
-                        )
-                      : RefreshIndicator(
-                          onRefresh: _loadHistory,
-                          child: ListView.separated(
-                            padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                const SizedBox(height: 10),
-                            itemBuilder: (ctx, idx) => _buildItemCard(
-                              ctx,
-                              filtered[idx],
-                              canUndo: canUndo,
-                            ),
-                          ),
-                        ),
-        ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 6),
       ],
     );
+    final content = _loadingHistory
+        ? const Center(child: CircularProgressIndicator())
+        : _historyError != null
+            ? IosEmptyState(
+                icon: Icons.error_outline_rounded,
+                iconColor: AppTheme.red(context),
+                title: 'Не удалось загрузить историю',
+                subtitle: _historyError!,
+                action: FilledButton.icon(
+                  onPressed: _loadHistory,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Повторить'),
+                ),
+              )
+            : filtered.isEmpty
+                ? IosEmptyState(
+                    icon: Icons.receipt_long_outlined,
+                    iconColor: AppTheme.accent(context),
+                    title: 'Сверок не найдено',
+                    subtitle: _historyItems.isEmpty
+                        ? 'Загрузите первый скан на вкладке «Новая сверка».'
+                        : 'Попробуйте сбросить фильтр или строку поиска.',
+                  )
+                : RefreshIndicator(
+                    onRefresh: _loadHistory,
+                    child: ListView.separated(
+                      primary: true,
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 24),
+                      itemCount: filtered.length,
+                      separatorBuilder: (_, _) =>
+                          const SizedBox(height: 10),
+                      itemBuilder: (ctx, idx) => _buildItemCard(
+                        ctx,
+                        filtered[idx],
+                        canUndo: canUndo,
+                      ),
+                    ),
+                  );
+    final body = content is IosEmptyState
+        ? SingleChildScrollView(primary: true, child: content)
+        : content;
+    if (MediaQuery.sizeOf(context).height < 600) {
+      return NestedScrollView(
+        headerSliverBuilder: (_, _) => [SliverToBoxAdapter(child: header)],
+        body: body,
+      );
+    }
+    return Column(children: [header, Expanded(child: body)]);
   }
 
   Widget _buildItemCard(
@@ -1264,7 +1328,9 @@ class _ReceiptReconcileScreenState
               ),
             ],
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
               children: [
                 if (item.hasFile)
                   TextButton.icon(
@@ -1277,7 +1343,6 @@ class _ReceiptReconcileScreenState
                   icon: const Icon(Icons.open_in_new_rounded, size: 16),
                   label: const Text('Детали / Diff'),
                 ),
-                const Spacer(),
                 if (item.canUndo && canUndo)
                   OutlinedButton.icon(
                     key: Key('reconcile_history_undo_${item.id}'),

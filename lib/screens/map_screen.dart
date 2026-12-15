@@ -107,6 +107,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   /// Предзагрузка тайлов соседних уровней зума (throttled + cancellable)
   Timer? _preloadTimer;
+  Timer? _resizeTileRecoveryTimer;
+  final StreamController<void> _tileResetController =
+      StreamController<void>.broadcast();
+  int _tileErrorCount = 0;
+  DateTime? _lastTileErrorAt;
+  bool _showTileRetryPill = false;
   StreamSubscription? _mapEventSubscription;
   int _preloadGeneration = 0;
   final Set<String> _prefetchedTileUrls = <String>{};
@@ -295,105 +301,113 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final orange = AppTheme.orange(context);
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: Colors.transparent,
       constraints: const BoxConstraints(maxWidth: 480),
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Container(
-          decoration: BoxDecoration(
-            color: Theme.of(ctx).scaffoldBackgroundColor,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
-            border: Border.all(color: AppTheme.glassBorder(ctx), width: 0.8),
+        builder: (ctx, setSheetState) => ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
           ),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                IosSheetHeader(
-                  title: 'Цифровой двойник котельных',
-                  subtitle: 'Аналитика, сравнение и живой слой теплосети',
-                  icon: Icons.hub_rounded,
-                  iconColor: accent,
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IosGroupedSection(
+          child: Container(
+            decoration: BoxDecoration(
+              color: Theme.of(ctx).scaffoldBackgroundColor,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
+              border: Border.all(color: AppTheme.glassBorder(ctx), width: 0.8),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  IosSheetHeader(
+                    title: 'Цифровой двойник котельных',
+                    subtitle: 'Аналитика, сравнение и живой слой теплосети',
+                    icon: Icons.hub_rounded,
+                    iconColor: accent,
+                  ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          IosNavTile(
-                            icon: Icons.compare_arrows_rounded,
-                            iconColor: accent,
-                            title: 'Сравнение котельных',
-                            subtitle: 'Единая витрина режимов, КПД и аварий',
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => const BoilerHousesComparisonScreen(),
-                                ),
-                              );
-                            },
+                          IosGroupedSection(
+                            children: [
+                              IosNavTile(
+                                icon: Icons.compare_arrows_rounded,
+                                iconColor: accent,
+                                title: 'Сравнение котельных',
+                                subtitle: 'Единая витрина режимов, КПД и аварий',
+                                onTap: () {
+                                  Navigator.of(ctx).pop();
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => const BoilerHousesComparisonScreen(),
+                                    ),
+                                  );
+                                },
+                              ),
+                              IosNavTile(
+                                icon: Icons.analytics_rounded,
+                                iconColor: AppTheme.green(ctx),
+                                title: 'Эффекты и KPI (Пилот)',
+                                subtitle: 'Мониторинг, обращения, выезды, энергоэффективность + Excel/PDF',
+                                onTap: () {
+                                  Navigator.of(ctx).pop();
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute<void>(
+                                      builder: (_) => DigitalTwinPilotKpiScreen(
+                                        onOpenBoilerHouse: (bhId, addr) {
+                                          Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) => BoilerDigitalTwinScreen(
+                                                boilerHouseId: bhId,
+                                                initialTitle: addr,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
                           ),
-                          IosNavTile(
-                            icon: Icons.analytics_rounded,
-                            iconColor: AppTheme.green(ctx),
-                            title: 'Эффекты и KPI (Пилот)',
-                            subtitle: 'Мониторинг, обращения, выезды, энергоэффективность + Excel/PDF',
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              Navigator.of(context).push(
-                                MaterialPageRoute<void>(
-                                  builder: (_) => DigitalTwinPilotKpiScreen(
-                                    onOpenBoilerHouse: (bhId, addr) {
-                                      Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) => BoilerDigitalTwinScreen(
-                                            boilerHouseId: bhId,
-                                            initialTitle: addr,
-                                          ),
-                                        ),
-                                      );
-                                    },
-                                  ),
-                                ),
-                              );
-                            },
+                          const SizedBox(height: 12),
+                          IosGlassCard(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                            child: SwitchListTile.adaptive(
+                              contentPadding: EdgeInsets.zero,
+                              secondary: IosSquircleIcon(
+                                icon: Icons.sensors_rounded,
+                                color: orange,
+                                size: 32,
+                              ),
+                              title: const Text(
+                                'Живой режим теплосети',
+                                style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+                              ),
+                              subtitle: const Text(
+                                'Подсвечивать ветки от котельных в аварии, тревоге или недотопе',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                              value: _liveNetworkTelemetryOverlay,
+                              onChanged: (v) {
+                                HapticFeedback.selectionClick();
+                                setState(() => _liveNetworkTelemetryOverlay = v);
+                                setSheetState(() {});
+                              },
+                            ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 12),
-                      IosGlassCard(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        child: SwitchListTile.adaptive(
-                          contentPadding: EdgeInsets.zero,
-                          secondary: IosSquircleIcon(
-                            icon: Icons.sensors_rounded,
-                            color: orange,
-                            size: 32,
-                          ),
-                          title: const Text(
-                            'Живой режим теплосети',
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
-                          ),
-                          subtitle: const Text(
-                            'Подсвечивать ветки от котельных в аварии, тревоге или недотопе',
-                            style: TextStyle(fontSize: 12),
-                          ),
-                          value: _liveNetworkTelemetryOverlay,
-                          onChanged: (v) {
-                            HapticFeedback.selectionClick();
-                            setState(() => _liveNetworkTelemetryOverlay = v);
-                            setSheetState(() {});
-                          },
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -664,6 +678,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
           event is MapEventFlingAnimationNotStarted) {
         _isDraggingMap = false;
       }
+      if (event is MapEventNonRotatedSizeChange) {
+        // V46: при изменении размера окна (например 1366→320) отменённые тайлы
+        // могут оставить серую область; после стабилизации размера перезапрашиваем слой.
+        _resizeTileRecoveryTimer?.cancel();
+        _resizeTileRecoveryTimer = Timer(const Duration(milliseconds: 260), () {
+          if (!mounted || _tileResetController.isClosed) return;
+          _tileResetController.add(null);
+        });
+      }
       if (event is MapEventWithMove || event is MapEventMoveEnd ||
           event is MapEventFlingAnimationEnd || event is MapEventRotateEnd) {
         _scheduleFootprints(cameraChanged: true);
@@ -706,11 +729,41 @@ class _MapScreenState extends ConsumerState<MapScreen>
     });
   }
 
+  void _refreshMapTiles() {
+    if (_tileResetController.isClosed) return;
+    setState(() {
+      _tileErrorCount = 0;
+      _lastTileErrorAt = null;
+      _showTileRetryPill = false;
+    });
+    _tileResetController.add(null);
+  }
+
+  void _onTileLoadError(TileImage tile, Object error, StackTrace? stackTrace) {
+    if (!mounted || ref.read(isOfflineProvider)) return;
+    final now = DateTime.now();
+    if (_lastTileErrorAt != null &&
+        now.difference(_lastTileErrorAt!) > const Duration(seconds: 20)) {
+      _tileErrorCount = 0;
+    }
+    _lastTileErrorAt = now;
+    _tileErrorCount++;
+    if (_tileErrorCount >= 3 && !_showTileRetryPill) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_showTileRetryPill) {
+          setState(() => _showTileRetryPill = true);
+        }
+      });
+    }
+  }
+
   @override
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_onHardwareKey);
     _preloadGeneration++;
     _preloadTimer?.cancel();
+    _resizeTileRecoveryTimer?.cancel();
+    _tileResetController.close();
     _footprintTimer?.cancel();
     _mapEventSubscription?.cancel();
     _zoomAnimation?.dispose();
@@ -3315,7 +3368,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
     final rawMapData = ref.watch(mapDataProvider);
     final mapData = ref.watch(filteredMapDataProvider);
-    final mapFilter = ref.watch(mapFilterProvider);
     final sections = ref.watch(mapSectionsProvider);
     final editorState = ref.watch(networkEditorProvider);
     final permState = ref.watch(permissionStateProvider);
@@ -3374,7 +3426,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 .where(
                   (loc) =>
                       _selectedScope!.houseIds.contains(loc.id) &&
-                      (!mapFilter.showOnlyIncidents ||
+                      (!_onlyHousesWithIncidents ||
                           rawMapData.locationIdsWithIncidents.contains(loc.id)),
                 )
                 .toList(),
@@ -3657,6 +3709,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       key: const ValueKey('main_map'),
                       mapController: _mapController,
                       options: MapOptions(
+                        backgroundColor: Theme.of(context).brightness == Brightness.dark
+                            ? const Color(0xFF1A222B)
+                            : const Color(0xFFE9EEF2),
                         initialCenter: const LatLng(42.9849, 47.5047),
                         initialZoom: 13,
                         minZoom: 3,
@@ -3700,7 +3755,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           maxNativeZoom: offlineTiles
                               ? math.min(tileConfig.maxNativeZoom, 16)
                               : tileConfig.maxNativeZoom,
-                          evictErrorTileStrategy: EvictErrorTileStrategy.dispose,
+                          evictErrorTileStrategy:
+                              EvictErrorTileStrategy.notVisibleRespectMargin,
+                          reset: _tileResetController.stream,
+                          errorTileCallback: _onTileLoadError,
                           tileDisplay: const TileDisplay.instantaneous(),
                           tileBuilder: tileConfig.needsDarkFilter
                               ? _darkModeTileBuilder
@@ -3708,16 +3766,22 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                   ? _lightModeTileBuilder
                                   : null),
                         ),
-                        if (_cachedPolylines.isNotEmpty &&
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            _cachedPolylines.isNotEmpty &&
                             !(editorState.isActive && editorState.hideSchematicLines))
                           PolylineLayer(polylines: _cachedPolylines),
-                        if (canReadNetwork && _showProtectionZone && _currentMapZoom >= 15.0)
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            canReadNetwork &&
+                            _showProtectionZone &&
+                            _currentMapZoom >= 15.0)
                           ProtectionZoneLayer(
                             segments: mapVisualData.pipeSegments,
                             filterBoilerHouseId: selectedBhId,
                             contourFilter: _networkContourFilter,
                           ),
-                        if (canReadNetwork && mapVisualData.emergencySegmentIds.isNotEmpty)
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            canReadNetwork &&
+                            mapVisualData.emergencySegmentIds.isNotEmpty)
                           EmergencyPipePulseLayer(
                             segments: mapVisualData.pipeSegments,
                             emergencySegmentIds: mapVisualData.emergencySegmentIds,
@@ -3728,9 +3792,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 ? hoveredBoilerSegUuids
                                 : null,
                           ),
-                        if (_cachedNetworkPolylines.isNotEmpty)
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            _cachedNetworkPolylines.isNotEmpty)
                           PolylineLayer(polylines: _cachedNetworkPolylines),
-                        if (showLiveNetwork && canReadNetwork && mapVisualData.pipeSegments.isNotEmpty)
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            showLiveNetwork &&
+                            canReadNetwork &&
+                            mapVisualData.pipeSegments.isNotEmpty)
                           Consumer(
                             builder: (ctx, ref, _) {
                               final telMap = ref.watch(telemetryOverviewProvider);
@@ -3777,7 +3845,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               return PolylineLayer(polylines: liveLines);
                             },
                           ),
-                        if (canReadNetwork && mapVisualData.pipeSegments.isNotEmpty &&
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            canReadNetwork &&
+                            mapVisualData.pipeSegments.isNotEmpty &&
                             (_zoomBucket >= 3 ||
                                 _selectedSegmentUuid != null ||
                                 _hoveredSegmentUuid != null))
@@ -3794,7 +3864,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 : null,
                             colorMode: _networkColorMode,
                           ),
-                        if (_cachedNetworkNodeMarkers.isNotEmpty)
+                        if ((ref.watch(mapShowPipesProvider) || editorState.isActive) &&
+                            _cachedNetworkNodeMarkers.isNotEmpty)
                           IgnorePointer(
                             // Выбор узла проходит через общий hit-test карты:
                             // жест скрытого маркера не должен перехватывать фасад.
@@ -3936,6 +4007,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     // не перестраивают карту, тайлы и шторку.
                       Consumer(
                         builder: (ctx, ref, _) {
+                          if (!ref.watch(mapShowUsersOnMapProvider)) {
+                            return const SizedBox.shrink();
+                          }
                           final usersState = ref.watch(usersWithPresenceProvider);
                           final markers = _buildUserMarkers(usersState);
                           if (markers.isEmpty) return const SizedBox.shrink();
@@ -3965,7 +4039,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   children: [
                     if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.actionLogRead))
                       _buildTopButton(
-                        label: 'Журнал',
+                        label: 'Журнал действий',
                         icon: Icons.assignment_outlined,
                         onTap: () {
                           Navigator.push(
@@ -3977,8 +4051,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     const SizedBox(height: 8),
                     Consumer(
                       builder: (context, ref, _) {
-                        // Live active incidents (исключаем resolved/closed; для УК — и чисто котельные)
-                        final activeIncidents = ref.watch(allIncidentsProvider).whenOrNull(
+                        // M11 & M12: разделяем текущие активные и будущие запланированные,
+                        // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
+                        final incidentsAsync = ref.watch(allIncidentsProvider);
+                        final unresolved = incidentsAsync.whenOrNull(
                           data: (incidents) => incidents.where((i) {
                             final s = i.status;
                             if (s == IncidentStatus.resolved || s == IncidentStatus.closed) {
@@ -3990,16 +4066,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             return true;
                           }).toList(),
                         );
-                        final activeCount = activeIncidents?.length ?? 0;
+                        final activeCount = unresolved
+                                ?.where((i) => !i.isScheduledLocal)
+                                .length ??
+                            0;
+                        final scheduledCount = unresolved
+                                ?.where((i) => i.isScheduledLocal)
+                                .length ??
+                            0;
 
                         final unreadCounts = ref.watch(unreadCountsProvider);
-                        // Считаем непрочитанные ТОЛЬКО по активным инцидентам, чтобы
-                        // закрытые/удалённые инциденты никогда не заставляли кнопку мигать.
                         final int totalUnread;
-                        if (activeIncidents != null) {
-                          final activeIds = activeIncidents.map((i) => i.id).toSet();
+                        if (unresolved != null) {
+                          final openIds = unresolved.map((i) => i.id).toSet();
                           totalUnread = unreadCounts.entries
-                              .where((e) => e.value > 0 && activeIds.contains(e.key))
+                              .where((e) => e.value > 0 && openIds.contains(e.key))
                               .fold(0, (a, e) => a + e.value);
                         } else {
                           totalUnread = unreadCounts.values.fold(0, (a, b) => a + b);
@@ -4007,6 +4088,21 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
                         final hasActive = activeCount > 0;
                         final red = AppTheme.red(context);
+                        final Color? dotColor;
+                        if (hasActive) {
+                          dotColor = null;
+                        } else if (unresolved == null) {
+                          dotColor = incidentsAsync.hasError
+                              ? AppTheme.orange(context)
+                              : Theme.of(context)
+                                  .colorScheme
+                                  .onSurface
+                                  .withAlpha(110);
+                        } else if (scheduledCount > 0) {
+                          dotColor = null;
+                        } else {
+                          dotColor = AppTheme.green(context);
+                        }
 
                         Widget button = _buildTopButton(
                           label: 'Инциденты',
@@ -4014,9 +4110,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               ? Icons.mark_chat_unread_rounded
                               : Icons.chat_outlined,
                           iconColor: hasActive ? red : null,
-                          statusDotColor: hasActive ? null : AppTheme.green(context),
+                          statusDotColor: dotColor,
                           glassTint: hasActive ? red : null,
                           badgeCount: activeCount,
+                          scheduledCount: scheduledCount,
                           unreadChatCount: totalUnread,
                           onTap: () {
                             Navigator.push(
@@ -4030,13 +4127,29 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           },
                         );
 
-                        if (totalUnread > 0) {
-                          button = _UnreadShakeWrapper(child: button);
+                        final shakeEnabled =
+                            ref.watch(mapUnreadShakeEnabledProvider) &&
+                                !MediaQuery.disableAnimationsOf(context);
+                        if (totalUnread > 0 && shakeEnabled) {
+                          button = _UnreadShakeWrapper(
+                            unreadCount: totalUnread,
+                            child: button,
+                          );
                         }
 
                         return button;
                       },
                     ),
+                    if (_showTileRetryPill && !ref.watch(isOfflineProvider)) ...[
+                      const SizedBox(height: 8),
+                      _buildTopButton(
+                        label: 'Обновить карту',
+                        icon: Icons.refresh_rounded,
+                        iconColor: AppTheme.orange(context),
+                        glassTint: AppTheme.orange(context),
+                        onTap: _refreshMapTiles,
+                      ),
+                    ],
                     if (canReadTwin) ...[
                       const SizedBox(height: 8),
                       _buildTopButton(
@@ -4257,7 +4370,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                 false)
                             ? _selectedBoilerHouse!.address.trim()
                             : 'Объекты'),
-                    incidentCount: _selectedBoilerHouse != null
+                    // В режиме УК число инцидентов уже есть на кнопке
+                    // «Инциденты». Рядом с «Дома» оно выглядит числом домов.
+                    incidentCount: !hasRso ? 0 : _selectedBoilerHouse != null
                         ? _activeIncidentsForBoilerHouse(
                             mapData,
                             _selectedBoilerHouse!.id,
@@ -4332,6 +4447,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     Color? statusDotColor,
     Color? glassTint,
     int badgeCount = 0,
+    int scheduledCount = 0,
     int unreadChatCount = 0,
   }) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
@@ -4389,6 +4505,35 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       color: Colors.white,
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+              if (scheduledCount > 0) ...[
+                const SizedBox(width: 5),
+                Tooltip(
+                  message: 'Запланировано: $scheduledCount',
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: AppTheme.systemIndigo,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.schedule_rounded,
+                            size: 10, color: Colors.white),
+                        const SizedBox(width: 3),
+                        Text(
+                          '$scheduledCount',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -4928,27 +5073,16 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final rawMapData = ref.watch(mapDataProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-    final showInlineToggle = sheetWidth >= 560;
-
-    final int problemCount;
-    if (!hasRso) {
-      problemCount = rawMapData.locations
-          .where((loc) => _activeIncidentsForHouse(rawMapData, loc.id).isNotEmpty)
-          .length;
-    } else if (_selectedBoilerHouse != null) {
-      final bhId = _selectedBoilerHouse!.id;
-      problemCount = rawMapData.locations
-          .where((loc) => loc.boilerHouseId == bhId)
-          .where((loc) => _activeIncidentsForHouse(rawMapData, loc.id).isNotEmpty)
-          .length;
-    } else {
-      problemCount = rawMapData.boilerHouses
-          .where((bh) =>
-              (filter.selectedSection == null ||
-                  bh.siteNumber == filter.selectedSection) &&
-              rawMapData.boilerHouseIdsWithIncidents.contains(bh.id))
-          .length;
-    }
+    final showBoilerFilters = hasRso && _selectedBoilerHouse == null;
+    final showInlineToggle = showBoilerFilters && sheetWidth >= 560;
+    final problemCount = showBoilerFilters
+        ? rawMapData.boilerHouses
+            .where((bh) =>
+                (filter.selectedSection == null ||
+                    bh.siteNumber == filter.selectedSection) &&
+                rawMapData.boilerHouseIdsWithIncidents.contains(bh.id))
+            .length
+        : 0;
 
     final searchField = Container(
       height: 42,
@@ -5008,10 +5142,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
       ),
     );
 
-    final showSectionChips =
-        hasRso && _selectedBoilerHouse == null && sections.isNotEmpty;
-    final showMobileFilterRow = !showInlineToggle &&
-        (_selectedBoilerHouse == null || filter.showOnlyIncidents);
+    final showSectionChips = showBoilerFilters && sections.isNotEmpty;
+    final showMobileFilterRow = showBoilerFilters && !showInlineToggle;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -6413,25 +6545,23 @@ class _MapScreenState extends ConsumerState<MapScreen>
       final queryFiltered = rawData.locations
           .where((loc) =>
               !hasRso || _selectedScope?.houseIds.contains(loc.id) == true)
-          .where(
-            (loc) =>
-                !mapFilter.showOnlyIncidents ||
-                rawData.locationIdsWithIncidents.contains(loc.id),
-          )
           .where((loc) => query.isEmpty || _houseMatches(loc, query))
           .toList();
 
       // Предвычисляем активные инциденты для каждого дома один раз
       final incidentsByHouse = <int, List<IncidentResponse>>{};
       for (final loc in queryFiltered) {
-        final houseIncs = _activeIncidentsForHouse(data, loc.id);
+        final houseIncs = _activeIncidentsForHouse(rawData, loc.id);
         if (houseIncs.isNotEmpty) {
           incidentsByHouse[loc.id] = houseIncs;
         }
       }
       final incidentHousesCount = incidentsByHouse.length;
 
-      final displayedLocations = _onlyHousesWithIncidents
+      final onlyIncidents = hasRso
+          ? _onlyHousesWithIncidents
+          : mapFilter.showOnlyIncidents;
+      final displayedLocations = onlyIncidents
           ? queryFiltered
               .where((loc) => incidentsByHouse.containsKey(loc.id))
               .toList()
@@ -6470,7 +6600,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
       final slivers = <Widget>[];
 
-      if (incidentHousesCount > 0 || _onlyHousesWithIncidents) {
+      if (incidentHousesCount > 0 || onlyIncidents) {
         slivers.add(
           SliverToBoxAdapter(
             child: Padding(
@@ -6484,9 +6614,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       false: 'Все (${queryFiltered.length})',
                       true: 'С инцидентами ($incidentHousesCount)',
                     },
-                    selected: _onlyHousesWithIncidents,
-                    onChanged: (val) =>
-                        setState(() => _onlyHousesWithIncidents = val),
+                    selected: onlyIncidents,
+                    onChanged: (val) {
+                      // УК использует один фильтр для списка и карты.
+                      // Внутри котельной сохраняем локальную фильтрацию домов.
+                      if (!hasRso && mapFilter.showOnlyIncidents != val) {
+                        ref.read(mapFilterProvider.notifier).toggleOnlyIncidents();
+                      }
+                      if (hasRso) setState(() => _onlyHousesWithIncidents = val);
+                    },
                   ),
                 ),
               ),
@@ -6497,7 +6633,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
       if (displayedLocations.isEmpty) {
         final Widget emptyWidget;
-        if (_onlyHousesWithIncidents || mapFilter.showOnlyIncidents) {
+        if (onlyIncidents) {
           emptyWidget = IosEmptyState(
             icon: Icons.check_circle_outline_rounded,
             iconColor: AppTheme.green(context),
@@ -6509,9 +6645,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 : 'По запросу «$query» нет домов с активными инцидентами',
             action: FilledButton.tonal(
               onPressed: () {
-                if (mapFilter.showOnlyIncidents) {
+                if (!hasRso && mapFilter.showOnlyIncidents) {
                   ref.read(mapFilterProvider.notifier).toggleOnlyIncidents();
                 }
+                _searchController.clear();
+                ref.read(mapSearchQueryProvider.notifier).update('');
                 setState(() => _onlyHousesWithIncidents = false);
               },
               child: const Text('Показать все дома'),
@@ -7509,14 +7647,13 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }) {
     final bh = _selectedBoilerHouse!;
     final rawData = ref.watch(mapDataProvider);
-    final mapFilter = ref.watch(mapFilterProvider);
     final activeIncidents = _activeIncidentsForBoilerHouse(rawData, bh.id);
     final incidentCount = activeIncidents.length;
     final houseCount = rawData.locations
         .where(
           (loc) =>
               loc.boilerHouseId == bh.id &&
-              (!mapFilter.showOnlyIncidents ||
+              (!_onlyHousesWithIncidents ||
                   rawData.locationIdsWithIncidents.contains(loc.id)),
         )
         .length;
@@ -8113,7 +8250,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
 /// Shake-обёртка для кнопки при наличии непрочитанных сообщений
 class _UnreadShakeWrapper extends StatefulWidget {
   final Widget child;
-  const _UnreadShakeWrapper({required this.child});
+  final int unreadCount;
+  const _UnreadShakeWrapper({required this.child, required this.unreadCount});
 
   @override
   State<_UnreadShakeWrapper> createState() => _UnreadShakeWrapperState();
@@ -8127,22 +8265,29 @@ class _UnreadShakeWrapperState extends State<_UnreadShakeWrapper>
   @override
   void initState() {
     super.initState();
-    // Единый непрерывный цикл через Ticker (без Timer.periodic),
-    // чтобы дёргание никогда не обрывалось до прочтения и мгновенно исчезало после.
+    // M30: короткий разовый сигнал при появлении/росте непрочитанных,
+    // без бесконечного встряхивания каждые 2,2 сек.
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2200),
+      duration: const Duration(milliseconds: 620),
     );
     _animation = TweenSequence<double>([
-      TweenSequenceItem(tween: Tween(begin: 0, end: -3.5), weight: 4),
-      TweenSequenceItem(tween: Tween(begin: -3.5, end: 3.5), weight: 4),
-      TweenSequenceItem(tween: Tween(begin: 3.5, end: -2.5), weight: 4),
-      TweenSequenceItem(tween: Tween(begin: -2.5, end: 2.5), weight: 4),
-      TweenSequenceItem(tween: Tween(begin: 2.5, end: 0), weight: 4),
-      TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 80),
-    ]).animate(CurvedAnimation(parent: _controller, curve: Curves.linear));
+      TweenSequenceItem(tween: Tween(begin: 0, end: -3.5), weight: 18),
+      TweenSequenceItem(tween: Tween(begin: -3.5, end: 3.5), weight: 22),
+      TweenSequenceItem(tween: Tween(begin: 3.5, end: -2.2), weight: 22),
+      TweenSequenceItem(tween: Tween(begin: -2.2, end: 2.2), weight: 20),
+      TweenSequenceItem(tween: Tween(begin: 2.2, end: 0), weight: 18),
+    ]).animate(CurvedAnimation(parent: _controller, curve: Curves.easeOut));
 
-    _controller.repeat();
+    _controller.forward(from: 0);
+  }
+
+  @override
+  void didUpdateWidget(covariant _UnreadShakeWrapper oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.unreadCount > oldWidget.unreadCount) {
+      _controller.forward(from: 0);
+    }
   }
 
   @override
@@ -8313,22 +8458,36 @@ class _CollapsedSheetPill extends StatelessWidget {
                     ),
                     if (incidentCount > 0) ...[
                       const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTheme.red(context),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '$incidentCount',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            height: 1.15,
+                      Tooltip(
+                        message: 'Активных инцидентов: $incidentCount',
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppTheme.red(context),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.warning_amber_rounded,
+                                size: 11,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                'Инцид.: $incidentCount',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.15,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),

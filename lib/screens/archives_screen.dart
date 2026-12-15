@@ -6,6 +6,7 @@ import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/money_format.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
@@ -136,6 +137,11 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
 
   Widget _buildSummary(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    String localDate(Object? value) {
+      final date = DateTime.tryParse('$value');
+      if (date == null) return value?.toString() ?? '—';
+      return '${date.day.toString().padLeft(2, '0')}.${date.month.toString().padLeft(2, '0')}.${date.year}';
+    }
     return IosGlassCard(
       tintColor: AppTheme.systemIndigo,
       margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
@@ -164,7 +170,7 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
                 const SizedBox(height: 2),
                 Text(
                   '${_summary['total_periods'] ?? 0} периодов'
-                  '${_summary['earliest_period'] != null ? ' · с ${_summary['earliest_period']} по ${_summary['latest_period']}' : ''}',
+                  '${_summary['earliest_period'] != null ? ' · с ${localDate(_summary['earliest_period'])} по ${localDate(_summary['latest_period'])}' : ''}',
                   style: TextStyle(
                     color: cs.onSurface.withAlpha(145),
                     fontSize: 12.5,
@@ -252,7 +258,8 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
       child: Column(
         children: [
           Text(
-            '${value.toStringAsFixed(0)} ₽',
+            formatRub(value, trimZeroCents: true),
+            textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 13.5,
               fontWeight: FontWeight.w700,
@@ -305,8 +312,12 @@ class _PeriodDetailSheet extends StatefulWidget {
 }
 
 class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
+  static const int _pageSize = 200;
   List<Map<String, dynamic>> _items = [];
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  String? _loadError;
+  String? _loadMoreError;
   bool _isExporting = false;
   int _total = 0;
 
@@ -316,19 +327,54 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
     _load();
   }
 
-  Future<void> _load() async {
-    try {
-      final resp = await widget.dio.get('/archives/by-period',
-          queryParameters: {'period': widget.periodKey, 'limit': 200});
-      if (mounted) {
+  Future<void> _load({bool append = false}) async {
+    if (append) {
+      if (_isLoadingMore || _items.length >= _total) return;
+      setState(() {
+        _isLoadingMore = true;
+        _loadMoreError = null;
+      });
+    } else {
+      if (!_isLoading) {
         setState(() {
-          _items = List<Map<String, dynamic>>.from(resp.data['items']);
-          _total = resp.data['total'];
+          _isLoading = true;
+          _loadError = null;
+          _loadMoreError = null;
+        });
+      }
+    }
+    try {
+      final resp = await widget.dio.get(
+        '/archives/by-period',
+        queryParameters: {
+          'period': widget.periodKey,
+          'skip': append ? _items.length : 0,
+          'limit': _pageSize,
+        },
+      );
+      if (mounted) {
+        final page = List<Map<String, dynamic>>.from(resp.data['items']);
+        final total = (resp.data['total'] as num?)?.toInt() ??
+            (append ? _items.length + page.length : page.length);
+        setState(() {
+          _items = append ? [..._items, ...page] : page;
+          _total = total;
           _isLoading = false;
+          _isLoadingMore = false;
+          _loadMoreError = null;
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _isLoading = false);
+      if (!mounted) return;
+      setState(() {
+        if (append) {
+          _isLoadingMore = false;
+          _loadMoreError = ErrorMessageMapper.map(e);
+        } else {
+          _isLoading = false;
+          _loadError = ErrorMessageMapper.map(e);
+        }
+      });
     }
   }
 
@@ -337,6 +383,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
     final cs = Theme.of(context).colorScheme;
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
+    final hasMore = _items.length < _total;
 
     return Container(
       height: MediaQuery.of(context).size.height * 0.82,
@@ -350,7 +397,11 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
         children: [
           IosSheetHeader(
             title: widget.label,
-            subtitle: 'Записей в архиве: $_total',
+            subtitle: _isLoading || _loadError != null
+                ? null
+                : (hasMore
+                    ? 'Показано ${_items.length} из $_total'
+                    : 'Записей в архиве: $_total'),
             icon: Icons.archive_rounded,
             iconColor: AppTheme.systemIndigo,
             actions: [
@@ -397,6 +448,18 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
           Expanded(
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
+                : _loadError != null
+                ? SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.error_outline,
+                      title: 'Не удалось загрузить архив за месяц',
+                      subtitle: _loadError,
+                      action: OutlinedButton(
+                        onPressed: _load,
+                        child: const Text('Повторить'),
+                      ),
+                    ),
+                  )
                 : _items.isEmpty
                     ? const IosEmptyState(
                         icon: Icons.inbox_rounded,
@@ -405,11 +468,57 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                       )
                     : ListView.separated(
                         padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
-                        itemCount: _items.length,
+                        itemCount: _items.length + (hasMore ? 1 : 0),
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, i) {
+                          if (i >= _items.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Column(
+                                children: [
+                                  Text(
+                                    'Показано ${_items.length} из $_total',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: cs.onSurface.withAlpha(150),
+                                    ),
+                                  ),
+                                  if (_loadMoreError != null) ...[
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      _loadMoreError!,
+                                      style: TextStyle(fontSize: 12, color: red),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                  const SizedBox(height: 6),
+                                  OutlinedButton.icon(
+                                    key: const Key('archive_period_load_more'),
+                                    onPressed: _isLoadingMore
+                                        ? null
+                                        : () => _load(append: true),
+                                    icon: _isLoadingMore
+                                        ? const SizedBox(
+                                            width: 14,
+                                            height: 14,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(Icons.expand_more_rounded,
+                                            size: 18),
+                                    label: Text(_isLoadingMore
+                                        ? 'Загрузка…'
+                                        : 'Загрузить ещё'),
+                                  ),
+                                ],
+                              ),
+                            );
+                          }
                           final d = _items[i];
                           final debt = (d['debt_end'] as num?)?.toDouble() ?? 0;
+                          final charged =
+                              (d['charged_total'] as num?)?.toDouble() ?? 0;
                           final color = debt > 0 ? red : green;
                           return IosGlassCard(
                             padding: const EdgeInsets.symmetric(
@@ -443,7 +552,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        'Л/С: ${d['account_number']} · Начисл: ${(d['charged_total'] as num?)?.toStringAsFixed(0) ?? 0} ₽',
+                                        'Л/С: ${d['account_number']} · Начисл: ${formatRub(charged, trimZeroCents: true)}',
                                         style: TextStyle(
                                           fontSize: 11.5,
                                           color: cs.onSurface.withAlpha(140),
@@ -454,7 +563,7 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
-                                  '${debt.toStringAsFixed(0)} ₽',
+                                  formatRub(debt, trimZeroCents: true),
                                   style: TextStyle(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w700,

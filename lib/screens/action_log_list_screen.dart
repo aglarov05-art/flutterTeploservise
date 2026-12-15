@@ -53,7 +53,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   String _searchQuery = '';
 
   static const List<_EntityOption> _entityOptions = [
-    _EntityOption('Все', null),
+    _EntityOption('Все объекты', null),
     _EntityOption('Котельные', 'boiler_house'),
     _EntityOption('Дома', 'saved_location'),
     _EntityOption('Инциденты', 'incident'),
@@ -69,7 +69,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
   ];
 
   static const List<_EntityOption> _actionOptions = [
-    _EntityOption('Все', null),
+    _EntityOption('Все действия', null),
     _EntityOption('Вход', 'login'),
     _EntityOption('Выход', 'logout'),
     _EntityOption('Создание', 'create'),
@@ -478,180 +478,238 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
           ),
           const SizedBox(width: 12),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(106),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-                child: IosSearchBar(
-                  controller: _searchController,
-                  hintText: 'Поиск по журналу...',
-                  onChanged: (text) {
-                    _searchDebounce?.cancel();
-                    _searchDebounce = Timer(const Duration(milliseconds: 400), () {
-                      final trimmed = text.trim();
-                      if (trimmed != _searchQuery) {
-                        setState(() => _searchQuery = trimmed);
-                        _resetAndLoad();
-                      }
-                    });
-                  },
-                  onClear: () {
-                    _searchDebounce?.cancel();
-                    setState(() => _searchQuery = '');
-                    _resetAndLoad();
-                  },
-                  onSubmitted: () {
-                    _searchDebounce?.cancel();
-                    final trimmed = _searchController.text.trim();
-                    if (trimmed != _searchQuery) {
-                      setState(() => _searchQuery = trimmed);
-                      _resetAndLoad();
-                    }
-                  },
-                ),
-              ),
-              _buildFilterBar(usersAsync),
-            ],
-          ),
-        ),
       ),
-      body: _isLoading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.error_outline,
-                            size: 48, color: AppTheme.red(context)),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Ошибка загрузки журнала:\n$_error',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onSurface
-                                .withAlpha(180),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+            child: IosSearchBar(
+              controller: _searchController,
+              hintText: 'Поиск по журналу...',
+              onChanged: (text) {
+                _searchDebounce?.cancel();
+                _searchDebounce = Timer(const Duration(milliseconds: 400), () {
+                  final trimmed = text.trim();
+                  if (trimmed != _searchQuery) {
+                    setState(() => _searchQuery = trimmed);
+                    _resetAndLoad();
+                  }
+                });
+              },
+              onClear: () {
+                _searchDebounce?.cancel();
+                setState(() => _searchQuery = '');
+                _resetAndLoad();
+              },
+              onSubmitted: () {
+                _searchDebounce?.cancel();
+                final trimmed = _searchController.text.trim();
+                if (trimmed != _searchQuery) {
+                  setState(() => _searchQuery = trimmed);
+                  _resetAndLoad();
+                }
+              },
+            ),
+          ),
+          _buildFilterBar(usersAsync),
+          Expanded(
+            child: _isLoading
+                ? const Center(child: CircularProgressIndicator())
+                : _error != null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.error_outline,
+                                  size: 48, color: AppTheme.red(context)),
+                              const SizedBox(height: 12),
+                              Text(
+                                'Ошибка загрузки журнала:\n$_error',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurface
+                                      .withAlpha(180),
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              ElevatedButton(
+                                onPressed: _resetAndLoad,
+                                child: const Text('Повторить'),
+                              ),
+                            ],
                           ),
                         ),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          onPressed: _resetAndLoad,
-                          child: const Text('Повторить'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : _buildLogList(),
-    );
-  }
-
-  Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Row(
-        children: [
-          // Entity type filter
-          _buildDropdown<String?>(
-            value: _selectedEntityType,
-            items: _entityOptions.map((o) {
-              return DropdownMenuItem<String?>(
-                value: o.value,
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              _selectedEntityType = v;
-              _resetAndLoad();
-            },
-            hint: 'Тип объекта',
-          ),
-          const SizedBox(width: 8),
-          // Action type filter
-          _buildDropdown<String?>(
-            value: _selectedActionType,
-            items: _actionOptions.map((o) {
-              return DropdownMenuItem<String?>(
-                value: o.value,
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              _selectedActionType = v;
-              _resetAndLoad();
-            },
-            hint: 'Действие',
-          ),
-          const SizedBox(width: 8),
-          // User filter
-          usersAsync.whenOrNull(
-                data: (users) {
-                  final items = <DropdownMenuItem<int?>>[
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('Все', style: TextStyle(fontSize: 13)),
-                    ),
-                    ...users.map((u) => DropdownMenuItem<int?>(
-                          value: u.id,
-                          child: Text(u.displayName,
-                              style: const TextStyle(fontSize: 13)),
-                        )),
-                  ];
-                  return _buildDropdown<int?>(
-                    value: _selectedUserId,
-                    items: items,
-                    onChanged: (v) {
-                      _selectedUserId = v;
-                      _resetAndLoad();
-                    },
-                    hint: 'Пользователь',
-                  );
-                },
-              ) ??
-              const SizedBox.shrink(),
-          const SizedBox(width: 8),
-          // Period filter (always placed AFTER Entity/Action/User so index order stays stable)
-          _buildDropdown<String>(
-            value: _selectedPeriod,
-            items: _periodOptions.map((o) {
-              return DropdownMenuItem<String>(
-                value: o.value,
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              if (v != null && v != _selectedPeriod) {
-                setState(() => _selectedPeriod = v);
-                _resetAndLoad();
-              }
-            },
-            hint: 'Период',
-            isActiveOverride: _selectedPeriod != 'all',
+                      )
+                    : _buildLogList(),
           ),
         ],
       ),
     );
   }
 
+  int get _activeFilterCount =>
+      (_selectedEntityType != null ? 1 : 0) +
+      (_selectedActionType != null ? 1 : 0) +
+      (_selectedUserId != null ? 1 : 0) +
+      (_selectedPeriod != 'all' ? 1 : 0) +
+      (_searchQuery.isNotEmpty ? 1 : 0);
+
+  void _resetAllFilters() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    setState(() {
+      _selectedEntityType = null;
+      _selectedActionType = null;
+      _selectedUserId = null;
+      _selectedPeriod = 'all';
+      _searchQuery = '';
+    });
+    _resetAndLoad();
+  }
+
+  Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
+    final activeCount = _activeFilterCount;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 6),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 520;
+          final itemWidth = narrow ? (constraints.maxWidth - 8) / 2 : 196.0;
+          final userDropdown = usersAsync.whenOrNull(
+            data: (users) {
+              final items = <DropdownMenuItem<int?>>[
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('Все сотрудники', style: TextStyle(fontSize: 13)),
+                ),
+                ...users.map((u) => DropdownMenuItem<int?>(
+                      value: u.id,
+                      child: Text(
+                        u.displayName,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    )),
+              ];
+              return _buildDropdown<int?>(
+                width: itemWidth,
+                value: _selectedUserId,
+                items: items,
+                onChanged: (v) {
+                  setState(() => _selectedUserId = v);
+                  _resetAndLoad();
+                },
+                hint: 'Сотрудник',
+                activePrefix: 'Сотр.: ',
+              );
+            },
+          );
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  _buildDropdown<String?>(
+                    width: itemWidth,
+                    value: _selectedEntityType,
+                    items: _entityOptions.map((o) {
+                      return DropdownMenuItem<String?>(
+                        value: o.value,
+                        child: Text(o.label, style: const TextStyle(fontSize: 13)),
+                      );
+                    }).toList(),
+                    onChanged: (v) {
+                      setState(() => _selectedEntityType = v);
+                      _resetAndLoad();
+                    },
+                    hint: 'Объект',
+                    activePrefix: 'Объект: ',
+                  ),
+                  _buildDropdown<String?>(
+                    width: itemWidth,
+                    value: _selectedActionType,
+                    items: _actionOptions.map((o) {
+                      return DropdownMenuItem<String?>(
+                        value: o.value,
+                        child: Text(o.label, style: const TextStyle(fontSize: 13)),
+                      );
+                    }).toList(),
+                    onChanged: (v) {
+                      setState(() => _selectedActionType = v);
+                      _resetAndLoad();
+                    },
+                    hint: 'Действие',
+                    activePrefix: 'Действие: ',
+                  ),
+                  ?userDropdown,
+                  _buildDropdown<String>(
+                    width: itemWidth,
+                    value: _selectedPeriod,
+                    items: _periodOptions.map((o) {
+                      return DropdownMenuItem<String>(
+                        value: o.value,
+                        child: Text(o.label, style: const TextStyle(fontSize: 13)),
+                      );
+                    }).toList(),
+                    onChanged: (v) {
+                      if (v != null && v != _selectedPeriod) {
+                        setState(() => _selectedPeriod = v);
+                        _resetAndLoad();
+                      }
+                    },
+                    hint: 'Период',
+                    activePrefix: 'Период: ',
+                    isActiveOverride: _selectedPeriod != 'all',
+                  ),
+                ],
+              ),
+              if (activeCount > 0) ...[
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    IosStatusPill(
+                      label: 'Активных фильтров: $activeCount',
+                      color: AppTheme.accent(context),
+                    ),
+                    const Spacer(),
+                    TextButton(
+                      key: const Key('action_log_reset_filters_btn'),
+                      onPressed: _resetAllFilters,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text('Сбросить'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   Widget _buildDropdown<T>({
+    required double width,
     required T value,
     required List<DropdownMenuItem<T>> items,
     required ValueChanged<T?> onChanged,
     required String hint,
+    String? activePrefix,
     bool? isActiveOverride,
   }) {
     final isActive = isActiveOverride ?? (value != null);
     final accent = AppTheme.accent(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+      width: width,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: isActive
             ? accent.withAlpha(26)
@@ -664,6 +722,28 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<T>(
+          isExpanded: true,
+          selectedItemBuilder: (context) => [
+            for (final item in items)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: DefaultTextStyle.merge(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  child: (isActive &&
+                          activePrefix != null &&
+                          item.value == value &&
+                          item.child is Text)
+                      ? Text(
+                          '$activePrefix${(item.child as Text).data ?? ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : item.child,
+                ),
+              ),
+          ],
+          itemHeight: null,
           value: value,
           items: items,
           onChanged: onChanged,
@@ -694,10 +774,16 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
 
   Widget _buildLogListFrom(List<ActionLogEntry> logs) {
     if (logs.isEmpty) {
-      return const IosEmptyState(
+      return IosEmptyState(
         icon: Icons.history_rounded,
         title: 'Журнал действий пуст',
         subtitle: 'По выбранным фильтрам записей не найдено',
+        action: _activeFilterCount > 0
+            ? TextButton(
+                onPressed: _resetAllFilters,
+                child: const Text('Сбросить фильтры'),
+              )
+            : null,
       );
     }
 

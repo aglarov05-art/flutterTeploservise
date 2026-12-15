@@ -3026,15 +3026,27 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
     final hasSession = _session != null;
     final disputedRem = _session?.stats.disputedRemaining ?? 0;
+    final compact = MediaQuery.sizeOf(context).width < 520;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
         backgroundColor: Theme.of(context).scaffoldBackgroundColor,
         surfaceTintColor: Colors.transparent,
-        title: const Text('Сравнение адресов'),
+        title: Text('Сравнение адресов', maxLines: 2,
+            style: compact ? const TextStyle(fontSize: 17) : null),
         actions: [
-          Padding(
+          if (compact)
+            IconButton(
+              key: const ValueKey('open_settings_sheet_btn'),
+              tooltip: 'Настройки и словарь',
+              onPressed: _openSettingsSheet,
+              icon: Badge(
+                isLabelVisible: _hasAnyIntegrationConfigured,
+                child: const Icon(Icons.settings_outlined),
+              ),
+            )
+          else Padding(
             padding: const EdgeInsets.only(right: 6),
             child: TextButton.icon(
               key: const ValueKey('open_settings_sheet_btn'),
@@ -3065,7 +3077,31 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       ),
       body: Column(
         children: [
-          StepHeader(
+          if (compact)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                style: SegmentedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 5)),
+                segments: [
+                  for (final (index, label) in const ['Списки', 'Проверка', 'Отчёт'].indexed)
+                    ButtonSegment(
+                      value: index,
+                      enabled: index == 0 || hasSession,
+                      label: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(index == 1 && disputedRem > 0 ? '2 · $disputedRem' : '${index + 1}'),
+                          Text(label, style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                ],
+                selected: {_currentStep},
+                onSelectionChanged: (value) => _setCurrentStep(value.first),
+              ),
+            )
+          else StepHeader(
             currentStep: _currentStep,
             hasSession: hasSession,
             remainingToCheck: disputedRem,

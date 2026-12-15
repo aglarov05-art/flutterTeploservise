@@ -41,6 +41,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
   // Множественный выбор для пакетного удаления.
   bool _selectionMode = false;
+  bool _deletingSelected = false;
   final Set<int> _selectedIds = {};
 
   final ScrollController _scrollController = ScrollController();
@@ -362,86 +363,178 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     }
   }
 
-  Future<void> _bulkDelete() async {
-    if (_selectedIds.isEmpty) return;
-
-    final confirmed = await _showSimpleConfirm(
-      'Удалить ${_selectedIds.length} адресов?',
-      'Адреса со связанными данными потребуют отдельного подтверждения.',
-    );
-    if (confirmed != true || !mounted) return;
-
-    try {
-      final svc = ref.read(locationServiceProvider);
-
-      // 1. Первый проход — без force. Пустые удалятся, занятые пропустятся.
-      final result = await svc.bulkDeleteLocations(_selectedIds.toList());
-      final deleted = result['deleted'] as int? ?? 0;
-      final skippedList = (result['skipped'] as List?) ?? [];
-
-      if (skippedList.isNotEmpty && mounted) {
-        // 2. Есть пропущенные — предлагаем force-удаление.
-        final skippedIds = skippedList
-            .map((e) => (e as Map)['id'] as int)
-            .toList();
-        final forceConfirm = await showIosConfirmDialog(
-          context,
-          title: '⚠️ Дома с данными',
-          message: 'Удалено: $deleted\n'
-              'Пропущено: ${skippedList.length} (есть ЛС/тарифы)\n\n'
-              'Удалить пропущенные вместе со всеми данными? '
-              'Это безвозвратно.',
-          cancelLabel: 'Оставить',
-          confirmLabel: 'Удалить всё',
-          isDestructive: true,
-          icon: Icons.warning_amber_rounded,
-        );
-
-        if (forceConfirm && mounted) {
-          final forceResult = await svc.bulkDeleteLocations(
-            skippedIds, force: true,
-          );
-          if (!mounted) return;
-          final forceDeleted = forceResult['deleted'] as int? ?? 0;
-
-          setState(() {
-            _selectionMode = false;
-            _selectedIds.clear();
-          });
-          _loadLocations();
-
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(
-                '🗑️ Удалено: ${deleted + forceDeleted}',
+  Future<bool> _deleteReview(
+    String title,
+    List<String> lines, {
+    String? action,
+    String cancel = 'Отмена',
+    bool destructive = true,
+  }) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            title: Text(title),
+            content: Text(lines.join('\n')),
+            actions: [
+              if (action != null)
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(cancel)),
+              FilledButton(
+                style: action == null || !destructive
+                    ? null
+                    : FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(action ?? 'Закрыть'),
               ),
-              backgroundColor: AppTheme.green(context),
-              duration: const Duration(seconds: 4),
-            ));
+            ],
+          ),
+        ) ??
+        false;
+  }
+
+  Future<void> _bulkDelete() async {
+    if (_selectedIds.isEmpty || _deletingSelected) return;
+    // Подтверждение относится к конкретным адресам, даже при обновлении списка.
+    final selected = {
+      for (final house in _locations)
+        if (_selectedIds.contains(house.id)) house.id: house,
+    };
+    if (selected.length != _selectedIds.length) {
+      _showError('Список изменился. Выберите адреса заново.');
+      return;
+    }
+    final linked = <String>[];
+    final other = <String>[];
+    for (final house in selected.values) {
+      final label = '${house.name} (№ ${house.id})';
+      if (house.canDelete == false ||
+          (house.accountsCount ?? 0) > 0 ||
+          (house.tariffsCount ?? 0) > 0) {
+        linked.add('$label — ${_buildBlockerText(house)}');
+      } else {
+        other.add(label);
+      }
+    }
+    final confirmed = await _deleteReview('Проверьте адреса (${selected.length})', [
+      'Сервер сразу удалит дома без связанных данных. Для остальных потребуется отдельное подтверждение. Отмена второго шага не вернёт удалённые дома.',
+      if (other.isNotEmpty) ...['\nВ списке связи не указаны (${other.length})', ...other],
+      if (linked.isNotEmpty) ...['\nИзвестны связи (${linked.length})', ...linked],
+    ], action: 'Удалить без связей');
+    if (!confirmed || !mounted || _deletingSelected) return;
+    if (_selectedIds.length != selected.length ||
+        !_selectedIds.containsAll(selected.keys) ||
+        _locations.any((h) => selected.containsKey(h.id) && selected[h.id]!.name != h.name)) {
+      _showError('Список изменился. Проверьте адреса ещё раз.');
+      return;
+    }
+
+    final errors = <String>[];
+    final skipped = <int, String>{};
+    var deleted = 0;
+    var firstConfirmed = false;
+    String? failure;
+    var pending = <int>[];
+    final svc = ref.read(locationServiceProvider);
+    Future<void> run(List<int> ids, {bool force = false}) async {
+      pending = ids;
+      final result = await svc.bulkDeleteLocations(ids, force: force);
+      final count = result['deleted'] as int;
+      final remaining = ids.toSet();
+      for (final key in ['errors', 'skipped']) {
+        for (final row in result[key] as List? ?? const []) {
+          final id = row['id'] as int;
+          // Не предлагаем повторное удаление для постороннего адреса.
+          if (!remaining.remove(id)) {
+            throw const FormatException('Проверьте список адресов после обновления.');
           }
-          return;
+          final name = row['name'] ?? selected[id]!.name;
+          if (key == 'errors') {
+            errors.add('№ $id · $name — ${row['error'] ?? 'ошибка удаления'}');
+          } else {
+            skipped[id] = '№ $id · $name — ${row['reason'] ?? _buildBlockerText(selected[id]!)}';
+          }
         }
       }
+      if (count < 0 || count > remaining.length) {
+        throw const FormatException('Сервер вернул противоречивый итог.');
+      }
+      deleted += count;
+      pending = [];
+    }
 
+    setState(() => _deletingSelected = true);
+    try {
+      await run(selected.keys.toList());
+      firstConfirmed = true;
       if (!mounted) return;
-      // Без force-retry — просто показываем результат первого прохода.
-      setState(() {
-        _selectionMode = false;
-        _selectedIds.clear();
-      });
-      _loadLocations();
-
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('🗑️ Удалено: $deleted, пропущено: ${skippedList.length}'),
-          backgroundColor: skippedList.isNotEmpty
-              ? AppTheme.orange(context)
-              : AppTheme.green(context),
-          duration: const Duration(seconds: 4),
-        ));
+      if (skipped.isNotEmpty) {
+        final force = await _deleteReview(
+          'Дома со связанными данными',
+          [
+            'Уже удалено $deleted из ${selected.length}. Это действие нельзя отменить.',
+            '\nУдалить ещё ${skipped.length} вместе со связанными данными? Лицевые счета, начисления и оплаты будут утрачены безвозвратно.',
+            ...skipped.values,
+            if (errors.isNotEmpty) ...['\nОшибки первого шага', ...errors],
+          ],
+          cancel: 'Оставить',
+          action: 'Удалить ${skipped.length}',
+        );
+        if (!mounted) return;
+        if (force) {
+          final retry = skipped.keys.toList();
+          skipped.clear();
+          await run(retry, force: true);
+        }
       }
     } catch (e) {
-      _showError(e);
+      failure = e is FormatException ? e.message : _dioMessage(e);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _deletingSelected = false;
+          if (firstConfirmed) _selectedIds.removeAll(selected.keys);
+          _selectionMode = _selectedIds.isNotEmpty;
+        });
+        if (firstConfirmed) _loadLocations();
+      }
+    }
+
+    if (!mounted) return;
+    if (!firstConfirmed) {
+      // После разрыва связи сервер мог успеть завершить операцию. Не
+      // повторяем запись и не снимаем выбор до сверки с актуальным списком.
+      final refresh = await _deleteReview(
+        'Результат удаления неизвестен',
+        [
+          'Нет подтверждения по адресам (${selected.length}). '
+              'Перед повторным удалением обновите список и сверьте выбор.',
+          ?failure,
+          for (final house in selected.values) '${house.name} (№ ${house.id})',
+        ],
+        action: 'Обновить список',
+        cancel: 'Закрыть',
+        destructive: false,
+      );
+      if (refresh && mounted) await _loadLocations(preserveWindow: true);
+      return;
+    }
+    final unknown = selected.length - deleted - skipped.length - errors.length;
+    final total = 'Удалено $deleted из ${selected.length}';
+    if (failure != null || deleted != selected.length) {
+      await _deleteReview('Итог удаления', [
+        unknown > 0 ? '$total по подтверждённым ответам.' : total,
+        ?failure,
+        if (unknown > 0) 'Нет подтверждения по адресам ($unknown). Проверьте обновлённый список.',
+        if (pending.length == unknown)
+          for (final id in pending) '${selected[id]!.name} (№ $id)',
+        if (skipped.isNotEmpty) ...['\nПропущено ${skipped.length}', ...skipped.values],
+        if (errors.isNotEmpty) ...['\nОшибки (${errors.length})', ...errors],
+      ]);
+    } else {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(total), backgroundColor: AppTheme.green(context)));
     }
   }
 
@@ -595,7 +688,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
-        leading: _selectionMode
+        leading: _selectionMode && !_deletingSelected
             ? Center(
                 child: IosCircleIconButton(
                   icon: Icons.close_rounded,
@@ -610,12 +703,14 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
               )
             : null,
         title: Text(
-          _selectionMode
-              ? 'Выбрано: ${_selectedIds.length}'
-              : 'База адресов',
+          _deletingSelected
+              ? 'Удаление…'
+              : _selectionMode
+                  ? 'Выбрано: ${_selectedIds.length}'
+                  : 'База адресов',
         ),
         actions: [
-          if (_selectionMode && _selectedIds.isNotEmpty) ...[
+          if (!_deletingSelected && _selectionMode && _selectedIds.isNotEmpty) ...[
             // Массовая правка сведений ГИС: состояние, стадия, часовая
             // зона и признаки собственности у домов одной организации
             // совпадают, а заполнялись по карточке на дом.
@@ -633,7 +728,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             ),
             const SizedBox(width: 12),
           ],
-          if (!_selectionMode) ...[
+          if (!_deletingSelected && !_selectionMode) ...[
             if (hasRso)
               IosCircleIconButton(
                 icon: Icons.domain_disabled_outlined,
@@ -656,7 +751,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           ],
         ],
       ),
-      body: Center(
+      body: AbsorbPointer(
+        absorbing: _deletingSelected,
         child: IosAdaptiveBody(
           child: Column(
             children: [

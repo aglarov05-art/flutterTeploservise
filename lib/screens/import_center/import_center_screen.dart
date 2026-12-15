@@ -90,6 +90,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   // Общие параметры
   final _scrollController = ScrollController();
+  final _activeStepKey = GlobalKey();
+  final _gisKindFieldKey = GlobalKey<FormFieldState<String>>();
   int? _selectedBoilerHouseId;
 
   // Параметры Шага 2 (таблица ЛС)
@@ -230,7 +232,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           file2: secondFile,
           selectedPeriod: _periodStr,
         );
-    if (!mounted) return;
+    if (!mounted || _scenario != ImportScenario.billingXls ||
+        !identical(mainFile, _files.values.firstOrNull) || !identical(secondFile, _xlsFile2)) {
+      return;
+    }
     if (res == null) {
       setState(() => _inspectingXls = false);
       return;
@@ -464,10 +469,40 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     });
   }
 
-  void _switchScenario(ImportScenario next) {
+  Future<bool> _confirmSourceChange(String destination) async {
+    if (_files.isEmpty && _xlsFile2 == null && _result == null && _dumpPreview == null) {
+      return true;
+    }
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Сменить источник импорта?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('При переходе к «$destination» выбор файлов и результаты проверки будут сброшены. Исходные файлы останутся на устройстве.'),
+            const SizedBox(height: 8),
+            for (final file in _files.values) Text('• ${file.name}'),
+            if (_xlsFile2 != null) Text('• ${_xlsFile2!.name}'),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Перейти')),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _switchScenario(ImportScenario next) async {
     if (_busy || next == _scenario) return;
+    if (!await _confirmSourceChange(next.title) || !mounted || _busy) return;
     setState(() {
       _scenario = next;
+      _inspectingXls = false;
       _files.clear();
       _xlsFile2 = null;
       _periodAutoDetected = false;
@@ -489,7 +524,27 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     if (_scrollController.hasClients) {
       _scrollController.jumpTo(0);
     }
+    _revealActiveStep();
     _loadSavedForScenario(next);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _revealActiveStep();
+  }
+
+  void _revealActiveStep() {
+    if (widget.lockedSingleScenario) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final chip = _activeStepKey.currentContext;
+      if (!mounted || chip == null) return;
+      // У переносимой строки шагов (Wrap) нет горизонтальной прокрутки.
+      Scrollable.maybeOf(chip, axis: Axis.horizontal)?.position.ensureVisible(
+        chip.findRenderObject()!,
+        alignment: 0.85,
+      );
+    });
   }
 
   String _boilerName(int? id) {
@@ -1575,42 +1630,100 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
     final title = widget.customTitle ?? 'Центр импорта данных';
 
+    final tools = <IconButton>[
+      if (canMeterGis)
+        IconButton(
+          key: const Key('import_center_meters_gis_btn'),
+          tooltip: 'Импорт / экспорт ПУ (ГИС ЖКХ)',
+          icon: const Icon(Icons.speed_rounded),
+          onPressed: () => showMeterGisExchangeSheet(
+            context,
+            initialTab: 1,
+          ),
+        ),
+      if (canScanReconcile || canReadReconcile)
+        IconButton(
+          key: const Key('import_center_reconcile_btn'),
+          tooltip: 'Сверка по чекам',
+          icon: const Icon(Icons.document_scanner_rounded),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const ReceiptReconcileScreen(),
+            ),
+          ),
+        ),
+      if (canReadReconcile)
+        IconButton(
+          key: const Key('import_center_diagnostics_btn'),
+          tooltip: 'Диагностика аномалий базы',
+          icon: const Icon(Icons.health_and_safety_outlined),
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => const ReceiptDiagnosticsScreen(),
+            ),
+          ),
+        ),
+    ];
+    final compact = MediaQuery.sizeOf(context).width < 520;
+    final activeStepLabel = switch (_scenario.stepIndex) {
+      0 => 'Этап 1 из 5 · МКД',
+      1 => 'Этап 2 из 5 · Лицевые счета',
+      2 => 'Этап 3 из 5 · ГИС Портал',
+      3 => 'Этап 4 из 5 · Начисления XLS',
+      _ => 'Этап 5 из 5 · Миграция БД',
+    };
     return Scaffold(
       appBar: AppBar(
-        title: Text(title),
+        title: widget.lockedSingleScenario
+            ? Text(
+                title,
+                maxLines: 2,
+                style: compact ? const TextStyle(fontSize: 18) : null,
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: compact ? const TextStyle(fontSize: 16.5) : null,
+                  ),
+                  Text(
+                    activeStepLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
         actions: [
-          if (canMeterGis)
-            IconButton(
-              key: const Key('import_center_meters_gis_btn'),
-              tooltip: 'Импорт / экспорт ПУ (ГИС ЖКХ)',
-              icon: const Icon(Icons.speed_rounded),
-              onPressed: () => showMeterGisExchangeSheet(
-                context,
-                initialTab: 1,
-              ),
-            ),
-          if (canScanReconcile || canReadReconcile)
-            IconButton(
-              key: const Key('import_center_reconcile_btn'),
-              tooltip: 'Сверка по чекам',
-              icon: const Icon(Icons.document_scanner_rounded),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const ReceiptReconcileScreen(),
-                ),
-              ),
-            ),
-          if (canReadReconcile)
-            IconButton(
-              key: const Key('import_center_diagnostics_btn'),
-              tooltip: 'Диагностика аномалий базы',
-              icon: const Icon(Icons.health_and_safety_outlined),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const ReceiptDiagnosticsScreen(),
-                ),
-              ),
-            ),
+          if (compact && tools.isNotEmpty)
+            PopupMenuButton<IconButton>(
+              tooltip: 'Другие инструменты импорта',
+              onSelected: (tool) => tool.onPressed?.call(),
+              itemBuilder: (_) => [
+                for (final tool in tools)
+                  PopupMenuItem(
+                    value: tool,
+                    key: tool.key,
+                    child: Row(
+                      children: [
+                        tool.icon,
+                        const SizedBox(width: 12),
+                        Expanded(child: Text(tool.tooltip!)),
+                      ],
+                    ),
+                  ),
+              ],
+            )
+          else
+            ...tools,
           if (_scenario == ImportScenario.billingXls)
             IconButton(
               tooltip: 'История импортов',
@@ -1625,12 +1738,12 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             controller: _scrollController,
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
             children: [
-              if (_overview != null) ...[
-                _overviewBanner(_overview!, cs, accent),
-                const SizedBox(height: 12),
-              ],
               if (!widget.lockedSingleScenario) ...[
                 _stepPipelineBar(cs, accent),
+                const SizedBox(height: 12),
+              ],
+              if (_overview != null) ...[
+                _overviewBanner(_overview!, cs, accent),
                 const SizedBox(height: 12),
               ],
               if (_scenario == ImportScenario.accountsTable ||
@@ -1648,10 +1761,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               const SizedBox(height: 12),
               if (!_busy)
                 OfflineImportChecks(
+                  key: ValueKey((_scenario, _gisExtraKind)),
                   scenario: _scenario, kind: _gisExtraKind,
                   lockedLocationId: widget.lockedLocationId,
-                  onOpen: (files, second, period) {
+                  onOpen: (files, second, period) async {
+                    if (!await _confirmSourceChange('Сохранённая проверка') || !mounted || _busy) {
+                      return;
+                    }
                     setState(() {
+                      _inspectingXls = false;
+                      _xlsInspect = null;
+                      _autoSwapNotice = null;
                       _files
                         ..clear()
                         ..addEntries(files.map((f) => MapEntry(f.key, f)));
@@ -1873,22 +1993,26 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     ];
     final currentStep = _scenario.stepIndex;
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (final step in steps)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: ChoiceChip(
-                key: ValueKey('import_step_${step.$1}'),
-                selected: currentStep == step.$1,
-                label: Text(step.$2, style: const TextStyle(fontSize: 12.5)),
-                onSelected: _busy ? null : (_) => _switchScenario(step.$3),
-              ),
+    return Wrap(
+      key: const PageStorageKey('import_step_bar'),
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final step in steps)
+          KeyedSubtree(
+            key: currentStep == step.$1 ? _activeStepKey : null,
+            child: ChoiceChip(
+              key: ValueKey('import_step_${step.$1}'),
+              selected: currentStep == step.$1,
+              label: Text(step.$2, style: const TextStyle(fontSize: 12.5)),
+              onSelected: _busy
+                  ? null
+                  : (selected) {
+                      if (selected) _switchScenario(step.$3);
+                    },
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -2034,6 +2158,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                                 _files.remove(entry.key);
                                 if (_scenario == ImportScenario.billingXls) {
                                   _applyAutoPeriodFromMainXls();
+                                  _inspectingXls = false;
                                   _xlsInspect = null;
                                   _autoSwapNotice = null;
                                 }
@@ -2057,12 +2182,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   child: OutlinedButton.icon(
                     onPressed: _busy ? null : _pickXlsFile2,
                     icon: const Icon(Icons.post_add_rounded, size: 18),
-                    label: Text(
-                      _xlsFile2 == null
-                          ? 'Реестр оплат BD9GISTO / 2BD9GISTOODN (необязательно)'
-                          : _xlsFile2!.name,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    label: Text(_xlsFile2?.name ?? 'Реестр оплат'),
                   ),
                 ),
                 if (_xlsFile2 != null) ...[
@@ -2077,6 +2197,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         : () {
                             setState(() {
                               _xlsFile2 = null;
+                              _inspectingXls = false;
                               _xlsInspect = null;
                               _autoSwapNotice = null;
                               _invalidatePreview();
@@ -2088,6 +2209,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   ),
                 ],
               ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Необязательно · BD9GISTO или 2BD9GISTOODN',
+              style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
         ],
@@ -2473,7 +2599,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           DropdownButtonFormField<String>(
+            key: _gisKindFieldKey,
             initialValue: _gisExtraKind,
+            isExpanded: true,
             decoration: const InputDecoration(
               labelText: 'Тип шаблона ГИС ЖКХ',
               border: OutlineInputBorder(),
@@ -2485,14 +2613,20 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             ],
             onChanged: (_busy || widget.lockedSingleScenario)
                 ? null
-                : (v) {
-                    if (v != null) {
-                      setState(() {
-                        _gisExtraKind = v;
-                        _invalidatePreview();
-                        _error = null;
-                      });
+                : (v) async {
+                    if (v == null || v == _gisExtraKind) return;
+                    final label = _gisExtraKinds.firstWhere((k) => k.$1 == v).$2;
+                    if (!await _confirmSourceChange(label)) {
+                      _gisKindFieldKey.currentState?.reset();
+                      return;
                     }
+                    if (!mounted) return;
+                    setState(() {
+                      _gisExtraKind = v;
+                      _files.clear();
+                      _invalidatePreview();
+                      _error = null;
+                    });
                   },
           ),
           if (_gisExtraKind == 'appeals') ...[

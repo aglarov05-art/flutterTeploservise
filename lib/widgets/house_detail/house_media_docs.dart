@@ -358,9 +358,11 @@ class _HousePhotosCardState extends ConsumerState<HousePhotosCard> {
           ),
           const SizedBox(height: 4),
           Text(
-            _isDesktop
-                ? 'Выберите изображение с компьютера'
-                : 'Сделайте снимок или выберите из галереи',
+            !canUpload
+                ? 'Фотографии этого дома ещё не добавлены'
+                : (kIsWeb || _isDesktop)
+                    ? 'Выберите файл изображения с компьютера'
+                    : 'Сделайте снимок или выберите из галереи',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 12,
@@ -1040,13 +1042,18 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
 
     final (icon, iconColor) = _fileVisual(context, contentType);
     final sizeStr = _formatSize(fileSize);
-    final metaLine =
-        typeLabel.isNotEmpty ? '$typeLabel • $sizeStr' : sizeStr;
+    final filename = (doc['filename'] as String? ?? '').trim();
+    final extMatch = RegExp(r'\.([a-zA-Z0-9]{1,6})$').firstMatch(filename);
+    final extLabel = extMatch != null ? extMatch.group(1)!.toUpperCase() : '';
+    final metaParts = [
+      if (extLabel.isNotEmpty) extLabel,
+      if (typeLabel.isNotEmpty) typeLabel,
+      sizeStr,
+    ];
+    final metaLine = metaParts.join(' • ');
 
     return InkWell(
-      onTap: (downloadUrl.isEmpty || isBusy)
-          ? null
-          : () => _downloadDocument(doc),
+      onTap: isBusy ? null : () => _showDocumentPreviewDialog(doc),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
@@ -1064,7 +1071,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                 children: [
                   Text(
                     title,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: onSurface,
@@ -1073,6 +1080,18 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                       letterSpacing: -0.1,
                     ),
                   ),
+                  if (filename.isNotEmpty && filename != title) ...[
+                    const SizedBox(height: 1),
+                    Text(
+                      filename,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: onSurface.withAlpha(145),
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 2),
                   Text(
                     metaLine,
@@ -1087,10 +1106,10 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                     const SizedBox(height: 2),
                     Text(
                       description,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: onSurface.withAlpha(110),
+                        color: onSurface.withAlpha(115),
                         fontSize: 11.5,
                       ),
                     ),
@@ -1152,6 +1171,69 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  Future<void> _showDocumentPreviewDialog(Map<String, dynamic> doc) async {
+    final title =
+        (doc['title'] as String? ?? doc['filename'] as String? ?? 'Документ')
+            .trim();
+    final filename = (doc['filename'] as String? ?? '').trim();
+    final typeLabel = (doc['document_type_label'] as String? ?? '').trim();
+    final description = (doc['description'] as String? ?? '').trim();
+    final fileSize = (doc['file_size'] as num?)?.toInt() ?? 0;
+    final downloadUrl = (doc['download_url'] as String? ?? '').trim();
+    final sizeStr = _formatSize(fileSize);
+
+    await showDialog<void>(
+      context: context,
+      builder: (dlg) => AlertDialog(
+        scrollable: true,
+        title: Text(title, style: const TextStyle(fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (filename.isNotEmpty) ...[
+              Text(
+                'Файл: $filename',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Theme.of(dlg).colorScheme.onSurface,
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+            Text(
+              typeLabel.isNotEmpty ? '$typeLabel • $sizeStr' : 'Размер: $sizeStr',
+              style: TextStyle(
+                fontSize: 12.5,
+                color: Theme.of(dlg).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            if (description.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(description, style: const TextStyle(fontSize: 13.5)),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlg),
+            child: const Text('Закрыть'),
+          ),
+          if (downloadUrl.isNotEmpty)
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dlg);
+                _downloadDocument(doc);
+              },
+              icon: const Icon(Icons.download_rounded, size: 17),
+              label: const Text('Скачать'),
+            ),
+        ],
       ),
     );
   }

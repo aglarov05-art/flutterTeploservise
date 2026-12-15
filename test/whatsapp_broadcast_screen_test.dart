@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -67,6 +68,7 @@ void main() {
       String sessionStatus = 'disconnected';
       Map<String, dynamic>? lastCreatedCampaignPayload;
       bool syncResidentPhonesCalled = false;
+      var otherPages = 0;
       String? savedProxyStr;
 
       final allAccounts = [
@@ -203,8 +205,8 @@ void main() {
 
           return {
             'items': filtered,
-            'total': filtered.length,
-            'with_phone_count': filtered.length,
+            'total': filtered.length + otherPages,
+            'with_phone_count': filtered.length + otherPages,
             'debtors_count': filtered.length,
             'total_debt': filtered.fold<double>(
               0.0,
@@ -288,6 +290,19 @@ void main() {
       expect(find.byKey(const Key('wa_send_safe_btn')), findsOneWidget);
       expect(find.byKey(const Key('wa_send_instant_btn')), findsOneWidget);
 
+      otherPages = 250;
+      await tester.tap(find.byKey(const Key('wa_refresh_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_check_1')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Останется 1 из 252'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Checkbox>(find.byKey(const Key('wa_check_1'))).value, isTrue);
+      otherPages = 0;
+      await tester.tap(find.byKey(const Key('wa_refresh_btn')));
+      await tester.pumpAndSettle();
+
       // 1б. Выключаем тумблер «Выбрать всех» -> галочки сняты со всех, отправка заблокирована
       await tester.tap(find.byKey(const Key('wa_select_all_switch')));
       await tester.pumpAndSettle();
@@ -357,6 +372,19 @@ void main() {
       expect(find.text('Безопасная рассылка (1)'), findsOneWidget);
       expect(find.text('Мгновенно (1)'), findsOneWidget);
 
+      await tester.tap(find.byKey(const Key('wa_preset_10k_inf')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Вне фильтра: 1'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_send_safe_btn')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('ЛС WA001 · Иванов Иван'), findsOneWidget);
+      expect(find.text('Снять скрытых'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(lastCreatedCampaignPayload, isNull);
+      await tester.tap(find.byKey(const Key('wa_preset_all')));
+      await tester.pumpAndSettle();
+
       // Кнопка «Безопасная рассылка (1)» работает даже для 1 выбранного абонента (send_mode = two_step)
       await tester.tap(find.byKey(const Key('wa_send_safe_btn')));
       await tester.pumpAndSettle();
@@ -383,6 +411,15 @@ void main() {
 
       // 7. Кнопка «Подтянуть телефоны жильцов» вызывает sync-resident-phones
       await tester.tap(find.byKey(const Key('wa_sync_residents_btn')));
+      await tester.pumpAndSettle();
+      expect(syncResidentPhonesCalled, isFalse);
+      expect(find.textContaining('Для всей организации'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(syncResidentPhonesCalled, isFalse);
+      await tester.tap(find.byKey(const Key('wa_sync_residents_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_confirm_sync_residents_btn')));
       await tester.pumpAndSettle();
       expect(syncResidentPhonesCalled, isTrue);
 
@@ -1097,8 +1134,8 @@ void main() {
                 'period': 'Декабрь 2026',
               },
             ],
-            'total': 1,
-            'with_phone_count': 1,
+            'total': 314,
+            'with_phone_count': 314,
             'debtors_count': 1,
             'total_debt': 116798.81,
             'stats_month': '2026-12',
@@ -1208,6 +1245,17 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+
+      for (final size in const [Size(320, 568), Size(360, 740), Size(568, 300), Size(390, 844)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(find.text('Получателей: 314'), findsOneWidget);
+        expect(find.text('Безопасно').hitTestable(), findsOneWidget);
+        expect(find.text('Мгновенно').hitTestable(), findsOneWidget);
+        expect(find.text('По месяцам').hitTestable(), findsOneWidget);
+        expect(tester.getSize(find.byType(CustomScrollView).first).height, greaterThan(70));
+        expect(tester.takeException(), isNull);
+      }
 
       // 1. Вкладка «Получатели» отрендерилась без overflow на 390px (скроллим до карточки)
       await tester.scrollUntilVisible(
@@ -1415,6 +1463,12 @@ void main() {
       final dio = Dio(BaseOptions(baseUrl: 'http://test.local/api/v1'))
         ..httpClientAdapter = adapter;
 
+      final releaseReply = Completer<void>();
+      dio.interceptors.add(InterceptorsWrapper(onResponse: (response, handler) async {
+        if (response.requestOptions.path.endsWith('/reply')) await releaseReply.future;
+        handler.next(response);
+      }));
+
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -1453,8 +1507,12 @@ void main() {
         'Спасибо, свяжемся с собственником!',
       );
       await tester.tap(find.byKey(const Key('wa_dialog_reply_send_btn')));
+      await tester.pump();
+      await tester.enterText(find.byKey(const Key('wa_dialog_reply_input')), 'Следующий ответ');
+      releaseReply.complete();
       await tester.pumpAndSettle();
       expect(lastReplyText, 'Спасибо, свяжемся с собственником!');
+      expect(find.text('Следующий ответ'), findsOneWidget);
 
       await tester.tap(find.byKey(const Key('wa_apply_owner_phone_btn')));
       await tester.pumpAndSettle();

@@ -60,7 +60,7 @@ void main() {
     expect(find.textContaining('Тек. сбор: 62.5%'), findsOneWidget);
     expect(find.textContaining('Платили: 3/4 (75%)'), findsOneWidget);
     expect(find.textContaining('Поступ./Нач.: 238%'), findsOneWidget);
-    expect(find.textContaining('Хроники 6+ мес.: 1 ЛС'), findsOneWidget);
+    expect(find.textContaining('Хронический долг · 1 ЛС'), findsOneWidget);
     expect(find.textContaining('пост. 1 · верн. 2'), findsOneWidget);
   });
 
@@ -102,7 +102,7 @@ void main() {
     expect(find.text('75.0%'), findsOneWidget);
     expect(find.text('237.5%'), findsOneWidget);
     expect(find.textContaining('3 из 4 ЛС платили'), findsOneWidget);
-    expect(find.textContaining('Хронические должники (6+ мес. без оплаты): 1 ЛС'), findsOneWidget);
+    expect(find.textContaining('Хронический долг · 1 ЛС'), findsOneWidget);
   });
 
   testWidgets('DebtAgingSection отображает Парето, сроки неоплаты и сегменты дисциплины',
@@ -254,7 +254,7 @@ void main() {
 
     expect(find.text('Коротко о главном'), findsOneWidget);
     expect(find.textContaining('Приток к начислениям 210%'), findsOneWidget);
-    expect(find.textContaining('хронических неплательщиков'), findsOneWidget);
+    expect(find.textContaining('4 ЛС с хроническим долгом приходится 68% долга'), findsOneWidget);
     expect(find.textContaining('топ-10% самых крупных должников'), findsOneWidget);
   });
 
@@ -501,10 +501,15 @@ void main() {
       periodLabel: 'Март 2025 — Ноябрь 2026',
       locationName: 'Все дома',
       reportResult: {
+        'summary': {
+          'chronic_debtors_count': 1,
+          'chronic_debt_sum': 300,
+        },
         'collection_summary': {
           'unique_accounts': 218,
           'charged': 4049408.40,
           'paid': 2526212.55,
+          'chronic_debt_share': 75,
           'balance_adjustment': 50233.47,
           'court_ready_count': 42,
           'court_ready_sum': 1800000.0,
@@ -555,6 +560,10 @@ void main() {
     expect(bytes[2], 0xBF);
 
     final csvText = utf8.decode(bytes.sublist(3));
+    expect(csvText, contains('ЛС с хроническим долгом;1'));
+    expect(csvText, contains('Хронический долг;300'));
+    expect(csvText, contains('Доля хронического долга, %;75'));
+    expect(csvText, isNot(contains('Хронических (6+ мес.)')));
     expect(csvText, contains('Корр. сальдо;50233.47'));
     expect(csvText, contains('Канал: Реестры XLS/банк;2521964.55'));
     expect(csvText, contains('"Иванов; ""Семья"""'));

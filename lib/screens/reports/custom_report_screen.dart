@@ -419,28 +419,21 @@ class _CustomReportScreenState extends ConsumerState<CustomReportScreen>
               // ─── Пресеты ───
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      // Пресеты берутся из reportPresets: раньше список был
-                      // продублирован здесь, и добавление секции в модель
-                      // не попадало в кнопки.
-                      for (final entry in reportPresets.entries) ...[
-                        _presetChip(
-                          theme,
-                          isDark,
-                          entry.key.characters.first,
-                          entry.key.substring(entry.key.indexOf(' ') + 1),
-                          entry.value['keys'] ?? const [],
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      _presetChip(theme, isDark, '✅', 'Все', _sections.keys.toList()),
-                      const SizedBox(width: 8),
-                      _presetChip(theme, isDark, '❌', 'Сброс', []),
-                    ],
-                  ),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final entry in reportPresets.entries)
+                      _presetChip(
+                        theme,
+                        isDark,
+                        entry.key.characters.first,
+                        entry.key.substring(entry.key.indexOf(' ') + 1),
+                        entry.value['keys'] ?? const [],
+                      ),
+                    _presetChip(theme, isDark, '✅', 'Все', _sections.keys.toList()),
+                    _presetChip(theme, isDark, '❌', 'Сброс', []),
+                  ],
                 ),
               ),
 

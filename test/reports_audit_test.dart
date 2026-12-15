@@ -514,6 +514,55 @@ void main() {
     },
   );
 
+  final paymentTimes = {
+    'total': 4,
+    'rows': [
+      for (final (label, stamp, time) in [
+        ('Касса', DateTime(2026, 12, 15, 16, 50).toUtc().toIso8601String(), '13:50'),
+        ('После полуночи', DateTime(2026, 12, 16, 0, 15).toUtc().toIso8601String(), '21:15'),
+        ('Старый ответ', null, '13:10'),
+        ('Импорт', '2026-12-19T13:00:00Z', null),
+      ])
+        <String, dynamic>{
+          'channel': label == 'Импорт' ? 'xls_registry' : 'cashier',
+          'channel_label': label,
+          'date': '2026-12-15',
+          'created_at': stamp,
+          'time': time,
+          'amount': 1,
+        },
+    ],
+  };
+
+  testWidgets('Конструктор показывает время записи отдельно от даты оплаты', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: SingleChildScrollView(child: PaymentsRegisterSection(data: paymentTimes))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('15.12.2026 в 16:50'), findsOneWidget);
+    expect(find.text('15.12.2026 · запись 16.12.2026 00:15'), findsOneWidget);
+    expect(find.text('15.12.2026 · 13:10 (сервер, часовой пояс не указан)'), findsOneWidget);
+    expect(find.text('15.12.2026'), findsOneWidget);
+  });
+
+  test('Конструктор сохраняет дату оплаты и время записи в PDF и CSV', () async {
+    final result = {'payments_register': paymentTimes};
+    final csv = utf8.decode(await ReportExporter.exportCsvBytes(
+      reportResult: result, periodLabel: 'Декабрь 2026', locationName: 'Учебный дом',
+    ));
+    expect(csv, contains('2026-12-15;16:50;Касса'));
+    expect(csv, contains('2026-12-15;Запись 16.12.2026 00:15;После полуночи'));
+    expect(csv, contains('2026-12-15;13:10 (сервер, часовой пояс не указан);Старый ответ'));
+    expect(csv, contains('2026-12-15;;Импорт'));
+    final pdf = _readPdfText(await ReportExporter.exportPdfBytes(
+      reportResult: result, periodLabel: 'Декабрь 2026', locationName: 'Учебный дом',
+    ));
+    expect(pdf, contains('16:50'));
+    expect(pdf, contains('Запись16.12.202600:15'));
+    expect(pdf, contains('13:10(сервер,часовойпояснеуказан)'));
+    expect(pdf, isNot(contains('13:50')));
+  });
+
   test('PDF печатает расшифрованный период даже после 400-й строки', () async {
     final bytes = await ReportExporter.exportPdfBytes(
       periodLabel: '2026',

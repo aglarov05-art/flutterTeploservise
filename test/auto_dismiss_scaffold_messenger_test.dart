@@ -17,7 +17,7 @@ Widget _buildTestApp({
 
 void main() {
   testWidgets(
-      'Обычный SnackBar держится ~1.5с, плавно уезжает вниз и полностью исчезает',
+      'Явная длительность SnackBar (6с) соблюдается, после чего плавно уезжает вниз (S21)',
       (tester) async {
     final key = GlobalKey<ScaffoldMessengerState>();
     await tester.pumpWidget(
@@ -47,26 +47,25 @@ void main() {
     await tester.tap(find.text('Показать'));
     await tester.pump(); // монтирует SnackBar
     await tester.pump(const Duration(milliseconds: 220)); // завершает вход (190 мс)
-    await tester.pump(); // запускает 1.5с таймер
+    await tester.pump(); // запускает 6с таймер
 
     expect(find.byType(SnackBar), findsOneWidget);
     expect(find.text('Печать отменена'), findsOneWidget);
 
     final yAtRest = tester.getTopLeft(find.text('Печать отменена')).dy;
 
-    // Через 1.3 с уведомление всё ещё на месте
-    await tester.pump(const Duration(milliseconds: 1300));
+    // Через 5.5 с уведомление всё ещё на месте (старое обрезание 1.5с убрано)
+    await tester.pump(const Duration(milliseconds: 5500));
     expect(find.text('Печать отменена'), findsOneWidget);
 
-    // Через +220 мс срабатывает таймер 1.5 с и стартует уход вниз
-    await tester.pump(const Duration(milliseconds: 220));
-    // Продвигаем кадр анимации ухода вниз (+120 мс) — элемент реально сместился вниз
+    // Через +550 мс срабатывает таймер 6 с и стартует уход вниз
+    await tester.pump(const Duration(milliseconds: 550));
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.text('Печать отменена'), findsOneWidget);
     final yExiting = tester.getTopLeft(find.text('Печать отменена')).dy;
     expect(yExiting, greaterThan(yAtRest));
 
-    // Завершаем анимацию ухода (оставшиеся ~130 мс) — SnackBar полностью удалён
+    // Завершаем анимацию ухода — SnackBar полностью удалён
     await tester.pump(const Duration(milliseconds: 200));
     await tester.pumpAndSettle();
     expect(find.byType(SnackBar), findsNothing);
@@ -94,8 +93,8 @@ void main() {
     expect(find.text('Первое'), findsNothing);
     expect(find.text('Второе'), findsOneWidget);
 
-    // Очищаем таймеры до конца теста
-    await tester.pump(const Duration(milliseconds: 2200));
+    // Очищаем таймеры до конца теста (по умолчанию 3с + анимация ухода)
+    await tester.pump(const Duration(milliseconds: 3500));
     await tester.pumpAndSettle();
     expect(find.text('Второе'), findsNothing);
   });
@@ -133,8 +132,13 @@ void main() {
     expect(find.text('Изменение сохранено'), findsOneWidget);
     expect(find.text('Отменить'), findsOneWidget);
 
-    // Через 2.5 с + анимация ухода (250 мс) даже с SnackBarAction уведомление само исчезает
-    await tester.pump(const Duration(milliseconds: 2600));
+    // Через 3 с уведомление с кнопкой действия ещё остаётся доступным (6 с по умолчанию)
+    await tester.pump(const Duration(milliseconds: 3000));
+    expect(find.text('Изменение сохранено'), findsOneWidget);
+    expect(find.text('Отменить'), findsOneWidget);
+
+    // Через оставшиеся +3.1 с + анимация ухода (250 мс) даже с SnackBarAction исчезает
+    await tester.pump(const Duration(milliseconds: 3100));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pumpAndSettle();
     expect(find.text('Изменение сохранено'), findsNothing);

@@ -366,8 +366,7 @@ class PaymentsRegisterSection extends StatelessWidget {
                   ),
                   Text(
                     [
-                      _date(r['date'] as String?),
-                      if (r['time'] != null) r['time'].toString(),
+                      paymentRegisterWhen(r),
                       r['service']?.toString() ?? '',
                       if (period.isNotEmpty) 'за $period',
                       r['cashier']?.toString() ?? '',
@@ -761,8 +760,8 @@ class CollectionSummarySection extends StatelessWidget {
                 children: [
                   if (chronicCount > 0)
                     Text(
-                      'Хронические должники (6+ мес. без оплаты): $chronicCount ЛС · '
-                      '${_money(chronicSum)} (${chronicShare.toStringAsFixed(1)}% валового долга)',
+                      'Хронический долг · $chronicCount ЛС · '
+                      '${_money(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,

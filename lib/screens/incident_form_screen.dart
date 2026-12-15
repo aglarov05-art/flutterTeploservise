@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:freezed_annotation/freezed_annotation.dart' show DeepCollectionEquality;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
@@ -67,6 +68,52 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   int _localBoilerCount = 1;
   LiveConflictController? _conflictCtrl;
   bool _applyingRemotePatch = false;
+  Map<String, Object?>? _savedDraft;
+  static const _equality = DeepCollectionEquality();
+
+  // Сравниваем сохраняемые значения. У настроек уведомлений и строк
+  // оборудования объект пересоздаётся даже при возврате исходных значений.
+  Map<String, Object?> _draft(IncidentFormState state) => {
+    'title': state.title,
+    'description': state.description,
+    'status': state.status,
+    'severity': state.severity,
+    'boilerHouseId': state.boilerHouseId,
+    'assignedTo': state.assignedTo,
+    'stopHeating': state.stopHeating,
+    'stopHotWater': state.stopHotWater,
+    'supplyFullyStopped': state.supplyFullyStopped,
+    'autoResolveOnFinish': state.autoResolveOnFinish,
+    'createdAt': state.createdAt,
+    'startedAt': state.startedAt,
+    'finishedAt': state.finishedAt,
+    'resolvedAt': state.resolvedAt,
+    'affectedHouseIds': state.affectedHouseIds,
+    'inactiveBoilers': state.inactiveBoilers,
+    'pendingPhotoPaths': state.pendingPhotoPaths,
+    'audience': state.notificationConfig?.type ?? AudienceType.broadcast,
+    'userIds': state.notificationConfig?.userIds?.toSet() ?? const <int>{},
+    'roleIds': state.notificationConfig?.roleIds?.toSet() ?? const <String>{},
+    'pipeSegmentId': state.pipeSegmentId,
+    'networkNodeId': state.networkNodeId,
+    'pipeSegmentLocalUuid': state.pipeSegmentLocalUuid,
+    'networkNodeLocalUuid': state.networkNodeLocalUuid,
+    'defectLatitude': state.defectLatitude,
+    'defectLongitude': state.defectLongitude,
+    'isTemporaryRepair': state.isTemporaryRepair,
+    'temporaryRepairType': state.temporaryRepairType,
+    'temporaryRepairResolvedAt': state.temporaryRepairResolvedAt,
+    'equipmentUnitId': state.equipmentUnitId,
+    'equipmentUnitLocalUuid': state.equipmentUnitLocalUuid,
+    'boilerStopped': state.boilerStopped,
+    'powerLossPercent': state.powerLossPercent,
+    'powerLossMw': state.powerLossMw,
+    'powerLossGcalH': state.powerLossGcalH,
+    'boilerOperatingMode': state.boilerOperatingMode,
+    'rootCauseSummary': state.rootCauseSummary,
+    'unitImpacts': [for (final unit in state.unitImpacts) unit.toJson()],
+    'equipmentDefects': [for (final defect in state.equipmentDefects) defect.toJson()],
+  };
 
   @override
   void initState() {
@@ -262,7 +309,17 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       ref.listen<IncidentFormState>(
         incidentFormControllerProvider(widget.initialIncident),
         (prev, next) {
-          if (_applyingRemotePatch || prev == null) return;
+          if (prev == null) return;
+          if (_applyingRemotePatch) {
+            // Обновляем только поля, которые пришли с сервера. Независимые
+            // местные изменения по-прежнему требуют подтверждения выхода.
+            final before = _draft(prev);
+            final saved = _savedDraft ??= before;
+            _draft(next).forEach((key, value) {
+              if (!_equality.equals(before[key], value)) saved[key] = value;
+            });
+            return;
+          }
           final c = _conflictCtrl!;
           if (prev.title != next.title) c.markDirty('title');
           if (prev.description != next.description) c.markDirty('description');
@@ -289,6 +346,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       );
     }
     final state = ref.watch(incidentFormControllerProvider(widget.initialIncident));
+    _savedDraft ??= _draft(state);
     final controller = ref.read(incidentFormControllerProvider(widget.initialIncident).notifier);
     final mapData = ref.watch(mapDataProvider);
     final usersAsync = ref.watch(usersProvider);
@@ -300,27 +358,22 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       canPop: false,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        final leave = await _confirmLeave(state);
+        final current = ref.read(incidentFormControllerProvider(widget.initialIncident));
+        if (current.isSaving) return;
+        final leave = await _confirmLeave(current);
         if (leave && context.mounted) Navigator.of(context).pop();
       },
-      child: _buildForm(context, state, controller, mapData, usersAsync),
+      child: AbsorbPointer(
+        absorbing: state.isSaving,
+        child: _buildForm(context, state, controller, mapData, usersAsync),
+      ),
     );
   }
 
   /// Спрашивает подтверждение, если есть несохранённые изменения.
   Future<bool> _confirmLeave(IncidentFormState state) async {
     final initial = widget.initialIncident;
-    final dirty = initial == null
-        // Создание: что-то уже введено.
-        ? state.title.trim().isNotEmpty ||
-            state.description.trim().isNotEmpty ||
-            state.boilerHouseId != null
-        // Правка: поля расходятся с исходными.
-        : state.title != (initial.title ?? '') ||
-            state.description != (initial.description ?? '') ||
-            state.status != initial.status ||
-            state.severity != (initial.severity ?? '') ||
-            state.boilerHouseId != initial.boilerHouseId;
+    final dirty = !_equality.equals(_draft(state), _savedDraft);
     if (!dirty || !mounted) return true;
 
     return showIosConfirmDialog(
@@ -335,6 +388,40 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
       icon: Icons.warning_amber_rounded,
     );
   }
+
+  Future<void> _save(IncidentFormController controller) async {
+    final provider = incidentFormControllerProvider(widget.initialIncident);
+    final conflict = _conflictCtrl;
+    // Повторное нажатие возможно до первого кадра с индикатором.
+    if (ref.read(provider).isSaving || conflict?.canSave == false) return;
+    if (_formKey.currentState?.validate() != true) return;
+    FocusScope.of(context).unfocus();
+    if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
+      controller.updateBoilerHouse(null);
+      controller.updateStopHotWater(false);
+      controller.updateStopHeating(false);
+    }
+    final success = await controller.save(
+      ifUnmodifiedSince: conflict?.baseVersion,
+      onConflict: conflict == null ? null : (error) => mounted && conflict.handleHttpConflict(error),
+    );
+    // Во время записи кнопка с ListenableBuilder заменяется индикатором.
+    // Результат возвращаем через контекст самой формы, который остаётся жив.
+    if (!success || !mounted) return;
+    _savedDraft = _draft(ref.read(provider));
+    if (ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop(true);
+    }
+  }
+
+  Widget _saveButton(IncidentFormController controller) => FilledButton(
+        onPressed: _conflictCtrl?.canSave == false ? null : () => _save(controller),
+        style: FilledButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        ),
+        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
+      );
 
   Widget _buildForm(
     BuildContext context,
@@ -366,69 +453,10 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: _conflictCtrl == null
-                  ? FilledButton(
-                      onPressed: () async {
-                        try {
-                          debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
-                          final isValid = _formKey.currentState!.validate();
-                          debugPrint('🔘 [IncidentForm] validate() => $isValid');
-                          if (isValid) {
-                            if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
-                              controller.updateBoilerHouse(null);
-                              controller.updateStopHotWater(false);
-                              controller.updateStopHeating(false);
-                            }
-                            final success = await controller.save();
-                            debugPrint('🔘 [IncidentForm] save() => $success');
-                            if (success && context.mounted) {
-                              Navigator.pop(context);
-                            }
-                          }
-                        } catch (e, st) {
-                          debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
-                        }
-                      },
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                      ),
-                      child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-                    )
+                  ? _saveButton(controller)
                   : ListenableBuilder(
                       listenable: _conflictCtrl!,
-                      builder: (context, _) => FilledButton(
-                        onPressed: !_conflictCtrl!.canSave
-                            ? null
-                            : () async {
-                                try {
-                                  debugPrint('🔘 [IncidentForm] SAVE pressed, boilerHouseId=${state.boilerHouseId}');
-                                  final isValid = _formKey.currentState!.validate();
-                                  debugPrint('🔘 [IncidentForm] validate() => $isValid');
-                                  if (isValid) {
-                                    if (!ref.read(currentOrganizationFunctionProvider).hasRso) {
-                                      controller.updateBoilerHouse(null);
-                                      controller.updateStopHotWater(false);
-                                      controller.updateStopHeating(false);
-                                    }
-                                    final success = await controller.save(
-                                      ifUnmodifiedSince: _conflictCtrl?.baseVersion,
-                                      onConflict: (e) => _conflictCtrl?.handleHttpConflict(e) == true,
-                                    );
-                                    debugPrint('🔘 [IncidentForm] save() => $success');
-                                    if (success && context.mounted) {
-                                      Navigator.pop(context);
-                                    }
-                                  }
-                                } catch (e, st) {
-                                  debugPrint('🔘 [IncidentForm] EXCEPTION in save: $e\n$st');
-                                }
-                              },
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                        ),
-                        child: const Text('Сохранить', style: TextStyle(fontWeight: FontWeight.w600)),
-                      ),
+                      builder: (_, _) => _saveButton(controller),
                     ),
             ),
         ],

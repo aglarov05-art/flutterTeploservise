@@ -112,7 +112,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
           borderRadius: const BorderRadius.vertical(
             top: Radius.circular(AppTheme.sheetCornerRadius),
           ),
-          child: const ServerListScreen(),
+          child: ServerListScreen(scrollController: controller),
         ),
       ),
     );
@@ -146,8 +146,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     final isDark = theme.brightness == Brightness.dark;
     final screenSize = MediaQuery.of(context).size;
 
-    // Цвета в стилистике Pulse
+    // Цвета в стилистике Pulse (в светлой теме — контрастный тёмный бирюзовый ≥ 4.5:1)
     const accentCyan = Color(0xFF00BCD4);
+    final linkAccent = isDark ? accentCyan : const Color(0xFF005F6B);
     const deepNavy = Color(0xFF0D2137);
 
     return Scaffold(
@@ -325,7 +326,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         _buildLoginButton(authState, isDark, accentCyan),
                         if (kIsWeb) ...[
                           const SizedBox(height: 12),
-                          _buildDownloadWindowsButton(accentCyan),
+                          _buildDownloadWindowsButton(linkAccent),
                         ],
                         const SizedBox(height: 16),
 
@@ -369,7 +370,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                 'Политика конфиденциальности',
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  color: accentCyan,
+                                  fontWeight: FontWeight.w500,
+                                  color: linkAccent,
                                 ),
                               ),
                             ),
@@ -402,7 +404,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                 'Условия использования',
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  color: accentCyan,
+                                  fontWeight: FontWeight.w500,
+                                  color: linkAccent,
                                 ),
                               ),
                             ),
@@ -435,7 +438,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                                 'Поддержка',
                                 style: TextStyle(
                                   fontSize: 12.5,
-                                  color: accentCyan,
+                                  fontWeight: FontWeight.w500,
+                                  color: linkAccent,
                                 ),
                               ),
                             ),
@@ -459,13 +463,39 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     );
   }
 
-  Widget _buildDownloadWindowsButton(Color accentCyan) {
+  Future<void> _openInstallerDownload(String path, String platformLabel) async {
+    try {
+      final uri = Uri.base.resolve(path);
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Не удалось открыть загрузку для $platformLabel. Попробуйте из раздела «Настройки → Скачать приложение».',
+            ),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Не удалось запустить загрузку установщика $platformLabel'),
+            backgroundColor: AppTheme.red(context),
+          ),
+        );
+      }
+    }
+  }
+
+  Widget _buildDownloadWindowsButton(Color linkAccent) {
     final buttonStyle = OutlinedButton.styleFrom(
-      side: BorderSide(color: accentCyan.withValues(alpha: 0.55)),
+      side: BorderSide(color: linkAccent.withValues(alpha: 0.6)),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10),
     );
     return Row(
       children: [
@@ -474,17 +504,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
             height: 46,
             child: OutlinedButton.icon(
               key: const ValueKey('login_download_windows_button'),
-              onPressed: () async {
-                final uri = Uri.base.resolve('/api/v1/downloads/windows/latest');
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              },
-              icon: Icon(Icons.desktop_windows_rounded, size: 18, color: accentCyan),
-              label: Text(
+              onPressed: () => _openInstallerDownload(
+                '/api/v1/downloads/windows/latest',
                 'Windows',
-                style: TextStyle(
-                  color: accentCyan,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13.5,
+              ),
+              icon: Icon(Icons.desktop_windows_rounded, size: 18, color: linkAccent),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Скачать Windows',
+                  style: TextStyle(
+                    color: linkAccent,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
               ),
               style: buttonStyle,
@@ -497,17 +530,20 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
             height: 46,
             child: OutlinedButton.icon(
               key: const ValueKey('login_download_android_button'),
-              onPressed: () async {
-                final uri = Uri.base.resolve('/api/v1/downloads/android/latest');
-                await launchUrl(uri, mode: LaunchMode.externalApplication);
-              },
-              icon: Icon(Icons.android_rounded, size: 18, color: accentCyan),
-              label: Text(
+              onPressed: () => _openInstallerDownload(
+                '/api/v1/downloads/android/latest',
                 'Android',
-                style: TextStyle(
-                  color: accentCyan,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 13.5,
+              ),
+              icon: Icon(Icons.android_rounded, size: 18, color: linkAccent),
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  'Скачать Android',
+                  style: TextStyle(
+                    color: linkAccent,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
               ),
               style: buttonStyle,
@@ -863,15 +899,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
   }
 
     Widget _buildLoginButton(dynamic authState, bool isDark, Color accentCyan) {
+    final gradientColors = isDark
+        ? const [Color(0xFF00838F), Color(0xFF006064)]
+        : const [Color(0xFF00796B), Color(0xFF005F6B)];
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(14),
         gradient: LinearGradient(
-          colors: [accentCyan, const Color(0xFF0097A7)],
+          colors: gradientColors,
         ),
         boxShadow: [
           BoxShadow(
-            color: accentCyan.withValues(alpha: isDark ? 0.3 : 0.2),
+            color: gradientColors.first.withValues(alpha: isDark ? 0.35 : 0.25),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),

@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/models/whatsapp_broadcast_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/account_dossier_360_screen.dart';
 import 'package:teploservice_flutter/screens/account_form_screen.dart';
 import 'package:teploservice_flutter/screens/accounts_list_screen.dart';
@@ -199,6 +200,7 @@ Future<void> _open(
           (_, _) => ServerReachability.reachable,
         ),
         syncActivityProvider.overrideWith((_) => const Stream.empty()),
+        outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
         pendingCountsProvider.overrideWith(
           (_) => Stream.value(const PendingCounts()),
         ),

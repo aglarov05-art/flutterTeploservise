@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart' show Intl;
 
 import '../database/offline_identity.dart';
 import '../models/api_models.dart';
@@ -166,12 +167,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     }
   }
 
-  Future<void> _exportPeriod() async {
-    final range = _range;
-    if (range == null) {
-      _toast('Выберите период', AppTheme.orange(context));
-      return;
-    }
+  Future<void> _exportPeriod(DateTimeRange range) async {
     setState(() => _busy = true);
     try {
       final downloaded =
@@ -208,21 +204,31 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
 
   /// Предпросмотр: диспетчер видит цифры до выгрузки и понимает, что
   /// отчёт не пустой и в нём есть незакрытые аварии.
-  Future<void> _preview({String? shiftDate}) async {
+  // Только кнопка в блоке «Отчёт за период» передаёт диапазон.
+  // Отсутствие shiftDate у текущего дежурства не означает выбор периода.
+  Future<void> _preview({String? shiftDate, DateTimeRange? range}) async {
+    assert(shiftDate == null || range == null);
     setState(() => _busy = true);
     try {
       final service = ref.read(incidentReportServiceProvider);
       final ReportSummary summary;
-      if (shiftDate != null || _range == null) {
+      if (range == null) {
         summary = await service.shiftSummary(shiftDate: shiftDate);
       } else {
         summary = await service.periodSummary(
-          from: _range!.start,
-          to: _range!.end,
+          from: range.start,
+          to: range.end,
           status: _statusFilter,
         );
       }
-      if (mounted) await _showSummary(summary, shiftDate: shiftDate);
+      if (!mounted) return;
+      final export = await _showSummary(summary);
+      if (!mounted || export != true) return;
+      if (range == null) {
+        await _exportShift(shiftDate: shiftDate, label: summary.title);
+      } else {
+        await _exportPeriod(range);
+      }
     } catch (e) {
       if (mounted) _toast(_errorText(e), AppTheme.red(context));
     } finally {
@@ -230,8 +236,8 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     }
   }
 
-  Future<void> _showSummary(ReportSummary s, {String? shiftDate}) async {
-    await showModalBottomSheet<void>(
+  Future<bool?> _showSummary(ReportSummary s) {
+    return showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
@@ -248,6 +254,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             IosSheetHeader(
               title: s.title,
               subtitle: s.periodLabel,
+              subtitleMaxLines: 2,
               icon: Icons.assessment_rounded,
               iconColor: AppTheme.accent(ctx),
             ),
@@ -287,14 +294,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   SizedBox(
                     height: 46,
                     child: FilledButton.icon(
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        if (shiftDate != null || _range == null) {
-                          _exportShift(shiftDate: shiftDate, label: s.title);
-                        } else {
-                          _exportPeriod();
-                        }
-                      },
+                      onPressed: () => Navigator.pop(ctx, true),
                       icon: const Icon(Icons.picture_as_pdf_outlined),
                       label: const Text('Выгрузить PDF'),
                     ),
@@ -523,11 +523,11 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             spacing: 14,
             runSpacing: 6,
             children: [
-              _chip('инцидентов', s.total, accent),
+              _chip(s.total, 'инцидент', 'инцидента', 'инцидентов', accent),
               if (ref.watch(currentOrganizationFunctionProvider).hasRso)
-                _chip('аварий', s.boilerFailures, AppTheme.red(context)),
-              _chip('домов', s.housesAffected, AppTheme.orange(context)),
-              _chip('не закрыто', s.stillActive,
+                _chip(s.boilerFailures, 'авария', 'аварии', 'аварий', AppTheme.red(context)),
+              _chip(s.housesAffected, 'дом', 'дома', 'домов', AppTheme.orange(context)),
+              _chip(s.stillActive, 'не закрыт', 'не закрыты', 'не закрыто',
                   s.stillActive > 0 ? AppTheme.red(context) : AppTheme.green(context)),
             ],
           ),
@@ -574,7 +574,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                         compact: true,
                       ),
               icon: const Icon(Icons.table_rows_outlined, size: 17),
-              label: const Text('Краткий отчёт (на один лист)'),
+              label: const Text('Краткий отчёт на лист'),
             ),
           ),
           const SizedBox(height: 10),
@@ -645,7 +645,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       ),
-      style: const TextStyle(fontSize: 12.5),
+      style: TextStyle(fontSize: 12.5, color: Theme.of(context).colorScheme.onSurface),
       items: [
         const DropdownMenuItem<int?>(
             value: null,
@@ -664,14 +664,14 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     );
   }
 
-  Widget _chip(String label, int value, Color color) => Row(
+  Widget _chip(int value, String one, String few, String many, Color color) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text('$value',
               style: TextStyle(
                   fontSize: 15, fontWeight: FontWeight.w700, color: color)),
           const SizedBox(width: 4),
-          Text(label,
+          Text(Intl.plural(value, locale: 'ru', one: one, few: few, other: many),
               style: TextStyle(
                   fontSize: 11,
                   color: Theme.of(context).colorScheme.onSurface.withAlpha(150))),
@@ -785,7 +785,8 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
             children: [
               Expanded(
                 child: OutlinedButton.icon(
-                  onPressed: (_busy || range == null) ? null : () => _preview(),
+                  onPressed: (_busy || range == null) ? null : () => _preview(range: range),
+                  style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 6)),
                   icon: const Icon(Icons.visibility_outlined, size: 18),
                   label: const Text('Посмотреть'),
                 ),
@@ -793,7 +794,7 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: FilledButton.icon(
-                  onPressed: (_busy || range == null) ? null : _exportPeriod,
+                  onPressed: (_busy || range == null) ? null : () => _exportPeriod(range),
                   icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
                   label: const Text('PDF'),
                 ),

@@ -113,6 +113,11 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
   bool _expandedPassport = false;
   bool _copiedFromPrevious = false;
   bool _loadingPhotos = false;
+  bool _photosFailed = false;
+  bool _historyFailed = false;
+  bool _inspectionsFailed = false;
+  bool _localInspections = false;
+  String? _heatLoadNotice;
   bool _uploadingPhoto = false;
   List<HeatingNetworkPhotoModel> _photos = const [];
   List<Map<String, dynamic>> _incidentsHistory = const [];
@@ -366,6 +371,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
         if (mounted && request == _inspectionsRequest) {
           setState(() {
             _inspections = list;
+            _inspectionsFailed = false;
+            _localInspections = false;
             _loadingInspections = false;
           });
         }
@@ -374,13 +381,23 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     } catch (_) {
       // fallback на Drift
     }
+    if (!mounted || request != _inspectionsRequest) return;
     try {
       final cached = await ref.read(syncRepositoryProvider).getPipeInspectionsLocal(
             pipeSegmentId: segId,
             pipeSegmentLocalUuid: widget.segment.localUuid,
           );
-      if (mounted && request == _inspectionsRequest) setState(() => _inspections = cached);
+      if (mounted && request == _inspectionsRequest) {
+        setState(() {
+          _inspections = cached;
+          _localInspections = true;
+          _inspectionsFailed = false;
+        });
+      }
     } catch (_) {
+      if (mounted && request == _inspectionsRequest) {
+        setState(() => _inspectionsFailed = true);
+      }
     } finally {
       if (mounted && request == _inspectionsRequest) setState(() => _loadingInspections = false);
     }
@@ -391,18 +408,40 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     final segId = widget.segment.backendId;
     if (segId == null || segId <= 0) return;
     try {
-      final isOffline = ref.read(isOfflineProvider);
-      if (isOffline) return;
+      if (ref.read(isOfflineProvider)) {
+        if (_heatLoad != null) {
+          setState(() {
+            _heatLoad = null;
+            _heatLoadNotice = 'Нет связи для обновления нагрузки.';
+          });
+        }
+        return;
+      }
       final res = await ref.read(heatingNetworkServiceProvider).getNetworkHeatLoads(
             boilerHouseId: widget.segment.boilerHouseId,
           );
-      for (final item in res.segments) {
-        if (item.segmentId == segId) {
-          if (mounted && request == _heatRequest) setState(() => _heatLoad = item);
-          break;
-        }
-      }
-    } catch (_) {}
+      if (!mounted || request != _heatRequest) return;
+      final current = res.segments.where((item) => item.segmentId == segId).firstOrNull;
+      setState(() {
+        _heatLoad = current;
+        _heatLoadNotice = current == null ? 'Для этого участка нет данных о нагрузке.' : null;
+      });
+    } catch (_) {
+      if (!mounted || request != _heatRequest) return;
+      setState(() {
+        _heatLoad = null;
+        _heatLoadNotice = 'Не удалось загрузить тепловую нагрузку.';
+      });
+    }
+  }
+
+  Widget _retryButton(String key, String message, VoidCallback retry) {
+    return TextButton.icon(
+      key: ValueKey(key),
+      onPressed: retry,
+      icon: const Icon(Icons.refresh_rounded, size: 18),
+      label: Text('$message Повторить'),
+    );
   }
 
   Future<void> _exportWorkOrderPdf() async {
@@ -617,8 +656,14 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     setState(() => _loadingPhotos = true);
     try {
       final list = await ref.read(heatingNetworkServiceProvider).listSegmentPhotos(segId);
-      if (mounted && request == _photosRequest) setState(() => _photos = list);
+      if (mounted && request == _photosRequest) {
+        setState(() {
+          _photos = list;
+          _photosFailed = false;
+        });
+      }
     } catch (_) {
+      if (mounted && request == _photosRequest) setState(() => _photosFailed = true);
     } finally {
       if (mounted && request == _photosRequest) setState(() => _loadingPhotos = false);
     }
@@ -631,8 +676,14 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
     setState(() => _loadingIncidents = true);
     try {
       final res = await ref.read(heatingNetworkServiceProvider).getSegmentIncidentsHistory(segId);
-      if (mounted && request == _incidentRequest) setState(() => _incidentsHistory = res.items);
+      if (mounted && request == _incidentRequest) {
+        setState(() {
+          _incidentsHistory = res.items;
+          _historyFailed = false;
+        });
+      }
     } catch (_) {
+      if (mounted && request == _incidentRequest) setState(() => _historyFailed = true);
     } finally {
       if (mounted && request == _incidentRequest) setState(() => _loadingIncidents = false);
     }
@@ -1161,6 +1212,18 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                             ),
                         ],
                       ),
+                      if (_loadingIncidents)
+                        const LinearProgressIndicator()
+                      else if (_historyFailed)
+                        _retryButton(
+                          'segment_history_retry',
+                          _incidentsHistory.isEmpty
+                              ? 'Не удалось загрузить историю порывов.'
+                              : 'История порывов не обновилась. Показаны прежние данные.',
+                          _loadIncidentsHistory,
+                        )
+                      else if (_incidentRequest > 0 && _incidentsHistory.isEmpty)
+                        const Text('В истории порывов нет записей.'),
                       if (_incidentsHistory.isNotEmpty)
                         Container(
                           margin: const EdgeInsets.only(top: 6),
@@ -1192,6 +1255,8 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     ],
 
                     // ─── ТЕПЛОВАЯ НАГРУЗКА И ПРОПУСКНАЯ СПОСОБНОСТЬ (Гкал/ч) ───
+                    if (_heatLoadNotice != null)
+                      _retryButton('segment_load_retry', _heatLoadNotice!, _loadSegmentHeatLoad),
                     if (_heatLoad != null) ...[
                       Builder(
                         builder: (_) {
@@ -2223,7 +2288,11 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            _SectionTitle('Фото шурфов и вскрытий (${_photos.length})'),
+                            Expanded(
+                              child: _SectionTitle(_loadingPhotos || _photosFailed
+                                  ? 'Фото шурфов и вскрытий'
+                                  : 'Фото шурфов и вскрытий (${_photos.length})'),
+                            ),
                             if (widget.canWrite)
                               TextButton.icon(
                                 onPressed: _uploadingPhoto ? null : _pickAndUploadPhoto,
@@ -2238,6 +2307,14 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                               ),
                           ],
                         ),
+                        if (_photosFailed && !_loadingPhotos)
+                          _retryButton(
+                            'segment_photos_retry',
+                            _photos.isEmpty
+                                ? 'Не удалось загрузить фото.'
+                                : 'Фото не обновились. Показаны прежние данные.',
+                            _loadPhotos,
+                          ),
                         if (_loadingPhotos)
                           const Padding(
                             padding: EdgeInsets.all(8),
@@ -2293,7 +2370,9 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                             children: [
                               Expanded(
                                 child: Text(
-                                  'Опрессовки и шурфовки (${_inspections.length})',
+                                  _inspectionsFailed || _localInspections || _loadingInspections
+                                      ? 'Опрессовки и шурфовки'
+                                      : 'Опрессовки и шурфовки (${_inspections.length})',
                                   style: theme.textTheme.labelLarge
                                       ?.copyWith(fontWeight: FontWeight.w700),
                                 ),
@@ -2318,12 +2397,28 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                               padding: EdgeInsets.all(8),
                               child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
                             )
+                          else if (_inspectionsFailed)
+                            _retryButton(
+                              'segment_inspections_retry',
+                              _inspections.isEmpty
+                                  ? 'Не удалось загрузить журнал проверок.'
+                                  : 'Журнал проверок не обновился. Показаны прежние данные.',
+                              _loadInspections,
+                            )
+                          else if (_localInspections)
+                            _retryButton(
+                              'segment_inspections_retry',
+                              _inspections.isEmpty
+                                  ? 'На устройстве нет сохранённых проверок. Сводка недоступна.'
+                                  : 'Показаны сохранённые проверки (${_inspections.length}).',
+                              _loadInspections,
+                            )
                           else if (_inspections.isEmpty)
                             Text(
                               'Записей опрессовок и шурфовок пока нет',
                               style: theme.textTheme.bodySmall,
-                            )
-                          else
+                            ),
+                          if (!_loadingInspections)
                             ..._inspections.map((insp) {
                               final nominalWall =
                                   double.tryParse(_wallCtrl.text.replaceAll(',', '.').trim());

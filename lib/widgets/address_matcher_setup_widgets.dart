@@ -275,7 +275,10 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
             ],
           ] else ...[
             if (side.kind == 'upload') ...[
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   FilledButton.tonalIcon(
                     onPressed: widget.uploading ? null : widget.onPickFile,
@@ -292,19 +295,16 @@ class _SourceSelectorCardState extends State<SourceSelectorCard> {
                           : 'Заменить файл',
                     ),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      side.fileInfo?.filename ?? 'Файл не выбран',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                        color: side.fileInfo != null
-                            ? onSurface
-                            : onSurface.withAlpha(130),
-                      ),
+                  Text(
+                    side.fileInfo?.filename ?? 'Файл не выбран',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: side.fileInfo != null
+                          ? onSurface
+                          : onSurface.withAlpha(130),
                     ),
                   ),
                 ],

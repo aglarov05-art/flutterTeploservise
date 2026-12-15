@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
@@ -57,6 +58,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   bool _isSaving = false;
   String? _error;
   String? _roleName;
+  String? _roleKey;
   /// Цель — пользователь с ролью «Администратор».
   bool _isAdmin = false;
 
@@ -73,7 +75,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   /// Оригинальные значения (для определения дельты).
   Map<String, bool> _originalValues = {};
 
-  bool get _hasChanges => _values.toString() != _originalValues.toString();
+  bool get _hasChanges => !mapEquals(_values, _originalValues);
 
   @override
   void initState() {
@@ -175,7 +177,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       if (!mounted || request != _request) return;
       bool preservedDirty = false;
       final nextValues = Map<String, bool>.from(rawPerms);
-      if (mergeDirty && _hasChanges && !isAdmin) {
+      if (mergeDirty && _hasChanges) {
         for (final entry in _values.entries) {
           if (rawPerms.containsKey(entry.key) && rawPerms[entry.key] != entry.value &&
               _originalValues[entry.key] != entry.value) {
@@ -192,6 +194,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         _values = nextValues;
         _originalValues = Map.from(rawPerms);
         _roleName = roleName;
+        _roleKey = permData['role'] as String?;
         _isAdmin = isAdmin;
         _error = null;
         _isLoading = false;
@@ -199,7 +202,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       if (preservedDirty && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Матрица прав обновлена с сервера — ваши несохранённые тумблеры сохранены'),
+            content: const Text('Права обновлены. Ваши правки ещё не отправлены. Нажмите «Сохранить».'),
             backgroundColor: AppTheme.orange(context),
           ),
         );
@@ -218,7 +221,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Save ───
 
   Future<void> _save() async {
-    if (ref.read(isOfflineProvider)) return;
+    if (_isSaving || ref.read(isOfflineProvider)) return;
     final delta = <String, bool>{};
     for (final entry in _values.entries) {
       if (_originalValues[entry.key] != entry.value) {
@@ -271,9 +274,101 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   // ─── Reset ───
 
   Future<void> _resetToPreset() async {
+    if (_isSaving || ref.read(isOfflineProvider)) return;
+    final request = _request;
+    final original = _originalValues;
+    final dio = ref.read(dioProvider);
+    // Соответствует LEGACY_ROLE_MAPPING сервера при сбросе без role_key.
+    final presetKey = switch (_roleKey) {
+      'OBSERVER' => 'OFFICE_WORKER',
+      'GUEST' => 'OPERATOR',
+      _ => _roleKey,
+    };
+    bool stillCurrent() {
+      if (!mounted) return false;
+      if (_request == request && identical(original, _originalValues) &&
+          identical(dio, ref.read(dioProvider)) && !ref.read(isOfflineProvider)) {
+        return true;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Данные изменились. Проверьте права ещё раз.'),
+      ));
+      return false;
+    }
+
     setState(() => _isSaving = true);
     try {
-      final dio = ref.read(dioProvider);
+      final response = await dio.get('/permissions/presets');
+      if (!mounted || !stillCurrent()) return;
+      final preset = (response.data as List).whereType<Map>()
+          .where((p) => presetKey != null && p['role_key'] == presetKey)
+          .firstOrNull;
+      final permissions = preset?['permissions'];
+      if (permissions is! Map || permissions.isEmpty ||
+          permissions.values.any((v) => v is! bool)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Не удалось проверить пресет роли. Права не изменены.'),
+        ));
+        return;
+      }
+      final target = Map<String, bool>.from(permissions);
+      final keys = {...original.keys, ...target.keys}.toList()..sort();
+      final changes = keys.where((k) => (original[k] ?? false) != (target[k] ?? false));
+      final role = preset?['display_name'] ?? presetKey;
+      setState(() => _isSaving = false);
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: const Text('Сбросить права доступа?'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(widget.userName, style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text('Роль: $_roleName'),
+              Text('Пресет: $role'),
+              const SizedBox(height: 12),
+              if (changes.isEmpty)
+                const Text('Сохранённые права уже соответствуют пресету.')
+              else ...[
+                const Text('Изменения вступят в силу сразу.'),
+                for (final enabled in [false, true])
+                  if (changes.any((k) => (target[k] ?? false) == enabled)) ...[
+                    const SizedBox(height: 12),
+                    Text(enabled ? 'Будет разрешено' : 'Будет запрещено',
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    for (final key in changes)
+                      if ((target[key] ?? false) == enabled)
+                        Text('• ${_localizedCategory(key.split('.').first)} — ${_localizedAction(key)}'),
+                  ],
+              ],
+              if (_hasChanges) ...[
+                const SizedBox(height: 12),
+                const Text('Несохранённые правки будут потеряны.'),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена'),
+            ),
+            if (changes.isNotEmpty || _hasChanges)
+              FilledButton(
+                style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(changes.isEmpty ? 'Отменить правки' : 'Сбросить права'),
+              ),
+          ],
+        ),
+      );
+      if (confirmed != true || !stillCurrent()) return;
+      if (changes.isEmpty) {
+        setState(() => _values = Map.of(original));
+        return;
+      }
+      setState(() => _isSaving = true);
       await dio.post('/permissions/${widget.userId}/reset');
       if (!mounted) return;
       await _load();
@@ -447,9 +542,25 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
         _load(mergeDirty: true);
       }
     });
-    if (ref.watch(isOfflineProvider)) return _savedPermissions();
-    final theme = Theme.of(context);
+    return PopScope(
+      canPop: !_isSaving && !_hasChanges,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop || _isSaving || !_hasChanges) return;
+        final discard = await showIosConfirmDialog(
+          context,
+          title: 'Выйти без сохранения?',
+          message: 'Изменения прав сотрудника ${widget.userName} будут потеряны.',
+          cancelLabel: 'Продолжить правку',
+          confirmLabel: 'Выйти',
+          isDestructive: true,
+        );
+        if (discard && context.mounted && !_isSaving) Navigator.of(context).pop();
+      },
+      child: ref.watch(isOfflineProvider) ? _savedPermissions() : _editor(Theme.of(context)),
+    );
+  }
 
+  Widget _editor(ThemeData theme) {
     return Scaffold(
       appBar: AppBar(
         title: Text('Права: ${widget.userName}'),
@@ -463,7 +574,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
           IosCircleIconButton(
             icon: Icons.history_rounded,
             tooltip: 'Журнал изменений прав',
-            onPressed: _showAuditLog,
+            onPressed: _isSaving ? null : _showAuditLog,
           ),
           if (_hasChanges) ...[
             const SizedBox(width: 6),
@@ -503,7 +614,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
       iconColor: AppTheme.orange(context),
       title: 'Не удалось загрузить права',
       subtitle: _error,
-      action: FilledButton(onPressed: _load, child: const Text('Повторить')),
+      action: FilledButton(onPressed: () => _load(mergeDirty: true), child: const Text('Повторить')),
     );
   }
 
@@ -533,6 +644,14 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Text(
+                            'Сотрудник: ${widget.userName}',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
                           Text('Базовый пресет', style: theme.textTheme.labelSmall),
                           Text(
                             _roleName!,
@@ -612,9 +731,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                       value: _values[item.key] ?? false,
                       activeThumbColor: Colors.white,
                       activeTrackColor: AppTheme.green(context),
-                      onChanged: (val) {
-                        setState(() => _values[item.key] = val);
-                      },
+                      onChanged: _isSaving
+                          ? null
+                          : (val) => setState(() => _values[item.key] = val),
                     ),
                 ],
               ),

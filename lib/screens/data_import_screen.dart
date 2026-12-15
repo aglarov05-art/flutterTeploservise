@@ -13,7 +13,7 @@ class DataImportScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return const ImportCenterScreen(
       initialScenario: ImportScenario.legacyMigration,
-      customTitle: 'Импорт данных',
+      customTitle: 'Перенос из старой системы',
     );
   }
 }

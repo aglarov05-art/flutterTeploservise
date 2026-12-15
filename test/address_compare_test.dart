@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/address_compare_screen.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/address_matcher_service.dart';
@@ -657,6 +658,7 @@ void main() {
         overrides: [
           authServiceProvider.overrideWithValue(_FakeAuthService()),
           permissionStateProvider.overrideWith(_FixedPermNotifier.new),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider
               .overrideWith((ref) => Stream.value(const PendingCounts())),
           themeControllerProvider.overrideWith(_FixedTheme.new),
@@ -689,6 +691,7 @@ void main() {
         overrides: [
           authServiceProvider.overrideWithValue(_FakeAuthService()),
           permissionStateProvider.overrideWith(_NoExportPermNotifier.new),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider
               .overrideWith((ref) => Stream.value(const PendingCounts())),
           themeControllerProvider.overrideWith(_FixedTheme.new),
@@ -705,6 +708,26 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Люди и справочники › Справочники'), findsNothing);
+  });
+
+  testWidgets('На 320 доступны все шаги и настройки сравнения', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        addressMatcherServiceProvider.overrideWithValue(_FakeAddressMatcherService()),
+        secureStorageServiceProvider.overrideWithValue(_InMemorySecureStorage()),
+      ],
+      child: MaterialApp(theme: AppTheme.darkTheme, home: const AddressCompareScreen()),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Сравнение адресов'), findsOneWidget);
+    expect(find.byTooltip('Настройки и словарь'), findsOneWidget);
+    for (final title in ['Списки', 'Проверка', 'Отчёт']) {
+      expect(find.text(title), findsOneWidget);
+    }
   });
 
   testWidgets(

@@ -54,6 +54,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
   bool _sending = false;
   int _lastCommentCount = -1;
+  bool _isNearBottom = true;
+  int _pendingNewCount = 0;
   String? _pendingAttachmentPath;
   Uint8List? _pendingAttachmentBytes;
   String? _pendingAttachmentName;
@@ -75,8 +77,21 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
     Future.microtask(() {
       _unreadNotifier.enterIncident(widget.incidentId);
     });
+    _scrollController.addListener(_onScrollPositionChanged);
     _controller.addListener(_onDraftChanged);
     _restoreDraft();
+  }
+
+  void _onScrollPositionChanged() {
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final near = (pos.maxScrollExtent - pos.pixels) <= 80;
+    if (near != _isNearBottom || (near && _pendingNewCount > 0)) {
+      setState(() {
+        _isNearBottom = near;
+        if (near) _pendingNewCount = 0;
+      });
+    }
   }
 
   Future<void> _restoreDraft() async {
@@ -129,6 +144,8 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
         _unreadNotifier.enterIncident(widget.incidentId);
       });
       _lastCommentCount = -1;
+      _isNearBottom = true;
+      _pendingNewCount = 0;
       _pendingAttachmentPath = null;
       _pendingAttachmentBytes = null;
       _pendingAttachmentName = null;
@@ -142,6 +159,7 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
   @override
   void dispose() {
     _unreadNotifier.leaveIncident(widget.incidentId);
+    _scrollController.removeListener(_onScrollPositionChanged);
     _controller.removeListener(_onDraftChanged);
     _controller.dispose();
     _scrollController.dispose();
@@ -402,74 +420,114 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
                 data: (comments) {
                   if (comments.isEmpty) {
                     _lastCommentCount = 0;
+                    _pendingNewCount = 0;
                     return IosEmptyState(
                       icon: Icons.chat_bubble_outline_rounded,
                       iconColor: accent,
                       title: 'Нет сообщений',
                       subtitle: isOffline
                           ? 'Нет сети · сообщения появятся после загрузки или отправки'
-                          : 'Напишите первое сообщение по инциденту',
+                          : (canCreate
+                              ? 'Напишите первое сообщение по инциденту'
+                              : 'Сообщений по инциденту пока нет'),
                     );
                   }
                   if (comments.length != _lastCommentCount) {
                     final initial = _lastCommentCount < 0;
+                    final prevCount = _lastCommentCount;
                     _lastCommentCount = comments.length;
-                    _scrollToBottom(animated: !initial);
+                    if (initial) {
+                      _scrollToBottom(animated: false);
+                    } else if (_isNearBottom && comments.length > prevCount) {
+                      _scrollToBottom(animated: true);
+                    } else if (!_isNearBottom && comments.length > prevCount) {
+                      final added = comments.length - prevCount;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) {
+                          setState(() => _pendingNewCount += added);
+                        }
+                      });
+                    }
                   }
-                  return ListView.builder(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-                    itemCount: comments.length,
-                    itemBuilder: (context, index) {
-                      final comment = comments[index];
-                      final showDate = index == 0 ||
-                          _shouldShowDateSeparator(
-                            comments[index - 1].createdAt,
-                            comment.createdAt,
+                  return Stack(
+                    children: [
+                      ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                        itemCount: comments.length,
+                        itemBuilder: (context, index) {
+                          final comment = comments[index];
+                          final showDate = index == 0 ||
+                              _shouldShowDateSeparator(
+                                comments[index - 1].createdAt,
+                                comment.createdAt,
+                              );
+
+                          if (comment.isSystemMessage) {
+                            return Column(
+                              children: [
+                                if (showDate) _buildDateSeparator(comment.createdAt),
+                                _buildSystemMessage(comment),
+                              ],
+                            );
+                          }
+
+                          final isMine = (myId != null &&
+                                  comment.userId != null &&
+                                  comment.userId == myId) ||
+                              comment.localOutboxId != null;
+
+                          final prev = index > 0 ? comments[index - 1] : null;
+                          final showAvatar = !isMine &&
+                              (prev == null ||
+                                  showDate ||
+                                  prev.isSystemMessage ||
+                                  prev.userId != comment.userId ||
+                                  prev.residentId != comment.residentId);
+
+                          final canDelete = isMine || canDeleteAny;
+                          final canEdit = isMine &&
+                              canCreate &&
+                              !comment.isPendingLocal &&
+                              !comment.isFailedLocal &&
+                              comment.id > 0;
+
+                          return Column(
+                            children: [
+                              if (showDate) _buildDateSeparator(comment.createdAt),
+                              _buildBubble(
+                                comment,
+                                isMine: isMine,
+                                showAvatar: showAvatar,
+                                canEdit: canEdit,
+                                canDelete: canDelete,
+                              ),
+                            ],
                           );
-
-                      if (comment.isSystemMessage) {
-                        return Column(
-                          children: [
-                            if (showDate) _buildDateSeparator(comment.createdAt),
-                            _buildSystemMessage(comment),
-                          ],
-                        );
-                      }
-
-                      final isMine = (myId != null &&
-                              comment.userId != null &&
-                              comment.userId == myId) ||
-                          comment.localOutboxId != null;
-
-                      final prev = index > 0 ? comments[index - 1] : null;
-                      final showAvatar = !isMine &&
-                          (prev == null ||
-                              showDate ||
-                              prev.isSystemMessage ||
-                              prev.userId != comment.userId ||
-                              prev.residentId != comment.residentId);
-
-                      final canDelete = isMine || canDeleteAny;
-                      final canEdit = isMine &&
-                          canCreate &&
-                          !comment.isPendingLocal &&
-                          !comment.isFailedLocal &&
-                          comment.id > 0;
-
-                      return Column(
-                        children: [
-                          if (showDate) _buildDateSeparator(comment.createdAt),
-                          _buildBubble(
-                            comment,
-                            isMine: isMine,
-                            showAvatar: showAvatar,
-                            canEdit: canEdit,
-                            canDelete: canDelete,
+                        },
+                      ),
+                      if (!_isNearBottom)
+                        Positioned(
+                          right: 12,
+                          bottom: 12,
+                          child: FilledButton.tonalIcon(
+                            key: const Key('chat_jump_to_latest_btn'),
+                            onPressed: () {
+                              setState(() {
+                                _pendingNewCount = 0;
+                                _isNearBottom = true;
+                              });
+                              _scrollToBottom(animated: true);
+                            },
+                            icon: const Icon(Icons.arrow_downward_rounded, size: 16),
+                            label: Text(
+                              _pendingNewCount > 0
+                                  ? 'Новые ($_pendingNewCount)'
+                                  : 'В конец',
+                            ),
                           ),
-                        ],
-                      );
-                    },
+                        ),
+                    ],
                   );
                 },
                 loading: () => const Center(child: CircularProgressIndicator()),
@@ -1473,53 +1531,61 @@ class _IncidentChatScreenState extends ConsumerState<IncidentChatScreen> {
 
     final action = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (canCopy)
-              ListTile(
-                key: const ValueKey('chat_action_copy'),
-                leading: Icon(Icons.copy_rounded, color: AppTheme.accent(ctx)),
-                title: const Text('Копировать текст'),
-                onTap: () => Navigator.pop(ctx, 'copy'),
-              ),
-            if (canEdit)
-              ListTile(
-                key: const ValueKey('chat_action_edit'),
-                leading: Icon(Icons.edit_outlined, color: AppTheme.accent(ctx)),
-                title: const Text('Редактировать сообщение'),
-                onTap: () => Navigator.pop(ctx, 'edit'),
-              ),
-            if (canReport)
-              ListTile(
-                key: const ValueKey('chat_action_report'),
-                leading: Icon(Icons.flag_outlined, color: AppTheme.orange(ctx)),
-                title: const Text('Пожаловаться администратору'),
-                onTap: () => Navigator.pop(ctx, 'report'),
-              ),
-            if (authorKey != null)
-              ListTile(
-                key: const ValueKey('chat_action_hide_user'),
-                leading: Icon(
-                  Icons.visibility_off_outlined,
-                  color: Theme.of(ctx).colorScheme.onSurface.withAlpha(175),
-                ),
-                title: const Text('Скрыть сообщения пользователя'),
-                subtitle: Text(comment.displayName),
-                onTap: () => Navigator.pop(ctx, 'hide_user'),
-              ),
-            if (canDelete)
-              ListTile(
-                key: const ValueKey('chat_action_delete'),
-                leading: Icon(Icons.delete_outline_rounded, color: AppTheme.red(ctx)),
-                title: Text(
-                  'Удалить сообщение',
-                  style: TextStyle(color: AppTheme.red(ctx)),
-                ),
-                onTap: () => Navigator.pop(ctx, 'delete'),
-              ),
-          ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (canCopy)
+                  ListTile(
+                    key: const ValueKey('chat_action_copy'),
+                    leading: Icon(Icons.copy_rounded, color: AppTheme.accent(ctx)),
+                    title: const Text('Копировать текст'),
+                    onTap: () => Navigator.pop(ctx, 'copy'),
+                  ),
+                if (canEdit)
+                  ListTile(
+                    key: const ValueKey('chat_action_edit'),
+                    leading: Icon(Icons.edit_outlined, color: AppTheme.accent(ctx)),
+                    title: const Text('Редактировать сообщение'),
+                    onTap: () => Navigator.pop(ctx, 'edit'),
+                  ),
+                if (canReport)
+                  ListTile(
+                    key: const ValueKey('chat_action_report'),
+                    leading: Icon(Icons.flag_outlined, color: AppTheme.orange(ctx)),
+                    title: const Text('Пожаловаться администратору'),
+                    onTap: () => Navigator.pop(ctx, 'report'),
+                  ),
+                if (authorKey != null)
+                  ListTile(
+                    key: const ValueKey('chat_action_hide_user'),
+                    leading: Icon(
+                      Icons.visibility_off_outlined,
+                      color: Theme.of(ctx).colorScheme.onSurface.withAlpha(175),
+                    ),
+                    title: const Text('Скрыть сообщения пользователя'),
+                    subtitle: Text(comment.displayName),
+                    onTap: () => Navigator.pop(ctx, 'hide_user'),
+                  ),
+                if (canDelete)
+                  ListTile(
+                    key: const ValueKey('chat_action_delete'),
+                    leading: Icon(Icons.delete_outline_rounded, color: AppTheme.red(ctx)),
+                    title: Text(
+                      'Удалить сообщение',
+                      style: TextStyle(color: AppTheme.red(ctx)),
+                    ),
+                    onTap: () => Navigator.pop(ctx, 'delete'),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

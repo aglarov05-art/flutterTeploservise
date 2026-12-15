@@ -64,6 +64,35 @@ class _WhatsappDraftEditorState extends ConsumerState<WhatsappDraftEditor> {
     }
   }
 
+  Future<void> _confirmDelete() async {
+    if (_busy) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Удалить черновик?'),
+        content: const Text(
+          'Сохранённый текст черновика будет удалён без возможности восстановления.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Удалить'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true && mounted) {
+      await _save(delete: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (ref.watch(whatsappDraftsProvider) != widget.owner) {
@@ -109,7 +138,11 @@ class _WhatsappDraftEditorState extends ConsumerState<WhatsappDraftEditor> {
       actions: [
         if (widget.initial.message.isNotEmpty)
           TextButton(
-            onPressed: _busy ? null : () => _save(delete: true),
+            key: const Key('wa_draft_delete'),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            onPressed: _busy ? null : _confirmDelete,
             child: const Text('Удалить'),
           ),
         TextButton(

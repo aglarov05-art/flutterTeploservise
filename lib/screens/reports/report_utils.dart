@@ -285,6 +285,39 @@ Map<String, String> reportPaymentDates(
   };
 }
 
+String registerDate(DateTime d) =>
+    '${d.day.toString().padLeft(2, '0')}.'
+    '${d.month.toString().padLeft(2, '0')}.${d.year}';
+
+String _fmtIsoShortDate(String? iso) {
+  if (iso == null || iso.isEmpty) return '—';
+  final d = DateTime.tryParse(iso);
+  if (d == null) return iso;
+  return registerDate(d);
+}
+
+String paymentRegisterWhen(Map<String, dynamic> row, {bool includeDate = true}) {
+  final paid = _fmtIsoShortDate(row['date']?.toString());
+  final date = includeDate ? paid : '';
+  // У XLS время импорта не является временем платежа.
+  if (row['channel'] != 'cashier') return date;
+  final created = DateTime.tryParse(row['created_at']?.toString() ?? '');
+  // Dart распознаёт Z и явное смещение как UTC. У старого time нет
+  // ни часового пояса, ни даты записи, которая может отличаться от оплаты.
+  if (created != null && created.isUtc) {
+    final local = created.toLocal();
+    final day = registerDate(local);
+    final time = '${local.hour.toString().padLeft(2, '0')}:'
+        '${local.minute.toString().padLeft(2, '0')}';
+    if (day == paid) return includeDate ? '$date в $time' : time;
+    return includeDate ? '$date · запись $day $time' : 'Запись $day $time';
+  }
+  final raw = row['time']?.toString().trim() ?? '';
+  if (raw.isEmpty) return date;
+  final server = '$raw (сервер, часовой пояс не указан)';
+  return includeDate ? '$date · $server' : server;
+}
+
 String paymentPeriodLabel(Map row) {
   final label = row['period_label']?.toString().trim();
   if (label != null && label.isNotEmpty) return label;
@@ -463,4 +496,17 @@ List<String> reportHighlights(Map<String, dynamic> result) {
     if (lines.isEmpty) 'Разделов в отчёте — ${result.length}.',
     balanceCheckLabel(overview ?? const {}),
   ];
+}
+
+/// unpaid_streak counts months without enough payment to cover current
+/// charges. It can be positive even when the account received money.
+String debtorPaymentLabel(Map debtor) {
+  final streak = (debtor['unpaid_streak'] as num?)?.toInt() ?? 0;
+  final paid = (debtor['total_paid'] as num?)?.toDouble() ?? 0;
+  if (debtor['token_payment'] == true) return 'Частичная оплата';
+  if (debtor['is_paying_partially'] == true) return 'Гасит частями';
+  if (paid > 0) return 'Есть оплата';
+  if (debtor['never_paid'] == true) return 'Никогда не платил';
+  if (streak > 0) return 'Недоплата $streak мес.';
+  return debtor['aging_label']?.toString() ?? 'Текущий долг';
 }

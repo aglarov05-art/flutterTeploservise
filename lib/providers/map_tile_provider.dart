@@ -1,3 +1,4 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 import '../services/secure_storage_service.dart';
 import 'theme_provider.dart';
@@ -187,3 +188,55 @@ MapTileConfig resolvedMapTileSource(Ref ref) {
   final isDark = ref.watch(isDarkModeProvider);
   return resolveMapTileConfig(source, isDark: isDark);
 }
+
+// ─────────────────────────────────────────────────
+// Persisted map display preferences (S09, M30)
+// ─────────────────────────────────────────────────
+
+class PersistedBoolMapNotifier extends Notifier<bool> {
+  final String storageKey;
+  final bool defaultValue;
+
+  PersistedBoolMapNotifier({
+    required this.storageKey,
+    this.defaultValue = true,
+  });
+
+  @override
+  bool build() {
+    _load();
+    return defaultValue;
+  }
+
+  Future<void> _load() async {
+    try {
+      final raw = await SecureStorageService.readRaw(storageKey);
+      if (raw != null) {
+        state = raw == 'true';
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setValue(bool value) async {
+    state = value;
+    try {
+      await SecureStorageService.writeRaw(storageKey, value ? 'true' : 'false');
+    } catch (_) {}
+  }
+}
+
+final mapShowPipesProvider =
+    NotifierProvider<PersistedBoolMapNotifier, bool>(
+  () => PersistedBoolMapNotifier(storageKey: 'map_show_pipes', defaultValue: true),
+);
+
+final mapShowUsersOnMapProvider =
+    NotifierProvider<PersistedBoolMapNotifier, bool>(
+  () => PersistedBoolMapNotifier(storageKey: 'map_show_users', defaultValue: true),
+);
+
+final mapUnreadShakeEnabledProvider =
+    NotifierProvider<PersistedBoolMapNotifier, bool>(
+  () => PersistedBoolMapNotifier(
+      storageKey: 'map_unread_shake_enabled', defaultValue: true),
+);

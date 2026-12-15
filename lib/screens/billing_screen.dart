@@ -120,45 +120,84 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     );
   }
 
+  int _periodRequest = 0;
+  bool _totalsUnavailable = false;
+
+  void _changeHouse(int? id, String label) {
+    if (id == _selectedLocationId) return;
+    setState(() {
+      _selectedLocationId = id;
+      _selectedLocationName = label;
+      _isDeleteMode = false;
+      _periodsToDelete.clear();
+      _recentPeriods = [];
+      _deletePeriodsResult = null;
+    });
+    _loadRecentPeriods();
+  }
+
   Future<void> _loadRecentPeriods({bool silent = false}) async {
-    if (mounted && !silent) setState(() => _loadingPeriods = true);
+    if (!mounted) return;
+    final request = ++_periodRequest;
+    final location = _selectedLocationId;
+    if (!silent) setState(() => _loadingPeriods = true);
+    final dio = ref.read(dioProvider);
+    List<Map<String, dynamic>> periods = [];
+    var unavailable = true;
     try {
-      final dio = ref.read(dioProvider);
-      final queryParams = <String, dynamic>{
-        'limit': _showBackfillPeriods ? 200 : 24,
-        'include_backfill': _showBackfillPeriods,
-      };
-      if (_selectedLocationId != null) {
-        queryParams['location_id'] = _selectedLocationId;
-      }
-      try {
-        final resp = await dio.get(
-          '/tariffs/billing-periods',
-          queryParameters: queryParams,
-        );
-        if (resp.statusCode == 200 && resp.data is List && mounted) {
-          setState(() {
-            _recentPeriods = (resp.data as List)
-                .map((e) => Map<String, dynamic>.from(e as Map))
-                .toList();
-          });
-          return;
+      final resp = await dio.get(
+        '/tariffs/billing-periods',
+        queryParameters: {
+          'limit': _showBackfillPeriods ? 200 : 24,
+          'include_backfill': _showBackfillPeriods,
+          'location_id': ?location,
+        },
+      );
+      periods = (resp.data as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      unavailable = periods.any(
+        (p) =>
+            DateTime.tryParse(p['period']?.toString() ?? '') == null ||
+            p['docs_count'] is! num ||
+            p['total_charged'] is! num ||
+            p['total_paid'] is! num,
+      );
+      if (unavailable) {
+        // Неполные итоги блокируют удаление. Статус закрытия и признаки
+        // расчётных периодов по-прежнему определяют доступные операции.
+        periods.removeWhere((p) => p['period'] == null);
+        for (final period in periods) {
+          for (final key in ['docs_count', 'total_charged', 'total_paid']) {
+            if (period[key] is! num) period.remove(key);
+          }
         }
-      } catch (_) {
-        // Fallback на старый эндпоинт списка дат
-      }
-      final resp = await dio.get('/payment-documents/periods');
-      if (resp.statusCode == 200 && mounted) {
-        setState(() {
-          _recentPeriods = (resp.data as List)
-              .map((e) => {'period': e.toString()})
-              .toList();
-        });
       }
     } catch (_) {
-    } finally {
-      if (mounted) setState(() => _loadingPeriods = false);
+      // The legacy dates endpoint is unscoped and has no financial totals.
+      if (location == null && mounted && request == _periodRequest) {
+        try {
+          final resp = await dio.get('/payment-documents/periods');
+          periods = (resp.data as List)
+              .map((e) => <String, dynamic>{'period': e.toString()})
+              .toList();
+        } catch (_) {
+          // Keep the retry action even when the dates are unavailable.
+        }
+      }
     }
+    if (!mounted || request != _periodRequest) return;
+    setState(() {
+      _recentPeriods = periods;
+      _loadingPeriods = false;
+      _totalsUnavailable = unavailable;
+      if (unavailable || periods.isEmpty) {
+        _periodsToDelete.clear();
+        _isDeleteMode = false;
+      } else {
+        _periodsToDelete.retainAll(periods.map((p) => p['period'].toString()));
+      }
+    });
   }
 
   Future<void> _planOffline({required bool closing}) async {
@@ -191,6 +230,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         icon: IosSquircleIcon(
           icon: Icons.calculate_rounded,
           color: AppTheme.accent(ctx),
@@ -287,6 +327,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         icon: IosSquircleIcon(
           icon: Icons.undo_rounded,
           color: AppTheme.red(ctx),
@@ -578,11 +619,16 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
 
   /// Полное удаление выбранных месяцев (POST /payment-documents/periods/delete).
   Future<void> _deleteSelectedPeriods() async {
-    if (_periodsToDelete.isEmpty) return;
+    if (_periodsToDelete.isEmpty || _totalsUnavailable || _loadingPeriods) {
+      return;
+    }
+    final location = _selectedLocationId;
+    final periods = _recentPeriods;
 
     final selectedItems = _recentPeriods
         .where((p) => _periodsToDelete.contains(p['period']?.toString()))
         .toList();
+    if (selectedItems.length != _periodsToDelete.length) return;
     final periodKeys = _periodsToDelete.toList()..sort();
     final labels = periodKeys.map((s) {
       final dt = DateTime.tryParse(s);
@@ -593,11 +639,13 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     double totalCharged = 0;
     double totalPaid = 0;
     for (final p in selectedItems) {
-      totalDocs += (p['docs_count'] as num?)?.toInt() ?? 0;
-      totalCharged += (p['total_charged'] as num?)?.toDouble() ?? 0;
-      totalPaid += (p['total_paid'] as num?)?.toDouble() ?? 0;
+      totalDocs += (p['docs_count'] as num).toInt();
+      totalCharged += (p['total_charged'] as num).toDouble();
+      totalPaid += (p['total_paid'] as num).toDouble();
     }
-    final hasPayments = totalPaid > 0.005;
+    final hasPayments = selectedItems.any(
+      (p) => (p['total_paid'] as num).abs() > 0.005,
+    );
     final periodsPreview = labels.length <= 6
         ? labels.join(', ')
         : '${labels.take(5).join(', ')} и ещё ${labels.length - 5}';
@@ -706,6 +754,18 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     );
     if (confirmed != true || !mounted) return;
 
+    if (location != _selectedLocationId ||
+        !identical(periods, _recentPeriods) ||
+        _loadingPeriods ||
+        _totalsUnavailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Периоды обновились. Проверьте выбор и итоги ещё раз.'),
+        ),
+      );
+      return;
+    }
+
     setState(() {
       _isDeletingPeriods = true;
       _deletePeriodsResult = null;
@@ -721,10 +781,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       final body = <String, dynamic>{
         'periods': periodKeys,
         'force_with_payments': hasPayments,
+        'location_id': ?location,
       };
-      if (_selectedLocationId != null) {
-        body['location_id'] = _selectedLocationId;
-      }
       final resp = await dio.post(
         '/payment-documents/periods/delete',
         data: body,
@@ -1227,7 +1285,22 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   _buildDeleteModeBar(context),
                   const SizedBox(height: 10),
                 ],
-                _buildPeriodsCard(context),
+                if (!_loadingPeriods && _totalsUnavailable)
+                  ListTile(
+                    title: const Text('Итоги недоступны'),
+                    subtitle: const Text(
+                      'Чтобы удалять месяцы, обновите данные.',
+                    ),
+                    trailing: IconButton(
+                      tooltip: 'Повторить',
+                      onPressed: _loadRecentPeriods,
+                      icon: const Icon(Icons.refresh_rounded),
+                    ),
+                  ),
+                if (_loadingPeriods ||
+                    !_totalsUnavailable ||
+                    _recentPeriods.isNotEmpty)
+                  _buildPeriodsCard(context),
               ],
             ),
           ),
@@ -1264,7 +1337,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
           const SizedBox(height: 14),
           InkWell(
             borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
-            onTap: _selectLocation,
+            onTap: _isDeletingPeriods ? null : _selectLocation,
             child: InputDecorator(
               decoration: const InputDecoration(
                 labelText: 'Дом',
@@ -1854,9 +1927,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         : 0;
     final visibleLimit = _showBackfillPeriods ? 200 : 24;
 
-    return Row(
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      runSpacing: 6,
       children: [
-        const Expanded(child: IosSectionHeader('Доступные периоды')),
+        const IosSectionHeader('Доступные периоды'),
         if ((hiddenBackfillCount > 0 || _showBackfillPeriods) && !_isDeleteMode)
           TextButton.icon(
             key: const Key('billing_toggle_backfill_periods_btn'),
@@ -1889,7 +1965,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
           ),
-        if (_recentPeriods.isNotEmpty && !_isDeleteMode)
+        if (!_loadingPeriods &&
+            !_totalsUnavailable &&
+            _recentPeriods.isNotEmpty &&
+            !_isDeleteMode)
           TextButton.icon(
             onPressed: busy
                 ? null
@@ -2163,6 +2242,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
           showChevron: !_isDeleteMode && !isSelected,
           onTap: () {
             if (_isDeleteMode) {
+              if (_isDeletingPeriods) return;
               setState(() {
                 if (_periodsToDelete.contains(periodStr)) {
                   _periodsToDelete.remove(periodStr);
@@ -2216,10 +2296,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       onChanged: (q) {
                         setDialogState(() {
                           filtered = locations
-                              .where((l) => (l['name'] ?? '')
-                                  .toString()
-                                  .toLowerCase()
-                                  .contains(q.toLowerCase()))
+                              .where(
+                                (l) =>
+                                    "${l['name'] ?? ''} ${l['address'] ?? ''}"
+                                        .toLowerCase()
+                                        .contains(q.trim().toLowerCase()),
+                              )
                               .toList();
                         });
                       },
@@ -2228,55 +2310,69 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                     Expanded(
                       child: ListView(
                         children: [
-                          ListTile(
-                            leading: IosSquircleIcon(
-                              icon: Icons.public_rounded,
-                              color: AppTheme.accent(ctx),
-                              size: 28,
+                          if (filtered.isEmpty &&
+                              searchCtrl.text.trim().isNotEmpty)
+                            const ListTile(title: Text('Дома не найдены')),
+                          if (searchCtrl.text.trim().isEmpty) ...[
+                            ListTile(
+                              leading: IosSquircleIcon(
+                                icon: Icons.public_rounded,
+                                color: AppTheme.accent(ctx),
+                                size: 28,
+                              ),
+                              title: const Text(
+                                'Все дома',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                              trailing: _selectedLocationId == null
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: AppTheme.accent(ctx),
+                                    )
+                                  : null,
+                              onTap: () {
+                                _changeHouse(null, 'Все дома');
+                                Navigator.pop(ctx);
+                              },
                             ),
-                            title: const Text('Все дома',
-                                style: TextStyle(fontWeight: FontWeight.w600)),
-                            trailing: _selectedLocationId == null
-                                ? Icon(Icons.check_rounded,
-                                    color: AppTheme.accent(ctx))
-                                : null,
-                            onTap: () {
-                              setState(() {
-                                _selectedLocationId = null;
-                                _selectedLocationName = 'Все дома';
-                              });
-                              Navigator.pop(ctx);
-                              _loadRecentPeriods();
-                            },
+                            Divider(
+                              height: 1,
+                              thickness: 0.75,
+                              color: AppTheme.glassBorder(ctx),
+                            ),
+                          ],
+                          ...filtered.map(
+                            (l) => ListTile(
+                              leading: IosSquircleIcon(
+                                icon: Icons.apartment_rounded,
+                                color: AppTheme.accent(ctx),
+                                size: 28,
+                              ),
+                              subtitle:
+                                  l['address'] != null &&
+                                      l['address'] != l['name']
+                                  ? Text(l['address'].toString())
+                                  : null,
+                              title: Text(
+                                l['name'] ?? 'ID: ${l['id']}',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              trailing: l['id'] == _selectedLocationId
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: AppTheme.accent(ctx),
+                                    )
+                                  : null,
+                              dense: true,
+                              onTap: () {
+                                _changeHouse(
+                                  l['id'] as int,
+                                  l['name'] ?? l['address'] ?? 'ID: ${l['id']}',
+                                );
+                                Navigator.pop(ctx);
+                              },
+                            ),
                           ),
-                          Divider(
-                            height: 1,
-                            thickness: 0.75,
-                            color: AppTheme.glassBorder(ctx),
-                          ),
-                          ...filtered.map((l) => ListTile(
-                                leading: IosSquircleIcon(
-                                  icon: Icons.apartment_rounded,
-                                  color: AppTheme.accent(ctx),
-                                  size: 28,
-                                ),
-                                title: Text(l['name'] ?? 'ID: ${l['id']}',
-                                    style: const TextStyle(fontSize: 14)),
-                                trailing: l['id'] == _selectedLocationId
-                                    ? Icon(Icons.check_rounded,
-                                        color: AppTheme.accent(ctx))
-                                    : null,
-                                dense: true,
-                                onTap: () {
-                                  setState(() {
-                                    _selectedLocationId = l['id'] as int;
-                                    _selectedLocationName =
-                                        l['name'] ?? 'ID: ${l['id']}';
-                                  });
-                                  Navigator.pop(ctx);
-                                  _loadRecentPeriods();
-                                },
-                              )),
                         ],
                       ),
                     ),
@@ -2294,7 +2390,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         },
       );
     } catch (e) {
-      debugPrint('Ошибка загрузки домов: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Не удалось загрузить список домов. Повторите попытку.',
+          ),
+        ),
+      );
     }
   }
 }

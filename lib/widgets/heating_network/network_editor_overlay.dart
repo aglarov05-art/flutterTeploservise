@@ -1325,8 +1325,6 @@ class NetworkEditorOverlay extends StatelessWidget {
                 state.trailingRubberSegmentLengthM >= 0.5 &&
                 state.aimMode == AimInputMode.centerCrosshair);
         final brush = state.activeBrush;
-        final isNarrow = MediaQuery.sizeOf(context).width < 520;
-
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1460,42 +1458,40 @@ class NetworkEditorOverlay extends StatelessWidget {
                   foregroundColor: Colors.white,
                   onTap: onAddPointAtCrosshair,
                 )
-              else if (state.aimMode == AimInputMode.centerCrosshair && hasStart)
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
+              else
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final aim = state.aimMode == AimInputMode.centerCrosshair;
+                    final font = MediaQuery.textScalerOf(context).scale(12.8);
+                    // Кнопки отмены, повтора и сброса занимают по 40 + 6 px.
+                    // При отмене повтор не должен появляться под курсором вместо отмены.
+                    final utilities = <Widget>[
+                      ..._historyButtons(),
+                      if (editorController != null && !state.canRedo)
+                        const SizedBox(width: 46),
+                      const SizedBox(width: 6),
+                      _IosDockIconButton(
+                        tooltip: 'Сбросить линию',
+                        icon: Icons.close_rounded,
+                        onTap: onCancelChain,
+                      ),
+                    ];
+                    final remaining = constraints.maxWidth - (editorController == null ? 92 : 138);
+                    // Бюджет пары кнопок с полями и значками, по самой длинной подписи.
+                    final shortPair = 104 + 12 * font; // «Готово», 6 букв
+                    final split = aim || remaining < shortPair;
+                    final width = split ? constraints.maxWidth : remaining;
+                    final compact = width < 104 + 35 * font; // «Стык (сменить трубу)»
+                    final actions = Row(
                       children: [
                         Expanded(
-                          child: _IosDockButton(
-                            icon: Icons.add_location_alt_outlined,
-                            label: 'Поставить поворот',
-                            backgroundColor: accent,
-                            foregroundColor: Colors.white,
-                            onTap: onAddPointAtCrosshair,
-                          ),
-                        ),
-                        ..._historyButtons(),
-                        const SizedBox(width: 6),
-                        _IosDockIconButton(
-                          tooltip: 'Сбросить линию',
-                          icon: Icons.close_rounded,
-                          onTap: onCancelChain,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Expanded(
-                          flex: 6,
+                          flex: compact ? 1 : 5,
                           child: Tooltip(
-                            message:
-                                'Поставить стык и дальше вести трубу другого диаметра или материала',
+                            message: 'Поставить стык и дальше вести трубу другого диаметра или материала',
                             child: _IosDockButton(
                               key: const ValueKey('editor_junction_switch_btn'),
-                              icon: Icons.swap_horiz_rounded,
-                              label: 'Стык (сменить трубу)',
+                              icon: width < shortPair ? null : Icons.swap_horiz_rounded,
+                              label: compact ? 'Стык' : 'Стык (сменить трубу)',
                               backgroundColor: HeatingNetworkPalette.pexFlex
                                   .withValues(alpha: isDark ? 0.22 : 0.12),
                               foregroundColor: isDark
@@ -1510,70 +1506,50 @@ class NetworkEditorOverlay extends StatelessWidget {
                         ),
                         const SizedBox(width: 6),
                         Expanded(
-                          flex: 4,
+                          flex: compact ? 1 : 4,
                           child: Tooltip(
-                            message: 'Закончить участок и открыть его параметры',
+                            message: 'Закончить участок и открыть карточку свойств и точной длины',
                             child: _IosDockButton(
                               key: const ValueKey('editor_finish_segment_btn'),
-                              icon: Icons.check_rounded,
-                              label: isNarrow ? 'Готово' : 'Завершить',
+                              icon: width < shortPair ? null : Icons.check_rounded,
+                              label: 'Готово',
                               backgroundColor: green,
                               foregroundColor: Colors.white,
                               onTap: state.isSaving ? null : onFinishSegment,
                             ),
                           ),
                         ),
+                        if (!split) ...utilities,
                       ],
-                    ),
-                  ],
-                )
-              else
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 5,
-                      child: Tooltip(
-                        message:
-                            'Поставить стык и дальше вести трубу другого диаметра или материала',
-                        child: _IosDockButton(
-                          key: const ValueKey('editor_junction_switch_btn'),
-                          icon: Icons.swap_horiz_rounded,
-                          label: 'Стык (сменить трубу)',
-                          backgroundColor: HeatingNetworkPalette.pexFlex
-                              .withValues(alpha: isDark ? 0.22 : 0.12),
-                          foregroundColor: isDark
-                              ? const Color(0xFFC4B5FD)
-                              : HeatingNetworkPalette.pexFlex,
-                          borderColor: HeatingNetworkPalette.pexFlex.withValues(alpha: 0.28),
-                          onTap: (canCommitJunction && !state.isSaving)
-                              ? onCommitJunctionAndSwitchPipe
-                              : null,
+                    );
+                    if (!split) return actions;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            if (aim)
+                              Expanded(
+                                child: _IosDockButton(
+                                  key: const ValueKey('editor_turn_btn'),
+                                  icon: remaining < 48 + 7 * font
+                                      ? null
+                                      : Icons.add_location_alt_outlined,
+                                  label: remaining < 48 + 17 * font ? 'Поворот' : 'Поставить поворот',
+                                  backgroundColor: accent,
+                                  foregroundColor: Colors.white,
+                                  onTap: onAddPointAtCrosshair,
+                                ),
+                              ),
+                            ...utilities,
+                          ],
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      flex: 4,
-                      child: Tooltip(
-                        message: 'Закончить участок и открыть карточку свойств и точной длины',
-                        child: _IosDockButton(
-                          key: const ValueKey('editor_finish_segment_btn'),
-                          icon: Icons.check_rounded,
-                          label: isNarrow ? 'Готово' : 'Завершить участок',
-                          backgroundColor: green,
-                          foregroundColor: Colors.white,
-                          onTap: state.isSaving ? null : onFinishSegment,
-                        ),
-                      ),
-                    ),
-                    ..._historyButtons(),
-                    const SizedBox(width: 6),
-                    _IosDockIconButton(
-                      tooltip: 'Сбросить линию',
-                      icon: Icons.close_rounded,
-                      onTap: onCancelChain,
-                    ),
-                  ],
+                        const SizedBox(height: 6),
+                        actions,
+                      ],
+                    );
+                  },
                 ),
             ],
           ],
@@ -2687,7 +2663,7 @@ class _HairlineDivider extends StatelessWidget {
 }
 
 class _IosDockButton extends StatelessWidget {
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final Color backgroundColor;
   final Color foregroundColor;
@@ -2721,7 +2697,7 @@ class _IosDockButton extends StatelessWidget {
               : null,
           child: Container(
             height: 40,
-            padding: const EdgeInsets.symmetric(horizontal: 11),
+            padding: EdgeInsets.symmetric(horizontal: icon == null ? 3 : 11),
             decoration: BoxDecoration(
               color: backgroundColor,
               borderRadius: BorderRadius.circular(13),
@@ -2730,8 +2706,10 @@ class _IosDockButton extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon, size: 17, color: foregroundColor),
-                const SizedBox(width: 5.5),
+                if (icon != null) ...[
+                  Icon(icon, size: 17, color: foregroundColor),
+                  const SizedBox(width: 5.5),
+                ],
                 Flexible(
                   child: Text(
                     label,

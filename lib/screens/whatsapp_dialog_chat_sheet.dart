@@ -62,6 +62,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   }
 
   final TextEditingController _replyCtrl = TextEditingController();
+  int _replyRevision = 0;
   final ScrollController _scrollCtrl = ScrollController();
 
   WhatsappDialogItem? _dialog;
@@ -239,7 +240,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   Future<void> _sendReply() async {
     if (ref.read(isOfflineProvider)) return _saveReplyDraft();
-    final text = _replyCtrl.text.trim();
+    final revision = _replyRevision;
+    final draft = _replyCtrl.text;
+    final text = draft.trim();
     if (text.isEmpty || _sending) return;
     if (text.runes.length > 4000) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -259,7 +262,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
       if (owner != null) {
         unawaited(owner.removeSent(text, dialogId: widget.conversationId).catchError((Object _) {}));
       }
-      _replyCtrl.clear();
+      if (_replyRevision == revision && _replyCtrl.text == draft) {
+        _replyCtrl.clear();
+      }
       setState(() {
         _dialog = updated;
         _sending = false;
@@ -928,6 +933,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                             minLines: 1,
                             maxLines: 4,
                             textInputAction: TextInputAction.send,
+                            onChanged: (_) => _replyRevision++,
                             onSubmitted: (_) => _sendReply(),
                             decoration: InputDecoration(
                               hintText: 'Написать абоненту от имени оператора...',

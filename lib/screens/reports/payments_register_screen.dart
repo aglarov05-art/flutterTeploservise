@@ -202,17 +202,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       '${d.month.toString().padLeft(2, '0')}-'
       '${d.day.toString().padLeft(2, '0')}';
 
-  String _fmtShortDate(DateTime d) =>
-      '${d.day.toString().padLeft(2, '0')}.'
-      '${d.month.toString().padLeft(2, '0')}.${d.year}';
-
-  String _fmtIsoShortDate(String? iso) {
-    if (iso == null || iso.isEmpty) return '—';
-    final d = DateTime.tryParse(iso);
-    if (d == null) return iso;
-    return _fmtShortDate(d);
-  }
-
   String _fmtMonthTitle(DateTime m) => '${_monthsNom[m.month]} ${m.year}';
 
   String _fmtDateHeader(String? iso) {
@@ -233,7 +222,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       }
       return '${_fmtMonthTitle(_periodFromMonth)} — ${_fmtMonthTitle(_periodToMonth)}';
     }
-    return '${_fmtShortDate(_dateFrom)} — ${_fmtShortDate(_dateTo)}';
+    return '${registerDate(_dateFrom)} — ${registerDate(_dateTo)}';
   }
 
   Map<String, dynamic> _buildQueryParams() {
@@ -637,9 +626,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
       );
 
       final tableData = rows.map((r) {
-        final dt = _fmtIsoShortDate(r['date']?.toString());
-        final tm = r['time']?.toString();
-        final when = tm != null && tm.isNotEmpty ? '$dt $tm' : dt;
+        final when = paymentRegisterWhen(r);
         final fio = (r['fio'] ?? '—').toString();
         final acc = (r['account_number'] ?? '—').toString();
         final loc = (r['location_name'] ?? r['address'] ?? '—').toString();
@@ -762,10 +749,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     final pLabel = row['period_label']?.toString();
     final pFallback = row['period_is_doc_fallback'] == true;
     final docPeriod = row['doc_period']?.toString();
-    final dtStr = _fmtIsoShortDate(row['date']?.toString());
-    final tmStr = row['time']?.toString();
-    final whenFull =
-        tmStr != null && tmStr.isNotEmpty ? '$dtStr в $tmStr' : dtStr;
+    final whenFull = paymentRegisterWhen(row);
 
     showModalBottomSheet<void>(
       context: context,
@@ -796,6 +780,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               IosSheetHeader(
                 title: 'Детали оплаты',
                 subtitle: whenFull,
+                subtitleMaxLines: 3,
                 icon: isBank
                     ? Icons.account_balance_rounded
                     : Icons.point_of_sale_rounded,
@@ -1014,7 +999,9 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final onSurface = theme.colorScheme.onSurface;
-    final hPad = AppTheme.pageHorizontalPadding(MediaQuery.sizeOf(context).width);
+    final size = MediaQuery.sizeOf(context);
+    final compact = size.width < 700 || size.height < 500;
+    final hPad = AppTheme.pageHorizontalPadding(size.width);
 
     return Scaffold(
       appBar: AppBar(
@@ -1025,15 +1012,16 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               'Реестр оплат',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
             ),
-            Text(
-              '${_activeTimeSummary()} · ${_scope.label}',
-              style: TextStyle(
-                fontSize: 12,
-                color: onSurface.withAlpha(140),
-                fontWeight: FontWeight.w500,
+            if (!compact)
+              Text(
+                '${_activeTimeSummary()} · ${_scope.label}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: onSurface.withAlpha(140),
+                  fontWeight: FontWeight.w500,
+                ),
+                overflow: TextOverflow.ellipsis,
               ),
-              overflow: TextOverflow.ellipsis,
-            ),
           ],
         ),
         actions: [
@@ -1064,7 +1052,28 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               SliverToBoxAdapter(
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(hPad, 10, hPad, 10),
-                  child: _buildFilterDock(context, isDark),
+                  child: compact
+                      ? ExpansionTile(
+                          key: const Key('payments_register_filters'),
+                          tilePadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.tune_rounded),
+                          title: Text(
+                            '${_dateBasis == _DateBasis.paymentDate ? 'Дата оплаты' : 'Расчётный месяц'}'
+                            ' · ${_activeTimeSummary()}',
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                          subtitle: Text(
+                            [
+                              _scope.label,
+                              _scope.balanceDescription,
+                              if (_paymentMethod != 'all') _paymentMethod == 'bank' ? 'Банк' : 'Касса',
+                              if (_searchCtrl.text.trim().isNotEmpty) 'Поиск «${_searchCtrl.text.trim()}»',
+                            ].join(' · '),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          children: [_buildFilterDock(context, isDark)],
+                        )
+                      : _buildFilterDock(context, isDark),
                 ),
               ),
 
@@ -1232,11 +1241,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                               color: AppTheme.accent(context),
                             ),
                             const SizedBox(width: 7),
-                            Text(
-                              _fmtMonthTitle(_selectedMonth),
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _fmtMonthTitle(_selectedMonth),
+                                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -1260,42 +1271,41 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
               ),
             )
           else ...[
-            Row(
-              children: [
-                Expanded(
-                  child: _buildDateCapsule(
-                    context,
-                    label: 'От',
-                    value: _dateBasis == _DateBasis.paymentDate
-                        ? _fmtShortDate(_dateFrom)
-                        : _fmtMonthTitle(_periodFromMonth),
-                    onTap: () => _dateBasis == _DateBasis.paymentDate
-                        ? _pickCalendarDate(isFrom: true)
-                        : _showMonthPickerSheet(target: 'from'),
+            LayoutBuilder(builder: (context, box) {
+              final from = _buildDateCapsule(
+                context,
+                label: 'От',
+                value: _dateBasis == _DateBasis.paymentDate
+                    ? registerDate(_dateFrom)
+                    : _fmtMonthTitle(_periodFromMonth),
+                onTap: () => _dateBasis == _DateBasis.paymentDate
+                    ? _pickCalendarDate(isFrom: true)
+                    : _showMonthPickerSheet(target: 'from'),
+              );
+              final to = _buildDateCapsule(
+                context,
+                label: 'До',
+                value: _dateBasis == _DateBasis.paymentDate
+                    ? registerDate(_dateTo)
+                    : _fmtMonthTitle(_periodToMonth),
+                onTap: () => _dateBasis == _DateBasis.paymentDate
+                    ? _pickCalendarDate(isFrom: false)
+                    : _showMonthPickerSheet(target: 'to'),
+              );
+              if (box.maxWidth < 440) {
+                return Column(children: [from, const SizedBox(height: 8), to]);
+              }
+              return Row(
+                children: [
+                  Expanded(child: from),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Icon(Icons.arrow_forward_rounded, size: 16, color: onSurface.withAlpha(110)),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Icon(
-                    Icons.arrow_forward_rounded,
-                    size: 16,
-                    color: onSurface.withAlpha(110),
-                  ),
-                ),
-                Expanded(
-                  child: _buildDateCapsule(
-                    context,
-                    label: 'До',
-                    value: _dateBasis == _DateBasis.paymentDate
-                        ? _fmtShortDate(_dateTo)
-                        : _fmtMonthTitle(_periodToMonth),
-                    onTap: () => _dateBasis == _DateBasis.paymentDate
-                        ? _pickCalendarDate(isFrom: false)
-                        : _showMonthPickerSheet(target: 'to'),
-                  ),
-                ),
-              ],
-            ),
+                  Expanded(child: to),
+                ],
+              );
+            }),
             if (_dateBasis == _DateBasis.paymentDate) ...[
               const SizedBox(height: 8),
               SingleChildScrollView(
@@ -1475,8 +1485,6 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
             Expanded(
               child: Text(
                 value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
@@ -1716,8 +1724,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
         : addr;
     final pLabel = row['period_label']?.toString();
     final pFallback = row['period_is_doc_fallback'] == true;
-    final dtStr = _fmtIsoShortDate(row['date']?.toString());
-    final tmStr = row['time']?.toString();
+    final when = paymentRegisterWhen(row, includeDate: _sortBy != 'date');
     final cashier = (row['cashier'] ?? '').toString();
     final services = ((row['services'] as List?) ?? const [])
         .whereType<Map>()
@@ -1844,8 +1851,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                       ),
                       Text(
                         [
-                          if (_sortBy != 'date') dtStr,
-                          if (tmStr != null && tmStr.isNotEmpty) tmStr,
+                          if (when.isNotEmpty) when,
                           if (cashier.isNotEmpty) cashier,
                         ].join(' · '),
                         style: TextStyle(

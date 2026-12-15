@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
+import '../utils/billing_input.dart';
+import '../utils/money_format.dart' show formatDateRu;
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
@@ -44,6 +49,19 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   String? _statusFilter;
 
   final _searchController = TextEditingController();
+  Timer? _searchTimer;
+
+  void _applySearch() {
+    _searchTimer?.cancel();
+    _searchQuery = _searchController.text.trim();
+    _load();
+  }
+
+  void _resetFilters() {
+    _statusFilter = null;
+    _searchController.clear();
+    _applySearch();
+  }
 
   @override
   void initState() {
@@ -132,40 +150,79 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
+  static const int _pageSize = 100;
+  int _total = 0;
+  bool _isLoadingMore = false;
+  String? _loadMoreError;
   int _loadVersion = 0;
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool append = false}) async {
+    if (append && (_isLoadingMore || _isLoading || _items.length >= _total)) {
+      return;
+    }
     final version = ++_loadVersion;
-    if (!silent) {
+    if (append) {
+      setState(() {
+        _isLoadingMore = true;
+        _loadMoreError = null;
+      });
+    } else if (!silent) {
       setState(() {
         _isLoading = true;
+        _isLoadingMore = false;
         _error = null;
+        _loadMoreError = null;
       });
     }
     try {
       final dio = ref.read(dioProvider);
-      final params = <String, dynamic>{'limit': 100};
+      final params = <String, dynamic>{
+        'skip': append ? _items.length : 0,
+        'limit': _pageSize,
+      };
       if (_searchQuery.isNotEmpty) params['search'] = _searchQuery;
       if (_statusFilter != null) params['status'] = _statusFilter;
 
       final resp = await dio.get('/subsidies/', queryParameters: params);
-      final statsResp = await dio.get('/subsidies/stats');
+      final statsResp = append ? null : await dio.get('/subsidies/stats');
 
       if (mounted && version == _loadVersion) {
+        final page = List<Map<String, dynamic>>.from(resp.data['items']);
+        final total = (resp.data['total'] as num?)?.toInt() ??
+            (append ? _items.length + page.length : page.length);
         setState(() {
-          _items = List<Map<String, dynamic>>.from(resp.data['items']);
-          _stats = Map<String, dynamic>.from(statsResp.data);
+          if (append) {
+            final existingIds = _items.map((e) => e['id']).toSet();
+            final deduped =
+                page.where((e) => !existingIds.contains(e['id'])).toList();
+            _items = [..._items, ...deduped];
+          } else {
+            _items = page;
+          }
+          _total = total;
+          if (statsResp != null) {
+            _stats = Map<String, dynamic>.from(statsResp.data);
+          }
           _isLoading = false;
+          _isLoadingMore = false;
+          _loadMoreError = null;
         });
       }
     } catch (e) {
       if (mounted && version == _loadVersion) {
         setState(() {
-          _error = '$e';
-          _isLoading = false;
+          if (append) {
+            _isLoadingMore = false;
+            _loadMoreError = '$e';
+          } else {
+            _error = '$e';
+            _isLoading = false;
+            _isLoadingMore = false;
+          }
         });
       }
     }
@@ -174,6 +231,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   @override
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
+    final filtered = _statusFilter != null || _searchQuery.isNotEmpty;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Субсидии'),
@@ -192,16 +250,21 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
           const SizedBox(width: 12),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _showCreateDialog,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Новая'),
-      ),
+      floatingActionButton: _items.isEmpty
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: _showCreateDialog,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Новая'),
+            ),
       body: Center(
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              if (_stats.isNotEmpty && !_isLoading) _buildStatsBar(context),
+              if (_stats.isNotEmpty &&
+                  !filtered &&
+                  MediaQuery.sizeOf(context).height >= 450)
+                _buildStatsBar(context),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                 child: Row(
@@ -210,31 +273,34 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                       child: IosSearchBar(
                         controller: _searchController,
                         hintText: 'Поиск по ФИО или Л/С...',
-                        onChanged: (_) => setState(() {}),
-                        onSubmitted: () {
-                          _searchQuery = _searchController.text.trim();
-                          _load();
+                        onChanged: (_) {
+                          setState(() {});
+                          _searchTimer?.cancel();
+                          _searchTimer = Timer(
+                            const Duration(milliseconds: 350),
+                            _applySearch,
+                          );
                         },
-                        onClear: () {
-                          _searchQuery = '';
-                          _load();
-                        },
+                        onSubmitted: _applySearch,
+                        onClear: _applySearch,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    PopupMenuButton<String?>(
+                    PopupMenuButton<String>(
                       tooltip: 'Фильтр по статусу',
                       icon: Icon(
                         Icons.filter_list_rounded,
                         color: _statusFilter != null ? accent : null,
                       ),
                       onSelected: (v) {
-                        setState(() => _statusFilter = v);
-                        _load();
+                        _statusFilter = v.isEmpty ? null : v;
+                        _applySearch();
                       },
                       itemBuilder: (_) => [
                         const PopupMenuItem(
-                            value: null, child: Text('Все статусы')),
+                          value: '',
+                          child: Text('Все статусы'),
+                        ),
                         ..._statuses.entries.map(
                           (e) =>
                               PopupMenuItem(value: e.key, child: Text(e.value)),
@@ -244,23 +310,70 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                   ],
                 ),
               ),
+              if (filtered)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            if (_statusFilter != null)
+                              IosStatusPill(
+                                label:
+                                    'Статус: ${_statuses[_statusFilter] ?? _statusFilter}',
+                                color: accent,
+                              ),
+                            if (_searchQuery.isNotEmpty)
+                              IosStatusPill(
+                                label: 'Поиск: «$_searchQuery»',
+                                color: AppTheme.systemIndigo,
+                              ),
+                          ],
+                        ),
+                      ),
+                      TextButton(
+                        key: const Key('subsidies_reset_filters_bar_btn'),
+                        onPressed: _resetFilters,
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                        child: const Text('Сбросить'),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: _isLoading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                        ? IosEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            iconColor: AppTheme.red(context),
-                            title: 'Ошибка загрузки',
-                            subtitle: _error!,
-                            action: FilledButton.icon(
-                              onPressed: _load,
-                              icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить'),
-                            ),
-                          )
-                        : _items.isEmpty
+                    ? IosEmptyState(
+                        icon: Icons.error_outline_rounded,
+                        iconColor: AppTheme.red(context),
+                        title: 'Ошибка загрузки',
+                        subtitle: _error!,
+                        action: FilledButton.icon(
+                          onPressed: _load,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: const Text('Повторить'),
+                        ),
+                      )
+                    : _items.isEmpty
+                    ? SingleChildScrollView(
+                        child: filtered
                             ? IosEmptyState(
+                                icon: Icons.search_off_rounded,
+                                title: 'Субсидии не найдены',
+                                subtitle: 'Измените запрос или статус',
+                                action: TextButton(
+                                  onPressed: _resetFilters,
+                                  child: const Text('Сбросить фильтры'),
+                                ),
+                              )
+                            : IosEmptyState(
                                 icon: Icons.monetization_on_rounded,
                                 iconColor: AppTheme.systemIndigo,
                                 title: 'Нет субсидий',
@@ -271,17 +384,74 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                                   icon: const Icon(Icons.add_rounded, size: 18),
                                   label: const Text('Новая субсидия'),
                                 ),
-                              )
-                            : RefreshIndicator(
+                              ),
+                      )
+                      : RefreshIndicator(
                                 onRefresh: _load,
                                 child: ListView.separated(
                                   padding:
                                       const EdgeInsets.fromLTRB(16, 2, 16, 88),
-                                  itemCount: _items.length,
+                                  itemCount: _items.length +
+                                      (_items.length < _total ? 1 : 0),
                                   separatorBuilder: (_, _) =>
                                       const SizedBox(height: 8),
-                                  itemBuilder: (_, i) =>
-                                      _buildCard(context, _items[i]),
+                                  itemBuilder: (_, i) {
+                                    if (i >= _items.length) {
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 8),
+                                        child: Column(
+                                          children: [
+                                            Text(
+                                              'Показано ${_items.length} из $_total',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                            if (_loadMoreError != null) ...[
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                _loadMoreError!,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: AppTheme.red(context),
+                                                ),
+                                                textAlign: TextAlign.center,
+                                              ),
+                                            ],
+                                            const SizedBox(height: 6),
+                                            OutlinedButton.icon(
+                                              key: const Key(
+                                                  'subsidies_load_more_btn'),
+                                              onPressed: _isLoadingMore
+                                                  ? null
+                                                  : () => _load(append: true),
+                                              icon: _isLoadingMore
+                                                  ? const SizedBox(
+                                                      width: 14,
+                                                      height: 14,
+                                                      child:
+                                                          CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                    )
+                                                  : const Icon(
+                                                      Icons.expand_more_rounded,
+                                                      size: 18,
+                                                    ),
+                                              label: Text(_isLoadingMore
+                                                  ? 'Загрузка…'
+                                                  : 'Загрузить ещё'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    }
+                                    return _buildCard(context, _items[i]);
+                                  },
                                 ),
                               ),
               ),
@@ -444,8 +614,11 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
         '/locations/',
         isCurrent: () => mounted,
       );
-      locations.sort((a, b) =>
-          (a['name'] ?? '').toString().compareTo((b['name'] ?? '').toString()));
+      locations.sort(
+        (a, b) => (a['name'] ?? '').toString().compareTo(
+          (b['name'] ?? '').toString(),
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -459,140 +632,179 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     }
 
     if (!mounted) return;
-    int? selectedLocationId =
-        locations.isNotEmpty ? locations.first['id'] as int? : null;
+    int? selectedLocationId;
+    final formKey = GlobalKey<FormState>();
+    String locationLabel(Map<String, dynamic> location) {
+      final parts = {
+        location['name'],
+        location['address'],
+      }.whereType<String>().where((part) => part.trim().isNotEmpty);
+      return parts.isEmpty ? 'Дом №${location['id']}' : parts.join(' · ');
+    }
+
     final startCtrl = TextEditingController(
       text:
           '${DateTime.now().year}-${DateTime.now().month.toString().padLeft(2, '0')}-01',
     );
     final endCtrl = TextEditingController();
-    final amountPerSqmCtrl = TextEditingController(text: '0');
+    final amountPerSqmCtrl = TextEditingController();
     String source = _sources.keys.isNotEmpty ? _sources.keys.first : 'budget';
     bool submitting = false;
 
-    await showDialog<void>(
+    await showControlledDialog<void>(
+      controllers: [startCtrl, endCtrl, amountPerSqmCtrl],
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDlgState) => AlertDialog(
-          title: const Text('Массовое назначение субсидий'),
+          title: const Text('Субсидии по дому'),
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
           content: SizedBox(
             width: 420,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  DropdownButtonFormField<int>(
-                    initialValue: selectedLocationId,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Дом *',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.apartment_rounded, size: 18),
-                    ),
-                    items: locations
-                        .map((l) => DropdownMenuItem<int>(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    DropdownButtonFormField<int>(
+                      initialValue: selectedLocationId,
+                      hint: Text(
+                        locations.isEmpty
+                            ? 'Нет доступных домов'
+                            : 'Выберите дом',
+                      ),
+                      itemHeight: null,
+                      isDense: false,
+                      selectedItemBuilder: (_) => [
+                        for (final house in locations)
+                          if (house['id'] == selectedLocationId)
+                            Text(locationLabel(house))
+                          else
+                            const SizedBox.shrink(),
+                      ],
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Дом *',
+                        isDense: true,
+                        prefixIcon: Icon(Icons.apartment_rounded, size: 18),
+                      ),
+                      items: locations
+                          .map(
+                            (l) => DropdownMenuItem<int>(
                               value: l['id'] as int,
-                              child: Text(
-                                (l['name'] ?? l['address'] ?? 'Дом #${l['id']}')
-                                    .toString(),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ))
-                        .toList(),
-                    onChanged: (v) =>
-                        setDlgState(() => selectedLocationId = v),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: startCtrl,
-                          readOnly: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Начало периода *',
-                            isDense: true,
-                          ),
-                          onTap: () async {
-                            final picked = await showMonthYearPickerDialog(
-                              context: ctx,
-                              initialDate:
-                                  DateTime.tryParse(startCtrl.text) ??
-                                      DateTime.now(),
-                              firstYear: 2020,
-                              lastYear: 2035,
-                              title: 'Начало периода',
-                            );
-                            if (picked != null) {
-                              startCtrl.text =
-                                  '${picked.year}-${picked.month.toString().padLeft(2, '0')}-01';
-                            }
-                          },
+                              child: Text(locationLabel(l)),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) =>
+                          setDlgState(() => selectedLocationId = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: startCtrl,
+                      readOnly: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Начало периода *',
+                        isDense: true,
+                      ),
+                      onTap: () async {
+                        final picked = await showMonthYearPickerDialog(
+                          context: ctx,
+                          initialDate:
+                              DateTime.tryParse(startCtrl.text) ??
+                              DateTime.now(),
+                          firstYear: 2020,
+                          lastYear: 2035,
+                          title: 'Начало периода',
+                        );
+                        if (ctx.mounted && picked != null) {
+                          startCtrl.text =
+                              '${picked.year}-${picked.month.toString().padLeft(2, '0')}-01';
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: endCtrl,
+                      validator: (v) => validateBillingDates(startCtrl.text, v),
+                      readOnly: true,
+                      decoration: InputDecoration(
+                        labelText: 'Конец периода (необязательно)',
+                        errorMaxLines: 3,
+                        isDense: true,
+                        suffixIcon: endCtrl.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear_rounded, size: 16),
+                                onPressed: () =>
+                                    setDlgState(() => endCtrl.clear()),
+                              )
+                            : null,
+                      ),
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate:
+                              DateTime.tryParse(endCtrl.text) ?? DateTime.now(),
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035, 12, 31),
+                        );
+                        if (ctx.mounted && picked != null) {
+                          setDlgState(
+                            () => endCtrl.text = picked
+                                .toIso8601String()
+                                .substring(0, 10),
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: amountPerSqmCtrl,
+                      validator: (v) => (billingDecimal(v) ?? 0) > 0
+                          ? null
+                          : 'Введите ставку больше 0',
+                      autovalidateMode: AutovalidateMode.onUserInteraction,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Ставка (₽/м²)',
+                        errorMaxLines: 3,
+                        isDense: true,
+                        prefixIcon: Icon(Icons.square_foot_rounded, size: 18),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      isExpanded: true,
+                      initialValue: _sources.containsKey(source)
+                          ? source
+                          : null,
+                      decoration: const InputDecoration(
+                        labelText: 'Источник',
+                        isDense: true,
+                        prefixIcon: Icon(
+                          Icons.account_balance_rounded,
+                          size: 18,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: endCtrl,
-                          readOnly: true,
-                          decoration: InputDecoration(
-                            labelText: 'Конец (опц.)',
-                            isDense: true,
-                            suffixIcon: endCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(Icons.clear_rounded,
-                                        size: 16),
-                                    onPressed: () =>
-                                        setDlgState(() => endCtrl.clear()),
-                                  )
-                                : null,
-                          ),
-                          onTap: () async {
-                            final picked = await showDatePicker(
-                              context: ctx,
-                              initialDate: DateTime.tryParse(endCtrl.text) ??
-                                  DateTime.now(),
-                              firstDate: DateTime(2020),
-                              lastDate: DateTime(2035),
-                            );
-                            if (picked != null) {
-                              setDlgState(() => endCtrl.text =
-                                  picked.toIso8601String().substring(0, 10));
-                            }
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: amountPerSqmCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Сумма субсидии на м² (₽)',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.square_foot_rounded, size: 18),
+                      items: _sources.entries
+                          .map(
+                            (e) => DropdownMenuItem(
+                              value: e.key,
+                              child: Text(e.value),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDlgState(() => source = v);
+                      },
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    initialValue:
-                        _sources.containsKey(source) ? source : _sources.keys.first,
-                    decoration: const InputDecoration(
-                      labelText: 'Источник',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.account_balance_rounded, size: 18),
-                    ),
-                    items: _sources.entries
-                        .map((e) =>
-                            DropdownMenuItem(value: e.key, child: Text(e.value)))
-                        .toList(),
-                    onChanged: (v) {
-                      if (v != null) setDlgState(() => source = v);
-                    },
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -605,22 +817,63 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
               onPressed: (submitting || selectedLocationId == null)
                   ? null
                   : () async {
+                      if (!validateBillingForm(formKey)) return;
+                      final house = locations.firstWhere(
+                        (l) => l['id'] == selectedLocationId,
+                      );
+                      final rate = billingDecimal(amountPerSqmCtrl.text)!;
+                      final start = startCtrl.text;
+                      final end = endCtrl.text;
+                      final period = end.isEmpty
+                          ? '${formatDateRu(start)} (один месяц)'
+                          : '${formatDateRu(start)} — ${formatDateRu(end)}';
+                      final count = house['accounts_count'];
+                      final confirmed = await showDialog<bool>(
+                        context: ctx,
+                        builder: (confirmation) => AlertDialog(
+                          scrollable: true,
+                          title: const Text('Назначить субсидии?'),
+                          content: Text(
+                            [
+                              locationLabel(house),
+                              'Всего лицевых счетов в доме — ${count ?? 'неизвестно'}',
+                              'Период — $period',
+                              'Ставка — ${amountPerSqmCtrl.text.trim()} ₽/м²',
+                              'Источник — ${_sources[source] ?? source}',
+                              'Субсидии получат открытые счета. Счета с уже назначенной субсидией на этот период будут пропущены.',
+                            ].join('\n\n'),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.pop(confirmation, false),
+                              child: const Text('Отмена'),
+                            ),
+                            FilledButton(
+                              onPressed: count == 0
+                                  ? null
+                                  : () => Navigator.pop(confirmation, true),
+                              child: const Text('Назначить'),
+                            ),
+                          ],
+                        ),
+                      );
+                      if (!ctx.mounted || confirmed != true) return;
                       setDlgState(() => submitting = true);
                       try {
                         final params = <String, dynamic>{
                           'location_id': selectedLocationId,
-                          'period_start': startCtrl.text.trim(),
-                          'amount_per_sqm': double.tryParse(amountPerSqmCtrl
-                                  .text
-                                  .replaceAll(',', '.')) ??
-                              0,
+                          'period_start': start,
+                          'amount_per_sqm': rate,
                           'source': source,
                         };
-                        if (endCtrl.text.trim().isNotEmpty) {
-                          params['period_end'] = endCtrl.text.trim();
+                        if (end.isNotEmpty) {
+                          params['period_end'] = end;
                         }
-                        final resp = await dio.post('/subsidies/mass-assign',
-                            queryParameters: params);
+                        final resp = await dio.post(
+                          '/subsidies/mass-assign',
+                          queryParameters: params,
+                        );
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
                         if (!mounted) return;
@@ -635,6 +888,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                         );
                         _load();
                       } catch (e) {
+                        if (!ctx.mounted) return;
                         setDlgState(() => submitting = false);
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -651,18 +905,17 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                       width: 16,
                       height: 16,
                       child: CircularProgressIndicator(
-                          strokeWidth: 2, color: Colors.white),
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
                     )
                   : const Icon(Icons.group_add, size: 18),
-              label: const Text('Назначить всем ЛС'),
+              label: const Text('Проверить'),
             ),
           ],
         ),
       ),
     );
-    startCtrl.dispose();
-    endCtrl.dispose();
-    amountPerSqmCtrl.dispose();
   }
 
   // ─── Создание ───────────────────────────────────────────────────────────────
@@ -684,6 +937,18 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     final wasteCtrl = TextEditingController();
     final maintenanceCtrl = TextEditingController();
     final sewerageCtrl = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final services = {
+      'amount_heating': heatingCtrl,
+      'amount_hot_water': hotWaterCtrl,
+      'amount_cold_water': coldWaterCtrl,
+      'amount_gas': gasCtrl,
+      'amount_electricity': electricityCtrl,
+      'amount_waste': wasteCtrl,
+      'amount_maintenance': maintenanceCtrl,
+      'amount_sewerage': sewerageCtrl,
+    };
+    bool saving = false;
 
     showModalBottomSheet(
       context: context,
@@ -708,175 +973,272 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                   FilledButton(
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 6),
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
                       minimumSize: const Size(0, 32),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(18),
                       ),
                     ),
-                    onPressed: () async {
-                      final accountId = int.tryParse(accountIdCtrl.text);
-                      if (accountId == null) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: const Text('Укажите ID лицевого счёта'),
-                            backgroundColor: AppTheme.red(context),
-                          ),
-                        );
-                        return;
-                      }
-                      try {
-                        final dio = ref.read(dioProvider);
-                        await dio.post('/subsidies/', data: {
-                          'account_id': accountId,
-                          'period_start':
-                              '${periodStart.year}-${periodStart.month.toString().padLeft(2, '0')}-01',
-                          'amount_total': double.tryParse(amountCtrl.text) ?? 0,
-                          'amount_heating':
-                              double.tryParse(heatingCtrl.text) ?? 0,
-                          'amount_hot_water':
-                              double.tryParse(hotWaterCtrl.text) ?? 0,
-                          'amount_cold_water':
-                              double.tryParse(coldWaterCtrl.text) ?? 0,
-                          'amount_gas': double.tryParse(gasCtrl.text) ?? 0,
-                          'amount_electricity':
-                              double.tryParse(electricityCtrl.text) ?? 0,
-                          'amount_waste': double.tryParse(wasteCtrl.text) ?? 0,
-                          'amount_maintenance':
-                              double.tryParse(maintenanceCtrl.text) ?? 0,
-                          'amount_sewerage':
-                              double.tryParse(sewerageCtrl.text) ?? 0,
-                          'source': source,
-                          'family_income': double.tryParse(incomeCtrl.text),
-                          'family_members': int.tryParse(membersCtrl.text),
-                          'note':
-                              noteCtrl.text.isNotEmpty ? noteCtrl.text : null,
-                        });
-                        if (!mounted) return;
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        _load();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: const Text('Субсидия создана'),
-                            backgroundColor: AppTheme.green(context),
-                          ),
-                        );
-                      } catch (e) {
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                          content: Text('$e'),
-                          backgroundColor: AppTheme.red(context),
-                        ));
-                      }
-                    },
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            if (!validateBillingForm(formKey)) return;
+                            final accountId = billingPositiveInt(
+                              accountIdCtrl.text,
+                            )!;
+                            setSheetState(() => saving = true);
+                            try {
+                              final dio = ref.read(dioProvider);
+                              await dio.post(
+                                '/subsidies/',
+                                data: {
+                                  'account_id': accountId,
+                                  'period_start':
+                                      '${periodStart.year}-${periodStart.month.toString().padLeft(2, '0')}-01',
+                                  if (amountCtrl.text.trim().isNotEmpty)
+                                    'amount_total': billingDecimal(
+                                      amountCtrl.text,
+                                    )!,
+                                  for (final service in services.entries)
+                                    if (service.value.text.trim().isNotEmpty)
+                                      service.key: billingDecimal(
+                                        service.value.text,
+                                      )!,
+                                  'source': source,
+                                  'family_income': billingDecimal(
+                                    incomeCtrl.text,
+                                  ),
+                                  'family_members': billingPositiveInt(
+                                    membersCtrl.text,
+                                  ),
+                                  'note': noteCtrl.text.isNotEmpty
+                                      ? noteCtrl.text
+                                      : null,
+                                },
+                              );
+                              if (!mounted) return;
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              _load();
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: const Text('Субсидия создана'),
+                                  backgroundColor: AppTheme.green(context),
+                                ),
+                              );
+                            } catch (e) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('$e'),
+                                  backgroundColor: AppTheme.red(context),
+                                ),
+                              );
+                            } finally {
+                              if (ctx.mounted) {
+                                setSheetState(() => saving = false);
+                              }
+                            }
+                          },
                     child: const Text('Сохранить'),
                   ),
                 ],
               ),
               Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
-                  children: [
-                    _formField(accountIdCtrl, 'ID лицевого счёта',
-                        Icons.credit_card_rounded,
-                        keyboard: TextInputType.number),
-                    const SizedBox(height: 6),
-                    IosGlassCard(
-                      onTap: () async {
-                        final picked = await showMonthYearPickerDialog(
-                          context: ctx,
-                          initialDate: periodStart,
-                          firstYear: 2000,
-                          lastYear: 2100,
-                          title: 'Период начала субсидии',
-                        );
-                        if (picked != null) {
-                          setSheetState(() => periodStart = picked);
-                        }
-                      },
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 11),
-                      child: Row(
-                        children: [
-                          const IosSquircleIcon(
-                            icon: Icons.calendar_month_rounded,
-                            color: AppTheme.systemIndigo,
-                            size: 30,
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    12,
+                    16,
+                    40 + MediaQuery.viewInsetsOf(ctx).bottom,
+                  ),
+                  child: Form(
+                    key: formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _formField(
+                          accountIdCtrl,
+                          'ID лицевого счёта',
+                          Icons.credit_card_rounded,
+                          keyboard: TextInputType.number,
+                          validator: validateBillingCount,
+                        ),
+                        const SizedBox(height: 6),
+                        IosGlassCard(
+                          onTap: () async {
+                            final picked = await showMonthYearPickerDialog(
+                              context: ctx,
+                              initialDate: periodStart,
+                              firstYear: 2000,
+                              lastYear: 2100,
+                              title: 'Период начала субсидии',
+                            );
+                            if (ctx.mounted && picked != null) {
+                              setSheetState(() => periodStart = picked);
+                            }
+                          },
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 11,
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text('Период начала',
-                                    style: TextStyle(fontSize: 12)),
-                                Text(
-                                  '${periodStart.year}-${periodStart.month.toString().padLeft(2, '0')}',
-                                  style: const TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600),
+                          child: Row(
+                            children: [
+                              const IosSquircleIcon(
+                                icon: Icons.calendar_month_rounded,
+                                color: AppTheme.systemIndigo,
+                                size: 30,
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Период начала',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                    Text(
+                                      '${periodStart.year}-${periodStart.month.toString().padLeft(2, '0')}',
+                                      style: const TextStyle(
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded, size: 20),
+                            ],
                           ),
-                          const Icon(Icons.chevron_right_rounded, size: 20),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _formField(amountCtrl, 'Общая сумма (₽)',
-                        Icons.monetization_on_rounded,
-                        keyboard: TextInputType.number),
-                    const SizedBox(height: 12),
-                    const IosSectionHeader('По услугам',
-                        padding: EdgeInsets.only(bottom: 8)),
-                    _formField(heatingCtrl, 'Отопление', Icons.whatshot_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(hotWaterCtrl, 'ГВС', Icons.hot_tub_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(coldWaterCtrl, 'ХВС', Icons.water_drop_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(
-                        gasCtrl, 'Газ', Icons.local_fire_department_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(
-                        electricityCtrl, 'Электричество', Icons.bolt_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(wasteCtrl, 'ТБО', Icons.delete_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(
-                        maintenanceCtrl, 'Содержание', Icons.build_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(
-                        sewerageCtrl, 'Канализация', Icons.plumbing_rounded,
-                        keyboard: TextInputType.number),
-                    const SizedBox(height: 10),
-                    DropdownButtonFormField<String>(
-                      initialValue: source,
-                      decoration: const InputDecoration(
-                        labelText: 'Источник',
-                        prefixIcon: Icon(Icons.account_balance_rounded),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'budget', child: Text('Бюджет')),
-                        DropdownMenuItem(
-                            value: 'federal', child: Text('Федеральный')),
-                        DropdownMenuItem(
-                            value: 'regional', child: Text('Региональный')),
-                        DropdownMenuItem(
-                            value: 'municipal', child: Text('Муниципальный')),
+                        ),
+                        const SizedBox(height: 12),
+                        _formField(
+                          amountCtrl,
+                          'Общая сумма (₽)',
+                          Icons.monetization_on_rounded,
+                          validator: (value) {
+                            if (value != null && value.trim().isNotEmpty) {
+                              return validateBillingAmount(value);
+                            }
+                            if (services.values.any(
+                              (ctrl) => ctrl.text.trim().isNotEmpty,
+                            )) {
+                              return null;
+                            }
+                            return 'Укажите общую сумму или сумму по услуге';
+                          },
+                          helper:
+                              'Если оставить пустой, сумма сложится из услуг',
+                        ),
+                        const SizedBox(height: 12),
+                        const IosSectionHeader(
+                          'По услугам',
+                          padding: EdgeInsets.only(bottom: 8),
+                        ),
+                        _formField(
+                          heatingCtrl,
+                          'Отопление',
+                          Icons.whatshot_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          hotWaterCtrl,
+                          'ГВС',
+                          Icons.hot_tub_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          coldWaterCtrl,
+                          'ХВС',
+                          Icons.water_drop_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          gasCtrl,
+                          'Газ',
+                          Icons.local_fire_department_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          electricityCtrl,
+                          'Электричество',
+                          Icons.bolt_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          wasteCtrl,
+                          'ТБО',
+                          Icons.delete_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          maintenanceCtrl,
+                          'Содержание',
+                          Icons.build_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          sewerageCtrl,
+                          'Канализация',
+                          Icons.plumbing_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        const SizedBox(height: 10),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: source,
+                          decoration: const InputDecoration(
+                            labelText: 'Источник',
+                            prefixIcon: Icon(Icons.account_balance_rounded),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'budget',
+                              child: Text('Бюджет'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'federal',
+                              child: Text('Федеральный'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'regional',
+                              child: Text('Региональный'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'municipal',
+                              child: Text('Муниципальный'),
+                            ),
+                          ],
+                          onChanged: (v) =>
+                              setSheetState(() => source = v ?? 'budget'),
+                        ),
+                        const SizedBox(height: 10),
+                        _formField(
+                          incomeCtrl,
+                          'Доход семьи (₽)',
+                          Icons.trending_up_rounded,
+                          validator: _optionalAmount,
+                        ),
+                        _formField(
+                          membersCtrl,
+                          'Членов семьи',
+                          Icons.people_rounded,
+                          keyboard: TextInputType.number,
+                          validator: (v) => (v ?? '').trim().isEmpty
+                              ? null
+                              : validateBillingCount(v),
+                        ),
+                        _formField(
+                          noteCtrl,
+                          'Примечание',
+                          Icons.note_outlined,
+                          keyboard: TextInputType.text,
+                        ),
                       ],
-                      onChanged: (v) =>
-                          setSheetState(() => source = v ?? 'budget'),
                     ),
-                    const SizedBox(height: 10),
-                    _formField(incomeCtrl, 'Доход семьи (₽)',
-                        Icons.trending_up_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(membersCtrl, 'Членов семьи', Icons.people_rounded,
-                        keyboard: TextInputType.number),
-                    _formField(noteCtrl, 'Примечание', Icons.note_outlined),
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -889,9 +1251,13 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
   // ─── Редактирование ─────────────────────────────────────────────────────────
 
   void _showEditDialog(Map<String, dynamic> item) {
-    final amountCtrl = TextEditingController(text: '${item['amount_total'] ?? 0}');
+    final amountCtrl = TextEditingController(
+      text: item['amount_total']?.toString() ?? '',
+    );
     final noteCtrl = TextEditingController(text: item['note'] ?? '');
     String status = item['status'] ?? 'assigned';
+    final formKey = GlobalKey<FormState>();
+    bool saving = false;
 
     showModalBottomSheet(
       context: context,
@@ -960,90 +1326,158 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                 ],
               ),
               Expanded(
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
-                  children: [
-                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
-                    IosGlassCard(
-                      padding: const EdgeInsets.all(12),
-                      child: Column(
-                        children: [
-                          _infoTile(context, 'Л/С', item['account_number'] ?? '—'),
-                          _infoTile(
-                              context, 'Период', item['period_start'] ?? '—'),
-                          _infoTile(
-                              context, 'Источник', item['source_label'] ?? '—'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _formField(amountCtrl, 'Сумма (₽)',
-                        Icons.monetization_on_rounded,
-                        keyboard: TextInputType.number),
-                    const SizedBox(height: 4),
-                    DropdownButtonFormField<String>(
-                      initialValue: status,
-                      decoration: const InputDecoration(
-                        labelText: 'Статус',
-                        prefixIcon: Icon(Icons.flag_rounded),
-                      ),
-                      items: const [
-                        DropdownMenuItem(
-                            value: 'assigned', child: Text('Назначена')),
-                        DropdownMenuItem(
-                            value: 'applied', child: Text('Учтена')),
-                        DropdownMenuItem(value: 'paid', child: Text('Выплачена')),
-                        DropdownMenuItem(
-                            value: 'cancelled', child: Text('Отменена')),
-                        DropdownMenuItem(
-                            value: 'expired', child: Text('Истекла')),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    12,
+                    16,
+                    28 + MediaQuery.viewInsetsOf(ctx).bottom,
+                  ),
+                  child: Form(
+                    key: formKey,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (guard.hasWarning)
+                          LiveConflictBanner(controller: guard),
+                        IosGlassCard(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            children: [
+                              _infoTile(
+                                context,
+                                'Л/С',
+                                item['account_number'] ?? '—',
+                              ),
+                              _infoTile(
+                                context,
+                                'Период',
+                                item['period_start'] ?? '—',
+                              ),
+                              _infoTile(
+                                context,
+                                'Источник',
+                                item['source_label'] ?? '—',
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _formField(
+                          amountCtrl,
+                          'Сумма (₽)',
+                          Icons.monetization_on_rounded,
+                          validator: validateBillingAmount,
+                        ),
+                        const SizedBox(height: 4),
+                        DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          initialValue: status,
+                          decoration: const InputDecoration(
+                            labelText: 'Статус',
+                            prefixIcon: Icon(Icons.flag_rounded),
+                          ),
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'assigned',
+                              child: Text('Назначена'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'applied',
+                              child: Text('Учтена'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'paid',
+                              child: Text('Выплачена'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'cancelled',
+                              child: Text('Отменена'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'expired',
+                              child: Text('Истекла'),
+                            ),
+                          ],
+                          onChanged: (v) =>
+                              setSheetState(() => status = v ?? 'assigned'),
+                        ),
+                        const SizedBox(height: 10),
+                        _formField(
+                          noteCtrl,
+                          'Примечание',
+                          Icons.note_outlined,
+                          keyboard: TextInputType.text,
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          height: 48,
+                          child: FilledButton.icon(
+                            onPressed:
+                                !guard.canSave || guard.hasConflict || saving
+                                ? null
+                                : () async {
+                                    if (!validateBillingForm(formKey)) return;
+                                    setSheetState(() => saving = true);
+                                    try {
+                                      final dio = ref.read(dioProvider);
+                                      await dio.put(
+                                        '/subsidies/${item['id']}',
+                                        options: offlineWriteOptions(
+                                          ifUnmodifiedSince: guard.baseVersion,
+                                        ),
+                                        data: {
+                                          'amount_total': billingDecimal(
+                                            amountCtrl.text,
+                                          )!,
+                                          'status': status,
+                                          'note': noteCtrl.text.isNotEmpty
+                                              ? noteCtrl.text
+                                              : null,
+                                        },
+                                      );
+                                      if (!mounted) return;
+                                      if (ctx.mounted) Navigator.pop(ctx);
+                                      _load();
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: const Text('Обновлено'),
+                                          backgroundColor: AppTheme.green(
+                                            context,
+                                          ),
+                                        ),
+                                      );
+                                    } catch (e) {
+                                      if (ctx.mounted &&
+                                          guard.handleHttpConflict(e)) {
+                                        return;
+                                      }
+                                      if (!mounted) return;
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text('$e'),
+                                          backgroundColor: AppTheme.red(
+                                            context,
+                                          ),
+                                        ),
+                                      );
+                                    } finally {
+                                      if (ctx.mounted) {
+                                        setSheetState(() => saving = false);
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(Icons.save_rounded),
+                            label: const Text('Сохранить'),
+                          ),
+                        ),
                       ],
-                      onChanged: (v) =>
-                          setSheetState(() => status = v ?? 'assigned'),
                     ),
-                    const SizedBox(height: 10),
-                    _formField(noteCtrl, 'Примечание', Icons.note_outlined),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      height: 48,
-                      child: FilledButton.icon(
-                        onPressed: !guard.canSave || guard.hasConflict ? null : () async {
-                          try {
-                            final dio = ref.read(dioProvider);
-                            await dio.put('/subsidies/${item['id']}',
-                              options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion), data: {
-                              'amount_total':
-                                  double.tryParse(amountCtrl.text) ?? 0,
-                              'status': status,
-                              'note': noteCtrl.text.isNotEmpty
-                                  ? noteCtrl.text
-                                  : null,
-                            });
-                            if (!mounted) return;
-                            if (ctx.mounted) Navigator.pop(ctx);
-                            _load();
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: const Text('Обновлено'),
-                                backgroundColor: AppTheme.green(context),
-                              ),
-                            );
-                          } catch (e) {
-                  if (ctx.mounted && guard.handleHttpConflict(e)) return;
-                            if (!mounted) return;
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('$e'),
-                                backgroundColor: AppTheme.red(context),
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.save_rounded),
-                        label: const Text('Сохранить'),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ],
@@ -1059,17 +1493,19 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
-          Text('$label: ',
-              style:
-                  TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(140))),
+          Text(
+            '$label: ',
+            style: TextStyle(fontSize: 13, color: cs.onSurface.withAlpha(140)),
+          ),
           Expanded(
             child: Text(
               value,
               textAlign: TextAlign.end,
               style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: cs.onSurface),
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: cs.onSurface,
+              ),
             ),
           ),
         ],
@@ -1077,16 +1513,31 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     );
   }
 
+  String? _optionalAmount(String? value) =>
+      (value ?? '').trim().isEmpty ? null : validateBillingAmount(value);
+
   Widget _formField(
-      TextEditingController ctrl, String label, IconData icon,
-      {TextInputType keyboard = TextInputType.text}) {
+    TextEditingController ctrl,
+    String label,
+    IconData icon, {
+    TextInputType keyboard = const TextInputType.numberWithOptions(
+      decimal: true,
+    ),
+    String? helper,
+    FormFieldValidator<String>? validator,
+  }) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: TextField(
+      child: TextFormField(
+        validator: validator,
+        autovalidateMode: AutovalidateMode.onUserInteraction,
         controller: ctrl,
         keyboardType: keyboard,
         decoration: InputDecoration(
           labelText: label,
+          helperText: helper,
+          helperMaxLines: 3,
+          errorMaxLines: 3,
           prefixIcon: Icon(icon, size: 19),
           isDense: true,
         ),

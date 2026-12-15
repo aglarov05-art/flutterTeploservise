@@ -14,11 +14,33 @@ import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
 import '../services/reconnect_sync.dart';
 import '../utils/app_theme.dart';
+import '../utils/money_format.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/pending_conflict_dialog.dart';
 
 final _unsyncedChangesProvider = StreamProvider.autoDispose<List<PendingChangeDb>>((ref) {
   return ref.watch(syncRepositoryProvider).watchUnsyncedChanges();
+});
+
+/// Оба экрана используют одну сводку. Известные ошибки остаются видны,
+/// даже если вторую очередь ещё не удалось прочитать.
+final syncQueueSummaryProvider = Provider.autoDispose((ref) {
+  final changes = ref.watch(pendingCountsProvider);
+  final outbox = ref.watch(outboxActiveItemsProvider);
+  final base = changes.asData?.value ?? const PendingCounts();
+  final items = outbox.asData?.value ?? const <OfflineOutboxDb>[];
+  final failed = items.where((i) => i.status == OutboxStatus.failedNeedsReview).length;
+  final sending = items.where((i) => i.status == OutboxStatus.syncing).length;
+  return (
+    counts: PendingCounts(
+      pending: base.pending + items.length - failed - sending,
+      syncing: base.syncing + sending,
+      failed: base.failed + failed,
+      conflict: base.conflict,
+    ),
+    hasError: changes.hasError || outbox.hasError,
+    loading: changes.isLoading || outbox.isLoading,
+  );
 });
 
 /// OFFLINE (фаза 4.2): очередь синхронизации и данные для работы без сети.
@@ -28,25 +50,14 @@ class SyncQueueScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final changesAsync = ref.watch(_unsyncedChangesProvider);
-    final outboxItems = ref.watch(outboxActiveItemsProvider).value ?? const <OfflineOutboxDb>[];
-    final baseCounts = ref.watch(pendingCountsProvider).value ?? const PendingCounts();
+    final outboxItems = ref.watch(outboxActiveItemsProvider).asData?.value ?? const <OfflineOutboxDb>[];
+    final summary = ref.watch(syncQueueSummaryProvider);
+    final counts = summary.counts;
+    final hasError = summary.hasError || changesAsync.hasError;
+    final loading = summary.loading || changesAsync.isLoading;
     final isOffline = ref.watch(isOfflineProvider);
     final syncing = ref.watch(syncActivityProvider).value?.isSyncing == true ||
         ref.watch(outboxSyncActivityProvider).value?.isSyncing == true;
-
-    final outboxFailed = outboxItems
-        .where((i) => i.status == OutboxStatus.failedNeedsReview)
-        .length;
-    final outboxSyncing =
-        outboxItems.where((i) => i.status == OutboxStatus.syncing).length;
-    final outboxPending = outboxItems.length - outboxFailed - outboxSyncing;
-
-    final counts = PendingCounts(
-      pending: baseCounts.pending + outboxPending,
-      syncing: baseCounts.syncing + outboxSyncing,
-      failed: baseCounts.failed + outboxFailed,
-      conflict: baseCounts.conflict,
-    );
 
     Future<void> syncAllNow() async {
       final actor = ref.read(outboxActorScopeProvider);
@@ -61,20 +72,69 @@ class SyncQueueScreen extends ConsumerWidget {
       );
     }
 
+    final changes = changesAsync.asData?.value ?? const <PendingChangeDb>[];
+    final pendingConflicts =
+        changes.where((c) => c.syncStatus == 'conflict').toList();
+    final outboxConflicts = outboxItems
+        .where((it) =>
+            it.status == OutboxStatus.failedNeedsReview &&
+            it.payloadJson.contains('"_server_conflict":'))
+        .toList();
+    final totalConflicts = pendingConflicts.length + outboxConflicts.length;
+    final hasRetryableFailures =
+        changes.any((c) => c.syncStatus == 'failed') ||
+            outboxItems.any((it) =>
+                it.status == OutboxStatus.failedNeedsReview &&
+                !it.payloadJson.contains('"_server_conflict":'));
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Синхронизация'),
         actions: [
-          if (counts.problems > 0)
+          if (counts.problems > 0 && !hasRetryableFailures && totalConflicts > 0)
+            TextButton(
+              key: const Key('sync_queue_compare_conflicts_btn'),
+              onPressed: () async {
+                if (pendingConflicts.isNotEmpty) {
+                  final worker = ref.read(syncWorkerProvider);
+                  if (await retryWithConflictReview(
+                      context, ref, pendingConflicts.first)) {
+                    await worker.syncPending();
+                  }
+                } else if (outboxConflicts.isNotEmpty) {
+                  await retryOutboxWithReview(context, ref, outboxConflicts.first);
+                }
+              },
+              child: const Text('Сравнить правки'),
+            )
+          else if (counts.problems > 0)
             TextButton(
               onPressed: () async {
                 final scope = ref.read(outboxActorScopeProvider);
-                await ref.read(syncRepositoryProvider).retryAllFailed();
-                await ref.read(offlineOutboxRepositoryProvider).retryAllFailed(
+                final legacyRes =
+                    await ref.read(syncRepositoryProvider).retryAllFailed();
+                final outboxRes = await ref
+                    .read(offlineOutboxRepositoryProvider)
+                    .retryAllFailed(
                       organizationId: scope.organizationId,
                       userId: scope.userId,
                     );
                 await syncAllNow();
+                final skipped =
+                    legacyRes.skippedConflicts + outboxRes.skippedConflicts;
+                final retried = legacyRes.retried + outboxRes.retried;
+                if (skipped > 0 && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        retried > 0
+                            ? 'Повторено: $retried · пропущено конфликтов: $skipped (нужно сравнить правки)'
+                            : 'Конфликты ($skipped) не повторяются автоматически — откройте «Сравнить правки»',
+                      ),
+                      backgroundColor: AppTheme.orange(context),
+                    ),
+                  );
+                }
               },
               child: const Text('Повторить все'),
             ),
@@ -88,6 +148,8 @@ class SyncQueueScreen extends ConsumerWidget {
             children: [
               _StatusCard(
                 counts: counts,
+                loading: loading,
+                hasError: hasError,
                 isOffline: isOffline,
                 syncing: syncing,
                 onSyncNow: syncAllNow,
@@ -131,7 +193,10 @@ class SyncQueueScreen extends ConsumerWidget {
                                     fontSize: 14,
                                   ),
                                 ),
-                                if ((item.lastErrorRu ?? '').isNotEmpty)
+                                if (item.status == OutboxStatus.syncing)
+                                  const Text('Отправляется · удаление недоступно',
+                                      style: TextStyle(fontSize: 12))
+                                else if ((item.lastErrorRu ?? '').isNotEmpty)
                                   Text(
                                     item.lastErrorRu!,
                                     maxLines: 2,
@@ -143,7 +208,9 @@ class SyncQueueScreen extends ConsumerWidget {
                                   )
                                 else
                                   Text(
-                                    'Статус: ${item.status} (попыток: ${item.retryCount})',
+                                    item.status == OutboxStatus.failedNeedsReview
+                                        ? 'Нужна проверка · попыток: ${item.retryCount}'
+                                        : 'Ждёт отправки · попыток: ${item.retryCount}',
                                     style: TextStyle(
                                       fontSize: 12,
                                       color: Theme.of(context)
@@ -164,15 +231,14 @@ class SyncQueueScreen extends ConsumerWidget {
                               onPressed: () => retryOutboxWithReview(context, ref, item),
                             ),
                           IconButton(
-                            tooltip: 'Удалить из очереди',
-                            icon: Icon(
-                              Icons.delete_outline_rounded,
-                              size: 20,
-                              color: AppTheme.red(context),
-                            ),
-                            onPressed: () => ref
-                                .read(offlineOutboxRepositoryProvider)
-                                .deleteItem(item.id),
+                            tooltip: item.status == OutboxStatus.syncing
+                                ? 'Нельзя удалить во время отправки'
+                                : 'Удалить из очереди',
+                            icon: const Icon(Icons.delete_outline_rounded, size: 20),
+                            color: AppTheme.red(context),
+                            onPressed: item.status == OutboxStatus.syncing
+                                ? null
+                                : () => _deleteOutboxItem(context, ref, item),
                           ),
                         ],
                       ),
@@ -190,7 +256,8 @@ class SyncQueueScreen extends ConsumerWidget {
                   padding: const EdgeInsets.all(16),
                   child: Text('Ошибка чтения очереди: $e'),
                 ),
-                data: (changes) => (changes.isEmpty && outboxItems.isEmpty)
+                data: (changes) => (!hasError && !loading && counts.isEmpty &&
+                        changes.isEmpty && outboxItems.isEmpty)
                     ? IosGlassCard(
                         padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 16),
                         child: Column(
@@ -212,7 +279,7 @@ class SyncQueueScreen extends ConsumerWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Локальная очередь пуста — данные синхронизированы с сервером',
+                              'Загрузка данных для работы без сети проверяется отдельно',
                               textAlign: TextAlign.center,
                               style: TextStyle(
                                 color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
@@ -238,16 +305,88 @@ class SyncQueueScreen extends ConsumerWidget {
       ),
     );
   }
+
+  Future<void> _deleteOutboxItem(
+    BuildContext context,
+    WidgetRef ref,
+    OfflineOutboxDb item,
+  ) async {
+    final cashier = OutboxOperationType.isCashierOperation(item.operationType);
+    final chat = OutboxOperationType.isChatOperation(item.operationType);
+    final repo = ref.read(offlineOutboxRepositoryProvider);
+    var checked = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          title: Text(chat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(item.title.isEmpty ? item.operationType : item.title,
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              if (item.amount != null) Text('Сумма: ${formatRub(item.amount!)}'),
+              if (item.accountNumber?.isNotEmpty == true) Text('ЛС: ${item.accountNumber}'),
+              const SizedBox(height: 12),
+              Text(cashier
+                  ? 'Очередь больше не отправит операцию. Если деньги уже приняты, проверьте кассу и баланс.'
+                  : 'Очередь больше не отправит эту запись. Локальные вложения будут удалены.'),
+              if (cashier)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  value: checked,
+                  title: const Text('Операция сверена с кассой и не должна отправляться'),
+                  onChanged: (v) => update(() => checked = v == true),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            FilledButton(
+              key: const Key('confirm_delete_outbox_item_btn'),
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+              onPressed: cashier && !checked ? null : () => Navigator.pop(ctx, true),
+              child: const Text('Удалить'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!context.mounted || confirmed != true) return;
+    final current = ref.read(outboxActiveItemsProvider).asData?.value;
+    final canDelete = identical(repo, ref.read(offlineOutboxRepositoryProvider)) &&
+        current != null && current.any((row) =>
+            row.id == item.id && row.idempotencyKey == item.idempotencyKey &&
+            row.status != OutboxStatus.syncing && row.status != OutboxStatus.synced);
+    var message = 'Состояние операции изменилось. Запись не удалена.';
+    try {
+      if (canDelete && await repo.deleteItem(item.id) > 0) return;
+    } on StateError catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'Не удалось удалить запись. Проверьте очередь и повторите попытку.';
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
 }
 
 class _StatusCard extends ConsumerWidget {
   final PendingCounts counts;
+  final bool loading;
+  final bool hasError;
   final bool isOffline;
   final bool syncing;
   final VoidCallback onSyncNow;
 
   const _StatusCard({
     required this.counts,
+    required this.loading,
+    required this.hasError,
     required this.isOffline,
     required this.syncing,
     required this.onSyncNow,
@@ -259,8 +398,16 @@ class _StatusCard extends ConsumerWidget {
     final String text;
     final IconData icon;
     final Color color;
-    if (counts.problems > 0) {
-      text = 'Сервер не принял: ${pluralChanges(counts.problems)}';
+    if (hasError) {
+      text = 'Не удалось проверить очередь';
+      icon = Icons.sync_problem_rounded;
+      color = AppTheme.red(context);
+    } else if (loading) {
+      text = 'Проверяем очередь…';
+      icon = Icons.sync_rounded;
+      color = AppTheme.accent(context);
+    } else if (counts.problems > 0) {
+      text = 'Не отправлено: ${counts.unsynced} · ошибок: ${counts.problems}';
       icon = Icons.sync_problem_rounded;
       color = AppTheme.red(context);
     } else if (counts.unsynced > 0) {
@@ -270,7 +417,7 @@ class _StatusCard extends ConsumerWidget {
       icon = Icons.cloud_upload_rounded;
       color = AppTheme.orange(context);
     } else {
-      text = 'Синхронизировано';
+      text = 'Очередь отправки пуста';
       icon = Icons.cloud_done_rounded;
       color = AppTheme.green(context);
     }
@@ -297,10 +444,14 @@ class _StatusCard extends ConsumerWidget {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  isOffline
+                  hasError
+                      ? 'Данные об отправке могут быть неполными'
+                      : loading
+                      ? 'Проверяем правки, платежи и сообщения'
+                      : isOffline
                       ? 'Нет связи с сервером — правки сохранены на устройстве'
                       : (counts.isEmpty
-                          ? 'Подключение стабильно, все данные актуальны'
+                          ? 'Нет ожидающих отправки правок, платежей и сообщений'
                           : 'Нажмите синхронизацию для немедленной отправки'),
                   style: TextStyle(color: onSurface.withAlpha(145), fontSize: 12.5),
                 ),
@@ -427,7 +578,9 @@ class _OfflineDataCardState extends ConsumerState<_OfflineDataCard> {
                     ? 'Разделы ${warmProgress.doneSections} из ${warmProgress.totalSections} · '
                       'Лицевые счета ${warmProgress.downloadedAccounts} · Документы ${warmProgress.downloadedDocs}'
                     : warmProgress.lastError != null
-                        ? 'Не все разделы обновились. Доступны ранее сохранённые данные. Повторите загрузку при устойчивой связи.'
+                        ? warmedAt == null
+                            ? 'Загрузка не завершена. Повторите её при устойчивой связи, прежде чем работать без сети.'
+                            : 'Не все разделы обновились. Доступны ранее сохранённые данные. Повторите загрузку при устойчивой связи.'
                         : 'Загружаются доступные вам разделы, включая всю историю платёжных документов и кассовых операций. '
                           'Перед работой без сети дождитесь завершения загрузки.',
                 style: TextStyle(fontSize: 12.5, color: onSurface.withAlpha(145), height: 1.35),
@@ -616,13 +769,36 @@ class _ChangeTile extends ConsumerWidget {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
+    final payload = SyncRepository.decodePayload(change);
+    final entity = _entityNames[change.entityType] ?? change.entityType;
+    final action = _actionNames[change.actionType] ?? change.actionType;
+    final id = change.entityId ?? 0;
+    final title = StringBuffer('$entity — $action');
+    if (id > 0 && change.entityType == 'incident') title.write(' №$id');
+    final detail = _detail(payload);
+
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Удалить из очереди?'),
-        content: const Text(
-          'Изменение не будет отправлено на сервер и пропадёт. '
-          'Отменить это нельзя.',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title.toString(),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            if (detail != null && detail.trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(detail, style: const TextStyle(fontSize: 13)),
+            ],
+            const SizedBox(height: 8),
+            const Text(
+              'Изменение не будет отправлено на сервер и пропадёт. '
+              'Отменить это нельзя.',
+            ),
+          ],
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
@@ -637,8 +813,6 @@ class _ChangeTile extends ConsumerWidget {
     if (ok != true) return;
 
     final repo = ref.read(syncRepositoryProvider);
-    final payload = SyncRepository.decodePayload(change);
-    final id = change.entityId ?? 0;
     switch (change.entityType) {
       case 'incident' when change.actionType == 'create' && id < 0:
         await repo.deleteIncidentOffline(id);

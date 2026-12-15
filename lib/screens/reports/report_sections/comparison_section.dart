@@ -32,7 +32,7 @@ class ComparisonSection extends StatelessWidget {
                   DataColumn(label: Text('Тек.сбор', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)), numeric: true),
                   DataColumn(label: Text('Охват', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)), numeric: true),
                   DataColumn(label: Text('Ср.долг', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)), numeric: true),
-                  DataColumn(label: Text('Хрон.%', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)), numeric: true),
+                  DataColumn(label: Text('Хрон. долг, %', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)), numeric: true),
                 ],
                 rows: items.map((h) {
                   final coll = (h['collection'] as num?)?.toDouble() ?? 0;

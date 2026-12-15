@@ -1,4 +1,4 @@
-"""Synchronize Flutter, MSIX and Inno Setup from the release tag."""
+"""Synchronize Flutter, the in-app version, MSIX and Inno Setup."""
 import argparse
 import re
 from pathlib import Path
@@ -27,6 +27,8 @@ def synchronize(root, tag=None, check=False):
     pubspec, installer = root / 'pubspec.yaml', root / 'installer.iss'
     spec = pubspec.read_text(encoding='utf-8')
     setup = installer.read_text(encoding='utf-8')
+    config = root / 'lib/utils/app_legal_config.dart'
+    app = config.read_text(encoding='utf-8')
     if tag is None:
         source = re.search(rf'^version: ({VERSION})\+[0-9]+$', spec, re.M)
     else:
@@ -38,7 +40,9 @@ def synchronize(root, tag=None, check=False):
     next_spec = replace_line(spec, 'version: ', f'{version}+{code}')
     next_spec = replace_line(next_spec, '  msix_version: ', f'"{version}.0"')
     next_setup = replace_line(setup, 'AppVersion=', version)
-    for path, before, after in [(pubspec, spec, next_spec), (installer, setup, next_setup)]:
+    next_app = replace_line(app, '  static const String appVersion = ', f"'{version}';")
+    for path, before, after in [(pubspec, spec, next_spec), (installer, setup, next_setup),
+                                (config, app, next_app)]:
         if before == after:
             continue
         if check:

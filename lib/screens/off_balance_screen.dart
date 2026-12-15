@@ -56,11 +56,17 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   // Вкладка «Лицевые счета»
   bool _loadingAccounts = false;
   bool _accountsLoaded = false;
+  String? _accountsError;
   List<Map<String, dynamic>> _accounts = [];
 
   // Вкладка «Платёжные документы»
+  static const int _docsPageSize = 500;
   bool _loadingDocs = false;
+  bool _loadingMoreDocs = false;
   bool _docsLoaded = false;
+  String? _docsError;
+  int _docsRequestId = 0;
+  int _accountsRequestId = 0;
   List<Map<String, dynamic>> _docs = [];
   int _docsTotal = 0;
   bool _onlyDebtors = false;
@@ -127,6 +133,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         _houses = parsedHouses;
         if (_selectedLocationId != null &&
             !parsedHouses.any((h) => h['id'] == _selectedLocationId)) {
+          _invalidateHouseLists();
           _selectedLocationId = null;
           _selectedLocationName = null;
         }
@@ -144,9 +151,35 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
   }
 
+  // Общие фильтры меняют и скрытую вкладку. Старый ответ не должен
+  // возвращать кассиру документы другого дома или предыдущего поиска.
+  void _invalidateDocuments() {
+    _searchDebounce?.cancel();
+    ++_docsRequestId;
+    _loadingMoreDocs = false;
+    _docsLoaded = false;
+    _loadingDocs = false;
+    _docsError = null;
+    _docs = [];
+    _docsTotal = 0;
+  }
+
+  void _invalidateHouseLists() {
+    _invalidateDocuments();
+    ++_accountsRequestId;
+    _accountsLoaded = false;
+    _loadingAccounts = false;
+    _accountsError = null;
+    _accounts = [];
+  }
+
   Future<void> _loadAccounts({bool silent = false}) async {
-    if (!silent) {
-      setState(() => _loadingAccounts = true);
+    final reqId = ++_accountsRequestId;
+    if (!silent || !_accountsLoaded) {
+      setState(() {
+        _loadingAccounts = true;
+        _accountsError = null;
+      });
     }
     try {
       final dio = ref.read(dioProvider);
@@ -161,24 +194,40 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      if (!mounted) return;
+      if (!mounted || reqId != _accountsRequestId) return;
       setState(() {
         _accounts = parsed;
         _accountsLoaded = true;
+        _accountsError = null;
         _loadingAccounts = false;
       });
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _loadingAccounts = false);
-      if (!silent) {
+      if (!mounted || reqId != _accountsRequestId) return;
+      setState(() {
+        _loadingAccounts = false;
+        if (!_accountsLoaded) _accountsError = ErrorMessageMapper.map(e);
+      });
+      if (!silent && _accountsLoaded) {
         _toast('Ошибка загрузки ЛС: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
       }
     }
   }
 
-  Future<void> _loadDocuments({bool silent = false}) async {
-    if (!silent) {
-      setState(() => _loadingDocs = true);
+  Future<void> _loadDocuments({bool silent = false, bool append = false}) async {
+    if (append && (_loadingMoreDocs || _loadingDocs || _docs.length >= _docsTotal)) {
+      return;
+    }
+    _searchDebounce?.cancel();
+    final reqId = ++_docsRequestId;
+    final skip = append ? _docs.length : 0;
+    if (append) {
+      setState(() => _loadingMoreDocs = true);
+    } else if (!silent || !_docsLoaded) {
+      setState(() {
+        _docsError = null;
+        _loadingDocs = true;
+        _loadingMoreDocs = false;
+      });
     }
     try {
       final dio = ref.read(dioProvider);
@@ -186,7 +235,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       final params = <String, dynamic>{
         'off_balance': 'only',
         'latest_only': true,
-        'limit': 500,
+        'skip': skip,
+        'limit': _docsPageSize,
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
         if (_onlyDebtors) 'has_debt': true,
         if (q.isNotEmpty) 'search': q,
@@ -198,17 +248,29 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .whereType<Map>()
           .map((e) => Map<String, dynamic>.from(e))
           .toList();
-      if (!mounted) return;
+      if (!mounted || reqId != _docsRequestId) return;
       setState(() {
-        _docs = parsed;
-        _docsTotal = (body['total'] as num?)?.toInt() ?? parsed.length;
+        if (append) {
+          final existingIds = _docs.map((e) => e['id']).toSet();
+          final deduped = parsed.where((e) => !existingIds.contains(e['id'])).toList();
+          _docs = [..._docs, ...deduped];
+        } else {
+          _docs = parsed;
+        }
+        _docsTotal = (body['total'] as num?)?.toInt() ?? _docs.length;
         _docsLoaded = true;
+        _docsError = null;
         _loadingDocs = false;
+        _loadingMoreDocs = false;
       });
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _loadingDocs = false);
-      if (!silent) {
+      if (!mounted || reqId != _docsRequestId) return;
+      setState(() {
+        _loadingDocs = false;
+        _loadingMoreDocs = false;
+        if (!_docsLoaded) _docsError = ErrorMessageMapper.map(e);
+      });
+      if (!silent && _docsLoaded) {
         _toast('Ошибка загрузки ПД: ${ErrorMessageMapper.map(e)}', AppTheme.red(context));
       }
     }
@@ -510,6 +572,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   void _openHouseInTab(Map<String, dynamic> house, String tab) {
     setState(() {
+      _invalidateHouseLists();
       _selectedLocationId = (house['id'] as num?)?.toInt();
       _selectedLocationName = (house['name'] ?? '').toString().replaceAll('\r', '').trim();
       _activeTab = tab;
@@ -523,6 +586,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   void _clearHouseFilter() {
     setState(() {
+      _invalidateHouseLists();
       _selectedLocationId = null;
       _selectedLocationName = null;
     });
@@ -534,9 +598,11 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   void _onSearchChanged(String _) {
-    setState(() {});
+    setState(() {
+      _invalidateDocuments();
+      _loadingDocs = _activeTab == 'documents';
+    });
     if (_activeTab == 'documents') {
-      _searchDebounce?.cancel();
       _searchDebounce = Timer(const Duration(milliseconds: 300), () {
         if (mounted) _loadDocuments();
       });
@@ -582,9 +648,40 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     final grossDebt = (_summary['gross_debt'] as num?)?.toDouble() ?? 0.0;
     final totalOverpay = (_summary['total_overpayment'] as num?)?.toDouble() ?? 0.0;
 
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 700;
+    final tiles = [
+      _kpiTile(context, 'Домов', '$housesCount', Colors.blueGrey, Icons.domain_disabled_rounded),
+      _kpiTile(context, 'Лицевых счетов', '$accountsCount', accent, Icons.people_outline_rounded),
+      _kpiTile(context, 'Остаток долга', formatRub(grossDebt, trimZeroCents: true), red,
+          Icons.account_balance_wallet_outlined),
+      _kpiTile(context, 'Переплата', formatRub(totalOverpay, trimZeroCents: true), green,
+          Icons.savings_outlined),
+    ];
+    final tabs = [
+      ReviewFilterTab(
+        keyValue: 'houses', label: 'Дома', count: housesCount, color: Colors.blueGrey,
+        widgetKey: const Key('off_balance_tab_houses'),
+      ),
+      ReviewFilterTab(
+        keyValue: 'accounts', label: 'Лицевые счета',
+        count: accountsCount, color: accent,
+        widgetKey: const Key('off_balance_tab_accounts'),
+      ),
+      ReviewFilterTab(
+        keyValue: 'documents', label: 'Платёжные документы',
+        count: docsCount, color: orange,
+        widgetKey: const Key('off_balance_tab_documents'),
+      ),
+    ];
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Снятые с баланса'),
+        titleSpacing: width < 420 ? 4 : null,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Снятые с баланса'),
+        ),
         actions: [
           if (canManage) ...[
             IosCircleIconButton(
@@ -619,179 +716,129 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       ),
       body: _loadingSummary && _houses.isEmpty
           ? const Center(child: CircularProgressIndicator())
-          : Column(
-                  children: [
-                    // Сводку нельзя заменять нулевыми итогами при неполном снимке.
-                    if (_error == null || _houses.isNotEmpty)
+          : LayoutBuilder(builder: (context, constraints) {
+              final controls = Column(
+                children: [
+                  // Сводку нельзя заменять нулевыми итогами при неполном снимке.
+                  if (_error == null || _houses.isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: _kpiTile(
-                              context,
-                              'Домов',
-                              '$housesCount',
-                              Colors.blueGrey,
-                              Icons.domain_disabled_rounded,
+                      child: LayoutBuilder(builder: (context, box) {
+                        final columns = compact ? 2 : 4;
+                        final w = (box.maxWidth - 8 * (columns - 1)) / columns;
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [for (final tile in tiles) SizedBox(width: w, child: tile)],
+                        );
+                      }),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                    child: ReviewFilterPillBar(
+                      activeKey: _activeTab,
+                      tabs: tabs,
+                      onSelected: _selectTab,
+                      wrap: compact,
+                    ),
+                  ),
+                  // ── Поиск и фильтр по выбранному дому ──
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _searchCtrl,
+                            style: const TextStyle(fontSize: 13.5),
+                            decoration: InputDecoration(
+                              hintText: _activeTab == 'houses'
+                                  ? 'Адрес дома'
+                                  : 'ФИО, ЛС, адрес',
+                              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                              suffixIcon: _searchCtrl.text.isNotEmpty
+                                  ? IconButton(
+                                      icon: const Icon(Icons.clear_rounded, size: 17),
+                                      onPressed: () {
+                                        _searchCtrl.clear();
+                                        _onSearchChanged('');
+                                      },
+                                    )
+                                  : null,
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
                             ),
+                            onChanged: _onSearchChanged,
                           ),
+                        ),
+                        if (_activeTab == 'documents') ...[
                           const SizedBox(width: 8),
-                          Expanded(
-                            child: _kpiTile(
-                              context,
-                              'Лицевых счетов',
-                              '$accountsCount',
-                              accent,
-                              Icons.people_outline_rounded,
-                            ),
+                          FilterChip(
+                            label: const Text('С долгом', style: TextStyle(fontSize: 12)),
+                            selected: _onlyDebtors,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (v) {
+                              setState(() {
+                                _invalidateDocuments();
+                                _onlyDebtors = v;
+                              });
+                              _loadDocuments();
+                            },
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: _kpiTile(
-                              context,
-                              'Остаток долга',
-                              formatRub(grossDebt, trimZeroCents: true),
-                              red,
-                              Icons.account_balance_wallet_outlined,
-                            ),
-                          ),
-                          if (MediaQuery.sizeOf(context).width >= 700) ...[
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: _kpiTile(
-                                context,
-                                'Переплата',
-                                formatRub(totalOverpay, trimZeroCents: true),
-                                green,
-                                Icons.savings_outlined,
-                              ),
-                            ),
-                          ],
                         ],
-                      ),
+                      ],
                     ),
+                  ),
 
-                    // ── Вкладки: Дома / Лицевые счета / Платёжные документы ──
+                  if (_selectedLocationId != null && _activeTab != 'houses')
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                      child: ReviewFilterPillBar(
-                        activeKey: _activeTab,
-                        tabs: [
-                          ReviewFilterTab(
-                            keyValue: 'houses',
-                            label: 'Дома',
-                            count: housesCount,
-                            color: Colors.blueGrey,
-                            widgetKey: const Key('off_balance_tab_houses'),
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: InputChip(
+                          avatar: Icon(Icons.apartment_rounded, size: 16, color: accent),
+                          label: Text(
+                            _selectedLocationName ?? 'Дом #$_selectedLocationId',
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          ReviewFilterTab(
-                            keyValue: 'accounts',
-                            label: 'Лицевые счета',
-                            count: accountsCount,
-                            color: accent,
-                            widgetKey: const Key('off_balance_tab_accounts'),
-                          ),
-                          ReviewFilterTab(
-                            keyValue: 'documents',
-                            label: 'Платёжные документы',
-                            count: docsCount,
-                            color: orange,
-                            widgetKey: const Key('off_balance_tab_documents'),
-                          ),
-                        ],
-                        onSelected: _selectTab,
-                      ),
-                    ),
-
-                    // ── Поиск и фильтр по выбранному дому ──
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _searchCtrl,
-                              style: const TextStyle(fontSize: 13.5),
-                              decoration: InputDecoration(
-                                hintText: _activeTab == 'houses'
-                                    ? 'Поиск дома по адресу…'
-                                    : 'Поиск по ФИО, Л/С, адресу…',
-                                prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                                suffixIcon: _searchCtrl.text.isNotEmpty
-                                    ? IconButton(
-                                        icon: const Icon(Icons.clear_rounded, size: 17),
-                                        onPressed: () {
-                                          _searchCtrl.clear();
-                                          _onSearchChanged('');
-                                        },
-                                      )
-                                    : null,
-                                isDense: true,
-                                contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              onChanged: _onSearchChanged,
-                            ),
-                          ),
-                          if (_activeTab == 'documents') ...[
-                            const SizedBox(width: 8),
-                            FilterChip(
-                              label: const Text('С долгом', style: TextStyle(fontSize: 12)),
-                              selected: _onlyDebtors,
-                              visualDensity: VisualDensity.compact,
-                              onSelected: (v) {
-                                setState(() => _onlyDebtors = v);
-                                _loadDocuments();
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-
-                    if (_selectedLocationId != null && _activeTab != 'houses')
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-                        child: Row(
-                          children: [
-                            InputChip(
-                              avatar: Icon(Icons.apartment_rounded, size: 16, color: accent),
-                              label: Text(
-                                _selectedLocationName ?? 'Дом #$_selectedLocationId',
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              onDeleted: _clearHouseFilter,
-                            ),
-                          ],
+                          onDeleted: _clearHouseFilter,
                         ),
                       ),
-
-                    // ── Контент активной вкладки ──
-                    Expanded(
-                      child: _error != null && _houses.isEmpty &&
-                              !(_activeTab == 'accounts' && _accountsLoaded) &&
-                              !(_activeTab == 'documents' && _docsLoaded)
-                          ? IosEmptyState(
-                              icon: Icons.cloud_off_rounded,
-                              iconColor: orange,
-                              title: 'Сводка пока недоступна',
-                              subtitle: _error!,
-                              action: FilledButton.tonal(
-                                onPressed: _loadAll,
-                                child: const Text('Повторить'),
-                              ),
-                            )
-                          : switch (_activeTab) {
-                        'accounts' => _buildAccountsTab(cs, accent),
-                        'documents' => _buildDocumentsTab(cs, red, green, orange),
-                        _ => _buildHousesTab(cs, accent, red, orange, canManage, hasRso, canAssign),
-                      },
                     ),
-                  ],
-                ),
+                ],
+              );
+              final content = _error != null && _houses.isEmpty &&
+                      !(_activeTab == 'accounts' && _accountsLoaded) &&
+                      !(_activeTab == 'documents' && _docsLoaded)
+                  ? IosEmptyState(
+                      icon: Icons.cloud_off_rounded,
+                      iconColor: orange,
+                      title: 'Сводка пока недоступна',
+                      subtitle: _error!,
+                      action: FilledButton.tonal(
+                        onPressed: _loadAll,
+                        child: const Text('Повторить'),
+                      ),
+                    )
+                  : switch (_activeTab) {
+                'accounts' => _buildAccountsTab(cs, accent),
+                'documents' => _buildDocumentsTab(cs, red, green, orange),
+                _ => _buildHousesTab(cs, accent, red, orange, canManage, hasRso, canAssign),
+              };
+              final body = content is IosEmptyState
+                  ? SingleChildScrollView(primary: true, child: content)
+                  : content;
+              if (compact || constraints.maxHeight < 450) {
+                return NestedScrollView(
+                  headerSliverBuilder: (_, _) => [SliverToBoxAdapter(child: controls)],
+                  body: body,
+                );
+              }
+              return Column(children: [controls, Expanded(child: body)]);
+            }),
     );
   }
 
@@ -812,26 +859,27 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       ),
       child: Row(
         children: [
-          IosSquircleIcon(icon: icon, color: color, size: 28),
-          const SizedBox(width: 8),
+          if (MediaQuery.sizeOf(context).width >= 920) ...[
+            IosSquircleIcon(icon: icon, color: color, size: 28),
+            const SizedBox(width: 8),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(title, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 ),
-                Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: cs.onSurface,
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    value,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: cs.onSurface,
+                    ),
                   ),
                 ),
               ],
@@ -875,6 +923,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
 
     return ListView.separated(
+      primary: true,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -892,6 +941,25 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
             ((h['boiler_house_id'] as num?)?.toInt() ?? 0) == 0;
         final since = h['off_balance_since']?.toString();
         final lastChg = h['last_charged_period']?.toString();
+
+        final stackDebt = MediaQuery.sizeOf(ctx).width < 500;
+        final debt = Column(
+          crossAxisAlignment: stackDebt ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+          children: [
+            Text(
+              formatRub(grossDebt),
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: grossDebt > 0.01 ? red : cs.onSurface,
+              ),
+            ),
+            Text(
+              'долг ($debtors из $accs ЛС)',
+              style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+            ),
+          ],
+        );
 
         return Container(
           padding: const EdgeInsets.all(12),
@@ -939,26 +1007,10 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        formatRub(grossDebt),
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: grossDebt > 0.01 ? red : cs.onSurface,
-                        ),
-                      ),
-                      Text(
-                        'долг ($debtors из $accs ЛС)',
-                        style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
+                  if (!stackDebt) ...[const SizedBox(width: 8), debt],
                 ],
               ),
+              if (stackDebt) ...[const SizedBox(height: 8), debt],
               if (lastChg != null && lastChg.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
@@ -1015,6 +1067,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   Widget _buildAccountsTab(ColorScheme cs, Color accent) {
+    if (_accountsError != null) {
+      return IosEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: 'Не удалось загрузить лицевые счета',
+        subtitle: _accountsError!,
+        action: FilledButton.tonal(onPressed: _loadAccounts, child: const Text('Повторить')),
+      );
+    }
     if (_loadingAccounts && _accounts.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -1036,6 +1096,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
 
     return ListView.separated(
+      primary: true,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
       itemCount: filtered.length,
       separatorBuilder: (_, _) => const SizedBox(height: 6),
@@ -1093,6 +1154,14 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     Color green,
     Color orange,
   ) {
+    if (_docsError != null) {
+      return IosEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: 'Не удалось загрузить документы',
+        subtitle: _docsError!,
+        action: FilledButton.tonal(onPressed: _loadDocuments, child: const Text('Повторить')),
+      );
+    }
     if (_loadingDocs && _docs.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -1104,11 +1173,40 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       );
     }
 
+    final hasMoreDocs = _docs.length < _docsTotal;
+
     return ListView.separated(
+      primary: true,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-      itemCount: _docs.length,
+      itemCount: _docs.length + (hasMoreDocs ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (ctx, i) {
+        if (i >= _docs.length) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Column(
+              children: [
+                Text(
+                  'Показано ${_docs.length} из $_docsTotal',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  key: const Key('off_balance_load_more_docs'),
+                  onPressed: _loadingMoreDocs ? null : () => _loadDocuments(append: true),
+                  icon: _loadingMoreDocs
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.expand_more_rounded, size: 18),
+                  label: Text(_loadingMoreDocs ? 'Загрузка…' : 'Загрузить ещё'),
+                ),
+              ],
+            ),
+          );
+        }
         final d = _docs[i];
         final docId = (d['id'] as num?)?.toInt();
         final addr = (d['address'] ?? '').toString();
@@ -1121,6 +1219,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
         final amountColor = debtEnd >= 0.01
             ? red
             : (debtEnd <= -0.01 ? green : cs.onSurfaceVariant);
+
+        final compact = MediaQuery.sizeOf(ctx).width < 500;
+        final status = debtEnd >= 0.01 ? 'долг' : (debtEnd <= -0.01 ? 'переплата' : 'закрыт');
+        final details = [
+          fio,
+          'Л/С $accNum',
+          formatShortPeriodRu(period),
+          if (paid > 0.01) 'опл. ${formatRub(paid)}',
+        ].join(' · ');
 
         return ListTile(
           shape: RoundedRectangleBorder(
@@ -1135,17 +1242,27 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           ),
           title: Text(
             addr.isNotEmpty ? addr : 'Л/С $accNum',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: compact ? null : 1,
+            overflow: compact ? null : TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
           ),
-          subtitle: Text(
-            '$fio · Л/С $accNum · ${formatShortPeriodRu(period)}${paid > 0.01 ? ' · опл. ${formatRub(paid)}' : ''}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                details,
+                maxLines: compact ? null : 1,
+                overflow: compact ? null : TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+              ),
+              if (compact)
+                Text(
+                  '$status · ${formatRub(debtEnd)}',
+                  style: TextStyle(color: amountColor, fontWeight: FontWeight.w700),
+                ),
+            ],
           ),
-          trailing: Column(
+          trailing: compact ? null : Column(
             mainAxisAlignment: MainAxisAlignment.center,
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1158,7 +1275,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                 ),
               ),
               Text(
-                debtEnd >= 0.01 ? 'долг' : (debtEnd <= -0.01 ? 'переплата' : 'закрыт'),
+                status,
                 style: TextStyle(fontSize: 10.5, color: amountColor),
               ),
             ],

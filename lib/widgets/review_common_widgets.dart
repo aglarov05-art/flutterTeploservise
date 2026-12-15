@@ -119,36 +119,38 @@ class ReviewFilterPillChip extends StatelessWidget {
   }
 }
 
-/// Горизонтальная полоса фильтров-вкладок со счётчиками.
+/// Полоса фильтров-вкладок со счётчиками.
 class ReviewFilterPillBar extends StatelessWidget {
   final List<ReviewFilterTab> tabs;
   final String activeKey;
   final ValueChanged<String> onSelected;
+  final bool wrap;
 
   const ReviewFilterPillBar({
     super.key,
     required this.tabs,
     required this.activeKey,
     required this.onSelected,
+    this.wrap = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final chips = [
+      for (final tab in tabs)
+        ReviewFilterPillChip(
+          key: tab.widgetKey,
+          label: tab.label,
+          count: tab.count,
+          color: tab.color,
+          active: activeKey == tab.keyValue,
+          onTap: () => onSelected(tab.keyValue),
+        ),
+    ];
+    if (wrap) return Wrap(children: chips);
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
-          for (final tab in tabs)
-            ReviewFilterPillChip(
-              key: tab.widgetKey,
-              label: tab.label,
-              count: tab.count,
-              color: tab.color,
-              active: activeKey == tab.keyValue,
-              onTap: () => onSelected(tab.keyValue),
-            ),
-        ],
-      ),
+      child: Row(children: chips),
     );
   }
 }

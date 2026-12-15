@@ -434,10 +434,23 @@ void main() {
                 expect((tabs.tabs[tabs.controller!.index] as Tab).text, label);
               }
               if (screen is WhatsappBroadcastScreen) {
-                final control = tester.widget<IosSegmentedControl<String>>(
-                  find.byType(IosSegmentedControl<String>).first,
-                );
-                expect(control.segments[control.selected], startsWith(label));
+                if (width < 520) {
+                  expect(
+                    find.ancestor(
+                      of: match.first,
+                      matching: find.byWidgetPredicate(
+                        (widget) => widget is Semantics && widget.properties.selected == true,
+                      ),
+                    ),
+                    findsOneWidget,
+                    reason: 'Не выбрана вкладка $label',
+                  );
+                } else {
+                  final control = tester.widget<IosSegmentedControl<String>>(
+                    find.byType(IosSegmentedControl<String>).first,
+                  );
+                  expect(control.segments[control.selected], startsWith(label));
+                }
               }
               if (screen is OffBalanceScreen) {
                 final bar = tester.widget<ReviewFilterPillBar>(

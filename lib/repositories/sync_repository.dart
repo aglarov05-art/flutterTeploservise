@@ -2026,13 +2026,18 @@ class SyncRepository {
   }
 
   /// Массовый повтор не заменяет решение пользователя по каждому конфликту.
-  Future<void> retryAllFailed() async {
+  Future<({int retried, int skippedConflicts})> retryAllFailed() async {
     final rows = await (_db.select(_db.pendingChanges)
           ..where((t) => t.syncStatus.equals('failed')))
         .get();
+    final conflicts = await (_db.select(_db.pendingChanges)
+          ..where((t) => t.syncStatus.equals('conflict')))
+        .get();
+    var retried = 0;
     for (final row in rows) {
-      await _requeue(row);
+      if (await _requeue(row)) retried++;
     }
+    return (retried: retried, skippedConflicts: conflicts.length);
   }
 
   Future<bool> _requeue(PendingChangeDb row, {String? reviewedVersion}) async {

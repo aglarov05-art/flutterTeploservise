@@ -226,9 +226,13 @@ class DebtNoticesScreen extends ConsumerStatefulWidget {
 
 class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     with RealtimeScreenMixin<DebtNoticesScreen> {
+  static const int _pageSize = 500;
   List<Map<String, dynamic>> _notices = [];
   bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
   String? _error;
+  String? _loadMoreError;
   String? _filterType;
   String? _filterStatus;
 
@@ -439,23 +443,48 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     } catch (_) {}
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool append = false}) async {
+    if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
     final request = ++_request;
     _refreshing = true;
-    if (!silent) {
-      setState(() { _isLoading = true; _error = null; });
+    if (!silent && !append) {
+      setState(() {
+        _isLoading = true;
+        _isLoadingMore = false;
+        _error = null;
+        _loadMoreError = null;
+      });
+    } else if (append) {
+      setState(() {
+        _isLoadingMore = true;
+        _loadMoreError = null;
+      });
     }
     try {
       final dio = ref.read(dioProvider);
-      final params = <String, dynamic>{'limit': 500};
+      final params = <String, dynamic>{
+        'skip': append ? _notices.length : 0,
+        'limit': _pageSize,
+      };
       if (_filterType != null) params['notice_type'] = _filterType;
       if (_filterStatus != null) params['status'] = _filterStatus;
       final resp = await dio.get('/debt-notices/', queryParameters: params);
       if (!mounted || request != _request) return;
       if (resp.statusCode == 200) {
+        final page = (resp.data as List).cast<Map<String, dynamic>>();
         setState(() {
           _error = null;
-          _notices = (resp.data as List).cast<Map<String, dynamic>>();
+          _loadMoreError = null;
+          if (append) {
+            final existingIds = _notices.map((n) => n['id']).toSet();
+            final deduped =
+                page.where((n) => !existingIds.contains(n['id'])).toList();
+            _notices = [..._notices, ...deduped];
+            _hasMore = page.length >= _pageSize && deduped.isNotEmpty;
+          } else {
+            _notices = page;
+            _hasMore = page.length >= _pageSize;
+          }
           RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
             _selectedIds,
             _notices,
@@ -466,10 +495,19 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       }
     } catch (e) {
       if (!mounted || request != _request) return;
-      if (!silent || _notices.isEmpty) setState(() => _error = '$e');
+      if (append) {
+        setState(() => _loadMoreError = '$e');
+      } else if (!silent || _notices.isEmpty) {
+        setState(() => _error = '$e');
+      }
     }
     _refreshing = false;
-    if (mounted) setState(() => _isLoading = false);
+    if (mounted && request == _request) {
+      setState(() {
+        _isLoading = false;
+        _isLoadingMore = false;
+      });
+    }
   }
 
   void _exitSelectionMode() {
@@ -553,9 +591,8 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final canSendAnnouncements = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
-    return AppBar(
-      title: const Text('Уведомления о задолженности'),
-      actions: [
+    final compact = MediaQuery.sizeOf(context).width < 660;
+    final actions = <Widget>[
         IosCircleIconButton(
           key: const Key('debt_notices_guide_btn'),
           icon: Icons.menu_book_rounded,
@@ -569,7 +606,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             key: const Key('debt_notices_whatsapp_broadcast_btn'),
             icon: Icons.chat_rounded,
             iconColor: const Color(0xFF25D366),
-            tooltip: 'WhatsApp-рассылка должникам (с фильтром суммы)',
+            tooltip: 'Подготовить рассылку в WhatsApp',
             onPressed: () {
               Navigator.push(
                 context,
@@ -584,7 +621,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             key: const Key('debt_notices_mass_send_ann_btn'),
             icon: Icons.campaign_rounded,
             iconColor: AppTheme.orange(context),
-            tooltip: 'Массовая отправка жильцам (объявления)',
+            tooltip: 'Отправить объявления жильцам',
             onPressed: () => _openMassSendAnnouncementsDialog(),
           ),
           const SizedBox(width: 6),
@@ -600,16 +637,43 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ],
         IosCircleIconButton(
           icon: Icons.flash_on_rounded,
-          tooltip: 'Массовое формирование',
+          tooltip: compact ? 'Сформировать уведомления за период' : 'Массовое формирование',
           onPressed: _massCreate,
         ),
         const SizedBox(width: 6),
+    ];
+    return AppBar(
+      titleSpacing: compact ? 4 : null,
+      title: compact
+          ? const Text('Уведомления о задолженности',
+              style: TextStyle(fontSize: 16, height: 1.15), maxLines: 2)
+          : const Text('Уведомления о задолженности'),
+      actions: [
+        if (!compact) ...actions,
         IosCircleIconButton(
           icon: Icons.add_rounded,
           tooltip: 'Создать',
           onPressed: () => _edit(null),
         ),
-        const SizedBox(width: 12),
+        if (compact)
+          PopupMenuButton<VoidCallback>(
+            tooltip: 'Действия с уведомлениями',
+            onSelected: (action) => action(),
+            itemBuilder: (_) => [
+              for (final button in actions.whereType<IosCircleIconButton>())
+                PopupMenuItem<VoidCallback>(
+                  key: button.key,
+                  value: button.onPressed,
+                  child: ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(button.icon, color: button.iconColor),
+                    title: Text(button.tooltip!),
+                  ),
+                ),
+            ],
+          )
+        else
+          const SizedBox(width: 12),
       ],
     );
   }
@@ -618,6 +682,24 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final canSendAnnouncements = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.announcementCreate);
+    final compact = MediaQuery.sizeOf(context).width < 520;
+    void openBroadcast() {
+      final accountIds = _notices
+          .where((n) => _selectedIds.contains(n['id']))
+          .map((n) => (n['account_id'] as num?)?.toInt())
+          .whereType<int>()
+          .toSet()
+          .toList();
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WhatsappBroadcastScreen(
+            initialAccountIds:
+                accountIds.isNotEmpty ? accountIds : null,
+          ),
+        ),
+      );
+    }
     return AppBar(
       leading: Center(
         child: IosCircleIconButton(
@@ -626,7 +708,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           onPressed: _exitSelectionMode,
         ),
       ),
-      title: Text('${_selectedIds.length} выбрано'),
+      title: Text(
+        _hasMore
+            ? '${_selectedIds.length} из ${_notices.length} загр.'
+            : '${_selectedIds.length} выбрано',
+      ),
       actions: [
         IosCircleIconButton(
           icon: _selectedIds.length == _notices.length
@@ -634,35 +720,19 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               : Icons.select_all_rounded,
           tooltip: _selectedIds.length == _notices.length
               ? 'Снять все'
-              : 'Выбрать все',
+              : (_hasMore
+                  ? 'Выбрать все загруженные (${_notices.length})'
+                  : 'Выбрать все'),
           onPressed: _selectAll,
         ),
-        if (canSendAnnouncements) ...[
+        if (!compact && canSendAnnouncements) ...[
           const SizedBox(width: 6),
           IosCircleIconButton(
             key: const Key('debt_notices_selected_whatsapp_btn'),
             icon: Icons.chat_rounded,
             iconColor: const Color(0xFF25D366),
             tooltip: 'Отправить выбранным в WhatsApp',
-            onPressed: _selectedIds.isEmpty
-                ? null
-                : () {
-                    final accountIds = _notices
-                        .where((n) => _selectedIds.contains(n['id']))
-                        .map((n) => (n['account_id'] as num?)?.toInt())
-                        .whereType<int>()
-                        .toSet()
-                        .toList();
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => WhatsappBroadcastScreen(
-                          initialAccountIds:
-                              accountIds.isNotEmpty ? accountIds : null,
-                        ),
-                      ),
-                    );
-                  },
+            onPressed: _selectedIds.isEmpty ? null : openBroadcast,
           ),
           const SizedBox(width: 6),
           IosCircleIconButton(
@@ -678,7 +748,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           ),
         ],
         const SizedBox(width: 6),
-        IosCircleIconButton(
+        if (!compact) IosCircleIconButton(
           icon: Icons.picture_as_pdf_rounded,
           iconColor: AppTheme.red(context),
           tooltip: 'Экспорт PDF',
@@ -688,7 +758,10 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         IosCirclePopupMenuButton<String>(
           icon: Icons.more_horiz_rounded,
           tooltip: 'Ещё',
+          enabled: _selectedIds.isNotEmpty,
           onSelected: (v) {
+            if (v == 'broadcast') openBroadcast();
+            if (v == 'export') _exportSelectedPdf();
             if (v == 'send_announcements') {
               _openMassSendAnnouncementsDialog(
                 preselectedIds: _selectedIds.toList(),
@@ -699,6 +772,14 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
             if (v == 'delete') _massDelete();
           },
           itemBuilder: (_) => [
+            if (compact && canSendAnnouncements)
+              const PopupMenuItem(
+                key: Key('debt_notices_selected_whatsapp_btn'),
+                value: 'broadcast',
+                child: Text('Подготовить рассылку в WhatsApp'),
+              ),
+            if (compact)
+              const PopupMenuItem(value: 'export', child: Text('Экспорт PDF')),
             if (canSendAnnouncements)
               PopupMenuItem(
                 value: 'send_announcements',
@@ -829,7 +910,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
   }
 
   Widget _typeChip(String? type, String label, IconData icon) {
-    final selected = _filterType == type;
+    final selected = _filterType == type && (type != null || _filterStatus == null);
     final color = type != null ? _typeColor(context, type) : AppTheme.accent(context);
     return Padding(
       padding: const EdgeInsets.only(right: 6),
@@ -841,7 +922,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           Text(label, style: TextStyle(fontSize: 11, color: selected ? Colors.white : null)),
         ]),
         selectedColor: color,
-        onSelected: (_) { setState(() => _filterType = selected ? null : type); _load(); },
+        onSelected: (_) {
+          setState(() {
+            _filterType = selected ? null : type;
+            if (type == null) _filterStatus = null;
+          });
+          _load();
+        },
       ),
     );
   }
@@ -876,7 +963,21 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
       );
     }
     if (_notices.isEmpty) {
-      return IosEmptyState(
+      final filtered = _filterType != null || _filterStatus != null;
+      return SingleChildScrollView(child: filtered
+          ? IosEmptyState(
+              icon: Icons.search_off_rounded,
+              title: 'Нет уведомлений по фильтрам',
+              action: TextButton(
+                onPressed: () {
+                  _filterType = null;
+                  _filterStatus = null;
+                  _load();
+                },
+                child: const Text('Сбросить фильтры'),
+              ),
+            )
+          : IosEmptyState(
         icon: Icons.mark_email_read_rounded,
         iconColor: AppTheme.accent(context),
         title: 'Нет уведомлений',
@@ -886,16 +987,60 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
           icon: const Icon(Icons.flash_on_rounded, size: 18),
           label: const Text('Массовое формирование'),
         ),
-      );
+      ));
     }
 
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView.separated(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        itemCount: _notices.length,
+        itemCount: _notices.length + (_hasMore ? 1 : 0),
         separatorBuilder: (_, _) => const SizedBox(height: 8),
-        itemBuilder: (_, i) => _buildNoticeCard(_notices[i], theme),
+        itemBuilder: (_, i) {
+          if (i >= _notices.length) {
+            return Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                children: [
+                  Text(
+                    'Загружено ${_notices.length} — ниже могут быть ещё уведомления',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  if (_loadMoreError != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _loadMoreError!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.red(context),
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                  const SizedBox(height: 6),
+                  OutlinedButton.icon(
+                    key: const Key('debt_notices_load_more_btn'),
+                    onPressed: _isLoadingMore ? null : () => _load(append: true),
+                    icon: _isLoadingMore
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.expand_more_rounded, size: 18),
+                    label:
+                        Text(_isLoadingMore ? 'Загрузка…' : 'Загрузить ещё'),
+                  ),
+                ],
+              ),
+            );
+          }
+          return _buildNoticeCard(_notices[i], theme);
+        },
       ),
     );
   }
@@ -1979,10 +2124,11 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               const SizedBox(height: 12),
               DropdownButtonFormField<String>(
                 initialValue: noticeType,
+                isExpanded: true,
                 decoration: const InputDecoration(labelText: 'Тип уведомления', isDense: true, prefixIcon: Icon(Icons.mail_rounded, size: 19)),
                 items: typeLabels.entries.map((e) => DropdownMenuItem(value: e.key, child: Row(children: [
                   Icon(typeIcons[e.key], size: 18, color: _typeColor(ctx, e.key)),
-                  const SizedBox(width: 8), Text(e.value),
+                  const SizedBox(width: 8), Flexible(child: Text(e.value)),
                 ]))).toList(),
                 onChanged: (v) => ss(() => noticeType = v!),
               ),
@@ -1999,6 +2145,20 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                   onChanged: (v) => ss(() => sendAfterCreate = v),
                 ),
               ],
+              const SizedBox(height: 12),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: minDebtCtrl,
+                builder: (context, amount, _) {
+                  final minimum = _parseNoticeAmount(amount.text);
+                  if (minimum == null) return const SizedBox.shrink();
+                  return Text(
+                    '${typeLabels[noticeType]} · ${_formatPeriod(period)}\n'
+                    'Все должники с долгом от ${amount.text.trim()} ₽. '
+                    '${sendAfterCreate ? 'Далее откроется окно отправки жильцам.' : 'Без отправки жильцам.'}',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  );
+                },
+              ),
             ]),
           ),
           actions: [
@@ -2018,8 +2178,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         ),
       ),
     );
-    if (result != true) return;
-
+    if (result != true || !mounted) return;
     try {
       final dio = ref.read(dioProvider);
       final resp = await dio.post('/debt-notices/mass-create', data: {

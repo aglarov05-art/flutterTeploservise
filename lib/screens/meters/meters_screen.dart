@@ -324,16 +324,22 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     final canGis = perms.hasPermission(PermissionKey.meterGisExchange);
     final canSettings = perms.hasPermission(PermissionKey.meterSettings);
 
-    final compactBar = MediaQuery.sizeOf(context).width < 520;
+    final size = MediaQuery.sizeOf(context);
+    final compactBar = size.width < 660;
+    final shortHeight = size.height <= 490;
+    final showGuide = size.height > 620;
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: compactBar ? 4 : null,
         title: Text(
           compactBar ? 'Приборы учёта' : 'Приборы учёта и показания',
+          style: compactBar ? const TextStyle(fontSize: 17, height: 1.15) : null,
+          maxLines: compactBar ? 2 : 1,
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
-          const MeterHelpButton(initialSection: MeterHelpSection.overview),
+          if (!compactBar) const MeterHelpButton(initialSection: MeterHelpSection.overview),
           IconButton(
             key: const Key('meters_open_bulk_btn'),
             tooltip: 'Ведомость показаний',
@@ -347,7 +353,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               ),
             ),
           ),
-          if (canGis)
+          if (!compactBar && canGis)
             IconButton(
               key: const Key('meters_open_gis_btn'),
               tooltip: 'Обмен с ГИС ЖКХ',
@@ -359,7 +365,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                     _filterLocationId != null ? [_filterLocationId!] : null,
               ),
             ),
-          if (canSettings)
+          if (!compactBar && canSettings)
             IconButton(
               key: const Key('meters_open_settings_btn'),
               tooltip: 'Настройки ПУ',
@@ -385,26 +391,61 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                       label: const Text('Добавить'),
                     ),
             ),
+          if (compactBar && (canSettings || canGis || !showGuide))
+            PopupMenuButton<String>(
+              tooltip: 'Действия с приборами',
+              onSelected: (action) {
+                switch (action) {
+                  case 'gis':
+                    showMeterGisExchangeSheet(
+                      context,
+                      initialLocationIds: _filterLocationId != null ? [_filterLocationId!] : null,
+                    );
+                  case 'settings':
+                    showMeterSettingsDialog(context);
+                  case 'help':
+                    showMeterHelpSheet(context);
+                }
+              },
+              itemBuilder: (_) => [
+                if (canGis)
+                  const PopupMenuItem(
+                    key: Key('meters_open_gis_btn'),
+                    value: 'gis', child: Text('Обмен с ГИС ЖКХ'),
+                  ),
+                if (canSettings)
+                  const PopupMenuItem(
+                    key: Key('meters_open_settings_btn'),
+                    value: 'settings', child: Text('Настройки ПУ'),
+                  ),
+                if (!showGuide) const PopupMenuItem(
+                  key: Key('meter_help_btn'),
+                  value: 'help', child: Text('Инструкция'),
+                ),
+              ],
+            ),
         ],
         bottom: TabBar(
           controller: _tabController,
-          isScrollable: true,
+          isScrollable: !compactBar,
+          labelPadding: compactBar ? const EdgeInsets.symmetric(horizontal: 2) : null,
+          labelStyle: compactBar ? const TextStyle(fontSize: 12) : null,
           tabs: [
             Tab(
               key: const Key('meters_tab_ipu'),
-              text: 'ИПУ (${_stats.ipuActive})',
+              text: compactBar ? 'ИПУ' : 'ИПУ (${_stats.ipuActive})',
             ),
             Tab(
               key: const Key('meters_tab_odpu'),
-              text: 'ОДПУ (${_stats.odpuActive})',
+              text: compactBar ? 'ОДПУ' : 'ОДПУ (${_stats.odpuActive})',
             ),
             Tab(
               key: const Key('meters_tab_verification'),
-              text: 'Поверка (${_stats.verificationDue})',
+              text: compactBar ? 'Поверка' : 'Поверка (${_stats.verificationDue})',
             ),
             Tab(
               key: const Key('meters_tab_gis'),
-              text: 'ГИС: действия (${_stats.gisNeedsAction})',
+              text: compactBar ? 'ГИС' : 'ГИС: действия (${_stats.gisNeedsAction})',
             ),
           ],
         ),
@@ -413,16 +454,36 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              _buildKpiStrip(),
-              _buildTabGuideHint(),
-              _buildFiltersBar(canGis),
+              if (!shortHeight) _buildKpiStrip(),
+              if (!compactBar && showGuide)
+                _buildTabGuideHint()
+              else if (compactBar && showGuide)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Row(children: [
+                    Expanded(child: Text(
+                      switch (_tabController.index) {
+                        0 => 'Индивидуальные счётчики (ИПУ) · ${_stats.ipuActive}',
+                        1 => 'Общедомовые счётчики (ОДПУ) · ${_stats.odpuActive}',
+                        2 => 'Требуют поверки · ${_stats.verificationDue}',
+                        _ => 'Требуют действий в ГИС · ${_stats.gisNeedsAction}',
+                      },
+                      style: const TextStyle(fontSize: 12),
+                    )),
+                    const MeterHelpButton(compact: true),
+                  ]),
+                ),
+              if (compactBar || shortHeight)
+                _compactFilters(canGis)
+              else
+                _buildFiltersBar(canGis),
               if (_selectionMode && _selectedIds.isNotEmpty)
                 _buildSelectionBanner(canGis),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                        ? IosEmptyState(
+                        ? SingleChildScrollView(child: IosEmptyState(
                             icon: Icons.error_outline_rounded,
                             iconColor: AppTheme.red(context),
                             title: 'Ошибка загрузки реестра',
@@ -431,9 +492,9 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                               onPressed: () => _load(reset: true),
                               child: const Text('Повторить'),
                             ),
-                          )
+                          ))
                         : _items.isEmpty
-                            ? IosEmptyState(
+                            ? SingleChildScrollView(child: IosEmptyState(
                                 icon: Icons.speed_rounded,
                                 iconColor: AppTheme.accent(context),
                                 title: 'Приборы учёта не найдены',
@@ -446,7 +507,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                                         label: const Text('Добавить ПУ'),
                                       )
                                     : null,
-                              )
+                              ))
                             : RefreshIndicator(
                                 onRefresh: () async {
                                   await _loadStats();
@@ -602,6 +663,126 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     );
   }
 
+  Future<void> _editFilters() async {
+    var house = _filterLocationId;
+    var resource = _filterResource;
+    var archived = _includeArchived;
+    final apply = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+          title: const Text('Фильтры приборов'),
+          content: SizedBox(
+            width: 410,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_locations.isNotEmpty)
+                  DropdownButton<int>(
+                    key: const Key('meters_location_filter'),
+                    isExpanded: true,
+                    itemHeight: null,
+                    value: _locations.any((h) => h['id'] == house) ? house : null,
+                    hint: const Text('Все дома'),
+                    items: [
+                      const DropdownMenuItem(value: -1, child: Text('Все дома')),
+                      for (final h in _locations)
+                        if (h['id'] is int)
+                          DropdownMenuItem(
+                            value: h['id'] as int,
+                            child: Text(h['name']?.toString() ?? 'Дом №${h['id']}'),
+                          ),
+                    ],
+                    onChanged: (id) => update(() => house = id == -1 ? null : id),
+                  ),
+                Wrap(spacing: 6, runSpacing: 4, children: [
+                  ChoiceChip(
+                    label: const Text('Все ресурсы'),
+                    selected: resource == null,
+                    onSelected: (_) => update(() => resource = null),
+                  ),
+                  for (final code in MeterUiHelper.resourceCodes)
+                    ChoiceChip(
+                      key: Key('meters_res_chip_$code'),
+                      label: Text(MeterUiHelper.resourceShortLabel(code)),
+                      selected: resource == code,
+                      onSelected: (selected) => update(() => resource = selected ? code : null),
+                    ),
+                ]),
+                if (_tabController.index < 2)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Включить архивные'),
+                    value: archived,
+                    onChanged: (v) => update(() => archived = v == true),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => update(() {
+                house = null;
+                resource = null;
+                archived = false;
+              }),
+              child: const Text('Сбросить'),
+            ),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Применить')),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || apply != true) return;
+    setState(() {
+      _filterLocationId = house;
+      _filterResource = resource;
+      _includeArchived = archived;
+    });
+    _load(reset: true);
+  }
+
+  Widget _compactFilters(bool canGis) {
+    final house = _locations.where((h) => h['id'] == _filterLocationId).firstOrNull;
+    final active = [
+      if (_filterLocationId != null) house?['name']?.toString() ?? 'Дом №$_filterLocationId',
+      if (_filterResource != null) MeterUiHelper.resourceShortLabel(_filterResource!),
+      if (_includeArchived && _tabController.index < 2) 'С архивными',
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        IosSearchBar(
+          controller: _searchCtrl,
+          hintText: 'Прибор, Л/С, ФИО, адрес',
+          onChanged: _onSearchChanged,
+        ),
+        Wrap(alignment: WrapAlignment.spaceBetween, children: [
+          TextButton.icon(
+            onPressed: _editFilters,
+            icon: const Icon(Icons.tune, size: 17),
+            label: Text(active.isEmpty ? 'Фильтры' : 'Фильтры (${active.length})'),
+          ),
+          if (canGis)
+            TextButton.icon(
+              key: const Key('meters_toggle_select_btn'),
+              icon: Icon(_selectionMode ? Icons.close : Icons.checklist, size: 17),
+              label: Text(_selectionMode ? 'Отмена' : 'Выбор для ГИС'),
+              onPressed: () => setState(() {
+                _selectionMode = !_selectionMode;
+                if (!_selectionMode) _selectedIds.clear();
+              }),
+            ),
+        ]),
+        if (active.isNotEmpty)
+          Text(active.join(' · '), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+      ]),
+    );
+  }
+
   Widget _buildFiltersBar(bool canGis) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
@@ -725,19 +906,37 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             Expanded(
               child: Text(
                 'Выбрано приборов: ${_selectedIds.length}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               ),
             ),
-            if (canGis)
-              FilledButton.icon(
-                key: const Key('meters_export_selected_btn'),
-                onPressed: () => showMeterGisExchangeSheet(
-                  context,
-                  initialMeterIds: _selectedIds.toList(),
+            if (canGis) ...[
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 0,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * 0.55,
+                  ),
+                  child: FilledButton.icon(
+                    key: const Key('meters_export_selected_btn'),
+                    onPressed: () => showMeterGisExchangeSheet(
+                      context,
+                      initialMeterIds: _selectedIds.toList(),
+                    ),
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                    label: Text(
+                      MediaQuery.sizeOf(context).width < 660
+                          ? 'В ГИС'
+                          : 'Выгрузить в ГИС выбранные',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
-                icon: const Icon(Icons.cloud_upload_outlined, size: 16),
-                label: const Text('Выгрузить в ГИС выбранные'),
               ),
+            ],
           ],
         ),
       ),
@@ -763,6 +962,17 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             ? 'База: ${MeterUiHelper.displayNumber(res!.baseValueT1)} ${res.shortUnit}'
             : 'Нет показаний');
 
+    final compact = MediaQuery.sizeOf(context).width < 660;
+    final quickReading = !_selectionMode && canReadings && m.isActive
+        ? FilledButton.tonal(
+              key: Key('meters_quick_reading_${m.id}'),
+              onPressed: () => _openReading(m),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+              ),
+              child: const Text('Показания'),
+            ) : null;
     return IosGlassCard(
       key: Key('meters_card_${m.id}'),
       onTap: _selectionMode
@@ -817,8 +1027,8 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                     Expanded(
                       child: Text(
                         '${MeterUiHelper.resourceShortLabel(resCode)} · № ${m.serialNumber} (${m.brand} ${m.model})',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        maxLines: compact ? null : 1,
+                        overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w700,
@@ -840,8 +1050,8 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                     if (acc?.accountNumber != null) 'Л/С ${acc!.accountNumber}',
                     if (acc?.fio != null) acc!.fio!,
                   ].join(' · '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: compact ? null : 1,
+                  overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withAlpha(155),
@@ -874,19 +1084,11 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                     ),
                   ],
                 ),
+                if (compact && quickReading != null) quickReading,
               ],
             ),
           ),
-          if (!_selectionMode && canReadings && m.isActive)
-            FilledButton.tonal(
-              key: Key('meters_quick_reading_${m.id}'),
-              onPressed: () => _openReading(m),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-              ),
-              child: const Text('Показания'),
-            ),
+          if (!compact && quickReading != null) quickReading,
         ],
       ),
     );

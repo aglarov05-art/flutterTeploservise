@@ -143,47 +143,34 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final compact = MediaQuery.sizeOf(context).width < 480;
+    final canAnnounce = ref.watch(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    void openAnnouncement() {
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => AnnouncementEditorScreen(
+          initialTargetType: 'location',
+          initialLocationId: widget.locationId,
+          initialLocationName: widget.houseName,
+        ),
+      ));
+    }
     final liftsWithoutEntrance =
         _lifts.where((l) => l.entranceId == null).length;
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Подъезды и лифты'),
-            const SizedBox(height: 1),
-            Text(
-              widget.houseName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w400,
-                color: cs.onSurface.withAlpha(140),
-              ),
-            ),
-          ],
-        ),
+        titleSpacing: 4,
+        title: const Text('Подъезды и лифты',
+            maxLines: 2, style: TextStyle(fontSize: 17, height: 1.15)),
         actions: [
-          if (ref
-              .watch(permissionStateProvider)
-              .hasPermission(PermissionKey.announcementCreate)) ...[
+          if (canAnnounce && !compact) ...[
             IosCircleIconButton(
               icon: Icons.campaign_rounded,
               iconColor: AppTheme.orange(context),
               tooltip: 'Объявление по дому',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => AnnouncementEditorScreen(
-                    initialTargetType: 'location',
-                    initialLocationId: widget.locationId,
-                    initialLocationName: widget.houseName,
-                  ),
-                ),
-              ),
+              onPressed: openAnnouncement,
             ),
             const SizedBox(width: 6),
           ],
@@ -199,6 +186,9 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
             enabled: !_loading && !_busy,
             onSelected: (value) {
               switch (value) {
+                case 'announcement':
+                  openAnnouncement();
+                  break;
                 case 'entrance':
                   _editEntrance();
                   break;
@@ -211,6 +201,8 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
               }
             },
             itemBuilder: (ctx) => [
+              if (canAnnounce && compact)
+                const PopupMenuItem(value: 'announcement', child: Text('Объявление по дому')),
               PopupMenuItem(
                 value: 'entrance',
                 child: Row(
@@ -218,7 +210,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                     Icon(Icons.door_front_door_rounded,
                         size: 18, color: AppTheme.accent(ctx)),
                     const SizedBox(width: 10),
-                    const Text('Добавить подъезд'),
+                    const Flexible(child: Text('Добавить подъезд')),
                   ],
                 ),
               ),
@@ -229,7 +221,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                     Icon(Icons.elevator_rounded,
                         size: 18, color: AppTheme.systemIndigo),
                     SizedBox(width: 10),
-                    Text('Добавить лифт'),
+                    Flexible(child: Text('Добавить лифт')),
                   ],
                 ),
               ),
@@ -240,7 +232,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                     Icon(Icons.format_list_numbered_rounded,
                         size: 18, color: AppTheme.green(ctx)),
                     const SizedBox(width: 10),
-                    const Text('Квартиры по подъездам'),
+                    const Flexible(child: Text('Квартиры по подъездам')),
                   ],
                 ),
               ),
@@ -248,13 +240,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
           ),
           const SizedBox(width: 12),
         ],
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(0.75),
-          child: Container(
-            height: 0.75,
-            color: AppTheme.glassBorder(context),
-          ),
-        ),
+        bottom: houseAddressBar(context, widget.houseName),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
@@ -472,7 +458,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
               children: [
                 Row(
                   children: [
-                    Text(
+                    Flexible(child: Text(
                       title,
                       style: TextStyle(
                         fontSize: 17,
@@ -480,7 +466,7 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                         letterSpacing: -0.25,
                         color: cs.onSurface,
                       ),
-                    ),
+                    )),
                     const SizedBox(width: 8),
                     IosStatusPill(label: '$count', color: color),
                   ],
@@ -488,8 +474,6 @@ class _HouseStructureScreenState extends ConsumerState<HouseStructureScreen>
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withAlpha(130),

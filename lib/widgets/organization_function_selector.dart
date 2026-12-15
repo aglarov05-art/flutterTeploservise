@@ -50,6 +50,7 @@ class OrganizationFunctionSelector extends StatelessWidget {
       children: [
         if (showDescriptions && onChanged != null) ...[
           Text(
+            'Изменение применяется мгновенно для всех сотрудников организации. '
             'В режиме «Только РСО» дома без котельной автоматически снимаются '
             'с баланса и исключаются из начислений и отчётов. '
             'При переходе в «УК + РСО» или «Только УК» '

@@ -82,7 +82,9 @@ class _DossierReviewQueueScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Досье и документы жильцов'),
+        title: Text(MediaQuery.sizeOf(context).width < 460
+            ? 'Досье жильцов'
+            : 'Досье и документы жильцов'),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -103,6 +105,7 @@ class _DossierReviewQueueScreenState
                   children: [
                     TextField(
                       controller: _searchCtrl,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _load(),
                       decoration: InputDecoration(
                         hintText: 'Поиск по ЛС, ФИО или адресу',
@@ -123,22 +126,14 @@ class _DossierReviewQueueScreenState
                       ),
                     ),
                     const SizedBox(height: 10),
-                    SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          _filterChip(
-                            'pending',
-                            'На проверке${page != null ? ' (${page.totalPendingAccounts})' : ''}',
-                          ),
-                          const SizedBox(width: 8),
-                          _filterChip('needs_correction', 'На доработке'),
-                          const SizedBox(width: 8),
-                          _filterChip('verified', 'Подтверждённые'),
-                          const SizedBox(width: 8),
-                          _filterChip('all', 'Все с досье'),
-                        ],
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        _filterChip('pending', 'На проверке${page != null ? ' (${page.totalPendingAccounts})' : ''}'),
+                        _filterChip('needs_correction', 'На доработке'),
+                        _filterChip('verified', 'Подтверждённые'),
+                        _filterChip('all', 'Все с досье'),
+                      ],
                     ),
                   ],
                 ),

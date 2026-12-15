@@ -17,7 +17,7 @@ class GisExecutorsScreen extends ConsumerWidget {
     return Scaffold(
       appBar: AppBar(title: const Text('Исполнители ГИС ЖКХ')),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(context, ref, null),
+        onPressed: () => _edit(context, null),
         icon: const Icon(Icons.person_add_rounded),
         label: const Text('Добавить'),
       ),
@@ -49,7 +49,7 @@ class GisExecutorsScreen extends ConsumerWidget {
                           subtitle:
                               'Добавьте исполнителей — их идентификаторы (GUID) берутся в личном кабинете ГИС ЖКХ в разделе с пользователями организации.',
                           action: FilledButton.icon(
-                            onPressed: () => _edit(context, ref, null),
+                            onPressed: () => _edit(context, null),
                             icon: const Icon(Icons.person_add_rounded, size: 18),
                             label: const Text('Добавить исполнителя'),
                           ),
@@ -80,7 +80,7 @@ class GisExecutorsScreen extends ConsumerWidget {
       opacity: ex.isActive ? 1.0 : 0.65,
       child: IosGlassCard(
         tintColor: ex.isDefault ? green : null,
-        onTap: () => _edit(context, ref, ex),
+        onTap: () => _edit(context, ex),
         padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -147,7 +147,7 @@ class GisExecutorsScreen extends ConsumerWidget {
                   color: cs.onSurface.withAlpha(150)),
               onSelected: (action) async {
                 if (action == 'edit') {
-                  _edit(context, ref, ex);
+                  _edit(context, ex);
                 } else if (action == 'default') {
                   await _apply(
                       context,
@@ -236,44 +236,148 @@ class GisExecutorsScreen extends ConsumerWidget {
     }
   }
 
-  Future<void> _edit(
-    BuildContext context,
-    WidgetRef ref,
-    GisExecutor? existing,
-  ) async {
-    final name = TextEditingController(text: existing?.fullName ?? '');
-    final guid = TextEditingController(text: existing?.gisGuid ?? '');
-    final position = TextEditingController(text: existing?.position ?? '');
-    final roles = TextEditingController(text: existing?.roles ?? '');
-    final email = TextEditingController(text: existing?.email ?? '');
-    final status =
-        TextEditingController(text: existing?.status ?? 'Зарегистрирован');
-    var isDefault = existing?.isDefault ?? false;
+  Future<void> _edit(BuildContext context, GisExecutor? existing) =>
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _ExecutorDialog(existing: existing),
+      );
+}
 
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialog) => AlertDialog(
-          title: Text(existing == null ? 'Новый исполнитель' : 'Исполнитель'),
-          content: SizedBox(
-            width: 420,
-            child: SingleChildScrollView(
+class _ExecutorDialog extends ConsumerStatefulWidget {
+  const _ExecutorDialog({required this.existing});
+  final GisExecutor? existing;
+
+  @override
+  ConsumerState<_ExecutorDialog> createState() => _ExecutorDialogState();
+}
+
+class _ExecutorDialogState extends ConsumerState<_ExecutorDialog> {
+  static final _guidFormat = RegExp(
+    r'^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$',
+  );
+  final _form = GlobalKey<FormState>();
+  final _scroll = ScrollController();
+  late final name = TextEditingController(text: widget.existing?.fullName);
+  late final guid = TextEditingController(text: widget.existing?.gisGuid);
+  late final position = TextEditingController(text: widget.existing?.position);
+  late final roles = TextEditingController(text: widget.existing?.roles);
+  late final email = TextEditingController(text: widget.existing?.email);
+  late final status = TextEditingController(
+    text: widget.existing?.status ?? 'Зарегистрирован',
+  );
+  late bool isDefault = widget.existing?.isDefault ?? false;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    for (final controller in [name, guid, position, roles, email, status]) {
+      controller.dispose();
+    }
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    if (!_form.currentState!.validate()) {
+      setState(() => _error = null);
+      _scroll.jumpTo(0);
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final existing = widget.existing;
+    final executor = GisExecutor(
+      id: existing?.id ?? 0,
+      gisGuid: guid.text.trim(),
+      fullName: name.text.trim(),
+      position: position.text.trim(),
+      roles: roles.text.trim(),
+      email: email.text.trim(),
+      status: status.text.trim(),
+      isDefault: isDefault,
+      isActive: existing?.isActive ?? true,
+    );
+    try {
+      final service = ref.read(gisExecutorServiceProvider);
+      if (existing == null) {
+        await service.create(executor);
+      } else {
+        await service.update(
+          existing.id,
+          executor.toJson(),
+          ifUnmodifiedSince: existing.version,
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      if (e is DioException && e.response?.statusCode == 409) {
+        ref.invalidate(gisExecutorsProvider);
+      }
+      setState(() {
+        _saving = false;
+        _error = ErrorMessageMapper.map(e);
+      });
+      _scroll.jumpTo(0);
+      return;
+    }
+    if (!mounted) return;
+    ref.invalidate(gisExecutorsProvider);
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_saving,
+    child: AlertDialog(
+      title: Text(
+        widget.existing == null ? 'Новый исполнитель' : 'Исполнитель',
+      ),
+      content: SizedBox(
+        width: 420,
+        child: SingleChildScrollView(
+          controller: _scroll,
+          child: AbsorbPointer(
+            absorbing: _saving,
+            child: Form(
+              key: _form,
+              autovalidateMode: AutovalidateMode.onUserInteraction,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextField(
+                  if (_error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        _error!,
+                        style: TextStyle(color: AppTheme.red(context)),
+                      ),
+                    ),
+                  TextFormField(
                     controller: name,
+                    validator: (value) =>
+                        (value ?? '').trim().isEmpty ? 'Укажите ФИО' : null,
                     decoration: const InputDecoration(
                       labelText: 'ФИО *',
                       isDense: true,
                     ),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
+                  TextFormField(
                     controller: guid,
+                    validator: (value) =>
+                        _guidFormat.hasMatch((value ?? '').trim())
+                        ? null
+                        : 'Укажите GUID из ГИС ЖКХ (36 символов)',
                     decoration: const InputDecoration(
                       labelText: 'Идентификатор в ГИС ЖКХ *',
+                      errorMaxLines: 3,
                       hintText: '6309ddc8-558c-42f7-ae66-bd62aa47a321',
                       helperText:
                           'GUID из личного кабинета портала, 36 символов',
@@ -295,7 +399,8 @@ class GisExecutorsScreen extends ConsumerWidget {
                     maxLines: 2,
                     decoration: const InputDecoration(
                       labelText: 'Роли в ГИС ЖКХ',
-                      hintText: 'Администратор организации, Уполномоченный '
+                      hintText:
+                          'Администратор организации, Уполномоченный '
                           'специалист организации',
                       isDense: true,
                     ),
@@ -323,57 +428,28 @@ class GisExecutorsScreen extends ConsumerWidget {
                     contentPadding: EdgeInsets.zero,
                     dense: true,
                     value: isDefault,
-                    onChanged: (v) => setDialog(() => isDefault = v),
-                    title: const Text('Подставлять в новые обращения',
-                        style: TextStyle(fontSize: 13.5)),
+                    onChanged: (v) => setState(() => isDefault = v),
+                    title: const Text(
+                      'Подставлять в новые обращения',
+                      style: TextStyle(fontSize: 13.5),
+                    ),
                   ),
                 ],
               ),
             ),
           ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Отмена')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Сохранить'),
-            ),
-          ],
         ),
       ),
-    );
-
-    if (saved != true || !context.mounted) return;
-
-    final payload = {
-      'gis_guid': guid.text.trim(),
-      'full_name': name.text.trim(),
-      'position': position.text.trim(),
-      'roles': roles.text.trim(),
-      'email': email.text.trim(),
-      'status': status.text.trim(),
-      'is_default': isDefault,
-      'is_active': existing?.isActive ?? true,
-    };
-
-    await _apply(context, ref, () async {
-      final service = ref.read(gisExecutorServiceProvider);
-      if (existing == null) {
-        await service.create(GisExecutor(
-          id: 0,
-          gisGuid: payload['gis_guid'] as String,
-          fullName: payload['full_name'] as String,
-          position: payload['position'] as String,
-          roles: payload['roles'] as String,
-          email: payload['email'] as String,
-          status: payload['status'] as String,
-          isDefault: isDefault,
-        ));
-      } else {
-        await service.update(existing.id, payload,
-            ifUnmodifiedSince: existing.version);
-      }
-    });
-  }
+      actions: [
+        TextButton(
+          onPressed: _saving ? null : () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Сохранение…' : 'Сохранить'),
+        ),
+      ],
+    ),
+  );
 }

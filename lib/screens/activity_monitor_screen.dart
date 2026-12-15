@@ -39,6 +39,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   late TabController _tabController;
   Map<String, dynamic> _data = {};
   bool _isLoading = true;
+  bool _showShortSummary = false;
   int _request = 0;
   bool _loadingData = false;
   bool _pending = false;
@@ -329,6 +330,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
       if (!mounted || request != _request) return;
       if (!silent || _data.isEmpty) {
         setState(() {
+          if (!silent) _data = {};
           _error = isNetworkError(e)
               ? 'Данные об оплатах ещё не загружены. Завершите синхронизацию при подключении.'
               : ErrorMessageMapper.map(e);
@@ -483,9 +485,24 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final green = AppTheme.green(context);
     final accent = AppTheme.accent(context);
 
+    final size = MediaQuery.sizeOf(context);
+    final short = size.height < 500;
+    final tabs = TabBar(
+      controller: _tabController,
+      tabs: short
+          ? [for (final tab in _tabs) Tab(text: tab.text)]
+          : _tabs,
+      isScrollable: true,
+      tabAlignment: TabAlignment.start,
+      labelPadding: const EdgeInsets.symmetric(horizontal: 12),
+    );
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Монитор активности'),
+        titleSpacing: size.width < 420 ? 4 : null,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Монитор активности'),
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.picture_as_pdf_rounded,
@@ -500,100 +517,140 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           ),
           const SizedBox(width: 12),
         ],
-        bottom: TabBar(
-          controller: _tabController,
-          tabs: _tabs,
-          isScrollable: true,
-          tabAlignment: TabAlignment.center,
-        ),
+        bottom: size.width >= 900
+            ? tabs
+            : PreferredSize(
+                preferredSize: tabs.preferredSize,
+                child: Row(
+                  children: [
+                    Expanded(child: tabs),
+                    PopupMenuButton<int>(
+                      tooltip: 'Все категории',
+                      icon: const Icon(Icons.expand_more_rounded),
+                      onSelected: _tabController.animateTo,
+                      itemBuilder: (_) => [
+                        for (var i = 0; i < _tabs.length; i++)
+                          CheckedPopupMenuItem(
+                            value: i,
+                            checked: i == _tabController.index,
+                            child: Text(_tabs[i].text!),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
       ),
       body: LayoutBuilder(builder: (context, constraints) {
         final isWide = constraints.maxWidth > 720;
         final pad = isWide ? 20.0 : 14.0;
 
+        final search = IosSearchBar(
+          controller: _searchController,
+          hintText: 'ФИО, ЛС или адрес',
+          onChanged: (_) {
+            setState(() {});
+            _onSearchChanged();
+          },
+          onClear: _loadData,
+        );
+        final header = Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, short ? 4 : 10, pad, 6),
+              child: short && _error == null && _summary.isNotEmpty
+                  ? Row(
+                      children: [
+                        Expanded(child: search),
+                        TextButton.icon(
+                          icon: Icon(_showShortSummary
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded),
+                          label: Text('Всего ${_summary['total_accounts'] ?? 0}'),
+                          onPressed: () => setState(
+                            () => _showShortSummary = !_showShortSummary,
+                          ),
+                        ),
+                      ],
+                    )
+                  : search,
+            ),
+            if (!_isLoading &&
+                _error == null &&
+                _summary.isNotEmpty &&
+                (!short || _showShortSummary))
+              _buildSummaryBar(context, isWide, pad),
+          ],
+        );
+        final content = _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : _error != null
+                ? IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: red,
+                    title: 'Ошибка загрузки',
+                    subtitle: _error!,
+                    action: FilledButton.icon(
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Повторить'),
+                      onPressed: _loadData,
+                    ),
+                  )
+                : TabBarView(
+                    controller: _tabController,
+                    children: [
+                      _buildList(
+                        _getList('chronic'),
+                        red,
+                        Icons.warning_amber_rounded,
+                        isWide,
+                        pad,
+                      ),
+                      _buildList(
+                        _getList('irregular'),
+                        orange,
+                        Icons.trending_down_rounded,
+                        isWide,
+                        pad,
+                      ),
+                      _buildList(
+                        _getList('stable'),
+                        green,
+                        Icons.check_circle_rounded,
+                        isWide,
+                        pad,
+                      ),
+                      _buildList(
+                        _getList('promised'),
+                        accent,
+                        Icons.handshake_rounded,
+                        isWide,
+                        pad,
+                      ),
+                      _buildList(
+                        _getList('legal_in_work'),
+                        AppTheme.systemPurple,
+                        Icons.balance_rounded,
+                        isWide,
+                        pad,
+                      ),
+                      _buildList(
+                        _getList('court_decision'),
+                        red,
+                        Icons.gavel_rounded,
+                        isWide,
+                        pad,
+                      ),
+                    ],
+                  );
         return Center(
           child: IosAdaptiveBody(
-            child: Column(
-              children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(pad, 10, pad, 6),
-                  child: IosSearchBar(
-                    controller: _searchController,
-                    hintText: 'Поиск по ФИО, лицевому счёту, адресу...',
-                    onChanged: (_) {
-                      setState(() {});
-                      _onSearchChanged();
-                    },
-                    onClear: _loadData,
-                  ),
-                ),
-                if (!_isLoading && _summary.isNotEmpty)
-                  _buildSummaryBar(context, isWide, pad),
-                Expanded(
-                  child: _isLoading
-                      ? const Center(child: CircularProgressIndicator())
-                      : _error != null
-                          ? IosEmptyState(
-                              icon: Icons.error_outline_rounded,
-                              iconColor: red,
-                              title: 'Ошибка загрузки',
-                              subtitle: _error!,
-                              action: FilledButton.icon(
-                                icon: const Icon(Icons.refresh_rounded, size: 18),
-                                label: const Text('Повторить'),
-                                onPressed: _loadData,
-                              ),
-                            )
-                          : TabBarView(
-                              controller: _tabController,
-                              children: [
-                                _buildList(
-                                  _getList('chronic'),
-                                  red,
-                                  Icons.warning_amber_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                                _buildList(
-                                  _getList('irregular'),
-                                  orange,
-                                  Icons.trending_down_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                                _buildList(
-                                  _getList('stable'),
-                                  green,
-                                  Icons.check_circle_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                                _buildList(
-                                  _getList('promised'),
-                                  accent,
-                                  Icons.handshake_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                                _buildList(
-                                  _getList('legal_in_work'),
-                                  AppTheme.systemPurple,
-                                  Icons.balance_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                                _buildList(
-                                  _getList('court_decision'),
-                                  red,
-                                  Icons.gavel_rounded,
-                                  isWide,
-                                  pad,
-                                ),
-                              ],
-                            ),
-                ),
-              ],
-            ),
+            child: constraints.maxHeight < 500 || !isWide
+                ? NestedScrollView(
+                    headerSliverBuilder: (_, _) => [SliverToBoxAdapter(child: header)],
+                    body: content,
+                  )
+                : Column(children: [header, Expanded(child: content)]),
           ),
         );
       }),
@@ -731,17 +788,22 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                 cs.onSurface,
               )),
               Expanded(child: _summaryItem(
-                'Стабильн.',
+                'Стабильные',
                 '${_summary['stable_count'] ?? 0}',
                 green,
                 onTap: () => _tabController.animateTo(2),
               )),
               Expanded(child: _summaryItem(
-                'Нерегул.',
+                'Нерегулярные',
                 '${_summary['irregular_count'] ?? 0}',
                 orange,
                 onTap: () => _tabController.animateTo(1),
               )),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
               Expanded(child: _summaryItem(
                 'Злостные',
                 '${_summary['chronic_count'] ?? 0}',
@@ -816,8 +878,6 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
             Expanded(
               child: Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
@@ -913,7 +973,10 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           ),
         ),
         const SizedBox(height: 1),
-        Text(label, textAlign: TextAlign.center, style: TextStyle(fontSize: 10, color: color.withAlpha(200))),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label, style: TextStyle(fontSize: 11, color: color.withAlpha(200))),
+        ),
       ],
     );
     if (onTap == null) return content;
@@ -930,17 +993,21 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   Widget _buildList(List<Map<String, dynamic>> items, Color color,
       IconData icon, bool isWide, double pad) {
     if (items.isEmpty) {
-      return IosEmptyState(
-        icon: icon,
-        iconColor: color,
-        title: 'Нет записей',
-        subtitle: 'В этой категории пока нет лицевых счетов',
+      return SingleChildScrollView(
+        primary: true,
+        child: IosEmptyState(
+          icon: icon,
+          iconColor: color,
+          title: 'Нет записей',
+          subtitle: 'В этой категории пока нет лицевых счетов',
+        ),
       );
     }
 
     return RefreshIndicator(
       onRefresh: _loadData,
       child: ListView.separated(
+        primary: true,
         padding: EdgeInsets.fromLTRB(pad, 8, pad, 24),
         itemCount: items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 8),
@@ -981,6 +1048,18 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         (legalCase != null && (legalCase.isInWork || legalCase.isRecovered));
     final debtColor = debt > 0.01 ? red : green;
 
+    final stackAmount = MediaQuery.sizeOf(context).width < 500;
+    final amount = Text(
+      debt < -0.01
+          ? 'Аванс ${(-debt).toStringAsFixed(0)} ₽'
+          : '${debt.toStringAsFixed(0)} ₽',
+      style: TextStyle(
+        fontWeight: FontWeight.w700,
+        fontSize: isWide ? 14.5 : 13.5,
+        color: debtColor,
+      ),
+    );
+
     return IosGlassCard(
       onTap: () => _showResidentDetails(item, color),
       padding: EdgeInsets.symmetric(
@@ -1018,6 +1097,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
+                if (stackAmount) ...[const SizedBox(height: 4), amount],
                 if (hasVisibleLegalBadge) ...[
                   const SizedBox(height: 5),
                   Align(
@@ -1036,7 +1116,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                 const SizedBox(height: 6),
                 Row(children: [
                   SizedBox(
-                    width: isWide ? 120 : 82,
+                    width: isWide ? 120 : (stackAmount ? 56 : 82),
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
@@ -1094,17 +1174,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Text(
-            debt < -0.01
-                ? 'Аванс ${(-debt).toStringAsFixed(0)} ₽'
-                : '${debt.toStringAsFixed(0)} ₽',
-            style: TextStyle(
-              fontWeight: FontWeight.w700,
-              fontSize: isWide ? 14.5 : 13.5,
-              color: debtColor,
-            ),
-          ),
+          if (!stackAmount) ...[const SizedBox(width: 8), amount],
           if (canReadLegal && accountId != null) ...[
             const SizedBox(width: 2),
             IconButton(

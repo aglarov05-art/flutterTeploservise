@@ -5,8 +5,7 @@ import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'sync_center_sheet.dart';
 
-/// Аккуратная плашка актуальности кэшированных данных при работе офлайн:
-/// «Нет сети · данные от 14:25».
+/// Первый показ из кэша возможен и при доступном сервере.
 class OfflineFreshnessBadge extends StatelessWidget {
   final DateTime? cachedAt;
   final VoidCallback? onRefresh;
@@ -34,8 +33,8 @@ class OfflineFreshnessBadge extends StatelessWidget {
     final orange = AppTheme.orange(context);
     final cs = Theme.of(context).colorScheme;
     final label = cachedAt != null
-        ? 'Нет сети · данные от ${formatTime(cachedAt)}'
-        : 'Нет сети · данные из локального кэша';
+        ? 'Локальная копия от ${formatTime(cachedAt)}'
+        : 'Данные из локального кэша';
 
     return IosGlassCard(
       tintColor: orange,
@@ -43,7 +42,7 @@ class OfflineFreshnessBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Row(
         children: [
-          Icon(Icons.cloud_off_rounded, size: 16, color: orange),
+          Icon(Icons.history_rounded, size: 16, color: orange),
           const SizedBox(width: 8),
           Expanded(
             child: Text(

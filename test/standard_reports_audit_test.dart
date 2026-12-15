@@ -16,6 +16,7 @@ import 'package:teploservice_flutter/providers/map_tile_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/providers/user_presence_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/map_screen.dart';
 import 'package:teploservice_flutter/screens/reports/payments_register_screen.dart';
 import 'package:teploservice_flutter/screens/reports/report_pages.dart';
@@ -85,6 +86,7 @@ Widget _menuApp(String? key, Widget home) => ProviderScope(
     isOfflineProvider.overrideWithValue(true),
     permissionStateProvider.overrideWith(() => _Permissions(key)),
     authServiceProvider.overrideWithValue(_Auth()),
+    outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
     pendingCountsProvider.overrideWith(
       (_) => Stream.value(const PendingCounts()),
     ),
@@ -379,7 +381,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Срез на конец периода'), findsOneWidget);
-      expect(find.textContaining('201 должников'), findsOneWidget);
+      expect(find.textContaining('201 должник'), findsOneWidget);
       expect(find.text('Показано 200 из 201'), findsOneWidget);
       await tester.tap(find.text('Загрузить ещё'));
       await tester.pumpAndSettle();

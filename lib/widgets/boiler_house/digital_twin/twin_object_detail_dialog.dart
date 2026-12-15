@@ -274,7 +274,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
       commissionedYear: commissionedYear,
       operatingHours: TelemetryFormat.hoursRu(unit.operatingHours),
       techCondition: techCondition,
-      isOnline: latest.isOnline,
+      latest: latest,
       lastMaintStr: TwinNodePopoverCard.formatDateRu(lastMaintDate),
       nextMaintStr: nextMaintLabel,
       nextMaintUrgent: nextMaintUrgent,
@@ -527,6 +527,31 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     );
   }
 
+  String? _sourceLabel(BoilerTelemetryLatestModel latest) => switch (latest.source) {
+    'passport' => 'Паспорт',
+    'manual_shift' => 'Замер смены',
+    'simulator' => 'Тренажёр',
+    _ => null,
+  };
+
+  bool _isOnline(BoilerTelemetryLatestModel latest) =>
+      _sourceLabel(latest) == null && latest.isOnline && latest.overallStatus != 'offline';
+
+  // Проверяем только показания данного узла. Состояние из паспорта,
+  // наработка и наличие канала не являются замерами.
+  bool _hasReadings(UnitTelemetryModel unit) => switch (unit.kind) {
+    'boiler' => unit.loadPct != null || unit.powerGcalH != null ||
+        unit.efficiencyPct != null || unit.flameOn != null || unit.outletTempC != null ||
+        unit.flueGasTempC != null || unit.gasRampPressureKpa != null,
+    'network_pump' || 'makeup_pump' => unit.vfdHz != null || unit.flowM3H != null ||
+        unit.powerKw != null || unit.headM != null || unit.currentA != null ||
+        unit.vibrationMmS != null,
+    'gas_unit' => unit.gasPressureKgf != null || unit.gasFlowM3H != null ||
+        unit.valveOpen != null || (unit.ch4Alarm != null && unit.coAlarm != null),
+    'electrical_panel' => unit.inputSource != null || unit.voltageV != null || unit.powerKw != null,
+    _ => false,
+  };
+
   Widget _buildPassportCard({
     required Color cardBg,
     required Color cardBorder,
@@ -537,12 +562,14 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     required String commissionedYear,
     required String operatingHours,
     required String techCondition,
-    required bool isOnline,
+    required BoilerTelemetryLatestModel latest,
     required String lastMaintStr,
     required String nextMaintStr,
     required bool nextMaintUrgent,
     required UnitTelemetryModel unit,
   }) {
+    final source = _sourceLabel(latest);
+    final isOnline = _isOnline(latest);
     final dividerColor = isDark
         ? Colors.white.withValues(alpha: 0.08)
         : const Color(0xFFF1F5F9);
@@ -595,9 +622,9 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
           _PassportPairRow(
             leftLabel: 'Техническое состояние',
             leftValue: techCondition,
-            rightLabel: 'Связь с АСУ ТП',
-            rightValue: isOnline ? 'Онлайн' : 'Офлайн',
-            rightValueColor: isOnline
+            rightLabel: source != null ? 'Источник данных' : 'Связь с АСУ ТП',
+            rightValue: source ?? (isOnline ? 'Онлайн' : 'Офлайн'),
+            rightValueColor: source != null ? null : isOnline
                 ? (isDark ? const Color(0xFF34D399) : const Color(0xFF0F766E))
                 : const Color(0xFFDC2626),
             dividerColor: dividerColor,
@@ -704,8 +731,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     required BoilerTelemetryLatestModel latest,
     required BoilerTelemetryEventModel? matchedEvent,
   }) {
-    final isEffectiveFault = unit.isFault ||
-        (matchedEvent != null && matchedEvent.severity == 'critical');
+    final isEffectiveFault = unit.isFault || matchedEvent?.isSevere == true;
     final isEffectiveWarning = !isEffectiveFault &&
         (unit.isWarning || (matchedEvent != null && matchedEvent.severity == 'warning'));
     final rows = _buildParameterRows(unit, latest, isDark, isEffectiveFault: isEffectiveFault);
@@ -738,20 +764,27 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
           ? const Color(0xFFD97706).withValues(alpha: 0.16)
           : const Color(0xFFFFFBEB);
       diagText = isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
-    } else if (unit.state == 'standby') {
-      diagnosticVerdict = 'Агрегат находится в резерве, готов к запуску';
+    } else {
+      if (latest.source == 'passport') {
+        diagnosticVerdict = 'Данные паспорта. Онлайн-измерений нет.';
+      } else if (latest.source == 'simulator') {
+        diagnosticVerdict = 'Учебные данные тренажёра.';
+      } else if (latest.source == 'manual_shift') {
+        diagnosticVerdict = 'Замер смены. Онлайн-измерений нет.';
+      } else if (!_isOnline(latest)) {
+        diagnosticVerdict = 'Нет связи. Текущие параметры неизвестны.';
+      } else if (unit.state == 'offline' || !_hasReadings(unit)) {
+        diagnosticVerdict = 'Показаний агрегата нет. Оценить режим работы нельзя.';
+      } else if (rows.any((row) => row.alert)) {
+        diagnosticVerdict = 'Проверьте выделенные параметры.';
+      } else {
+        diagnosticVerdict = 'Показания получены. Активных тревог по агрегату нет.';
+      }
       diagBar = const Color(0xFF2563EB);
       diagBg = isDark
           ? const Color(0xFF2563EB).withValues(alpha: 0.15)
           : const Color(0xFFEFF6FF);
       diagText = isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8);
-    } else {
-      diagnosticVerdict = 'Параметры в пределах режимной карты, отклонений нет';
-      diagBar = const Color(0xFF0D9488);
-      diagBg = isDark
-          ? const Color(0xFF0D9488).withValues(alpha: 0.14)
-          : const Color(0xFFECFDF5);
-      diagText = isDark ? const Color(0xFF5EEAD4) : const Color(0xFF047857);
     }
 
     return Container(
@@ -775,7 +808,8 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Текущие параметры',
+            _isOnline(latest) || (latest.source == 'simulator' && latest.isOnline)
+                ? 'Текущие параметры' : 'Параметры агрегата',
             style: TextStyle(
               fontSize: 16.5,
               fontWeight: FontWeight.w800,
@@ -884,11 +918,15 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
     bool isEffectiveFault = false,
   }) {
     final isFault = unit.isFault || isEffectiveFault;
+    final training = latest.source == 'simulator';
+    final source = training ? null : _sourceLabel(latest);
+    final isOnline = training ? latest.isOnline : _isOnline(latest);
     final channelRow = (
-      label: 'Состояние канала данных',
-      value: latest.isOnline ? 'Доступен' : 'Нет связи',
-      alert: !latest.isOnline,
-      positive: latest.isOnline,
+      label: training ? 'Канал тренажёра'
+          : source != null ? 'Источник данных' : 'Состояние канала данных',
+      value: source ?? (isOnline ? 'Доступен' : 'Нет связи'),
+      alert: source == null && !isOnline,
+      positive: isOnline,
     );
 
     switch (unit.kind) {
@@ -1024,7 +1062,7 @@ class _TwinObjectDetailViewState extends ConsumerState<TwinObjectDetailView> {
             label: 'Датчик CH₄ / CO',
             value: (unit.ch4Alarm == true || unit.coAlarm == true)
                 ? 'ТРЕВОГА'
-                : (unit.ch4Alarm == false && unit.coAlarm == false ? 'Норма' : '—'),
+                : (unit.ch4Alarm == false && unit.coAlarm == false ? 'Нет тревоги' : '—'),
             alert: unit.ch4Alarm == true || unit.coAlarm == true,
             positive: unit.ch4Alarm == false && unit.coAlarm == false,
           ),

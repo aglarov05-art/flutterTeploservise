@@ -400,7 +400,12 @@ class _ReceiptDiagnosticsScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Диагностика аномалий базы'),
+        titleSpacing: MediaQuery.sizeOf(context).width < 500 ? 4 : null,
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(MediaQuery.sizeOf(context).width < 500
+              ? 'Диагностика' : 'Диагностика аномалий базы'),
+        ),
         actions: [
           if (canShiftOrgPeriod)
             IconButton(
@@ -474,245 +479,309 @@ class _ReceiptDiagnosticsScreenState
     final informational = report.items.length - checks;
     final hasPeriodShift = (report.summary['period_shift_import'] ?? 0) > 0;
 
+    final width = MediaQuery.sizeOf(context).width;
+    final compact = width < 720;
+    final summary = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        _summaryKpiTile(
+          context,
+          label: 'Проверено ЛС',
+          value: '${report.checkedAccountsCount}',
+          color: AppTheme.accent(context),
+        ),
+        _summaryKpiTile(
+          context,
+          label: 'Проверено ПД',
+          value: '${report.checkedDocumentsCount}',
+          color: AppTheme.systemIndigo,
+        ),
+        _summaryKpiTile(
+          context,
+          label: 'Справочно',
+          value: '$informational',
+          color: AppTheme.accent(context),
+        ),
+        _summaryKpiTile(
+          context,
+          label: 'Для проверки',
+          value: '$checks',
+          color: checks > 0
+              ? AppTheme.red(context)
+              : AppTheme.green(context),
+        ),
+        _summaryKpiTile(
+          context,
+          label: 'Затронуто ЛС',
+          value: '${report.affectedAccountsCount}',
+          color: AppTheme.orange(context),
+        ),
+      ],
+    );
+    final search = TextField(
+      key: const Key('diag_search_field'),
+      controller: _searchCtrl,
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        prefixIcon: const Icon(Icons.search_rounded),
+        hintText: 'ЛС, ФИО или адрес',
+        isDense: true,
+        border: const OutlineInputBorder(),
+        suffixIcon: _searchCtrl.text.isNotEmpty
+            ? IconButton(
+                icon: const Icon(Icons.clear_rounded),
+                onPressed: () {
+                  _searchCtrl.clear();
+                  setState(() {});
+                },
+              )
+            : null,
+      ),
+    );
+    final locationFilter = DropdownButtonFormField<int?>(
+      key: const Key('diag_location_dropdown'),
+      initialValue: locations.containsKey(_selectedLocationId)
+          ? _selectedLocationId
+          : null,
+      isExpanded: true,
+      decoration: const InputDecoration(
+        labelText: 'Дом',
+        isDense: true,
+        border: OutlineInputBorder(),
+      ),
+      items: [
+        const DropdownMenuItem<int?>(
+          value: null,
+          child: Text('Все дома'),
+        ),
+        for (final entry in locations.entries)
+          DropdownMenuItem<int?>(
+            value: entry.key,
+            child: Text(
+              entry.value,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+      onChanged: (val) =>
+          setState(() => _selectedLocationId = val),
+    );
+
+    final tariffs = [
+      for (final t in report.tariffAnomalies)
+        Text(
+          '• Тариф #${t['tariff_id'] ?? '?'} (${t['service'] ?? 'maintenance'}): '
+          '${t['rate'] ?? '—'} ₽/м² — ${t['explanation'] ?? 'включает ОДН внутри основного тарифа'}',
+          style: const TextStyle(fontSize: 12),
+        ),
+    ];
+
     return RefreshIndicator(
       onRefresh: _loadDiagnostics,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
         children: [
           // Верхняя сводка по организации
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _summaryKpiTile(
-                context,
-                label: 'Проверено ЛС',
-                value: '${report.checkedAccountsCount}',
-                color: AppTheme.accent(context),
+          if (compact)
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: Text(
+                'Для проверки · $checks',
+                style: TextStyle(
+                  color: checks > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              _summaryKpiTile(
-                context,
-                label: 'Проверено ПД',
-                value: '${report.checkedDocumentsCount}',
-                color: AppTheme.systemIndigo,
-              ),
-              _summaryKpiTile(
-                context,
-                label: 'Справочно',
-                value: '$informational',
-                color: AppTheme.accent(context),
-              ),
-              _summaryKpiTile(
-                context,
-                label: 'Для проверки',
-                value: '$checks',
-                color: checks > 0
-                    ? AppTheme.red(context)
-                    : AppTheme.green(context),
-              ),
-              _summaryKpiTile(
-                context,
-                label: 'Затронуто ЛС',
-                value: '${report.affectedAccountsCount}',
-                color: AppTheme.orange(context),
-              ),
-            ],
-          ),
+              children: [summary],
+            )
+          else
+            summary,
 
           // Баннер безопасного исправления сдвига периода (только ADMIN + apply)
           if (canShiftOrgPeriod && hasPeriodShift) ...[
             const SizedBox(height: 12),
-            Container(
-              key: const Key('diag_period_shift_cta_banner'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppTheme.red(context).withAlpha(22),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppTheme.red(context).withAlpha(110)),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.date_range_rounded,
-                    color: AppTheme.red(context),
-                    size: 22,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Обнаружен сдвиг периода при импорте',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        Text(
-                          'Доступен безопасный 2-шаговый перенос периода организации (preview → confirm_token → apply).',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: cs.onSurface.withAlpha(185),
-                          ),
-                        ),
-                      ],
+            if (compact)
+              FilledButton.tonalIcon(
+                key: const Key('diag_period_shift_cta_btn'),
+                onPressed: _openOrgPeriodShiftDialog,
+                icon: const Icon(Icons.date_range_rounded),
+                label: const Text('Исправить сдвиг периода'),
+              )
+            else
+              Container(
+                key: const Key('diag_period_shift_cta_banner'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.red(context).withAlpha(22),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.red(context).withAlpha(110)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.date_range_rounded,
+                      color: AppTheme.red(context),
+                      size: 22,
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const Key('diag_period_shift_cta_btn'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.red(context),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Обнаружен сдвиг периода при импорте',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Доступен безопасный 2-шаговый перенос периода организации (preview → confirm_token → apply).',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: cs.onSurface.withAlpha(185),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    onPressed: _openOrgPeriodShiftDialog,
-                    child: const Text('Исправить сдвиг'),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      key: const Key('diag_period_shift_cta_btn'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.red(context),
+                      ),
+                      onPressed: _openOrgPeriodShiftDialog,
+                      child: const Text('Исправить сдвиг'),
+                    ),
+                  ],
+                ),
               ),
-            ),
           ],
 
           // Фильтры категорий диагностики
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              FilterChip(
-                key: const Key('diag_filter_all'),
-                selected: _selectedAnomalyType == null,
-                label: Text('Все (${report.totalAllAnomalies})'),
-                onSelected: (_) =>
-                    setState(() => _selectedAnomalyType = null),
-              ),
-              for (final meta in _kAnomalyClasses)
-                FilterChip(
-                  key: Key('diag_filter_${meta.code}'),
-                  selected: _selectedAnomalyType == meta.code,
-                  avatar: Icon(
-                    meta.icon,
-                    size: 16,
-                    color: meta.colorOf(context),
-                  ),
-                  label: Text(
-                    '${meta.shortTitle} (${report.summary[meta.code] ?? 0})',
-                  ),
-                  onSelected: (selected) => setState(
-                    () => _selectedAnomalyType = selected ? meta.code : null,
-                  ),
+          if (compact)
+            DropdownButton<String?>(
+              key: const Key('diag_category_menu'),
+              value: _selectedAnomalyType,
+              isExpanded: true,
+              itemHeight: null,
+              items: [
+                DropdownMenuItem(
+                  key: const Key('diag_filter_all'),
+                  child: Text('Все категории (${report.totalAllAnomalies})'),
                 ),
-            ],
-          ),
+                for (final meta in _kAnomalyClasses)
+                  if ((report.summary[meta.code] ?? 0) > 0 || meta.code == _selectedAnomalyType)
+                    DropdownMenuItem(
+                      key: Key('diag_filter_${meta.code}'),
+                      value: meta.code,
+                      child: Text('${meta.shortTitle} (${report.summary[meta.code] ?? 0})'),
+                    ),
+              ],
+              onChanged: (value) => setState(() => _selectedAnomalyType = value),
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilterChip(
+                  key: const Key('diag_filter_all'),
+                  selected: _selectedAnomalyType == null,
+                  label: Text('Все (${report.totalAllAnomalies})'),
+                  onSelected: (_) =>
+                      setState(() => _selectedAnomalyType = null),
+                ),
+                for (final meta in _kAnomalyClasses)
+                  FilterChip(
+                    key: Key('diag_filter_${meta.code}'),
+                    selected: _selectedAnomalyType == meta.code,
+                    avatar: Icon(
+                      meta.icon,
+                      size: 16,
+                      color: meta.colorOf(context),
+                    ),
+                    label: Text(
+                      '${meta.shortTitle} (${report.summary[meta.code] ?? 0})',
+                    ),
+                    onSelected: (selected) => setState(
+                      () => _selectedAnomalyType = selected ? meta.code : null,
+                    ),
+                  ),
+              ],
+            ),
 
           // Поиск и фильтр по дому
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  key: const Key('diag_search_field'),
-                  controller: _searchCtrl,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search_rounded),
-                    hintText: 'Поиск по ЛС, ФИО, адресу...',
-                    isDense: true,
-                    border: const OutlineInputBorder(),
-                    suffixIcon: _searchCtrl.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() {});
-                            },
-                          )
-                        : null,
-                  ),
-                ),
-              ),
-              if (locations.isNotEmpty) ...[
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<int?>(
-                    key: const Key('diag_location_dropdown'),
-                    initialValue: locations.containsKey(_selectedLocationId)
-                        ? _selectedLocationId
-                        : null,
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Дом',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('Все дома'),
-                      ),
-                      for (final entry in locations.entries)
-                        DropdownMenuItem<int?>(
-                          value: entry.key,
-                          child: Text(
-                            entry.value,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                    onChanged: (val) =>
-                        setState(() => _selectedLocationId = val),
-                  ),
-                ),
-              ],
+          if (width < 500) ...[
+            search,
+            if (locations.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              locationFilter,
             ],
-          ),
+          ] else
+            Row(
+              children: [
+                Expanded(flex: 3, child: search),
+                if (locations.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Expanded(flex: 2, child: locationFilter),
+                ],
+              ],
+            ),
 
           // Блок тарифов-матрёшек (если есть)
           if (report.tariffAnomalies.isNotEmpty) ...[
             const SizedBox(height: 12),
-            Container(
-              key: const Key('diag_tariff_anomalies_card'),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: AppTheme.orange(context).withAlpha(22),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: AppTheme.orange(context).withAlpha(110),
+            if (compact)
+              ExpansionTile(
+                key: const Key('diag_tariff_anomalies_card'),
+                tilePadding: EdgeInsets.zero,
+                title: Text('Тарифы-матрёшки (${report.tariffAnomalies.length})'),
+                children: tariffs,
+              )
+            else
+              Container(
+                key: const Key('diag_tariff_anomalies_card'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.orange(context).withAlpha(22),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: AppTheme.orange(context).withAlpha(110),
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.layers_rounded,
-                        size: 18,
-                        color: AppTheme.orange(context),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Обнаружены тарифы-матрёшки (${report.tariffAnomalies.length})',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.layers_rounded,
+                          size: 18,
                           color: AppTheme.orange(context),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  for (final t in report.tariffAnomalies)
-                    Text(
-                      '• Тариф #${t['tariff_id'] ?? '?'} (${t['service'] ?? 'maintenance'}): '
-                      '${t['rate'] ?? '—'} ₽/м² — ${t['explanation'] ?? 'включает ОДН внутри основного тарифа'}',
-                      style: const TextStyle(fontSize: 12),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Обнаружены тарифы-матрёшки (${report.tariffAnomalies.length})',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.orange(context),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                ],
+                    const SizedBox(height: 6),
+                    ...tariffs,
+                  ],
+                ),
               ),
-            ),
           ],
 
           // Список аномалий

@@ -189,8 +189,11 @@ class StepHeader extends StatelessWidget {
                       }
                     : steps[i].$2,
                 active: currentStep == steps[i].$1,
-                completed: steps[i].$1 < currentStep ||
-                    (steps[i].$1 == 1 && hasSession && remainingToCheck == 0),
+                completed: switch (steps[i].$1) {
+                  0 => currentStep > 0,
+                  1 => hasSession && remainingToCheck == 0,
+                  _ => false,
+                },
                 enabled: steps[i].$3,
                 badgeCount: steps[i].$1 == 1 && hasSession && remainingToCheck > 0
                     ? remainingToCheck

@@ -262,6 +262,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     });
   }
 
+  void _refreshAfterSuccess() {
+    if (mounted) _loadDetails(silent: true, ownOperation: true, history: true);
+  }
+
   void _refreshAfterOperation() {
     if (mounted) _loadDetails(silent: true, remote: true, history: true);
   }
@@ -269,13 +273,17 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   Future<void> _loadDetails({
     bool silent = false,
     bool remote = false,
+    bool ownOperation = false,
     bool history = false,
   }) async {
     if (!mounted || _deletedRemotely) return;
     final request = ++_detailsRequest;
     _needHistory |= history || _operationsPage != null || _operationsLoading;
     ++_historyRequest;
-    if (remote || _refreshRequired) {
+    // Свою запись тоже сверяем с сервером и до ответа блокируем кассу.
+    // Если параллельно пришли чужие изменения, сохраняем предупреждение.
+    final ownRefreshOnly = ownOperation && !_refreshRequired;
+    if (remote || ownOperation || _refreshRequired) {
       _remoteBannerTimer?.cancel();
       setState(() {
         _refreshRequired = true;
@@ -309,12 +317,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         if (needsFresh) {
           _remoteUpdateBanner = _refreshFailed
               ? 'Есть изменения. Пока доступна только сохранённая версия.'
-              : 'Документ обновлён. Проверьте сумму перед подтверждением.';
+              : ownRefreshOnly ? null : 'Документ обновлён. Проверьте сумму перед подтверждением.';
         }
       });
       _panelRevision.value++;
       if (_refreshFailed) return;
-      if (needsFresh) {
+      if (needsFresh && !ownRefreshOnly) {
         _remoteBannerTimer = Timer(const Duration(seconds: 5), () {
           if (mounted && !_deletedRemotely) setState(() => _remoteUpdateBanner = null);
         });
@@ -775,7 +783,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                               isDocumentDeleted: _deletedRemotely,
                               refreshRequired: _refreshRequired,
                               retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
-                              onOperationSuccess: _refreshAfterOperation,
+                              onOperationSuccess: _refreshAfterSuccess,
                               onConflictReload: _refreshAfterOperation,
                               onOpenReceipt: _openReceiptDialog,
                             );
@@ -1134,6 +1142,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             onPressed: _openLegalCaseSheet,
           ),
         ],
+        const SizedBox(width: 5),
+        IosCircleIconButton(
+          key: const Key('cashier_appbar_dossier360_btn'),
+          icon: Icons.person_search_rounded,
+          iconColor: AppTheme.systemPurple,
+          size: 34,
+          iconSize: 18,
+          tooltip: 'Досье 360° (жалобы и оплаты)',
+          onPressed: _openDossier360,
+        ),
         const SizedBox(width: 5),
         IosCircleIconButton(
           icon: Icons.badge_rounded,
@@ -1720,7 +1738,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                   isDocumentDeleted: _deletedRemotely,
                   refreshRequired: _refreshRequired,
                   retryRefresh: _refreshFailed ? _refreshAfterOperation : null,
-                  onOperationSuccess: _refreshAfterOperation,
+                  onOperationSuccess: _refreshAfterSuccess,
                   onConflictReload: _refreshAfterOperation,
                   onOpenReceipt: _openReceiptDialog,
                 ),

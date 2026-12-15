@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
 import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
+import '../utils/billing_input.dart';
 import '../utils/offline_write.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
@@ -314,16 +315,17 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                   children: [
                     IosSquircleIcon(icon: icon, color: color, size: 28),
                     const SizedBox(width: 10),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.2,
-                        color: cs.onSurface,
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                          color: cs.onSurface,
+                        ),
                       ),
                     ),
-                    const Spacer(),
                     IosStatusPill(label: '${items.length} шт.', color: color),
                   ],
                 ),
@@ -414,15 +416,22 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                   const SizedBox(height: 2),
                   Row(
                     children: [
-                      Icon(Icons.calendar_today_rounded,
-                          size: 13, color: cs.onSurface.withAlpha(135)),
+                      Icon(
+                        Icons.calendar_today_rounded,
+                        size: 13,
+                        color: cs.onSurface.withAlpha(135),
+                      ),
                       const SizedBox(width: 5),
-                      Text(
-                        effectiveTo != null
-                            ? 'с $effectiveFrom по $effectiveTo'
-                            : 'с $effectiveFrom',
-                        style: TextStyle(
-                            fontSize: 12, color: cs.onSurface.withAlpha(140)),
+                      Flexible(
+                        child: Text(
+                          effectiveTo != null
+                              ? 'с $effectiveFrom по $effectiveTo'
+                              : 'с $effectiveFrom',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.onSurface.withAlpha(140),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -498,33 +507,27 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     String selectedUnit = (existing?['unit'] as String?) ?? 'per_sqm';
     final rateCtrl = TextEditingController(
       text: existing != null
-          ? asDoubleOrNull(existing['rate'])?.toStringAsFixed(2) ?? ''
+          ? asDoubleOrNull(existing['rate'])?.toString() ?? ''
           : '',
     );
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
     final fromCtrl = TextEditingController(
-      text: existing?['effective_from'] ??
+      text:
+          existing?['effective_from'] ??
           DateTime.now().toIso8601String().substring(0, 10),
     );
     final toCtrl = TextEditingController(text: existing?['effective_to'] ?? '');
 
     int? selectedLocationId = existing?['location_id'] as int?;
-    String selectedLocationName = existing?['location_name'] ?? 'Все дома';
+    String selectedLocationName =
+        existing?['location_name'] ??
+        (selectedLocationId == null ? 'Все дома' : 'Дом №$selectedLocationId');
+    final formKey = GlobalKey<FormState>();
 
     bool saving = false;
     Future<void> save(BuildContext ctx, LiveConflictController guard) async {
-      final rate = double.tryParse(rateCtrl.text.replaceAll(',', '.'));
-      if (rate == null || rate <= 0) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text('Укажите корректную ставку'),
-              backgroundColor: AppTheme.red(context),
-            ),
-          );
-        }
-        return;
-      }
+      if (!validateBillingForm(formKey)) return;
+      final rate = billingDecimal(rateCtrl.text)!;
 
       final body = <String, dynamic>{
         'rate': rate,
@@ -545,8 +548,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         if (isNew) {
           await dio.post('/tariffs/', data: body);
         } else {
-          await dio.put('/tariffs/${existing['id']}', data: body,
-            options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion));
+          await dio.put(
+            '/tariffs/${existing['id']}',
+            data: body,
+            options: offlineWriteOptions(ifUnmodifiedSince: guard.baseVersion),
+          );
         }
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -563,8 +569,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-                content: Text(ErrorMessageMapper.map(e)),
-                backgroundColor: AppTheme.red(context)),
+              content: Text(ErrorMessageMapper.map(e)),
+              backgroundColor: AppTheme.red(context),
+            ),
           );
         }
       }
@@ -577,183 +584,259 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         entity: 'tariff',
         path: 'tariffs',
         record: existing,
-        fields: {'rate': rateCtrl, 'note': noteCtrl, 'effective_from': fromCtrl, 'effective_to': toCtrl},
+        fields: {
+          'rate': rateCtrl,
+          'note': noteCtrl,
+          'effective_from': fromCtrl,
+          'effective_to': toCtrl,
+        },
         selection: () => {'unit': selectedUnit},
         applySelection: (values) {
           if (values['unit'] != null) selectedUnit = values['unit'];
         },
         builder: (ctx, setDialogState, guard) => AlertDialog(
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 24,
+          ),
           title: Text(isNew ? 'Новый тариф' : 'Редактирование тарифа'),
           content: SizedBox(
-            width: 420,
+            width: 480,
             child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (guard.hasWarning) LiveConflictBanner(controller: guard),
-                  if (isNew) ...[
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedService,
-                      decoration: const InputDecoration(
-                        labelText: 'Услуга',
-                        isDense: true,
-                        prefixIcon: Icon(Icons.category_rounded, size: 19),
-                      ),
-                      isExpanded: true,
-                      items: _allServices.entries
-                          .map((e) => DropdownMenuItem(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (guard.hasWarning) LiveConflictBanner(controller: guard),
+                    if (isNew) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: selectedService,
+                        decoration: const InputDecoration(
+                          labelText: 'Услуга',
+                          isDense: true,
+                          prefixIcon: Icon(Icons.category_rounded, size: 19),
+                        ),
+                        isExpanded: true,
+                        items: _allServices.entries
+                            .map(
+                              (e) => DropdownMenuItem(
                                 value: e.key,
                                 child: Row(
                                   children: [
-                                    Icon(_iconFor(e.key),
-                                        size: 18, color: _colorFor(ctx, e.key)),
+                                    Icon(
+                                      _iconFor(e.key),
+                                      size: 18,
+                                      color: _colorFor(ctx, e.key),
+                                    ),
                                     const SizedBox(width: 8),
                                     Flexible(
-                                      child: Text(e.value,
-                                          overflow: TextOverflow.ellipsis),
+                                      child: Text(
+                                        e.value,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
                                   ],
                                 ),
-                              ))
-                          .toList(),
-                      onChanged: (v) =>
-                          setDialogState(() => selectedService = v!),
-                    ),
-                    const SizedBox(height: 14),
-                  ] else ...[
-                    Row(
-                      children: [
-                        IosSquircleIcon(
-                          icon: _iconFor(selectedService),
-                          color: _colorFor(ctx, selectedService),
-                          size: 30,
-                        ),
-                        const SizedBox(width: 10),
-                        Text(
-                          _allServices[selectedService] ?? selectedService,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w600, fontSize: 15),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-                  TextField(
-                    controller: rateCtrl,
-                    keyboardType:
-                        const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(
-                      labelText: 'Ставка (₽)',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.payments_rounded, size: 19),
-                      hintText: '0.00',
-                      suffixText: '₽',
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  DropdownButtonFormField<String>(
-                    initialValue: selectedUnit,
-                    decoration: const InputDecoration(
-                      labelText: 'Единица',
-                      isDense: true,
-                      prefixIcon: Icon(Icons.straighten_rounded, size: 19),
-                    ),
-                    items: unitLabels.entries
-                        .map((e) =>
-                            DropdownMenuItem(value: e.key, child: Text(e.value)))
-                        .toList(),
-                    onChanged: (v) => setDialogState(() => selectedUnit = v!),
-                  ),
-                  const SizedBox(height: 14),
-                  InkWell(
-                    borderRadius:
-                        BorderRadius.circular(AppTheme.fieldCornerRadius),
-                    onTap: () => _selectLocation(ctx, selectedLocationId,
-                        (id, name) {
-                      setDialogState(() {
-                        selectedLocationId = id;
-                        selectedLocationName = name;
-                      });
-                    }),
-                    child: InputDecorator(
-                      decoration: const InputDecoration(
-                        labelText: 'Дом',
-                        isDense: true,
-                        prefixIcon: Icon(Icons.home_rounded, size: 19),
-                        suffixIcon: Icon(Icons.chevron_right_rounded, size: 19),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) =>
+                            setDialogState(() => selectedService = v!),
                       ),
-                      child: Text(selectedLocationName,
-                          style: const TextStyle(fontSize: 14)),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: fromCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Действует с',
-                            isDense: true,
-                            prefixIcon: Icon(Icons.event_rounded, size: 18),
-                            hintText: 'ГГГГ-ММ-ДД',
+                      const SizedBox(height: 14),
+                    ] else ...[
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: _iconFor(selectedService),
+                            color: _colorFor(ctx, selectedService),
+                            size: 30,
                           ),
-                          onTap: () => _pickDate(ctx, fromCtrl),
-                          readOnly: true,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: TextField(
-                          controller: toCtrl,
-                          decoration: InputDecoration(
-                            labelText: 'Действует до',
-                            isDense: true,
-                            prefixIcon:
-                                const Icon(Icons.event_busy_rounded, size: 18),
-                            hintText: 'Бессрочно',
-                            suffixIcon: toCtrl.text.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(Icons.clear_rounded,
-                                        size: 17),
-                                    onPressed: () =>
-                                        setDialogState(() => toCtrl.clear()),
-                                  )
-                                : null,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _allServices[selectedService] ?? selectedService,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 15,
+                              ),
+                            ),
                           ),
-                          onTap: () => _pickDate(ctx, toCtrl),
-                          readOnly: true,
-                        ),
+                        ],
                       ),
+                      const SizedBox(height: 14),
                     ],
-                  ),
-                  const SizedBox(height: 14),
-                  TextField(
-                    controller: noteCtrl,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      labelText: 'Примечание',
-                      prefixIcon: Icon(Icons.note_outlined, size: 19),
+                    TextFormField(
+                      controller: rateCtrl,
+                      validator: (v) => (billingDecimal(v) ?? 0) > 0
+                          ? null
+                          : 'Введите ставку больше 0',
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Ставка (₽)',
+                        errorMaxLines: 3,
+                        isDense: true,
+                        prefixIcon: Icon(Icons.payments_rounded, size: 19),
+                        hintText: '0.00',
+                        suffixText: '₽',
+                      ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      initialValue: selectedUnit,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Единица',
+                        isDense: true,
+                        prefixIcon: Icon(Icons.straighten_rounded, size: 19),
+                      ),
+                      items: unitLabels.entries
+                          .map(
+                            (e) => DropdownMenuItem(
+                              value: e.key,
+                              child: Text(e.value),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (v) => setDialogState(() => selectedUnit = v!),
+                    ),
+                    const SizedBox(height: 14),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(
+                        AppTheme.fieldCornerRadius,
+                      ),
+                      onTap: !isNew
+                          ? null
+                          : () => _selectLocation(ctx, selectedLocationId, (
+                              id,
+                              name,
+                            ) {
+                              setDialogState(() {
+                                selectedLocationId = id;
+                                selectedLocationName = name;
+                              });
+                            }),
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'Дом',
+                          isDense: true,
+                          helperText: isNew
+                              ? null
+                              : 'Дом можно выбрать только при создании тарифа',
+                          helperMaxLines: 3,
+                          prefixIcon: const Icon(Icons.home_rounded, size: 19),
+                          suffixIcon: Icon(
+                            isNew
+                                ? Icons.chevron_right_rounded
+                                : Icons.lock_outline_rounded,
+                            size: 19,
+                          ),
+                        ),
+                        child: Text(
+                          selectedLocationName,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    LayoutBuilder(
+                      builder: (ctx, constraints) {
+                        final full = constraints.maxWidth;
+                        final width = full < 450 ? full : (full - 10) / 2;
+                        return Wrap(
+                          spacing: 10,
+                          runSpacing: 14,
+                          children: [
+                            SizedBox(
+                              width: width,
+                              child: TextField(
+                                controller: fromCtrl,
+                                decoration: const InputDecoration(
+                                  labelText: 'Действует с',
+                                  isDense: true,
+                                  prefixIcon: Icon(
+                                    Icons.event_rounded,
+                                    size: 18,
+                                  ),
+                                  hintText: 'ГГГГ-ММ-ДД',
+                                ),
+                                onTap: () => _pickDate(ctx, fromCtrl),
+                                readOnly: true,
+                              ),
+                            ),
+                            SizedBox(
+                              width: width,
+                              child: TextFormField(
+                                controller: toCtrl,
+                                validator: (v) =>
+                                    validateBillingDates(fromCtrl.text, v),
+                                decoration: InputDecoration(
+                                  labelText: 'Действует до',
+                                  errorMaxLines: 3,
+                                  isDense: true,
+                                  prefixIcon: const Icon(
+                                    Icons.event_busy_rounded,
+                                    size: 18,
+                                  ),
+                                  hintText: 'Бессрочно',
+                                  suffixIcon: toCtrl.text.isNotEmpty
+                                      ? IconButton(
+                                          icon: const Icon(
+                                            Icons.clear_rounded,
+                                            size: 17,
+                                          ),
+                                          onPressed: () => setDialogState(
+                                            () => toCtrl.clear(),
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                                onTap: () async {
+                                  await _pickDate(ctx, toCtrl);
+                                  if (ctx.mounted) setDialogState(() {});
+                                },
+                                readOnly: true,
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: noteCtrl,
+                      maxLines: 2,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: 'Примечание',
+                        prefixIcon: Icon(Icons.note_outlined, size: 19),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
           actions: [
             TextButton(
-                onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
             FilledButton(
-              onPressed: !guard.canSave || guard.hasConflict || saving ? null : () async {
-                setDialogState(() => saving = true);
-                try {
-                  await save(ctx, guard);
-                } finally {
-                  if (ctx.mounted) setDialogState(() => saving = false);
-                }
-              },
+              onPressed: !guard.canSave || guard.hasConflict || saving
+                  ? null
+                  : () async {
+                      setDialogState(() => saving = true);
+                      try {
+                        await save(ctx, guard);
+                      } finally {
+                        if (ctx.mounted) setDialogState(() => saving = false);
+                      }
+                    },
               child: Text(isNew ? 'Создать' : 'Сохранить'),
             ),
           ],
@@ -775,8 +858,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     }
   }
 
-  Future<void> _selectLocation(BuildContext ctx, int? currentId,
-      void Function(int?, String) onSelect) async {
+  Future<void> _selectLocation(
+    BuildContext ctx,
+    int? currentId,
+    void Function(int?, String) onSelect,
+  ) async {
     try {
       final dio = ref.read(dioProvider);
       final locations = await readDirectoryRows(
@@ -807,10 +893,12 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       onChanged: (q) {
                         setState(() {
                           filtered = locations
-                              .where((l) => (l['name'] ?? '')
-                                  .toString()
-                                  .toLowerCase()
-                                  .contains(q.toLowerCase()))
+                              .where(
+                                (l) =>
+                                    "${l['name'] ?? ''} ${l['address'] ?? ''}"
+                                        .toLowerCase()
+                                        .contains(q.trim().toLowerCase()),
+                              )
                               .toList();
                         });
                       },
@@ -819,47 +907,69 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                     Expanded(
                       child: ListView(
                         children: [
-                          ListTile(
-                            leading: IosSquircleIcon(
-                              icon: Icons.public_rounded,
-                              color: AppTheme.accent(dlgCtx),
-                              size: 28,
+                          if (filtered.isEmpty &&
+                              searchCtrl.text.trim().isNotEmpty)
+                            const ListTile(title: Text('Дома не найдены')),
+                          if (searchCtrl.text.trim().isEmpty) ...[
+                            ListTile(
+                              leading: IosSquircleIcon(
+                                icon: Icons.public_rounded,
+                                color: AppTheme.accent(dlgCtx),
+                                size: 28,
+                              ),
+                              title: const Text(
+                                'Все дома',
+                                style: TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                              trailing: currentId == null
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: AppTheme.accent(dlgCtx),
+                                    )
+                                  : null,
+                              onTap: () {
+                                onSelect(null, 'Все дома');
+                                Navigator.pop(dlgCtx);
+                              },
                             ),
-                            title: const Text('Все дома',
-                                style: TextStyle(fontWeight: FontWeight.w600)),
-                            trailing: currentId == null
-                                ? Icon(Icons.check_rounded,
-                                    color: AppTheme.accent(dlgCtx))
-                                : null,
-                            onTap: () {
-                              onSelect(null, 'Все дома');
-                              Navigator.pop(dlgCtx);
-                            },
+                            Divider(
+                              height: 1,
+                              thickness: 0.75,
+                              color: AppTheme.glassBorder(dlgCtx),
+                            ),
+                          ],
+                          ...filtered.map(
+                            (l) => ListTile(
+                              leading: IosSquircleIcon(
+                                icon: Icons.apartment_rounded,
+                                color: AppTheme.accent(dlgCtx),
+                                size: 28,
+                              ),
+                              subtitle:
+                                  l['address'] != null &&
+                                      l['address'] != l['name']
+                                  ? Text(l['address'].toString())
+                                  : null,
+                              title: Text(
+                                l['name'] ?? 'ID: ${l['id']}',
+                                style: const TextStyle(fontSize: 14),
+                              ),
+                              trailing: l['id'] == currentId
+                                  ? Icon(
+                                      Icons.check_rounded,
+                                      color: AppTheme.accent(dlgCtx),
+                                    )
+                                  : null,
+                              dense: true,
+                              onTap: () {
+                                onSelect(
+                                  l['id'] as int,
+                                  l['name'] ?? 'ID: ${l['id']}',
+                                );
+                                Navigator.pop(dlgCtx);
+                              },
+                            ),
                           ),
-                          Divider(
-                            height: 1,
-                            thickness: 0.75,
-                            color: AppTheme.glassBorder(dlgCtx),
-                          ),
-                          ...filtered.map((l) => ListTile(
-                                leading: IosSquircleIcon(
-                                  icon: Icons.apartment_rounded,
-                                  color: AppTheme.accent(dlgCtx),
-                                  size: 28,
-                                ),
-                                title: Text(l['name'] ?? 'ID: ${l['id']}',
-                                    style: const TextStyle(fontSize: 14)),
-                                trailing: l['id'] == currentId
-                                    ? Icon(Icons.check_rounded,
-                                        color: AppTheme.accent(dlgCtx))
-                                    : null,
-                                dense: true,
-                                onTap: () {
-                                  onSelect(l['id'] as int,
-                                      l['name'] ?? 'ID: ${l['id']}');
-                                  Navigator.pop(dlgCtx);
-                                },
-                              )),
                         ],
                       ),
                     ),
@@ -877,7 +987,14 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         },
       );
     } catch (e) {
-      debugPrint('Ошибка загрузки домов: $e');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Не удалось загрузить список домов. Повторите попытку.',
+          ),
+        ),
+      );
     }
   }
 

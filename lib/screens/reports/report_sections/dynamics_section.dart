@@ -198,7 +198,7 @@ class DynamicsSection extends StatelessWidget {
                       if (chronicCount > 0) ...[
                         const SizedBox(height: 3),
                         Text(
-                          'Хроники 6+ мес.: $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
+                          'Хронический долг · $chronicCount ЛС · ${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                           style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w600,

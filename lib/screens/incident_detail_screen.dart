@@ -62,6 +62,41 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   int _verifRefreshToken = 0;
   late final UnreadCountsNotifier _unreadNotifier;
   StreamSubscription<RealtimeDomainEvent>? _rtDeleteSub;
+  final ScrollController _detailScrollController = ScrollController();
+  final GlobalKey _chatSectionKey = GlobalKey();
+  bool _chatEntered = false;
+  bool _isWideLayout = false;
+
+  void _setChatVisible(bool visible) {
+    if (visible == _chatEntered) return;
+    _chatEntered = visible;
+    if (visible) {
+      _unreadNotifier.enterIncident(widget.incidentId);
+    } else {
+      _unreadNotifier.leaveIncident(widget.incidentId);
+    }
+  }
+
+  void _checkChatVisibility() {
+    if (!mounted) return;
+    if (_isWideLayout) {
+      _setChatVisible(true);
+      return;
+    }
+    final chatCtx = _chatSectionKey.currentContext;
+    if (chatCtx == null) return;
+    final box = chatCtx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return;
+    final topY = box.localToGlobal(Offset.zero).dy;
+    final bottomY = topY + box.size.height;
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final visible = topY < viewportHeight - 60 && bottomY > 60;
+    _setChatVisible(visible);
+  }
+
+  void _scheduleChatVisibilityCheck() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkChatVisibility());
+  }
 
   void _closeDeletedIncident([String message = 'Инцидент был удалён на другом устройстве']) {
     if (_closedOnDelete || !mounted) return;
@@ -78,11 +113,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   void initState() {
     super.initState();
     _unreadNotifier = ref.read(unreadCountsProvider.notifier);
-    // Помечаем чат как прочитанный и фиксируем открытую карточку,
-    // чтобы новые сообщения во время просмотра тоже считались прочитанными.
-    Future.microtask(() {
-      _unreadNotifier.enterIncident(widget.incidentId);
-    });
+    _detailScrollController.addListener(_checkChatVisibility);
     _rtDeleteSub = ref
         .read(realtimeEventBusProvider)
         .onEntity('incident', entityId: widget.incidentId)
@@ -97,7 +128,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   @override
   void dispose() {
     _rtDeleteSub?.cancel();
-    _unreadNotifier.leaveIncident(widget.incidentId);
+    _detailScrollController.removeListener(_checkChatVisibility);
+    _detailScrollController.dispose();
+    if (_chatEntered) {
+      _unreadNotifier.leaveIncident(widget.incidentId);
+      _chatEntered = false;
+    }
     super.dispose();
   }
 
@@ -787,7 +823,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           color: AppTheme.accent(ctx),
                         ),
                         const SizedBox(width: 10),
-                        const Text('Цифровой двойник котельной'),
+                        const Flexible(
+                          child: Text(
+                            'Цифровой двойник котельной',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -797,7 +838,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     children: [
                       Icon(Icons.copy_rounded, size: 18, color: onSurface),
                       const SizedBox(width: 10),
-                      const Text('Копировать номер и заголовок'),
+                      const Flexible(
+                        child: Text(
+                          'Копировать номер и заголовок',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -811,7 +857,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         color: AppTheme.accent(ctx),
                       ),
                       const SizedBox(width: 10),
-                      const Text('Открыть чат на весь экран'),
+                      const Flexible(
+                        child: Text(
+                          'Открыть чат на весь экран',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -822,7 +873,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     children: [
                       Icon(Icons.refresh_rounded, size: 18, color: onSurface),
                       const SizedBox(width: 10),
-                      const Text('Обновить'),
+                      const Flexible(
+                        child: Text(
+                          'Обновить',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -846,6 +902,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
               : LayoutBuilder(
                   builder: (context, constraints) {
                     final isWide = constraints.maxWidth >= 1020;
+                    _isWideLayout = isWide;
+                    _scheduleChatVisibilityCheck();
                     final hPad =
                         AppTheme.pageHorizontalPadding(constraints.maxWidth);
 
@@ -1086,12 +1144,16 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                     ];
 
                     final rightCards = <Widget>[
-                      IncidentChatCard(incidentId: widget.incidentId),
+                      KeyedSubtree(
+                        key: _chatSectionKey,
+                        child: IncidentChatCard(incidentId: widget.incidentId),
+                      ),
                       const SizedBox(height: 14),
                       IncidentActivityCard(incidentId: widget.incidentId),
                     ];
 
                     return SingleChildScrollView(
+                      controller: _detailScrollController,
                       padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
                       physics: const AlwaysScrollableScrollPhysics(),
                       child: isWide

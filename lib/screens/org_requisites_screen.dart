@@ -224,9 +224,9 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
         title: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Flexible(
+            Flexible(
               child: Text(
-                'Реквизиты организаций',
+                width < 450 ? 'Реквизиты' : 'Реквизиты организаций',
                 overflow: TextOverflow.ellipsis,
               ),
             ),
@@ -481,8 +481,6 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                   children: [
                     Text(
                       orgName.isNotEmpty ? orgName : 'Без названия',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 15.5,
@@ -503,14 +501,6 @@ class _OrgRequisitesScreenState extends ConsumerState<OrgRequisitesScreen>
                 ),
               ),
               const SizedBox(width: 8),
-              IosCircleIconButton(
-                icon: Icons.copy_rounded,
-                tooltip: 'Копировать реквизиты',
-                size: 34,
-                iconSize: 17,
-                onPressed: () => _copyRequisites(item),
-              ),
-              const SizedBox(width: 6),
               IosCirclePopupMenuButton<String>(
                 icon: Icons.more_horiz_rounded,
                 tooltip: 'Действия',

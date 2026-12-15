@@ -392,6 +392,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       expand: false,
       builder: (sheetCtx, scrollController) {
         final glassBorder = AppTheme.glassBorder(sheetCtx);
+        final narrow = MediaQuery.sizeOf(sheetCtx).width < 480;
         final subtitle = _buildSubtitle(loc);
 
         final houseIconColor = houseActiveIncidents.isNotEmpty
@@ -472,8 +473,9 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
             children: [
               IosSheetHeader(
                 title: loc.name,
+                titleMaxLines: narrow ? 3 : 2,
                 subtitle: subtitle.isNotEmpty ? subtitle : null,
-                icon: Icons.home_rounded,
+                icon: narrow ? null : Icons.home_rounded,
                 iconColor: houseIconColor,
                 onClose: () => Navigator.pop(sheetCtx),
                 actions: [

@@ -165,6 +165,7 @@ class IosFormSheetShell extends StatelessWidget {
                 subtitle: subtitle,
                 icon: icon,
                 iconColor: iconColor ?? AppTheme.accent(context),
+                closeEnabled: !isSaving,
                 onClose: isSaving ? null : (onClose ?? () => Navigator.pop(context)),
               ),
               Flexible(child: body),
@@ -716,12 +717,24 @@ Widget _buildRoleSelectorCard(
 // 1. Создание пользователя (CreateUserSheet)
 // ═════════════════════════════════════════════════════════════════════════════
 
+// Закрытие через крестик и системную кнопку блокируется только на время
+// записи сотрудника. Перетаскивание модального листа обходит PopScope,
+// поэтому в этих двух формах оно отключено на уровне маршрута.
+Widget _guardEmployeeForm(IosFormSheetShell sheet) => PopScope(
+  canPop: !sheet.isSaving,
+  child: ExcludeFocus(
+    excluding: sheet.isSaving,
+    child: AbsorbPointer(absorbing: sheet.isSaving, child: sheet),
+  ),
+);
+
 /// Открывает современную форму создания сотрудника в виде modal bottom sheet.
 /// Возвращает логин созданного пользователя или `null` при отмене.
 Future<String?> showCreateUserSheet(BuildContext context) {
   return showModalBottomSheet<String?>(
     context: context,
     isScrollControlled: true,
+    enableDrag: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => const CreateUserSheet(),
@@ -737,6 +750,7 @@ class CreateUserSheet extends ConsumerStatefulWidget {
 
 class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   final _formKey = GlobalKey<FormState>();
+  final _scroll = ScrollController();
   final _usernameCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
@@ -763,6 +777,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     _usernameCtrl.dispose();
     _emailCtrl.dispose();
     _passwordCtrl.dispose();
@@ -802,6 +817,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
   }
 
   Future<void> _submit() async {
+    if (_isSaving) return;
     setState(() {
       _submittedOnce = true;
       _errorMessage = null;
@@ -813,6 +829,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     final password = _passwordCtrl.text;
     final phoneNormalized = normalizePhoneForRegister(_phoneCtrl.text);
 
+    FocusScope.of(context).unfocus();
     setState(() => _isSaving = true);
     try {
       await ref.read(userServiceProvider).registerUser(
@@ -836,6 +853,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
           _isSaving = false;
           _errorMessage = formatRegisterError(e);
         });
+        if (_scroll.hasClients) _scroll.jumpTo(0);
       }
     }
   }
@@ -845,7 +863,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
     final cs = Theme.of(context).colorScheme;
     final accent = AppTheme.accent(context);
 
-    return IosFormSheetShell(
+    return _guardEmployeeForm(IosFormSheetShell(
       title: 'Новый пользователь',
       subtitle: 'Сотрудник текущей организации',
       icon: Icons.person_add_alt_1_rounded,
@@ -860,6 +878,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
             ? AutovalidateMode.onUserInteraction
             : AutovalidateMode.disabled,
         child: SingleChildScrollView(
+          controller: _scroll,
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -993,7 +1012,7 @@ class _CreateUserSheetState extends ConsumerState<CreateUserSheet> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -1010,6 +1029,7 @@ Future<APIUserResponse?> showEditUserSheet(
   return showModalBottomSheet<APIUserResponse?>(
     context: context,
     isScrollControlled: true,
+    enableDrag: false,
     useSafeArea: true,
     backgroundColor: Colors.transparent,
     builder: (_) => EditUserSheet(user: user),
@@ -1027,6 +1047,7 @@ class EditUserSheet extends ConsumerStatefulWidget {
 
 class _EditUserSheetState extends ConsumerState<EditUserSheet> {
   final _formKey = GlobalKey<FormState>();
+  final _scroll = ScrollController();
   late final TextEditingController _usernameCtrl;
   late final TextEditingController _emailCtrl;
   late final TextEditingController _lastNameCtrl;
@@ -1188,6 +1209,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     _conflictCtrl.removeListener(_onConflictStateChanged);
     _conflictCtrl.dispose();
     _usernameCtrl.dispose();
@@ -1210,6 +1232,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
   }
 
   Future<void> _submit() async {
+    if (_isSaving) return;
     if (!_conflictCtrl.canSave) return;
     setState(() {
       _submittedOnce = true;
@@ -1223,6 +1246,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     final phoneNormalized = normalizePhoneForRegister(_phoneCtrl.text);
     final notesTrimmed = _notesCtrl.text.trim();
 
+    FocusScope.of(context).unfocus();
     setState(() => _isSaving = true);
     try {
       final updated = await ref.read(userServiceProvider).updateUserByAdmin(
@@ -1250,6 +1274,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
             _isSaving = false;
             _errorMessage = null;
           });
+          if (_scroll.hasClients) _scroll.jumpTo(0);
         }
         return;
       }
@@ -1258,6 +1283,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
           _isSaving = false;
           _errorMessage = formatRegisterError(e);
         });
+        if (_scroll.hasClients) _scroll.jumpTo(0);
       }
     }
   }
@@ -1268,7 +1294,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
     final accent = AppTheme.accent(context);
     final u = widget.user;
 
-    return IosFormSheetShell(
+    return _guardEmployeeForm(IosFormSheetShell(
       title: 'Редактировать пользователя',
       subtitle: '@${u.username}',
       icon: Icons.manage_accounts_rounded,
@@ -1284,6 +1310,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
             ? AutovalidateMode.onUserInteraction
             : AutovalidateMode.disabled,
         child: SingleChildScrollView(
+          controller: _scroll,
           padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1458,7 +1485,7 @@ class _EditUserSheetState extends ConsumerState<EditUserSheet> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 

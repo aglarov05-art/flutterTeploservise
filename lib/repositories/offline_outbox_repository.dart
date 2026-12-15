@@ -470,11 +470,18 @@ class OfflineOutboxRepository {
     return changed == 1;
   });
 
-  Future<void> retryAllFailed({
+  Future<({int retried, int skippedConflicts})> retryAllFailed({
     required int organizationId,
     required int userId,
-  }) {
-    return (_db.update(_db.offlineOutbox)
+  }) async {
+    final conflicts = await (_db.select(_db.offlineOutbox)
+          ..where((t) =>
+              t.organizationId.equals(organizationId) &
+              t.userId.equals(userId) &
+              t.status.equals(OutboxStatus.failedNeedsReview) &
+              t.payloadJson.like('%"_server_conflict":%')))
+        .get();
+    final retried = await (_db.update(_db.offlineOutbox)
           ..where((t) =>
               t.organizationId.equals(organizationId) &
               t.userId.equals(userId) &
@@ -487,6 +494,7 @@ class OfflineOutboxRepository {
         updatedAt: Value(DateTime.now().toUtc()),
       ),
     );
+    return (retried: retried, skippedConflicts: conflicts.length);
   }
 
   /// Явное удаление записи (для кассы — только после двойного подтверждения;

@@ -100,7 +100,7 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
     final request = ++_request;
     setState(() {
       _loading = true;
-      _error = null;
+      if (_data == null) _error = null;
     });
     try {
       final res = await ref.read(telemetryServiceProvider).fetchBoilerHouseAppeals(
@@ -109,6 +109,7 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
       if (mounted && request == _request) {
         setState(() {
           _data = res;
+          _error = null;
           _loading = false;
         });
       }
@@ -376,6 +377,15 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
             ),
             const SizedBox(height: 12),
 
+            if (_error != null && data != null)
+              Semantics(
+                liveRegion: true,
+                child: TextButton.icon(
+                  onPressed: _loading ? null : _load,
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Не удалось обновить заявки. Показан предыдущий список. Повторить'),
+                ),
+              ),
             if (_loading && data == null)
               const Padding(
                 padding: EdgeInsets.all(36),

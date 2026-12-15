@@ -746,7 +746,10 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Лицевые счета по квартирам'),
+        titleSpacing: 4,
+        title: MediaQuery.sizeOf(context).width < 460
+            ? const Text('Счета по квартирам', style: TextStyle(fontSize: 17))
+            : const Text('Лицевые счета по квартирам'),
         actions: [
           IosCircleIconButton(
             tooltip: 'Обновить список домов',
@@ -897,13 +900,13 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionTitle(
-          'Дома',
+          'Дома · выбрано $_selectedCount',
           hint: 'Номера помещений — 1..N из поля «Квартир» карточки дома. '
               'Дома, где счета уже есть, сняты автоматически.',
         ),
         IosSearchBar(
           controller: _search,
-          hintText: 'Поиск по адресу, котельной, кадастру...',
+          hintText: 'Адрес, котельная, кадастр',
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 10),
@@ -914,7 +917,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             // Первый набор — то, что нужно почти всегда.
             ActionChip(
               avatar: const Icon(Icons.playlist_add_check, size: 18),
-              label: const Text('Только без счетов'),
+              label: Text(MediaQuery.sizeOf(context).width < 460 ? 'Без счетов' : 'Только без счетов'),
               onPressed: () => _selectPreset(_Preset.withoutAccounts),
             ),
             ActionChip(
@@ -965,7 +968,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         ),
         IosSearchBar(
           controller: _search,
-          hintText: 'Поиск по адресу, котельной, кадастру...',
+          hintText: 'Адрес, котельная, кадастр',
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 10),

@@ -20,16 +20,6 @@ class TopDebtorsSection extends StatelessWidget {
     return AppTheme.orange(context);
   }
 
-  String _agingBadge(Map<String, dynamic> d) {
-    final neverPaid = d['never_paid'] == true;
-    final streak = (d['unpaid_streak'] as num?)?.toInt() ?? 0;
-    final partial = d['is_paying_partially'] == true;
-    if (neverPaid) return 'Никогда не платил';
-    if (partial) return 'Гасит частями';
-    if (streak > 0) return 'Не платит $streak мес.';
-    return d['aging_label']?.toString() ?? 'Есть долг';
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -55,10 +45,9 @@ class TopDebtorsSection extends StatelessWidget {
                 final oldestLabel = d['oldest_unpaid_label']?.toString();
                 final sidDebt = (d['sid_over_36m_debt'] as num?)?.toDouble() ?? 0;
                 final courtReady = d['court_order_ready'] == true;
-                final tokenPay = d['token_payment'] == true;
 
                 final sevColor = _agingColor(context, bucket, neverPaid, streak);
-                final badgeText = _agingBadge(d);
+                final badgeText = debtorPaymentLabel(d);
 
                 return IosGlassCard(
                   margin: const EdgeInsets.only(bottom: 6),
@@ -109,8 +98,6 @@ class TopDebtorsSection extends StatelessWidget {
                                   const IosStatusPill(label: 'Суд. приказ', color: AppTheme.systemIndigo),
                                 if (sidDebt > 0.01)
                                   IosStatusPill(label: 'СИД ${fmtRub(sidDebt)}', color: AppTheme.red(context)),
-                                if (tokenPay)
-                                  IosStatusPill(label: 'Символ. опл.', color: AppTheme.orange(context)),
                                 if (debtMonths > 0.1 && (oldestLabel == null || oldestLabel == '—'))
                                   Text(
                                     '≈ ${debtMonths.toStringAsFixed(1)} мес. начисл.',

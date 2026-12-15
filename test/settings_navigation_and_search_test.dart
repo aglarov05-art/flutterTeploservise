@@ -6,6 +6,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/settings/settings_catalog.dart';
 import 'package:teploservice_flutter/screens/settings/settings_ios_widgets.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
@@ -158,6 +159,19 @@ void main() {
     });
   });
 
+  test('Поиск загрузок по установке, платформе и расширению файла', () {
+    final catalog = [settingsDownloadsCategory(onWindows: () {}, onAndroid: () {})];
+    List<String> ids(String query) => searchSettingsCatalog(catalog, query)
+        .map((match) => match.entry.id).toList();
+    for (final query in ['установить', 'Установка', 'установить приложение', 'скачать']) {
+      expect(ids(query), unorderedEquals(['download_windows_app', 'download_android_app']));
+    }
+    expect(ids('EXE'), ['download_windows_app']);
+    expect(ids('APK'), ['download_android_app']);
+    expect(ids('установить windows'), ['download_windows_app']);
+    expect(ids('установка андроид'), ['download_android_app']);
+  });
+
   group('SettingsScreen iOS UX', () {
     Widget buildSettingsApp({
       PermissionSnapshot? perms,
@@ -170,6 +184,7 @@ void main() {
           permissionStateProvider.overrideWith(
             () => _FixedPermissionNotifier(perms ?? _allPermsSnapshot()),
           ),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
           themeControllerProvider.overrideWith(_FixedThemeController.new),
         ],
@@ -179,6 +194,25 @@ void main() {
         ),
       );
     }
+
+    testWidgets('На высоте 300 можно дойти до сброса поиска', (tester) async {
+      tester.view.physicalSize = const Size(568, 300);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(buildSettingsApp());
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'несуществующееслово');
+      await tester.pumpAndSettle();
+      final reset = find.text('Сбросить поиск');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      expect(reset.hitTestable(), findsOneWidget);
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(find.text('Ничего не найдено'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('главный экран показывает профиль, поиск и категории вместо простыни',
         (tester) async {
@@ -294,6 +328,16 @@ void main() {
       expect(find.text('ТАРИФЫ И УСЛУГИ'), findsOneWidget);
       expect(find.text('Тарифы'), findsOneWidget);
 
+      await tester.enterText(find.byType(TextField), 'абракадабра123');
+      await tester.pumpAndSettle();
+      expect(find.text('Ничего не найдено'), findsOneWidget);
+      expect(
+        find.text('Ранее открытый раздел (не относится к поиску) · Биллинг и начисления'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Сбросить поиск'));
+      await tester.pumpAndSettle();
+
       // Клик по «Оформление и карта» переключает правую панель.
       await tester.scrollUntilVisible(
         find.text('Оформление и карта'),
@@ -326,7 +370,7 @@ void main() {
       expect(find.text('Платёжные документы'), findsOneWidget);
       expect(find.text('Монитор активности'), findsOneWidget);
       expect(find.text('Аудит операций'), findsOneWidget);
-      expect(find.text('Импорт XLS'), findsOneWidget);
+      expect(find.text('Импорт начислений XLS'), findsOneWidget);
       // Других категорий на этом экране нет.
       expect(find.text('Биллинг и начисления'), findsNothing);
     });
@@ -364,15 +408,15 @@ void main() {
       await tester.pumpAndSettle();
 
       const expectedReports = <(String query, String title, String breadcrumb)>[
-        ('оборотная', 'Оборотная ведомость', 'Отчёты и аналитика › Финансовые отчёты'),
-        ('неплательщиков', 'Список неплательщиков', 'Отчёты и аналитика › Финансовые отчёты'),
-        ('сводка по дом', 'Сводка по домам', 'Отчёты и аналитика › Аналитика'),
-        ('помесячная', 'Помесячная динамика', 'Отчёты и аналитика › Аналитика'),
-        ('старение долгов', 'Старение долгов и дисциплина', 'Отчёты и аналитика › Аналитика'),
-        ('реестр оплат', 'Реестр оплат', 'Отчёты и аналитика › Реестры'),
-        ('реестр квитанций', 'Реестр квитанций', 'Отчёты и аналитика › Реестры'),
-        ('статистика льгот', 'Статистика льгот', 'Отчёты и аналитика › Реестры'),
-        ('экспорт в excel', 'Экспорт в Excel', 'Отчёты и аналитика › Экспорт'),
+        ('оборотная', 'Оборотная ведомость', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('неплательщиков', 'Список неплательщиков', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('сводка по дом', 'Сводка по домам', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('помесячная', 'Помесячная динамика', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('старение долгов', 'Старение долгов и дисциплина', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('реестр оплат', 'Реестр оплат', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('реестр квитанций', 'Реестр квитанций', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('статистика льгот', 'Статистика льгот', 'Отчёты и аналитика › Реестры и отчёты'),
+        ('экспорт в excel', 'Экспорт в Excel', 'Отчёты и аналитика › Реестры и отчёты'),
       ];
 
       for (final (query, title, breadcrumb) in expectedReports) {

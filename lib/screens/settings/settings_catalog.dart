@@ -116,6 +116,48 @@ class SettingsCategory {
   bool get isNotEmpty => subgroups.any((g) => g.isNotEmpty);
 }
 
+/// Отдельный раздел веб-версии, доступный и через общий поиск настроек.
+SettingsCategory settingsDownloadsCategory({
+  required VoidCallback onWindows,
+  required VoidCallback onAndroid,
+}) {
+  const installation = ['скачать', 'установить', 'установка', 'установщик', 'приложение', 'релиз'];
+  return SettingsCategory(
+    id: 'downloads',
+    title: 'Скачать приложение',
+    shortSummary: 'Последние версии для ваших устройств',
+    introDescription: 'Выберите установочный файл для вашего устройства.',
+    icon: Icons.download_rounded,
+    color: Colors.blue,
+    groupIndex: 2,
+    subgroups: [
+      SettingsSubgroup(
+        title: 'Установка',
+        entries: [
+          SettingsEntry(
+            id: 'download_windows_app',
+            title: 'Скачать для Windows',
+            subtitle: 'Последняя версия для компьютера (.exe)',
+            icon: Icons.desktop_windows_rounded,
+            iconColor: Colors.blue,
+            keywords: const [...installation, 'windows', 'виндовс', 'exe', 'десктоп'],
+            onTap: onWindows,
+          ),
+          SettingsEntry(
+            id: 'download_android_app',
+            title: 'Скачать для Android',
+            subtitle: 'Последняя версия для телефона (.apk)',
+            icon: Icons.android_rounded,
+            iconColor: Colors.green,
+            keywords: const [...installation, 'android', 'андроид', 'apk', 'телефон'],
+            onTap: onAndroid,
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
 /// Результат поиска с привязкой к категории и подкатегории.
 class SettingsSearchMatch {
   final SettingsCategory category;

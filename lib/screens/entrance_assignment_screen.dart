@@ -9,6 +9,39 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 
+/// Адрес остаётся над прокручиваемым содержимым обоих экранов.
+PreferredSizeWidget houseAddressBar(BuildContext context, String address) {
+  final style = Theme.of(context).textTheme.bodyMedium!.copyWith(
+    fontSize: 13,
+    color: Theme.of(context).colorScheme.onSurface,
+  );
+  final width =
+      MediaQuery.sizeOf(context).width -
+      MediaQuery.paddingOf(context).horizontal -
+      32;
+  final painter = TextPainter(
+    text: TextSpan(text: address, style: style),
+    textDirection: Directionality.of(context),
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout(maxWidth: width.clamp(1.0, double.infinity));
+  final height = painter.height.ceilToDouble() + 10;
+  painter.dispose();
+  return PreferredSize(
+    preferredSize: Size.fromHeight(height),
+    child: Container(
+      alignment: Alignment.centerLeft,
+      height: height,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(color: AppTheme.glassBorder(context)),
+        ),
+      ),
+      child: Text(address, style: style),
+    ),
+  );
+}
+
 /// Распределение помещений дома по подъездам.
 ///
 /// Подъезд помещения — колонка C листа «Жилые помещения» шаблона импорта
@@ -45,9 +78,9 @@ class _Row {
   final TextEditingController to;
 
   _Row(String entranceNumber, {String from = '', String to = ''})
-      : entrance = TextEditingController(text: entranceNumber),
-        from = TextEditingController(text: from),
-        to = TextEditingController(text: to);
+    : entrance = TextEditingController(text: entranceNumber),
+      from = TextEditingController(text: from),
+      to = TextEditingController(text: to);
 
   void dispose() {
     entrance.dispose();
@@ -82,6 +115,31 @@ class _EntranceAssignmentScreenState
   /// Чем считали в последний раз: автоматически или по диапазонам.
   /// От этого зависит, что повторять кнопкой «с перезаписью».
   bool _lastWasAuto = false;
+  final _rowErrors = <int, String>{};
+  final _resultKey = GlobalKey();
+  int _revision = 0;
+
+  void _invalidate() {
+    _revision++;
+    _rowErrors.clear();
+    _result = null;
+    _error = null;
+  }
+
+  void _onInput(String _) {
+    if (_result != null || _error != null || _rowErrors.isNotEmpty) {
+      setState(_invalidate);
+    }
+  }
+
+  void _showResult() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _resultKey.currentContext;
+      if (mounted && target != null) {
+        Scrollable.ensureVisible(target, alignment: 0.3);
+      }
+    });
+  }
 
   @override
   void initState() {
@@ -98,7 +156,10 @@ class _EntranceAssignmentScreenState
       const {'account', 'gis_entrance'},
       where: (e) => e.isBulkReload || e.locationId == widget.locationId,
       readsFromServer: true,
-      onEvents: (_) => _loadPlaced(),
+      onEvents: (_) {
+        if (_resultIsPreview) setState(_invalidate);
+        _loadPlaced();
+      },
     );
   }
 
@@ -140,7 +201,11 @@ class _EntranceAssignmentScreenState
   void _splitEvenly() {
     final total = int.tryParse(_total.text.trim()) ?? 0;
     if (total <= 0 || _rows.isEmpty) {
-      setState(() => _error = 'Укажите, сколько в доме квартир');
+      setState(() {
+        _invalidate();
+        _error = 'Укажите, сколько в доме квартир';
+      });
+      _showResult();
       return;
     }
     final base = total ~/ _rows.length;
@@ -161,94 +226,169 @@ class _EntranceAssignmentScreenState
       row.to.text = '${start + size - 1}';
       start += size;
     }
-    setState(() => _error = null);
-  }
-
-  /// Автоматическое распределение — решает сервер.
-  ///
-  /// Оператор часто не знает, какие квартиры в каком подъезде: в
-  /// документах этого нет. Зато известно число подъездов и список
-  /// помещений — приложение раскидывает их подряд и поровну, как они и
-  /// пронумерованы в доме.
-  Future<void> _auto({required bool dryRun}) async {
-    setState(() {
-      _busy = true;
-      _error = null;
-      _result = null;
-    });
-    try {
-      final response = await ref.read(dioProvider).post(
-            '/accounts/assign-entrances',
-            data: {
-              'location_id': widget.locationId,
-              'auto': true,
-              'overwrite': _overwrite,
-              'dry_run': dryRun,
-            },
-            options: Options(receiveTimeout: const Duration(minutes: 5)),
-          );
-      setState(() {
-        _result = (response.data as Map).cast<String, dynamic>();
-        _resultIsPreview = dryRun;
-        _lastWasAuto = true;
-      });
-    } catch (e) {
-      setState(() => _error = _message(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
+    setState(_invalidate);
   }
 
   List<Map<String, dynamic>> _groups() {
     final groups = <Map<String, dynamic>>[];
-    for (final row in _rows) {
+    for (final (index, row) in _rows.indexed) {
+      if (row.from.text.trim().isEmpty && row.to.text.trim().isEmpty) continue;
       final entrance = row.entrance.text.trim();
       final from = int.tryParse(row.from.text.trim());
       final to = int.tryParse(row.to.text.trim());
-      if (entrance.isEmpty || from == null || to == null) continue;
-      groups.add({
-        'entrance': entrance,
-        'range_from': from,
-        'range_to': to,
-      });
+      if (entrance.isEmpty || from == null || to == null) {
+        _rowErrors[index] =
+            'Строка ${index + 1}. Укажите подъезд и обе границы диапазона.';
+      } else if (from < 1 || to < from) {
+        _rowErrors[index] =
+            'Строка ${index + 1}. Номера квартир начинаются с 1. Конец не может быть меньше начала.';
+      } else {
+        groups.add({'entrance': entrance, 'range_from': from, 'range_to': to});
+      }
     }
     return groups;
   }
 
-  Future<void> _send({required bool dryRun}) async {
-    final groups = _groups();
-    if (groups.isEmpty) {
-      setState(() => _error = 'Заполните подъезд и диапазон хотя бы в '
-          'одной строке');
+  String _summary(
+    bool auto,
+    List<Map<String, dynamic>> groups,
+    bool overwrite,
+  ) {
+    return [
+      if (auto)
+        'Автоматически по всем жилым помещениям'
+      else
+        for (final group in groups)
+          'Подъезд ${group['entrance']} · кв. ${group['range_from']}–${group['range_to']}',
+      overwrite
+          ? 'Перезапись включена. Уже заполненные номера подъездов могут измениться.'
+          : 'Перезапись выключена. Заполненные номера подъездов сохранятся.',
+    ].join('\n');
+  }
+
+  String _resultSummary = '';
+
+  Future<void> _run({required bool auto, required bool previewOnly}) async {
+    if (_busy) return;
+    _invalidate();
+    final groups = auto ? <Map<String, dynamic>>[] : _groups();
+    if (!auto && (groups.isEmpty || _rowErrors.isNotEmpty)) {
+      setState(
+        () => _error = _rowErrors.isNotEmpty
+            ? 'Проверьте строки: ${_rowErrors.keys.map((i) => i + 1).join(', ')}'
+            : 'Заполните подъезд и диапазон хотя бы в одной строке',
+      );
+      _showResult();
       return;
     }
-    setState(() {
-      _busy = true;
-      _error = null;
-      _result = null;
-    });
-    try {
-      final response = await ref.read(dioProvider).post(
+
+    final revision = _revision;
+    final overwrite = _overwrite;
+    final summary = _summary(auto, groups, overwrite);
+    final data = {
+      'location_id': widget.locationId,
+      if (auto) 'auto': true else 'groups': groups,
+      'overwrite': overwrite,
+    };
+    Future<Map<String, dynamic>> request(bool dryRun) async {
+      final response = await ref
+          .read(dioProvider)
+          .post(
             '/accounts/assign-entrances',
-            data: {
-              'location_id': widget.locationId,
-              'groups': groups,
-              'overwrite': _overwrite,
-              'dry_run': dryRun,
-            },
+            data: {...data, 'dry_run': dryRun},
             options: Options(receiveTimeout: const Duration(minutes: 5)),
           );
+      return Map<String, dynamic>.from(response.data as Map);
+    }
+
+    setState(() {
+      _busy = true;
+      _resultIsPreview = true;
+      _lastWasAuto = auto;
+      _resultSummary = summary;
+    });
+    try {
+      final preview = await request(true);
+      if (!mounted) return;
+      if (revision != _revision) {
+        setState(() => _error = 'Данные дома обновились. Повторите проверку.');
+        return;
+      }
+      final count = preview['updated'];
+      if (count is! num || preview['dry_run'] != true) {
+        setState(
+          () => _error =
+              'Не удалось проверить количество изменений. Повторите проверку.',
+        );
+        return;
+      }
+      setState(() => _result = preview);
+      if (previewOnly || count == 0) return;
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          scrollable: true,
+          title: const Text('Сохранить распределение?'),
+          content: Text(
+            [
+              widget.houseName,
+              summary,
+              'Изменится лицевых счетов — $count',
+              'Без подъезда останется — ${preview['without_entrance'] ?? 'нет данных'}',
+              for (final warning in (preview['warnings'] as List?) ?? const [])
+                '• $warning',
+            ].join('\n\n'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(overwrite ? 'Сохранить с перезаписью' : 'Сохранить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirm != true) return;
+      if (revision != _revision) {
+        setState(() => _error = 'Данные дома обновились. Повторите проверку.');
+        return;
+      }
       setState(() {
-        _result = (response.data as Map).cast<String, dynamic>();
-        _resultIsPreview = dryRun;
-        _lastWasAuto = false;
+        _result = null;
+        _resultIsPreview = false;
       });
+      final saved = await request(false);
+      if (mounted) setState(() => _result = saved);
     } catch (e) {
-      setState(() => _error = _message(e));
+      if (mounted) setState(() => _error = _message(e));
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() => _busy = false);
+        _showResult();
+      }
     }
   }
+
+  Widget _buttons(Widget first, Widget second) => LayoutBuilder(
+    builder: (_, constraints) {
+      if (constraints.maxWidth < 360) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [first, const SizedBox(height: 8), second],
+        );
+      }
+      return Row(
+        children: [
+          Expanded(child: first),
+          const SizedBox(width: 10),
+          Expanded(child: second),
+        ],
+      );
+    },
+  );
 
   String _message(Object error) {
     if (error is DioException) {
@@ -274,195 +414,211 @@ class _EntranceAssignmentScreenState
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
-        title: const Text('Квартиры по подъездам'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(20),
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                widget.houseName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: cs.onSurface.withAlpha(140),
-                ),
-              ),
-            ),
-          ),
+        titleSpacing: 4,
+        title: const Text(
+          'Квартиры по подъездам',
+          maxLines: 2,
+          style: TextStyle(fontSize: 17, height: 1.15),
         ),
+        bottom: houseAddressBar(context, widget.houseName),
       ),
       body: Center(
         child: IosAdaptiveBody(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
-            children: [
-              Text(
-                'Подъезд проставляется лицевым счетам по номеру помещения. '
-                'В выгрузке это колонка C листа «Жилые помещения» шаблона '
-                'сведений о МКД: по ней портал связывает квартиру с '
-                'подъездом.',
-                style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(155), height: 1.35),
-              ),
-              const SizedBox(height: 16),
-
-              // Главная кнопка: ничего заполнять не нужно, приложение само
-              // считает подъезды и помещения.
-              IosGlassCard(
-                tintColor: accent,
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        IosSquircleIcon(
-                          icon: Icons.auto_awesome_rounded,
-                          color: accent,
-                          size: 32,
-                        ),
-                        const SizedBox(width: 12),
-                        const Expanded(
-                          child: Text(
-                            'Не знаете, какие квартиры в каком подъезде?',
-                            style: TextStyle(
-                                fontSize: 14.5, fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Приложение возьмёт подъезды дома (или их количество из '
-                      'карточки) и раскинет помещения подряд и поровну — так '
-                      'они и пронумерованы в доме. Нежилые помещения не '
-                      'трогает: у них своя нумерация.',
-                      style: TextStyle(
-                          fontSize: 12, color: cs.onSurface.withAlpha(170), height: 1.35),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: _busy ? null : () => _auto(dryRun: true),
-                            child: const Text('Посчитать'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: FilledButton(
-                            onPressed: _busy ? null : () => _auto(dryRun: false),
-                            child: const Text('Распределить'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 48),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Подъезд проставляется лицевым счетам по номеру помещения. '
+                  'В выгрузке это колонка C листа «Жилые помещения» шаблона '
+                  'сведений о МКД: по ней портал связывает квартиру с '
+                  'подъездом.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: cs.onSurface.withAlpha(155),
+                    height: 1.35,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              const IosSectionHeader('Или задайте диапазоны вручную',
-                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                const SizedBox(height: 16),
 
-              IosGlassCard(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextField(
-                            controller: _total,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                            decoration: InputDecoration(
-                              labelText: 'Всего квартир в доме',
-                              helperText: _placedCount == null
-                                  ? null
-                                  : 'размещено помещений: $_placedCount',
-                              helperMaxLines: 2,
-                              isDense: true,
+                // Главная кнопка: ничего заполнять не нужно, приложение само
+                // считает подъезды и помещения.
+                IosGlassCard(
+                  tintColor: accent,
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          IosSquircleIcon(
+                            icon: Icons.auto_awesome_rounded,
+                            color: accent,
+                            size: 32,
+                          ),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Text(
+                              'Не знаете, какие квартиры в каком подъезде?',
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Приложение возьмёт подъезды дома (или их количество из '
+                        'карточки) и раскинет помещения подряд и поровну — так '
+                        'они и пронумерованы в доме. Нежилые помещения не '
+                        'трогает: у них своя нумерация.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: cs.onSurface.withAlpha(170),
+                          height: 1.35,
                         ),
-                        const SizedBox(width: 10),
+                      ),
+                      const SizedBox(height: 12),
+                      _buttons(
+                        OutlinedButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _run(auto: true, previewOnly: true),
+                          child: const Text('Посчитать'),
+                        ),
+                        FilledButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _run(auto: true, previewOnly: false),
+                          child: const Text('Распределить'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+                const IosSectionHeader(
+                  'Или задайте диапазоны вручную',
+                  padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+                ),
+
+                IosGlassCard(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buttons(
+                        TextField(
+                          controller: _total,
+                          enabled: !_busy,
+                          onChanged: _onInput,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [
+                            FilteringTextInputFormatter.digitsOnly,
+                          ],
+                          decoration: InputDecoration(
+                            labelText: 'Всего квартир в доме',
+                            helperText: _placedCount == null
+                                ? null
+                                : 'Размещено помещений: $_placedCount',
+                            helperMaxLines: 2,
+                            isDense: true,
+                          ),
+                        ),
                         OutlinedButton(
                           onPressed: _busy ? null : _splitEvenly,
                           child: const Text('Разбить поровну'),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    for (var i = 0; i < _rows.length; i++) _rowEditor(i),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton.icon(
-                        onPressed: _busy
-                            ? null
-                            : () => setState(() => _rows.add(_Row(''))),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('Ещё подъезд'),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 12),
-              IosGlassCard(
-                child: SwitchListTile.adaptive(
-                  value: _overwrite,
-                  onChanged: _busy
-                      ? null
-                      : (v) => setState(() => _overwrite = v),
-                  title: const Text('Перезаписывать заполненный подъезд',
-                      style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500)),
-                  subtitle: Text(
-                    'По умолчанию счёт с уже указанным подъездом не трогаем: '
-                    'его могли поправить вручную.',
-                    style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(145)),
+                      const SizedBox(height: 14),
+                      for (var i = 0; i < _rows.length; i++) _rowEditor(i),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton.icon(
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() {
+                                  _invalidate();
+                                  _rows.add(_Row(''));
+                                }),
+                          icon: const Icon(Icons.add_rounded, size: 18),
+                          label: const Text('Ещё подъезд'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
 
-              if (_error != null) ...[
                 const SizedBox(height: 12),
                 IosGlassCard(
-                  tintColor: AppTheme.red(context),
-                  padding: const EdgeInsets.all(14),
-                  child: Text(_error!,
-                      style: TextStyle(fontSize: 13, color: AppTheme.red(context))),
-                ),
-              ],
-
-              if (_result != null) ...[
-                const SizedBox(height: 16),
-                _resultCard(cs),
-              ],
-
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: _busy ? null : () => _send(dryRun: true),
-                      child: const Text('Проверить'),
+                  child: SwitchListTile.adaptive(
+                    value: _overwrite,
+                    onChanged: _busy
+                        ? null
+                        : (v) => setState(() {
+                            _invalidate();
+                            _overwrite = v;
+                          }),
+                    title: const Text(
+                      'Перезаписывать заполненный подъезд',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    subtitle: Text(
+                      'По умолчанию счёт с уже указанным подъездом не трогаем: '
+                      'его могли поправить вручную.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: cs.onSurface.withAlpha(145),
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _busy ? null : () => _send(dryRun: false),
-                      child: Text(_busy ? 'Подождите…' : 'Проставить'),
+                ),
+
+                if (_error != null || _result != null)
+                  SizedBox(key: _resultKey),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  IosGlassCard(
+                    tintColor: AppTheme.red(context),
+                    padding: const EdgeInsets.all(14),
+                    child: Text(
+                      _error!,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppTheme.red(context),
+                      ),
                     ),
                   ),
                 ],
-              ),
-            ],
+
+                if (_result != null) ...[
+                  const SizedBox(height: 16),
+                  _resultCard(cs),
+                ],
+
+                const SizedBox(height: 20),
+                _buttons(
+                  OutlinedButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(auto: false, previewOnly: true),
+                    child: const Text('Проверить'),
+                  ),
+                  FilledButton(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(auto: false, previewOnly: false),
+                    child: Text(_busy ? 'Подождите…' : 'Проставить'),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -471,54 +627,116 @@ class _EntranceAssignmentScreenState
 
   Widget _rowEditor(int index) {
     final row = _rows[index];
+    Widget field(
+      String label,
+      TextEditingController ctrl, {
+      bool number = true,
+    }) {
+      return TextField(
+        controller: ctrl,
+        enabled: !_busy,
+        onChanged: _onInput,
+        keyboardType: number ? TextInputType.number : TextInputType.text,
+        inputFormatters: number
+            ? [FilteringTextInputFormatter.digitsOnly]
+            : null,
+        decoration: InputDecoration(labelText: label, isDense: true),
+      );
+    }
+
+    final entrance = field('Подъезд', row.entrance, number: false);
+    final remove = IconButton(
+      tooltip: 'Убрать строку',
+      onPressed: _busy || _rows.length == 1
+          ? null
+          : () => setState(() {
+              _invalidate();
+              final removed = _rows.removeAt(index);
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => removed.dispose(),
+              );
+            }),
+      icon: const Icon(Icons.close_rounded, size: 18),
+    );
+    final limits = Row(
+      children: [
+        Expanded(child: field('с кв.', row.from)),
+        const SizedBox(width: 8),
+        Expanded(child: field('по кв.', row.to)),
+      ],
+    );
+    final entranceText = row.entrance.text.trim();
+    final fromText = row.from.text.trim();
+    final toText = row.to.text.trim();
+    final hasAnyBound = fromText.isNotEmpty || toText.isNotEmpty;
+    final hasBothBounds = fromText.isNotEmpty && toText.isNotEmpty;
+    String? liveHint;
+    if (hasAnyBound && !hasBothBounds) {
+      liveHint =
+          'Строка ${index + 1}: заполните оба поля диапазона («с кв.» и «по кв.»)';
+    } else if (hasBothBounds && entranceText.isEmpty) {
+      liveHint = 'Строка ${index + 1}: укажите номер подъезда';
+    }
+    final displayError = _rowErrors[index] ?? liveHint;
+
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      key: ObjectKey(row),
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(
-            width: 92,
-            child: TextField(
-              controller: row.entrance,
-              decoration: const InputDecoration(
-                labelText: 'Подъезд',
-                isDense: true,
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              'Строка ${index + 1}',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: displayError != null
+                    ? AppTheme.orange(context)
+                    : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: row.from,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'с кв.',
-                isDense: true,
+          LayoutBuilder(
+            builder: (_, constraints) {
+              if (constraints.maxWidth < 380) {
+                return Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(child: entrance),
+                        remove,
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    limits,
+                  ],
+                );
+              }
+              return Row(
+                children: [
+                  SizedBox(width: 112, child: entrance),
+                  const SizedBox(width: 8),
+                  Expanded(child: limits),
+                  remove,
+                ],
+              );
+            },
+          ),
+          if (displayError != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                displayError,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _rowErrors[index] != null
+                      ? AppTheme.red(context)
+                      : AppTheme.orange(context),
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: row.to,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'по кв.',
-                isDense: true,
-              ),
-            ),
-          ),
-          IconButton(
-            tooltip: 'Убрать строку',
-            onPressed: _busy || _rows.length == 1
-                ? null
-                : () => setState(() {
-                      _rows.removeAt(index).dispose();
-                    }),
-            icon: const Icon(Icons.close_rounded, size: 18),
-          ),
         ],
       ),
     );
@@ -545,13 +763,18 @@ class _EntranceAssignmentScreenState
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
+          Text(_resultSummary),
+          const SizedBox(height: 6),
           Text(
             _resultIsPreview
                 ? 'Подъезд будет проставлен: $updated. Оставлено как есть: '
-                    '$kept. Останутся без подъезда: $without.'
+                      '$kept. Останутся без подъезда: $without.'
                 : 'Подъезд проставлен: $updated. Оставлено как есть: $kept. '
-                    'Без подъезда: $without.',
-            style: TextStyle(fontSize: 12.5, color: cs.onSurface.withAlpha(185)),
+                      'Без подъезда: $without.',
+            style: TextStyle(
+              fontSize: 12.5,
+              color: cs.onSurface.withAlpha(185),
+            ),
           ),
           // ПОЧЕМУ НИЧЕГО НЕ ИЗМЕНИЛОСЬ — сразу под числами.
           //
@@ -577,13 +800,13 @@ class _EntranceAssignmentScreenState
                     ? null
                     : () {
                         setState(() => _overwrite = true);
-                        _lastWasAuto
-                            ? _auto(dryRun: _resultIsPreview)
-                            : _send(dryRun: _resultIsPreview);
+                        _run(auto: _lastWasAuto, previewOnly: true);
                       },
                 icon: const Icon(Icons.autorenew, size: 16),
-                label: const Text('Повторить с перезаписью',
-                    style: TextStyle(fontSize: 12)),
+                label: const Text(
+                  'Проверить с перезаписью',
+                  style: TextStyle(fontSize: 12),
+                ),
               ),
             ),
           ] else if (same > 0 && updated == 0) ...[
@@ -592,7 +815,9 @@ class _EntranceAssignmentScreenState
               'У всех $same помещений подъезд уже совпадает с расчётом — '
               'менять нечего.',
               style: TextStyle(
-                  fontSize: 12, color: cs.onSurface.withAlpha(165)),
+                fontSize: 12,
+                color: cs.onSurface.withAlpha(165),
+              ),
             ),
           ],
           if (byEntrance.isNotEmpty) ...[
@@ -614,16 +839,24 @@ class _EntranceAssignmentScreenState
           ],
           if (warnings.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text('Замечания (${warnings.length})',
-                style: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w600)),
+            Text(
+              'Замечания (${warnings.length})',
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             const SizedBox(height: 4),
             for (final w in warnings.take(20))
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
-                child: Text('• $w',
-                    style: TextStyle(
-                        fontSize: 11.5, color: cs.onSurface.withAlpha(170))),
+                child: Text(
+                  '• $w',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: cs.onSurface.withAlpha(170),
+                  ),
+                ),
               ),
           ],
         ],

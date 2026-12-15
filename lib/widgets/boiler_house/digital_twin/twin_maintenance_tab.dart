@@ -922,7 +922,7 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
   final _notesCtrl = TextEditingController();
   late String _taskType;
   int? _selectedUnitId;
-  String? _validationError;
+  bool _showValidation = false;
 
   @override
   void initState() {
@@ -947,24 +947,35 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
     super.dispose();
   }
 
+  int? get _hours => int.tryParse(_hoursCtrl.text.trim());
+  int? get _days => int.tryParse(_daysCtrl.text.trim());
+
+  String? _validate() {
+    if (_titleCtrl.text.trim().length < 2) {
+      return 'Укажите название регламентной работы (минимум 2 символа)';
+    }
+    if (_taskType == 'to_hours') {
+      if (_selectedUnitId == null) return 'Для учёта моточасов выберите агрегат';
+      final hours = _hours;
+      if (hours == null || hours <= 0 || hours > 100000) {
+        return 'Укажите интервал от 1 до 100 000 моточасов';
+      }
+    } else {
+      final days = _days;
+      if (days == null || days <= 0 || days > 3650) {
+        return 'Укажите периодичность от 1 до 3650 дней';
+      }
+    }
+    return null;
+  }
+
+  void _revalidate(String _) {
+    if (_showValidation) setState(() {});
+  }
+
   void _submit() {
-    final title = _titleCtrl.text.trim();
-    if (title.length < 2) {
-      setState(() => _validationError = 'Укажите название регламентной работы (минимум 2 символа)');
-      return;
-    }
-    final ih = int.tryParse(_hoursCtrl.text.trim());
-    final idays = int.tryParse(_daysCtrl.text.trim());
-    if (_taskType == 'to_hours' && _selectedUnitId == null) {
-      setState(() => _validationError = 'Для учёта моточасов выберите агрегат');
-      return;
-    }
-    if (_taskType == 'to_hours' && (ih == null || ih <= 0 || ih > 100000)) {
-      setState(() => _validationError = 'Укажите интервал от 1 до 100 000 моточасов');
-      return;
-    }
-    if (_taskType != 'to_hours' && (idays == null || idays <= 0 || idays > 3650)) {
-      setState(() => _validationError = 'Укажите периодичность от 1 до 3650 дней');
+    if (_validate() != null) {
+      setState(() => _showValidation = true);
       return;
     }
     final notes = _notesCtrl.text.trim();
@@ -973,9 +984,9 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
         equipmentUnitId: _selectedUnitId,
         componentId: widget.initialComponentId,
         taskType: _taskType,
-        title: title,
-        intervalHours: _taskType == 'to_hours' ? ih : null,
-        intervalDays: _taskType != 'to_hours' ? idays : null,
+        title: _titleCtrl.text.trim(),
+        intervalHours: _taskType == 'to_hours' ? _hours : null,
+        intervalDays: _taskType != 'to_hours' ? _days : null,
         notes: notes.isEmpty ? null : notes,
       ),
     );
@@ -1007,6 +1018,7 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
     final onSurface = Theme.of(context).colorScheme.onSurface;
+    final validationError = _showValidation ? _validate() : null;
 
     return IosDialogShell(
       maxWidth: 520,
@@ -1026,7 +1038,7 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (_validationError != null) ...[
+                  if (validationError != null) ...[
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       margin: const EdgeInsets.only(bottom: 12),
@@ -1041,7 +1053,7 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              _validationError!,
+                              validationError,
                               style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
@@ -1070,7 +1082,6 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                         HapticFeedback.selectionClick();
                         setState(() {
                           _taskType = v;
-                          _validationError = null;
                           if (v == 'verification' && _daysCtrl.text.isEmpty) {
                             _daysCtrl.text = '365';
                           } else if (v != 'to_hours' && _daysCtrl.text.isEmpty) {
@@ -1085,9 +1096,7 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                   const SizedBox(height: 12),
                   TextField(
                     controller: _titleCtrl,
-                    onChanged: (_) {
-                      if (_validationError != null) setState(() => _validationError = null);
-                    },
+                    onChanged: _revalidate,
                     decoration: _inputDec(context, 'Название работы (например, ТО-1 котла)'),
                   ),
                   if (widget.units.isNotEmpty && widget.initialComponentId == null) ...[
@@ -1112,12 +1121,14 @@ class _CreateMaintenanceTaskDialogState extends State<_CreateMaintenanceTaskDial
                   if (_taskType == 'to_hours')
                     TextField(
                       controller: _hoursCtrl,
+                      onChanged: _revalidate,
                       keyboardType: TextInputType.number,
                       decoration: _inputDec(context, 'Интервал наработки', suffix: 'ч'),
                     )
                   else
                     TextField(
                       controller: _daysCtrl,
+                      onChanged: _revalidate,
                       keyboardType: TextInputType.number,
                       decoration: _inputDec(context, 'Периодичность', suffix: 'дн.'),
                     ),

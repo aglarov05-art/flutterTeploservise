@@ -216,7 +216,7 @@ class ReportExporter {
       ['Охват плательщиков', '$paidAccounts из $count ЛС (${payersShare.toStringAsFixed(1)}%)'],
       ['Поступления / Начисления', '${cashflow.toStringAsFixed(1)}%'],
       ['Должников / Средний долг', '$debtorsCount ЛС — ${_m(avgDebtDebtor)} ₽'],
-      ['Хронических (6+ мес. / никогда)', '$chronicCount ЛС — ${_m(chronicSum)} ₽ (${chronicShare.toStringAsFixed(1)}%)'],
+      ['Хронический долг', '$chronicCount ЛС — ${_m(chronicSum)} ₽ (${chronicShare.toStringAsFixed(1)}% долга)'],
       if (courtCount > 0)
         ['Готово на судебный приказ', '$courtCount ЛС — ${_m(courtSum)} ₽'],
       if (sidCount > 0)
@@ -273,7 +273,7 @@ class ReportExporter {
   static pw.Widget _topHousesTable(Map<String, dynamic> r) {
     final houses = (r['top_houses'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     return pw.TableHelper.fromTextArray(
-      headers: ['#', 'Дом', 'ЛС', 'Тек.сбор', 'Охват', 'Хрон.%', 'Корр.', 'Суд', 'СИД ₽', 'Валовой долг'],
+      headers: ['#', 'Дом', 'ЛС', 'Тек.сбор', 'Охват', 'Хрон. долг, %', 'Корр.', 'Суд', 'СИД ₽', 'Валовой долг'],
       data: houses.asMap().entries.map((e) {
         final h = e.value;
         final cnt = (h['unique_accounts'] as num?)?.toInt() ?? (h['count'] as num?)?.toInt() ?? 0;
@@ -398,7 +398,7 @@ class ReportExporter {
     final periods = (r['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     final totals = monthlyIntervalTotals(periods);
     return pw.TableHelper.fromTextArray(
-      headers: ['Период', 'Стат.', 'Начисл.', 'Перер.', 'Корр.', 'Оплач.', 'Тек.сб%', 'Охв%', 'Δ долга', 'Хрон%'],
+      headers: ['Период', 'Стат.', 'Начисл.', 'Перер.', 'Корр.', 'Оплач.', 'Тек.сб%', 'Охв%', 'Δ долга', 'Хрон. долг, %'],
       data: [...periods.map((p) {
         final charged = (p['total_charged'] as num?)?.toDouble() ?? 0;
         final recalc = (p['total_recalc'] as num?)?.toDouble() ?? 0;
@@ -584,7 +584,7 @@ class ReportExporter {
       final pareto = (raw['pareto'] as Map?)?.cast<String, dynamic>() ?? {};
       notes.add(
         'Должников: ${raw['total_debtors'] ?? 0}   Валовой долг: ${_m(raw['gross_debt'] as num?)} ₽   '
-        'Хроники 6+: ${raw['chronic_debtors_count'] ?? 0} ЛС (${raw['chronic_debt_share'] ?? 0}%)   '
+        'Хронический долг · ${raw['chronic_debtors_count'] ?? 0} ЛС (${raw['chronic_debt_share'] ?? 0}% долга)   '
         'Топ-10%: ${pareto['top10_share_pct'] ?? 0}%',
       );
       if (raw['is_open_period'] == true) {
@@ -768,10 +768,10 @@ class ReportExporter {
       pw.Text(meta.join('   '), style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey700)),
       pw.SizedBox(height: 4),
       pw.TableHelper.fromTextArray(
-        headers: ['Дата', 'Время', 'Канал', 'ЛС', 'Плательщик', 'Услуга', 'Период', 'Сумма, ₽', 'Кассир / Источник'],
+        headers: ['Дата оплаты', 'Время записи', 'Канал', 'ЛС', 'Плательщик', 'Услуга', 'Период', 'Сумма, ₽', 'Кассир / Источник'],
         data: rows.map((x) => [
           x['date']?.toString() ?? '—',
-          x['time']?.toString() ?? '—',
+          paymentRegisterWhen(x, includeDate: false),
           x['channel_label']?.toString() ?? 'Касса',
           x['account_number']?.toString() ?? '—',
           x['fio']?.toString() ?? '—',
@@ -843,7 +843,7 @@ class ReportExporter {
   static pw.Widget _locationComparisonTable(Map<String, dynamic> r) {
     final items = (r['location_comparison'] as List?)?.cast<Map<String, dynamic>>() ?? [];
     return pw.TableHelper.fromTextArray(
-      headers: ['Дом', 'ЛС', 'Тек.сбор%', 'Охват%', 'Ср. долг, ₽', 'Долж.%', 'Хрон.%'],
+      headers: ['Дом', 'ЛС', 'Тек.сбор%', 'Охват%', 'Ср. долг, ₽', 'Долж.%', 'Хрон. долг, %'],
       data: items.map((h) {
         final coll = (h['collection'] as num?)?.toDouble() ?? 0;
         final payers = (h['payers_share'] as num?)?.toDouble() ?? 0;
@@ -914,7 +914,7 @@ class ReportExporter {
           buf.writeln(_csvRow(['Охват плательщиков %', (data['payers_share'] as num?)?.toDouble() ?? 0]));
           buf.writeln(_csvRow(['Поступления / Начисления %', (data['cashflow_ratio'] as num?)?.toDouble() ?? 0]));
           buf.writeln(_csvRow(['Должников', data['debtors_count'] ?? 0]));
-          buf.writeln(_csvRow(['Хронических (6+ мес.)', data['chronic_debtors_count'] ?? 0]));
+          buf.writeln(_csvRow(['ЛС с хроническим долгом', data['chronic_debtors_count'] ?? 0]));
           buf.writeln(_csvRow(['Хронический долг', (data['chronic_debt_sum'] as num?)?.toDouble() ?? 0]));
           if (((data['court_ready_count'] as num?)?.toInt() ?? 0) > 0) {
             buf.writeln(_csvRow(['Готово на суд. приказ (ЛС)', data['court_ready_count']]));
@@ -962,7 +962,7 @@ class ReportExporter {
               buf.writeln(_csvRow(['ЛС с корр. сальдо', d['accounts_with_adjustment_count']]));
             }
           }
-          buf.writeln(_csvRow(['Хронический долг %', d['chronic_debt_share'] ?? 0]));
+          buf.writeln(_csvRow(['Доля хронического долга, %', d['chronic_debt_share'] ?? 0]));
           if (((d['court_ready_count'] as num?)?.toInt() ?? 0) > 0) {
             buf.writeln(_csvRow(['Готово на суд. приказ (ЛС)', d['court_ready_count']]));
             buf.writeln(_csvRow(['Сумма на суд. приказ', d['court_ready_sum'] ?? 0]));
@@ -986,7 +986,7 @@ class ReportExporter {
         case 'top_houses':
           final houses = (r['top_houses'] as List?)?.cast<Map<String, dynamic>>() ?? [];
           buf.writeln(_csvCell('=== ТОП ДОМОВ ==='));
-          buf.writeln(_csvRow(['#', 'Дом', 'ЛС', 'Начислено', 'Оплачено', 'Корр. сальдо', 'Тек. сбор %', 'Охват %', 'Хроники %', 'Суд ЛС', 'Риск СИД', 'Валовой долг']));
+          buf.writeln(_csvRow(['#', 'Дом', 'ЛС', 'Начислено', 'Оплачено', 'Корр. сальдо', 'Тек. сбор %', 'Охват %', 'Доля хронического долга, %', 'Суд ЛС', 'Риск СИД', 'Валовой долг']));
           for (var i = 0; i < houses.length; i++) {
             final h = houses[i];
             buf.writeln(_csvRow([
@@ -1060,7 +1060,7 @@ class ReportExporter {
         case 'monthly_dynamics':
           final periods = (r['monthly_dynamics'] as List?)?.cast<Map<String, dynamic>>() ?? [];
           buf.writeln(_csvCell('=== ПОМЕСЯЧНАЯ ДИНАМИКА ==='));
-          buf.writeln(_csvRow(['Период', 'Статус', 'ЛС', 'Начало', 'Начислено', 'Перерасчёт', 'Корр. сальдо', 'Оплачено', 'Конец', 'Текущие', 'Старые долги', 'Авансы', 'Тек. сбор %', 'Охват %', 'Приток/Нач %', 'Δ долга', 'Хроники %']));
+          buf.writeln(_csvRow(['Период', 'Статус', 'ЛС', 'Начало', 'Начислено', 'Перерасчёт', 'Корр. сальдо', 'Оплачено', 'Конец', 'Текущие', 'Старые долги', 'Авансы', 'Тек. сбор %', 'Охват %', 'Приток/Нач %', 'Δ долга', 'Доля хронического долга, %']));
           for (final p in periods) {
             buf.writeln(_csvRow([
               p['period_label'] ?? p['period'],
@@ -1256,7 +1256,7 @@ class ReportExporter {
         case 'location_comparison':
           final items = (r['location_comparison'] as List?)?.cast<Map<String, dynamic>>() ?? [];
           buf.writeln(_csvCell('=== СРАВНЕНИЕ ДОМОВ ==='));
-          buf.writeln(_csvRow(['Дом', 'ЛС', 'Тек. собираемость %', 'Охват %', 'Ср. долг', 'Должников %', 'Хроники %']));
+          buf.writeln(_csvRow(['Дом', 'ЛС', 'Тек. собираемость %', 'Охват %', 'Ср. долг', 'Должников %', 'Доля хронического долга, %']));
           for (final h in items) {
             buf.writeln(_csvRow([
               h['name'],
@@ -1345,11 +1345,11 @@ class ReportExporter {
           final rows = (d['rows'] as List?)?.cast<Map<String, dynamic>>() ?? [];
           final srcLabel = _sourceCaption(d['source']?.toString());
           buf.writeln(_csvCell('=== РЕЕСТР ПЛАТЕЖЕЙ ($srcLabel) ==='));
-          buf.writeln(_csvRow(['Дата', 'Время', 'Канал', 'ЛС', 'Плательщик', 'Услуга', 'За период', 'Сумма', 'Кассир / Источник']));
+          buf.writeln(_csvRow(['Дата оплаты', 'Время записи', 'Канал', 'ЛС', 'Плательщик', 'Услуга', 'За период', 'Сумма', 'Кассир / Источник']));
           for (final x in rows) {
             buf.writeln(_csvRow([
               x['date'] ?? '',
-              x['time'] ?? '',
+              paymentRegisterWhen(x, includeDate: false),
               x['channel_label'] ?? 'Касса',
               x['account_number'] ?? '',
               x['fio'] ?? '',

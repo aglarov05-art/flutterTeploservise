@@ -97,6 +97,7 @@ class _ReceiptGenerationScreenState
   String? _selectedPeriod;
   List<String> _periods = [];
   Map<String, dynamic> _stats = {};
+  bool _statsFailed = false;
 
   List<Map<String, dynamic>> _orgs = [];
   Map<String, dynamic>? _selectedOrg;
@@ -316,6 +317,12 @@ class _ReceiptGenerationScreenState
 
   Future<void> _loadStats() async {
     final request = ++_statsRequest;
+    // Дом и месяц могли смениться. Нельзя подписывать новым выбором
+    // статистику предыдущего запроса даже на время ожидания.
+    setState(() {
+      _stats = {};
+      _statsFailed = false;
+    });
     try {
       final params = <String, dynamic>{};
       if (_selectedLocation != null) params['location_id'] = _selectedLocation!['id'];
@@ -324,16 +331,32 @@ class _ReceiptGenerationScreenState
       final resp = await ref
           .read(dioProvider)
           .get('/receipts/stats', queryParameters: params);
-      if (request == _statsRequest && mounted && resp.data is Map) {
-        setState(() => _stats = Map<String, dynamic>.from(resp.data as Map));
+      if (request != _statsRequest || !mounted) return;
+      final data = Map<String, dynamic>.from(resp.data as Map);
+      setState(() => _stats = data);
+    } catch (_) {
+      if (request == _statsRequest && mounted) {
+        setState(() => _statsFailed = true);
       }
-    } catch (_) {}
+    }
+  }
+
+  void _invalidatePreview() {
+    ++_batchRequest;
+    _batchLoading = false;
+    _previewRequested = false;
+    _batchItems = const [];
+    _batchInfoQrs = const [];
+    _batchError = null;
+    _previewPage = 1;
   }
 
   Future<void> _loadBatchPreview({bool silent = false}) async {
-    final request = ++_batchRequest;
     if (_generationType == 'by_house' && _selectedLocation == null) return;
-    if (_generationType == 'by_account' && _accountIdCtrl.text.trim().isEmpty) return;
+    if (_generationType == 'by_account' && _accountIdCtrl.text.trim().isEmpty) {
+      return;
+    }
+    final request = ++_batchRequest;
 
     setState(() {
       _previewRequested = true;
@@ -343,7 +366,7 @@ class _ReceiptGenerationScreenState
 
     try {
       final params = <String, dynamic>{
-        'per_page': _perPage,
+        'per_page': _effectivePerPage,
         'template': _selectedTemplate,
         'only_debtors': _generationType == 'by_house' && _onlyDebtors,
         if (_periodYmParam() != null) 'period': _periodYmParam(),
@@ -376,14 +399,20 @@ class _ReceiptGenerationScreenState
         _qrReady = data['qr_ready'] != false && data['qr_valid'] != false;
         _qrError = data['qr_error']?.toString();
         _previewPage = silent ? _previewPage.clamp(1, totalPages) : 1;
-        if (!silent || !_customPageRange) {
-          _pageFromCtrl.text = '1';
-          _pageToCtrl.text = '$totalPages';
-        } else {
-          final from = (int.tryParse(_pageFromCtrl.text) ?? 1).clamp(1, totalPages);
-          final to = (int.tryParse(_pageToCtrl.text) ?? totalPages).clamp(from, totalPages);
-          _pageFromCtrl.text = '$from';
-          _pageToCtrl.text = '$to';
+        if (_generationType == 'by_house' && items.isNotEmpty) {
+          if (!_customPageRange) {
+            _pageFromCtrl.text = '1';
+            _pageToCtrl.text = '$totalPages';
+          } else {
+            // Keep a manually chosen range, even when changing templates.
+            // Incomplete user input is validated before printing.
+            final from = int.tryParse(_pageFromCtrl.text.trim());
+            final to = int.tryParse(_pageToCtrl.text.trim());
+            if (from != null && to != null && from > 0 && to >= from) {
+              _pageFromCtrl.text = '${from.clamp(1, totalPages)}';
+              _pageToCtrl.text = '${to.clamp(1, totalPages)}';
+            }
+          }
         }
         _batchLoading = false;
       });
@@ -422,7 +451,7 @@ class _ReceiptGenerationScreenState
     final dio = ref.read(dioProvider);
     final params = <String, dynamic>{
       'template': _selectedTemplate,
-      'per_page': _perPage,
+      'per_page': _effectivePerPage,
       'orientation': _orientation,
       'cut_lines': _cutLines,
       if (_periodYmParam() != null) 'period': _periodYmParam(),
@@ -455,8 +484,15 @@ class _ReceiptGenerationScreenState
     if (_customPageRange) {
       final pf = int.tryParse(_pageFromCtrl.text.trim());
       final pt = int.tryParse(_pageToCtrl.text.trim());
-      if (pf == null || pt == null || pf < 1 || pt < pf) {
-        _showSnack('Проверьте диапазон страниц (например: с 1 по 5)', isError: true);
+      if (pf == null ||
+          pt == null ||
+          pf < 1 ||
+          pt < pf ||
+          (_totalPages > 0 && pt > _totalPages)) {
+        _showSnack(
+          'Проверьте диапазон страниц (например: с 1 по 5)',
+          isError: true,
+        );
         return null;
       }
       params['page_from'] = pf;
@@ -481,11 +517,13 @@ class _ReceiptGenerationScreenState
       _busyAction = 'print';
     });
     try {
-      final bytes = await _fetchPdfBytes();
-      if (bytes == null || !mounted) return;
       final (_, _, isLandscape) = _gridSpec();
       final fileName = _buildFilename();
-      final result = await ref.read(printServiceProvider).printPdf(
+      final bytes = await _fetchPdfBytes();
+      if (bytes == null || !mounted) return;
+      final result = await ref
+          .read(printServiceProvider)
+          .printPdf(
             bytes: bytes,
             jobName: fileName.replaceAll('.pdf', ''),
             fallbackFileName: fileName,
@@ -526,11 +564,12 @@ class _ReceiptGenerationScreenState
       _busyAction = 'download';
     });
     try {
+      final fileName = _buildFilename();
       final bytes = await _fetchPdfBytes();
       if (bytes == null || !mounted) return;
       final saved = await FileExportHelper.exportBytes(
         bytes: bytes,
-        fileName: _buildFilename(),
+        fileName: fileName,
         mimeType: 'application/pdf',
         subject: 'Квитанции ЖКУ',
       );
@@ -551,7 +590,7 @@ class _ReceiptGenerationScreenState
   String _buildFilename() {
     final base = _generationType == 'by_account'
         ? 'receipt_${_accountIdCtrl.text.trim()}'
-        : 'receipts_${_selectedLocation?['address'] ?? 'house'}_${_perPage}up';
+        : 'receipts_${_selectedLocation?['address'] ?? 'house'}_${_effectivePerPage}up';
     final safe = base.replaceAll(RegExp(r'[^\w\-. а-яА-ЯёЁ]'), '_');
     return '$safe.pdf';
   }
@@ -687,8 +726,13 @@ class _ReceiptGenerationScreenState
                   children: [
                     _buildConfigForm(context, showActionButtons: false),
                     const SizedBox(height: 12),
-                    _buildPaperSummaryCard(context),
-                    if (_batchItems.isNotEmpty) ...[
+                    if (_batchLoading)
+                      const LinearProgressIndicator()
+                    else if (_batchError != null)
+                      _previewError(context)
+                    else
+                      _buildPaperSummaryCard(context),
+                    if (_batchItems.isNotEmpty && !_batchLoading) ...[
                       const SizedBox(height: 10),
                       OutlinedButton.icon(
                         onPressed: _openMobilePreviewSheet,
@@ -723,6 +767,15 @@ class _ReceiptGenerationScreenState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (_statsFailed)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Не удалось обновить статистику'),
+            trailing: TextButton(
+              onPressed: _loadStats,
+              child: const Text('Повторить'),
+            ),
+          ),
         if (_stats.isNotEmpty) ...[
           _buildStatsCard(context),
           const SizedBox(height: 12),
@@ -743,12 +796,11 @@ class _ReceiptGenerationScreenState
                 onChanged: (v) {
                   setState(() {
                     _generationType = v;
-                    ++_batchRequest;
-                    _batchLoading = false;
-                    _previewRequested = false;
-                    _batchItems = const [];
-                    _batchError = null;
+                    _invalidatePreview();
                   });
+                  if (v == 'by_house' && _selectedLocation != null) {
+                    _loadBatchPreview();
+                  }
                 },
               ),
               const SizedBox(height: 12),
@@ -783,6 +835,15 @@ class _ReceiptGenerationScreenState
                   key: ValueKey('receipts_org_${_selectedOrg?['id']}'),
                   initialValue: _selectedOrg?['id'] as int?,
                   isExpanded: true,
+                  isDense: false,
+                  itemHeight: null,
+                  selectedItemBuilder: (_) => [
+                    for (final o in _orgs)
+                      if (o['id'] == _selectedOrg?['id'])
+                        Text(o['org_name']?.toString() ?? 'Без имени')
+                      else
+                        const SizedBox.shrink(),
+                  ],
                   decoration: const InputDecoration(
                     labelText: 'Организация (реквизиты QR)',
                     prefixIcon: Icon(Icons.business_rounded, size: 18),
@@ -792,10 +853,7 @@ class _ReceiptGenerationScreenState
                     for (final o in _orgs)
                       DropdownMenuItem<int>(
                         value: o['id'] as int,
-                        child: Text(
-                          o['org_name']?.toString() ?? 'Без имени',
-                          overflow: TextOverflow.ellipsis,
-                        ),
+                        child: Text(o['org_name']?.toString() ?? 'Без имени'),
                       ),
                   ],
                   onChanged: (v) {
@@ -825,7 +883,6 @@ class _ReceiptGenerationScreenState
                       _selectedLocation != null
                           ? '${_selectedLocation!['address']}'
                           : 'Выберите дом (${_allLocations.length})',
-                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: _selectedLocation != null
                             ? cs.onSurface
@@ -846,12 +903,16 @@ class _ReceiptGenerationScreenState
                           prefixIcon: Icon(Icons.credit_card_rounded, size: 18),
                           isDense: true,
                         ),
+                        onChanged: (_) => setState(_invalidatePreview),
                         onSubmitted: (_) => _loadBatchPreview(),
                       ),
                     ),
                     const SizedBox(width: 8),
                     FilledButton.tonal(
-                      onPressed: _batchLoading ? null : _loadBatchPreview,
+                      onPressed:
+                          _batchLoading || _accountIdCtrl.text.trim().isEmpty
+                          ? null
+                          : _loadBatchPreview,
                       child: const Text('Показать'),
                     ),
                   ],
@@ -865,6 +926,8 @@ class _ReceiptGenerationScreenState
                   key: ValueKey('receipts_tpl_$_selectedTemplate'),
                   initialValue: _selectedTemplate,
                   isExpanded: true,
+                  isDense: false,
+                  itemHeight: null,
                   decoration: const InputDecoration(
                     labelText: 'Шаблон квитанции',
                     prefixIcon: Icon(Icons.description_outlined, size: 18),
@@ -878,7 +941,6 @@ class _ReceiptGenerationScreenState
                           (t['description'] ?? '').toString().isNotEmpty
                               ? '${t['label'] ?? t['key']} — ${t['description']}'
                               : '${t['label'] ?? t['key']}',
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                   ],
@@ -887,12 +949,8 @@ class _ReceiptGenerationScreenState
                     setState(() {
                       _selectedTemplate = v;
                       _previewPage = 1;
-                      if (_batchItems.isNotEmpty) {
-                        _pageToCtrl.text =
-                            '${(_batchItems.length / _effectivePerPage).ceil()}';
-                      }
                     });
-                    if (_batchItems.isNotEmpty) _loadBatchPreview();
+                    if (_previewRequested) _loadBatchPreview();
                   },
                 ),
                 const SizedBox(height: 6),
@@ -941,19 +999,24 @@ class _ReceiptGenerationScreenState
                   for (final n in const [1, 2, 4, 6, 8])
                     ChoiceChip(
                       key: Key('receipts_nup_$n'),
-                      selected: _perPage == n,
-                      label: Text('$n на лист', style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
-                      onSelected: (_) {
-                        setState(() {
-                          _perPage = n;
-                          _previewPage = 1;
-                          if (_batchItems.isNotEmpty) {
-                            _pageToCtrl.text = '${(_batchItems.length / n).ceil()}';
-                          }
-                        });
-                        _savePrintPrefs();
-                        if (_batchItems.isNotEmpty) _loadBatchPreview();
-                      },
+                      selected: _effectivePerPage == n,
+                      label: Text(
+                        '$n на лист',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onSelected: _selectedTemplate == 'compact' && n == 1
+                          ? null
+                          : (_) {
+                              setState(() {
+                                _perPage = n;
+                                _previewPage = 1;
+                              });
+                              _savePrintPrefs();
+                              if (_previewRequested) _loadBatchPreview();
+                            },
                     ),
                 ],
               ),
@@ -1062,12 +1125,17 @@ class _ReceiptGenerationScreenState
 
   Widget _actionButtonsRow(BuildContext context) {
     final green = AppTheme.green(context);
+    final blocked =
+        _busy ||
+        _refreshing ||
+        _batchLoading ||
+        (_generationType == 'by_account' && _batchItems.isEmpty);
     return Row(
       children: [
         Expanded(
           child: FilledButton.icon(
             key: const Key('receipts_print_btn'),
-            onPressed: (_busy || _refreshing || _batchLoading) ? null : _handlePrintBatch,
+            onPressed: blocked ? null : _handlePrintBatch,
             style: FilledButton.styleFrom(
               backgroundColor: green,
               padding: const EdgeInsets.symmetric(vertical: 13),
@@ -1086,7 +1154,7 @@ class _ReceiptGenerationScreenState
         Expanded(
           child: OutlinedButton.icon(
             key: const Key('receipts_download_pdf_btn'),
-            onPressed: (_busy || _refreshing || _batchLoading) ? null : _handleDownloadPdf,
+            onPressed: blocked ? null : _handleDownloadPdf,
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 13),
             ),
@@ -1140,6 +1208,10 @@ class _ReceiptGenerationScreenState
               ),
             ],
           ),
+          if (count > 0 && _generationType == 'by_account')
+            Text(
+              'Л/С ${_accountIdCtrl.text.trim()} · ${_selectedPeriod == null ? 'Текущий период' : formatPeriodRu(_selectedPeriod)}',
+            ),
           if (count > 0)
             ReviewStatusBadge(
               label: _qrReady ? 'QR готов (ГОСТ)' : (_qrError ?? 'Заполните реквизиты QR'),
@@ -1151,6 +1223,17 @@ class _ReceiptGenerationScreenState
       ),
     );
   }
+
+  Widget _previewError(BuildContext context) => IosEmptyState(
+    icon: Icons.error_outline_rounded,
+    iconColor: AppTheme.red(context),
+    title: 'Не удалось загрузить предпросмотр',
+    subtitle: _batchError!,
+    action: FilledButton.tonal(
+      onPressed: _loadBatchPreview,
+      child: const Text('Повторить'),
+    ),
+  );
 
   Widget _buildRightPreviewPanel(
     BuildContext context, {
@@ -1168,31 +1251,21 @@ class _ReceiptGenerationScreenState
           child: _batchLoading
               ? const Center(child: CircularProgressIndicator())
               : _batchError != null
-                  ? Center(
-                      child: IosEmptyState(
-                        icon: Icons.error_outline_rounded,
-                        iconColor: AppTheme.red(context),
-                        title: 'Не удалось загрузить предпросмотр',
-                        subtitle: _batchError!,
-                        action: FilledButton.tonal(
-                          onPressed: _loadBatchPreview,
-                          child: const Text('Повторить'),
-                        ),
-                      ),
-                    )
-                  : _batchItems.isEmpty
-                      ? const IosEmptyState(
-                          icon: Icons.receipt_long_rounded,
-                          title: 'Нет квитанций для предпросмотра',
-                          subtitle: 'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
-                        )
-                      : PrintPreviewPane(
-                          aspectRatio: aspect,
-                          currentPage: _previewPage,
-                          totalPages: _totalPages,
-                          onPageChanged: onPageChanged,
-                          sheetChild: _buildNupSheetWidget(cols, rows),
-                        ),
+              ? SingleChildScrollView(child: _previewError(context))
+              : _batchItems.isEmpty
+              ? const IosEmptyState(
+                  icon: Icons.receipt_long_rounded,
+                  title: 'Нет квитанций для предпросмотра',
+                  subtitle:
+                      'Выберите дом или укажите Л/С слева, чтобы увидеть раскладку на листах А4.',
+                )
+              : PrintPreviewPane(
+                  aspectRatio: aspect,
+                  currentPage: _previewPage,
+                  totalPages: _totalPages,
+                  onPageChanged: onPageChanged,
+                  sheetChild: _buildNupSheetWidget(cols, rows),
+                ),
         ),
       ],
     );
@@ -1460,38 +1533,65 @@ class _ReceiptGenerationScreenState
     return IosGlassCard(
       tintColor: accent,
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 10),
-      child: Row(
-        children: [
-          _statCol(context, '$total', 'Всего Л/С', accent),
-          Container(width: 0.75, height: 34, color: AppTheme.glassBorder(context)),
-          _statCol(context, '$withDebt', 'С долг.', orange),
-          Container(width: 0.75, height: 34, color: AppTheme.glassBorder(context)),
-          _statCol(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final debt = _statCol(
             context,
             formatRub(totalDebt, trimZeroCents: true),
             'Общий долг',
             totalDebt > 0 ? red : AppTheme.green(context),
-          ),
-        ],
+          );
+          final narrow = constraints.maxWidth < 480;
+          final counters = Row(
+            children: [
+              Expanded(child: _statCol(context, '$total', 'Всего Л/С', accent)),
+              Container(
+                width: 0.75,
+                height: 34,
+                color: AppTheme.glassBorder(context),
+              ),
+              Expanded(
+                child: _statCol(context, '$withDebt', 'С долг.', orange),
+              ),
+              if (!narrow) ...[
+                Container(
+                  width: 0.75,
+                  height: 34,
+                  color: AppTheme.glassBorder(context),
+                ),
+                Expanded(flex: 2, child: debt),
+              ],
+            ],
+          );
+          return narrow
+              ? Column(children: [counters, const Divider(height: 16), debt])
+              : counters;
+        },
       ),
     );
   }
 
   Widget _statCol(BuildContext context, String val, String label, Color color) {
     final cs = Theme.of(context).colorScheme;
-    return Expanded(
-      child: Column(
-        children: [
-          Text(
+    return Column(
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
             val,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w800),
+            style: TextStyle(
+              color: color,
+              fontSize: 16,
+              fontWeight: FontWeight.w800,
+            ),
           ),
-          const SizedBox(height: 2),
-          Text(label, style: TextStyle(color: cs.onSurface.withAlpha(140), fontSize: 11)),
-        ],
-      ),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          label,
+          style: TextStyle(color: cs.onSurface.withAlpha(140), fontSize: 11),
+        ),
+      ],
     );
   }
 }

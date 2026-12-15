@@ -25,6 +25,7 @@ import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/meter_number.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
+import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import '../../widgets/month_year_picker_dialog.dart';
 
@@ -382,14 +383,23 @@ class _MeterBulkReadingsScreenState
     return KeyEventResult.ignored;
   }
 
-  ({MeterNumber? totalDelta, String? error}) _evalRow(
+  ({MeterNumber? totalDelta, String? error, bool isDecreased}) _evalRow(
     MeterBulkSheetRow row,
     _BulkRowEditors ed,
   ) {
     final raw1 = ed.t1.text.trim();
-    if (raw1.isEmpty) return (totalDelta: null, error: null);
+    final raw2Check = row.tariffCount >= 2 ? ed.t2.text.trim() : '';
+    final raw3Check = row.tariffCount >= 3 ? ed.t3.text.trim() : '';
+    if (raw1.isEmpty) {
+      if (raw2Check.isNotEmpty || raw3Check.isNotEmpty) {
+        return (totalDelta: null, error: 'Заполните Т1', isDecreased: false);
+      }
+      return (totalDelta: null, error: null, isDecreased: false);
+    }
     final v1 = MeterNumber.tryParse(raw1);
-    if (v1 == null) return (totalDelta: null, error: 'Неверный формат Т1');
+    if (v1 == null) {
+      return (totalDelta: null, error: 'Неверный формат Т1', isDecreased: false);
+    }
 
     final coeff = row.resource == 'electricity'
         ? MeterNumber.tryParse(row.transformationCoeff, maxFrac: 2)
@@ -409,9 +419,17 @@ class _MeterBulkReadingsScreenState
 
       if (row.tariffCount >= 2) {
         final raw2 = ed.t2.text.trim();
-        if (raw2.isEmpty) return (totalDelta: null, error: 'Заполните Т2');
+        if (raw2.isEmpty) {
+          return (totalDelta: null, error: 'Заполните Т2', isDecreased: false);
+        }
         final v2 = MeterNumber.tryParse(raw2);
-        if (v2 == null) return (totalDelta: null, error: 'Неверный формат Т2');
+        if (v2 == null) {
+          return (
+            totalDelta: null,
+            error: 'Неверный формат Т2',
+            isDecreased: false
+          );
+        }
         final d2 = MeterNumber.computeDelta(
           previous: MeterNumber.tryParse(row.previous?.valueT2),
           current: v2,
@@ -425,9 +443,17 @@ class _MeterBulkReadingsScreenState
 
       if (row.tariffCount >= 3) {
         final raw3 = ed.t3.text.trim();
-        if (raw3.isEmpty) return (totalDelta: null, error: 'Заполните Т3');
+        if (raw3.isEmpty) {
+          return (totalDelta: null, error: 'Заполните Т3', isDecreased: false);
+        }
         final v3 = MeterNumber.tryParse(raw3);
-        if (v3 == null) return (totalDelta: null, error: 'Неверный формат Т3');
+        if (v3 == null) {
+          return (
+            totalDelta: null,
+            error: 'Неверный формат Т3',
+            isDecreased: false
+          );
+        }
         final d3 = MeterNumber.computeDelta(
           previous: MeterNumber.tryParse(row.previous?.valueT3),
           current: v3,
@@ -439,10 +465,57 @@ class _MeterBulkReadingsScreenState
         if (d3 != null) sum = sum == null ? d3 : sum + d3;
       }
     } on MeterDeltaError catch (e) {
-      return (totalDelta: null, error: e.message);
+      return (
+        totalDelta: null,
+        error: e.message,
+        isDecreased: e.code == MeterDeltaErrorCode.decreased,
+      );
     }
 
-    return (totalDelta: sum, error: null);
+    return (totalDelta: sum, error: null, isDecreased: false);
+  }
+
+  Future<void> _openIndividualReading(
+    MeterBulkSheetRow row,
+    _BulkRowEditors ed,
+  ) async {
+    try {
+      final meter = await ref.read(meterServiceProvider).getMeter(row.meterId);
+      if (!mounted) return;
+      MeterResourceModel? res;
+      for (final r in meter.resources) {
+        if (r.id == row.meterResourceId || r.resource == row.resource) {
+          res = r;
+          break;
+        }
+      }
+      final saved = await showMeterReadingSheet(
+        context,
+        meter: meter,
+        initialResource: res,
+        source: 'api',
+      );
+      if (!mounted || saved == null) return;
+      setState(() {
+        ed.initialT1 = saved.valueT1;
+        ed.initialT2 = saved.valueT2 ?? '';
+        ed.initialT3 = saved.valueT3 ?? '';
+        ed.t1.text = ed.initialT1;
+        ed.t2.text = ed.initialT2;
+        ed.t3.text = ed.initialT3;
+        ed.serverError = null;
+        ed.conflicts.clear();
+        ed.justSaved = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(extractMeterError(e).message),
+          backgroundColor: AppTheme.red(context),
+        ),
+      );
+    }
   }
 
   Future<void> _saveBulk() async {
@@ -452,17 +525,30 @@ class _MeterBulkReadingsScreenState
     final items = <Map<String, dynamic>>[];
     final resIdsSent = <int>[];
     final sent = <int, (String, String, String)>{};
+    var skippedIncomplete = 0;
 
     for (final row in sheet.rows) {
       final ed = _editors[row.meterResourceId];
-      if (ed == null || !ed.isDirty || ed.t1.text.trim().isEmpty) continue;
+      if (ed == null || !ed.isDirty) continue;
+      if (ed.t1.text.trim().isEmpty) {
+        ed.serverError = 'Заполните Т1';
+        skippedIncomplete++;
+        continue;
+      }
       final v1 = MeterNumber.tryParse(ed.t1.text);
       if (v1 == null) {
         ed.serverError = 'Неверный формат Т1';
+        skippedIncomplete++;
         continue;
       }
       final v2 = row.tariffCount >= 2 ? MeterNumber.tryParse(ed.t2.text) : null;
       final v3 = row.tariffCount >= 3 ? MeterNumber.tryParse(ed.t3.text) : null;
+      if ((row.tariffCount >= 2 && v2 == null) ||
+          (row.tariffCount >= 3 && v3 == null)) {
+        ed.serverError = _evalRow(row, ed).error ?? 'Проверьте все тарифы';
+        skippedIncomplete++;
+        continue;
+      }
       items.add({
         'meter_id': row.meterId,
         'meter_resource_id': row.meterResourceId,
@@ -480,6 +566,16 @@ class _MeterBulkReadingsScreenState
 
     if (items.isEmpty) {
       setState(() {});
+      if (skippedIncomplete > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Нет готовых строк для сохранения · не заполнены до конца: $skippedIncomplete',
+            ),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      }
       return;
     }
 
@@ -544,9 +640,10 @@ class _MeterBulkReadingsScreenState
         SnackBar(
           content: Text(
             'Сохранено: ${result.savedCount}'
-            '${result.errorCount > 0 ? ', с ошибками: ${result.errorCount}' : ''}',
+            '${result.errorCount > 0 ? ', ошибок: ${result.errorCount}' : ''}'
+            '${skippedIncomplete > 0 ? ', пропущено неполных: $skippedIncomplete' : ''}',
           ),
-          backgroundColor: result.errorCount > 0
+          backgroundColor: (result.errorCount > 0 || skippedIncomplete > 0)
               ? AppTheme.orange(context)
               : AppTheme.green(context),
         ),
@@ -564,107 +661,146 @@ class _MeterBulkReadingsScreenState
     }
   }
 
+  Future<void> _confirmExit() async {
+    if (_saving) return;
+    final canEdit = ref.read(permissionStateProvider).hasPermission(PermissionKey.meterReadings);
+    final action = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        scrollable: true,
+        title: const Text('Сохранить показания?'),
+        content: const Text('В ведомости есть несохранённые изменения.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Остаться'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, 'discard'),
+            style: TextButton.styleFrom(foregroundColor: AppTheme.red(ctx)),
+            child: const Text('Выйти без сохранения'),
+          ),
+          if (canEdit)
+            FilledButton(
+              onPressed: _canSave && _dirtyCount > 0
+                  ? () => Navigator.pop(ctx, 'save')
+                  : null,
+              child: const Text('Сохранить и выйти'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'save') {
+      if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.meterReadings)) return;
+      await _saveBulk();
+      // После частичного сохранения или правок во время запроса остаёмся здесь.
+      if (!mounted || _editors.values.any((ed) => ed.isDirty)) return;
+    }
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final perms = ref.watch(permissionStateProvider);
     final canReadings = perms.hasPermission(PermissionKey.meterReadings);
     final dirty = _dirtyCount;
-
-    final compactBar = MediaQuery.sizeOf(context).width < 480;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          compactBar ? 'Ведомость' : 'Ведомость показаний',
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          const MeterHelpButton(initialSection: MeterHelpSection.readings),
-          if (canReadings)
-            Padding(
-              padding: EdgeInsets.only(right: compactBar ? 8 : 12),
-              child: FilledButton.icon(
-                key: const Key('bulk_save_btn'),
-                onPressed: (_canSave && dirty > 0) ? _saveBulk : null,
-                icon: _saving
-                    ? const SizedBox(
-                        width: 15,
-                        height: 15,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
+    final compactBar = MediaQuery.sizeOf(context).width < 560;
+    final save = _canSave && dirty > 0 ? _saveBulk : null;
+    final saveIcon = _saving
+        ? const SizedBox(
+            width: 15, height: 15,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          )
+        : const Icon(Icons.save_rounded, size: 18);
+    return PopScope(
+      canPop: !_saving && !_editors.values.any((ed) => ed.isDirty),
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(compactBar ? 'Ведомость' : 'Ведомость показаний'),
+          actions: [
+            const MeterHelpButton(initialSection: MeterHelpSection.readings),
+            if (canReadings)
+              Padding(
+                padding: EdgeInsets.only(right: compactBar ? 8 : 12),
+                child: compactBar
+                    ? IconButton.filled(
+                        key: const Key('bulk_save_btn'),
+                        onPressed: save,
+                        tooltip: 'Сохранить показания ($dirty)',
+                        icon: Badge.count(
+                          count: dirty, isLabelVisible: dirty > 0, child: saveIcon,
                         ),
                       )
-                    : const Icon(Icons.save_rounded, size: 17),
-                label: Text(
-                  dirty > 0
-                      ? 'Сохранить ($dirty)'
-                      : (compactBar ? 'Сохранить' : 'Сохранить ведомость'),
-                ),
+                    : FilledButton.icon(
+                        key: const Key('bulk_save_btn'),
+                        onPressed: save,
+                        icon: saveIcon,
+                        label: Text(dirty > 0 ? 'Сохранить ($dirty)' : 'Сохранить ведомость'),
+                      ),
               ),
-            ),
-        ],
-      ),
-      body: Center(
-        child: IosAdaptiveBody(
-          child: Column(
-            children: [
-              _buildToolbar(),
-              if (_refreshing) const LinearProgressIndicator(),
-              if (_houseRemoved)
-                Text('Дом больше недоступен. Черновик показаний не отправлен.',
-                    style: TextStyle(color: AppTheme.red(context))),
-              if (_refreshFailed)
-                TextButton.icon(
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Ведомость изменилась. Повторить загрузку'),
-                  onPressed: _requestRefresh,
-                ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: MeterFieldHint(
-                    'Клавиатура: Tab — следующий тариф · Enter или ↓ — следующая квартира · ↑ — вверх · Кнопка «Сохранить» запишет только изменённые строки (с оранжевой точкой), а ошибочные строки останутся подсвечены для исправления.',
-                    padding: EdgeInsets.zero,
+          ],
+        ),
+        body: Center(
+          child: IosAdaptiveBody(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: 28),
+              children: [
+                _buildToolbar(),
+                if (_refreshing) const LinearProgressIndicator(),
+                if (_houseRemoved)
+                  Text('Дом больше недоступен. Черновик показаний не отправлен.',
+                      style: TextStyle(color: AppTheme.red(context))),
+                if (_refreshFailed)
+                  TextButton.icon(
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Ведомость изменилась. Повторить загрузку'),
+                    onPressed: _requestRefresh,
                   ),
-                ),
-              ),
-              Expanded(
-                child: _loadingLocations || _loadingSheet
-                    ? const Center(child: CircularProgressIndicator())
-                    : _error != null
-                        ? IosEmptyState(
-                            icon: Icons.error_outline_rounded,
-                            iconColor: AppTheme.red(context),
-                            title: 'Не удалось загрузить ведомость',
-                            subtitle: _error!,
-                            action: FilledButton(
-                              onPressed: _locations.isEmpty ? _loadLocations : _loadSheet,
-                              child: const Text('Повторить'),
-                            ),
-                          )
-                        : _sheet == null || _sheet!.rows.isEmpty
-                            ? const IosEmptyState(
-                                icon: Icons.speed_rounded,
-                                iconColor: Colors.blueGrey,
-                                title: 'Нет приборов учёта',
-                                subtitle:
-                                    'По выбранному дому и режиму активные приборы не найдены',
-                              )
-                            : ListView(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 4, 16, 28),
-                                children: [
-                                  if (_sheet!.balance.isNotEmpty) ...[
-                                    _buildBalanceCard(_sheet!.balance),
-                                    const SizedBox(height: 12),
-                                  ],
-                                  _buildRowsCard(_sheet!.rows, canReadings),
-                                ],
-                              ),
-              ),
-            ],
+                if (_loadingLocations || _loadingSheet)
+                  const Center(child: CircularProgressIndicator())
+                else if (_error != null)
+                  IosEmptyState(
+                    icon: Icons.error_outline_rounded,
+                    iconColor: AppTheme.red(context),
+                    title: 'Не удалось загрузить ведомость',
+                    subtitle: _error!,
+                    action: FilledButton(
+                      onPressed: _locations.isEmpty ? _loadLocations : _loadSheet,
+                      child: const Text('Повторить'),
+                    ),
+                  )
+                else if (_sheet == null || _sheet!.rows.isEmpty)
+                  const IosEmptyState(
+                    icon: Icons.speed_rounded,
+                    iconColor: Colors.blueGrey,
+                    title: 'Нет приборов учёта',
+                    subtitle: 'По выбранному дому и режиму активные приборы не найдены',
+                  )
+                else ...[
+                  if (canReadings)
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
+                      child: MeterFieldHint(
+                        'Клавиатура: Enter или Tab — следующий тариф (для 1 тарифа Enter переходит к следующей квартире) · ↓ / ↑ — переход по квартирам.',
+                        padding: EdgeInsets.zero,
+                      ),
+                    ),
+                  if (_sheet!.balance.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: _buildBalanceCard(_sheet!.balance),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                    child: _buildRowsCard(_sheet!.rows, canReadings),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),
@@ -886,185 +1022,146 @@ class _MeterBulkReadingsScreenState
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          // ── Левая колонка: кв / ЛС / ПУ / прошлое ──
-                          Expanded(
-                            flex: 3,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                      LayoutBuilder(builder: (ctx, constraints) {
+                        final compact = constraints.maxWidth < 610;
+                        final details = Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 2,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 2,
-                                  crossAxisAlignment: WrapCrossAlignment.center,
-                                  children: [
-                                    if (ed.isDirty)
-                                      Container(
-                                        width: 8,
-                                        height: 8,
-                                        decoration: BoxDecoration(
-                                          color: orange,
-                                          shape: BoxShape.circle,
-                                        ),
-                                      ),
-                                    Text(
-                                      row.apartment != null
-                                          ? 'кв. ${row.apartment}'
-                                          : (row.meterKind == 'collective'
-                                              ? 'ОДПУ'
-                                              : 'Л/С ${row.accountNumber ?? '—'}'),
-                                      style: const TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                                if (ed.isDirty)
+                                  Container(
+                                    width: 8,
+                                    height: 8,
+                                    decoration: BoxDecoration(
+                                      color: orange,
+                                      shape: BoxShape.circle,
                                     ),
-                                    Text(
-                                      '${MeterUiHelper.resourceShortLabel(row.resource)} № ${row.serialNumber}',
-                                      style: TextStyle(
-                                        fontSize: 12.5,
-                                        color: MeterUiHelper.resourceColor(
-                                          row.resource,
-                                        ),
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    if (row.verificationStatus == 'expired' ||
-                                        row.verificationStatus == 'expiring')
-                                      MeterVerificationBadge(
-                                        status: row.verificationStatus,
-                                        daysLeft: row.daysUntilVerification,
-                                        compact: true,
-                                      ),
-                                  ],
-                                ),
-                                const SizedBox(height: 2),
+                                  ),
                                 Text(
-                                  row.previous != null
-                                      ? 'Прошлое: ${row.previous!.formatValuesSummary(tariffCount: row.tariffCount)} $unit'
-                                      : 'Прошлого нет',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: cs.onSurface.withAlpha(150),
+                                  row.apartment != null
+                                      ? 'кв. ${row.apartment}'
+                                      : (row.meterKind == 'collective'
+                                          ? 'ОДПУ'
+                                          : 'Л/С ${row.accountNumber ?? '—'}'),
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
                                   ),
                                 ),
+                                Text(
+                                  '${MeterUiHelper.resourceShortLabel(row.resource)} № ${row.serialNumber}',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    color: MeterUiHelper.resourceColor(
+                                      row.resource,
+                                    ),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (row.verificationStatus == 'expired' ||
+                                    row.verificationStatus == 'expiring')
+                                  MeterVerificationBadge(
+                                    status: row.verificationStatus,
+                                    daysLeft: row.daysUntilVerification,
+                                    compact: true,
+                                  ),
                               ],
                             ),
-                          ),
-                          const SizedBox(width: 8),
-
-                          // ── Поля ввода Т1 / Т2 / Т3 ──
-                          SizedBox(
-                            width: row.tariffCount > 1 ? 95 : 120,
-                            child: TextField(
-                              key: Key('bulk_input_t1_${row.meterResourceId}'),
-                              controller: ed.t1,
-                              focusNode: ed.focusT1,
-                              enabled: canReadings,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
+                            const SizedBox(height: 2),
+                            Text(
+                              row.previous != null
+                                  ? 'Прошлое: ${row.previous!.formatValuesSummary(tariffCount: row.tariffCount)} $unit'
+                                  : 'Прошлого нет',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: cs.onSurface.withAlpha(150),
                               ),
-                              textInputAction: row.tariffCount > 1
+                            ),
+                          ],
+                        );
+                        final status = Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            if (eval.totalDelta != null && errText == null)
+                              Text(
+                                'Δ ${eval.totalDelta!.toDisplayString()}',
+                                key: Key('bulk_delta_${row.meterResourceId}'),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: green,
+                                ),
+                              ),
+                            if (ed.justSaved)
+                              Text(
+                                '✓ Сохранено',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: green,
+                                ),
+                              ),
+                          ],
+                        );
+                        final fields = <Widget>[
+                          for (var tariff = 1; tariff <= row.tariffCount.clamp(1, 3); tariff++)
+                            TextField(
+                              key: Key('bulk_input_t${tariff}_${row.meterResourceId}'),
+                              controller: [ed.t1, ed.t2, ed.t3][tariff - 1],
+                              focusNode: [ed.focusT1, ed.focusT2, ed.focusT3][tariff - 1],
+                              enabled: canReadings,
+                              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                              textInputAction: tariff < row.tariffCount
                                   ? TextInputAction.next
                                   : TextInputAction.done,
                               onSubmitted: (_) {
-                                if (row.tariffCount >= 2) {
-                                  ed.focusT2.requestFocus();
+                                if (tariff < row.tariffCount && tariff < 3) {
+                                  [ed.focusT2, ed.focusT3][tariff - 1].requestFocus();
                                 } else {
                                   _focusRow(i + 1);
                                 }
                               },
                               decoration: InputDecoration(
-                                labelText: row.tariffCount > 1 ? 'Т1' : 'Показание',
+                                labelText: row.tariffCount > 1 ? 'Т$tariff' : 'Показание',
                                 isDense: true,
                                 border: const OutlineInputBorder(),
                               ),
                             ),
-                          ),
-                          if (row.tariffCount >= 2) ...[
-                            const SizedBox(width: 6),
-                            SizedBox(
-                              width: 90,
-                              child: TextField(
-                                key: Key('bulk_input_t2_${row.meterResourceId}'),
-                                controller: ed.t2,
-                                focusNode: ed.focusT2,
-                                enabled: canReadings,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                  decimal: true,
-                                ),
-                                onSubmitted: (_) {
-                                  if (row.tariffCount >= 3) {
-                                    ed.focusT3.requestFocus();
-                                  } else {
-                                    _focusRow(i + 1);
-                                  }
-                                },
-                                decoration: const InputDecoration(
-                                  labelText: 'Т2',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                            ),
+                        ];
+                        if (compact) {
+                          final width = constraints.maxWidth;
+                          final columns = (width / 112).floor().clamp(1, fields.length);
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              details,
+                              const SizedBox(height: 10),
+                              Wrap(spacing: 8, runSpacing: 10, children: [
+                                for (final field in fields)
+                                  SizedBox(
+                                    width: (width - 8 * (columns - 1)) / columns,
+                                    child: field,
+                                  ),
+                              ]),
+                              if (ed.justSaved || eval.totalDelta != null)
+                                Padding(padding: const EdgeInsets.only(top: 6), child: status),
+                            ],
+                          );
+                        }
+                        return Row(children: [
+                          Expanded(child: details),
+                          for (final field in fields) ...[
+                            const SizedBox(width: 8),
+                            SizedBox(width: fields.length == 1 ? 120 : 96, child: field),
                           ],
-                          if (row.tariffCount >= 3) ...[
-                            const SizedBox(width: 6),
-                            SizedBox(
-                              width: 90,
-                              child: TextField(
-                                key: Key('bulk_input_t3_${row.meterResourceId}'),
-                                controller: ed.t3,
-                                focusNode: ed.focusT3,
-                                enabled: canReadings,
-                                keyboardType:
-                                    const TextInputType.numberWithOptions(
-                                  decimal: true,
-                                ),
-                                onSubmitted: (_) => _focusRow(i + 1),
-                                decoration: const InputDecoration(
-                                  labelText: 'Т3',
-                                  isDense: true,
-                                  border: OutlineInputBorder(),
-                                ),
-                              ),
-                            ),
-                          ],
-
-                          // ── Живой Δ / статус ──
                           const SizedBox(width: 8),
-                          SizedBox(
-                            width: 86,
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                if (eval.totalDelta != null && errText == null)
-                                  Text(
-                                    'Δ ${eval.totalDelta!.toDisplayString()}',
-                                    key: Key('bulk_delta_${row.meterResourceId}'),
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: green,
-                                    ),
-                                  ),
-                                if (ed.justSaved)
-                                  Text(
-                                    '✓ Сохранено',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
-                                      color: green,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                          SizedBox(width: 90, child: status),
+                        ]);
+                      }),
                       if (ed.conflicts.isNotEmpty)
                         Wrap(
                           crossAxisAlignment: WrapCrossAlignment.center,
@@ -1084,13 +1181,43 @@ class _MeterBulkReadingsScreenState
                       if (errText != null)
                         Padding(
                           padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            errText,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: red,
-                              fontWeight: FontWeight.w600,
-                            ),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Text(
+                                errText,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: red,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (canReadings &&
+                                  (eval.isDecreased ||
+                                      errText.toLowerCase().contains('меньше')))
+                                TextButton.icon(
+                                  key: Key(
+                                      'bulk_rollover_btn_${row.meterResourceId}'),
+                                  onPressed: () =>
+                                      _openIndividualReading(row, ed),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8, vertical: 2),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(Icons.replay_rounded,
+                                      size: 14),
+                                  label: const Text(
+                                    'Переход через 0 → ввод вручную',
+                                    style: TextStyle(fontSize: 11.5),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                     ],

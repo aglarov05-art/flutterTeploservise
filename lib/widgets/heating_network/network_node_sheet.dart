@@ -72,6 +72,7 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
   late List<AbrisItem> _abris;
 
   bool _loadingPhotos = false;
+  bool _documentsFailed = false;
   bool _uploadingPhoto = false;
   bool _uploadingAct = false;
   List<HeatingNetworkPhotoModel> _photos = const [];
@@ -196,11 +197,13 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
       final list = await ref.read(heatingNetworkServiceProvider).listNodePhotos(nid);
       if (mounted && request == _photosRequest) {
         setState(() {
+          _documentsFailed = false;
           _photos = list.where((p) => p.documentType != NetworkDocumentType.balanceAct).toList();
           _balanceActs = list.where((p) => p.documentType == NetworkDocumentType.balanceAct).toList();
         });
       }
     } catch (_) {
+      if (mounted && request == _photosRequest) setState(() => _documentsFailed = true);
     } finally {
       if (mounted && request == _photosRequest) setState(() => _loadingPhotos = false);
     }
@@ -1209,7 +1212,9 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  'Граница БП / ЭО и Акт разграничения (${_balanceActs.length})',
+                                  _loadingPhotos || _documentsFailed
+                                      ? 'Граница БП / ЭО и Акт разграничения'
+                                      : 'Граница БП / ЭО и Акт разграничения (${_balanceActs.length})',
                                   style: theme.textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                                 ),
                               ),
@@ -1240,6 +1245,15 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                                     )
                                   : const Icon(Icons.upload_file_rounded, size: 17),
                               label: const Text('Загрузить Акт БП/ЭО (PDF / фото)'),
+                            ),
+                          if (_documentsFailed && !_loadingPhotos)
+                            TextButton.icon(
+                              key: const ValueKey('node_documents_retry'),
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              onPressed: _loadPhotos,
+                              label: Text(_photos.isEmpty && _balanceActs.isEmpty
+                                  ? 'Не удалось загрузить акты и фото. Повторить'
+                                  : 'Акты и фото не обновились. Показаны прежние данные. Повторить'),
                             ),
                           if (_balanceActs.isNotEmpty) ...[
                             const SizedBox(height: 8),
@@ -1294,9 +1308,13 @@ class _NetworkNodeSheetState extends ConsumerState<NetworkNodeSheet>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Фото камеры / узла (${_photos.length})',
-                          style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                        Expanded(
+                          child: Text(
+                            _loadingPhotos || _documentsFailed
+                                ? 'Фото камеры / узла'
+                                : 'Фото камеры / узла (${_photos.length})',
+                            style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                          ),
                         ),
                         if (widget.canWrite)
                           TextButton.icon(

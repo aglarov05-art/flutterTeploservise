@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -65,6 +66,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   bool _refreshing = false;
   static const _pageSize = 10000;
   bool _largeList = false;
+  bool _hasMore = false;
+  bool _isLoadingMore = false;
+  String? _loadMoreError;
+  Timer? _serverSearchDebounce;
   bool _onlyGisCandidates = false;
   String? _error;
   bool _servedFromCache = false;
@@ -222,6 +227,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   @override
   void dispose() {
+    _serverSearchDebounce?.cancel();
     _reachabilitySub?.close();
     _syncActivitySub?.close();
     _searchController.dispose();
@@ -297,36 +303,64 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     }
   }
 
-  Future<void> _loadAccounts({bool silent = false}) async {
+  Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
+    if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
     final request = ++_accountsRequest;
     _refreshing = true;
-    if (!silent) {
-      setState(() { _isLoading = true; _error = null; });
+    final query = _searchController.text.trim();
+    if (append) {
+      setState(() {
+        _isLoadingMore = true;
+        _loadMoreError = null;
+      });
+    } else if (!silent) {
+      setState(() {
+        _isLoading = true;
+        _isLoadingMore = false;
+        _error = null;
+        _loadMoreError = null;
+      });
     }
     try {
       final dio = ref.read(dioProvider);
       final List<Map<String, dynamic>> data;
       var fromCache = false;
       String? savedAtRaw;
+      var pageHasMore = false;
       if (_onlyGisCandidates && _largeList) {
         final matches = await _loadGisCandidates(dio, request);
         if (!mounted || request != _accountsRequest || matches == null) return;
         data = matches;
+        pageHasMore = false;
       } else {
         final response = await dio.get('/accounts/', queryParameters: {
+          if (append) 'skip': _accounts.length,
           'limit': _pageSize,
           if (widget.locationId != null) 'location_id': widget.locationId,
+          if (_largeList && query.isNotEmpty) 'search': query,
         });
         if (!mounted || request != _accountsRequest) return;
         final rawList = response.data is List ? response.data as List : const [];
-        _largeList = widget.locationId == null && rawList.length >= _pageSize;
-        if (_largeList && _onlyGisCandidates) {
+        if (!append && widget.locationId == null && query.isEmpty) {
+          _largeList = rawList.length >= _pageSize;
+        }
+        if (!append && _largeList && _onlyGisCandidates) {
           return _loadAccounts(silent: silent);
         }
-        data = rawList
+        final page = rawList
             .whereType<Map>()
             .map((e) => Map<String, dynamic>.from(e))
             .toList();
+        if (append) {
+          final existingIds = _accounts.map((a) => a['id']).toSet();
+          final deduped =
+              page.where((a) => !existingIds.contains(a['id'])).toList();
+          data = [..._accounts, ...deduped];
+          pageHasMore = page.length >= _pageSize && deduped.isNotEmpty;
+        } else {
+          data = page;
+          pageHasMore = page.length >= _pageSize;
+        }
         fromCache = response.extra[offlineCacheExtraKey] == true;
         savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
         // Имя дома — из первого счёта (только если открыты счета конкретного дома)
@@ -338,7 +372,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       }
       setState(() {
         _accounts = data;
+        _hasMore = pageHasMore;
         _error = null;
+        _loadMoreError = null;
         RealtimeListPatcher.pruneSelection<int, Map<String, dynamic>>(
           _selected, data, (a) => (a['id'] as num?)?.toInt(),
         );
@@ -347,23 +383,35 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         _servedFromCache = fromCache;
         _cachedAt = savedAtRaw != null ? DateTime.tryParse(savedAtRaw) : null;
         _isLoading = false;
+        _isLoadingMore = false;
       });
       if (_searchController.text.trim().isNotEmpty) {
-        _filterAccounts();
+        _filterAccounts(triggerServer: false);
       }
     } catch (e) {
       if (!mounted || request != _accountsRequest) return;
       setState(() {
-        if (!silent || _accounts.isEmpty) _error = ErrorMessageMapper.map(e);
+        if (append) {
+          _loadMoreError = ErrorMessageMapper.map(e);
+        } else if (!silent || _accounts.isEmpty) {
+          _error = ErrorMessageMapper.map(e);
+        }
         _isLoading = false;
+        _isLoadingMore = false;
       });
     } finally {
       if (request == _accountsRequest) _refreshing = false;
     }
   }
 
-  void _filterAccounts() {
+  void _filterAccounts({bool triggerServer = true}) {
     final query = _searchController.text.trim().toLowerCase();
+    if (triggerServer && _largeList && !_onlyGisCandidates) {
+      _serverSearchDebounce?.cancel();
+      _serverSearchDebounce = Timer(const Duration(milliseconds: 350), () {
+        if (mounted) _loadAccounts();
+      });
+    }
     if (query.isEmpty) {
       setState(() => _filteredAccounts = _accounts);
       return;
@@ -593,10 +641,17 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     ];
 
     final selectedIds = _selected.toSet();
+    final visibleIds = _visibleAccounts
+        .map((a) => a['id'] as int?)
+        .whereType<int>()
+        .toSet();
+    final hiddenCount =
+        selectedIds.where((id) => !visibleIds.contains(id)).length;
     final applied = await showBulkFieldsSheet(
       context: context,
       title: 'Заполнить поля у счетов',
       count: selectedIds.length,
+      hiddenCount: hiddenCount,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
         if (!mounted ||
@@ -637,6 +692,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
             'updated': updatedCount,
             'skipped': skippedCount,
             'total': selectedIds.length,
+            // AccountUpdate.toJson() исключает null из офлайн-очереди.
+            if (overwrite && payload.containsValue(null))
+              'warnings': [
+                'Без сети очистка полей не сохраняется. Для очистки повторите '
+                    'операцию после подключения к сети.',
+              ],
           };
         }
 
@@ -703,9 +764,96 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   @override
   Widget build(BuildContext context) {
     final visible = _visibleAccounts;
+    final visibleIds = visible
+        .map((a) => a['id'] as int?)
+        .whereType<int>()
+        .toSet();
+    final hiddenSelectedCount = _selectMode
+        ? _selected.where((id) => !visibleIds.contains(id)).length
+        : 0;
     final gisCandidateCount = widget.locationId == null && !_largeList
         ? _filteredAccounts.where(_hasGisCandidate).length
         : 0;
+    final size = MediaQuery.sizeOf(context);
+    final compact = size.width < 640 || size.height < 440;
+    final canCreate = ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate);
+    final actions = <Widget>[
+      if (compact && canCreate && widget.locationId != null)
+        IosCircleIconButton(
+          tooltip: 'Создать счета по квартирам',
+          icon: Icons.playlist_add,
+          onPressed: _bulkCreate,
+        ),
+      if (widget.locationId != null &&
+          ref
+              .watch(permissionStateProvider)
+              .hasPermission(PermissionKey.announcementCreate)) ...[
+        IosCircleIconButton(
+          icon: Icons.campaign_rounded,
+          iconColor: AppTheme.orange(context),
+          tooltip: 'Объявление по дому',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => AnnouncementEditorScreen(
+                initialTargetType: 'location',
+                initialLocationId: widget.locationId,
+                initialLocationName: _locationName.isNotEmpty
+                    ? _locationName
+                    : 'Дом #${widget.locationId}',
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+      ],
+      if (ref
+          .watch(permissionStateProvider)
+          .hasPermission(PermissionKey.residentDossierRead)) ...[
+        IosCircleIconButton(
+          icon: Icons.badge_rounded,
+          iconColor: AppTheme.accent(context),
+          tooltip: 'Очередь проверки досье',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => const DossierReviewQueueScreen(),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+      ],
+      if (widget.locationId == null) ...[
+        IosCircleIconButton(
+          key: const Key('accounts_off_balance_btn'),
+          icon: Icons.domain_disabled_rounded,
+          tooltip: 'Снятые с баланса',
+          onPressed: () async {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const OffBalanceScreen(initialTab: 'accounts'),
+              ),
+            );
+            if (mounted) _loadAccounts();
+          },
+        ),
+        const SizedBox(width: 6),
+      ],
+      if (ref
+          .watch(permissionStateProvider)
+          .hasPermission(PermissionKey.accountUpdate)) ...[
+        IosCircleIconButton(
+          icon: Icons.checklist,
+          tooltip: 'Выбрать несколько',
+          onPressed: () => setState(() => _selectMode = true),
+        ),
+        const SizedBox(width: 6),
+      ],
+      IosCircleIconButton(
+        icon: Icons.refresh_rounded,
+        tooltip: 'Обновить',
+        onPressed: _loadAccounts,
+      ),
+      const SizedBox(width: 12),
+    ];
     return Scaffold(
       appBar: _selectMode
           ? AppBar(
@@ -717,7 +865,22 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                   _selected.clear();
                 }),
               ),
-              title: Text('Выбрано: ${_selected.length}'),
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('Выбрано: ${_selected.length}'),
+                  if (hiddenSelectedCount > 0)
+                    Text(
+                      'Вне фильтра: $hiddenSelectedCount',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: AppTheme.orange(context),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                ],
+              ),
               actions: [
                 IosCircleIconButton(
                   icon: Icons.select_all,
@@ -739,81 +902,38 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           : AppBar(
               title: Text(
                   _locationName.isNotEmpty ? _locationName : 'Лицевые счета'),
-              actions: [
-                if (widget.locationId != null &&
-                    ref
-                        .watch(permissionStateProvider)
-                        .hasPermission(PermissionKey.announcementCreate)) ...[
-                  IosCircleIconButton(
-                    icon: Icons.campaign_rounded,
-                    iconColor: AppTheme.orange(context),
-                    tooltip: 'Объявление по дому',
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => AnnouncementEditorScreen(
-                          initialTargetType: 'location',
-                          initialLocationId: widget.locationId,
-                          initialLocationName: _locationName.isNotEmpty
-                              ? _locationName
-                              : 'Дом #${widget.locationId}',
+              titleSpacing: compact ? 4 : null,
+              actions: compact
+                  ? [
+                      if (canCreate)
+                        IconButton(
+                          tooltip: 'Создать лицевой счёт',
+                          icon: const Icon(Icons.add_rounded),
+                          onPressed: _createAccount,
                         ),
+                      PopupMenuButton<VoidCallback>(
+                        tooltip: 'Действия со счетами',
+                        onSelected: (action) => action(),
+                        itemBuilder: (_) => [
+                          for (final button in actions.whereType<IosCircleIconButton>())
+                            PopupMenuItem<VoidCallback>(
+                              key: button.key,
+                              value: button.onPressed,
+                              enabled: button.onPressed != null,
+                              child: ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                leading: Icon(button.icon, color: button.iconColor),
+                                title: Text(button.tooltip!),
+                              ),
+                            ),
+                        ],
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (ref
-                    .watch(permissionStateProvider)
-                    .hasPermission(PermissionKey.residentDossierRead)) ...[
-                  IosCircleIconButton(
-                    icon: Icons.badge_rounded,
-                    iconColor: AppTheme.accent(context),
-                    tooltip: 'Очередь проверки досье',
-                    onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const DossierReviewQueueScreen(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (widget.locationId == null) ...[
-                  IosCircleIconButton(
-                    key: const Key('accounts_off_balance_btn'),
-                    icon: Icons.domain_disabled_rounded,
-                    tooltip: 'Снятые с баланса',
-                    onPressed: () async {
-                      await Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const OffBalanceScreen(initialTab: 'accounts'),
-                        ),
-                      );
-                      if (mounted) _loadAccounts();
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                if (ref
-                    .watch(permissionStateProvider)
-                    .hasPermission(PermissionKey.accountUpdate)) ...[
-                  IosCircleIconButton(
-                    icon: Icons.checklist,
-                    tooltip: 'Выбрать несколько',
-                    onPressed: () => setState(() => _selectMode = true),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                IosCircleIconButton(
-                  icon: Icons.refresh_rounded,
-                  tooltip: 'Обновить',
-                  onPressed: _loadAccounts,
-                ),
-                const SizedBox(width: 12),
-              ],
+                    ]
+                  : actions,
             ),
-      floatingActionButton: _selectMode
+      floatingActionButton: _selectMode || compact
           ? null
-          : ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountCreate)
+          : canCreate
               ? Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -922,6 +1042,49 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 ),
               ),
 
+              // Предупреждение о выбранных счетах за пределами текущего фильтра (Ф24)
+              if (_selectMode && hiddenSelectedCount > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  child: IosGlassCard(
+                    key: const Key('accounts_hidden_selected_banner'),
+                    tintColor: AppTheme.orange(context),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.visibility_off_rounded,
+                          size: 16,
+                          color: AppTheme.orange(context),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Скрыто фильтром: $hiddenSelectedCount из ${_selected.length} выбранных',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          key: const Key('accounts_clear_hidden_selected_btn'),
+                          onPressed: () => setState(() {
+                            _selected.removeWhere((id) => !visibleIds.contains(id));
+                            if (_selected.isEmpty) _selectMode = false;
+                          }),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          child: const Text('Снять скрытые'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // Счётчик
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
@@ -930,11 +1093,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                     Expanded(
                       child: Text(
                         _onlyCourtDecision && _gapFilter == null
-                            ? 'С судебным решением: ${visible.length} из ${_filteredAccounts.length}'
+                            ? 'С судебным решением: ${visible.length} из ${_filteredAccounts.length}${_hasMore ? '+' : ''}'
                             : _gapFilter == null
-                                ? 'Найдено: ${visible.length} из ${_accounts.length}'
+                                ? 'Найдено: ${visible.length} из ${_accounts.length}${_hasMore ? ' (загружена часть)' : ''}'
                                 : 'Не заполнено «${_gaps[_gapFilter]!.replaceFirst('без ', '')}»: '
-                                    '${visible.length} из ${_filteredAccounts.length}',
+                                    '${visible.length} из ${_filteredAccounts.length}${_hasMore ? '+' : ''}',
                         style: TextStyle(
                           fontSize: 12,
                           color: Theme.of(context).colorScheme.onSurface.withAlpha(135),
@@ -994,10 +1157,61 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                                 child: ListView.builder(
                                   // Снизу запас под кнопку «Лицевой счёт»:
                                   // иначе она накрывает последнюю карточку.
-                                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 92),
-                                  itemCount: visible.length + 1,
+                                  padding: EdgeInsets.fromLTRB(16, 2, 16, compact ? 16 : 92),
+                                  itemCount: visible.length + 1 + (_hasMore ? 1 : 0),
                                   itemBuilder: (context, index) {
                                     if (index == 0) return _swipeHint();
+                                    if (index > visible.length) {
+                                      return Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 10),
+                                        child: Column(
+                                          children: [
+                                            Text(
+                                              'Загружено ${_accounts.length} — есть ещё лицевые счета',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: Theme.of(context)
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                              ),
+                                            ),
+                                            if (_loadMoreError != null) ...[
+                                              const SizedBox(height: 4),
+                                              Text(
+                                                _loadMoreError!,
+                                                style: TextStyle(
+                                                  fontSize: 12,
+                                                  color: AppTheme.red(context),
+                                                ),
+                                                textAlign: TextAlign.center,
+                                              ),
+                                            ],
+                                            const SizedBox(height: 6),
+                                            OutlinedButton.icon(
+                                              key: const Key('accounts_load_more_btn'),
+                                              onPressed: _isLoadingMore
+                                                  ? null
+                                                  : () => _loadAccounts(append: true),
+                                              icon: _isLoadingMore
+                                                  ? const SizedBox(
+                                                      width: 14,
+                                                      height: 14,
+                                                      child: CircularProgressIndicator(
+                                                        strokeWidth: 2,
+                                                      ),
+                                                    )
+                                                  : const Icon(
+                                                      Icons.expand_more_rounded,
+                                                      size: 18,
+                                                    ),
+                                              label: Text(_isLoadingMore
+                                                  ? 'Загрузка…'
+                                                  : 'Загрузить ещё'),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    }
                                     return _buildAccountCard(
                                         visible[index - 1]);
                                   },
@@ -1180,6 +1394,66 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.legalCaseRead);
 
+    final compact = MediaQuery.sizeOf(context).width < 640;
+    final actions = <IconButton>[
+      // Полное 360° досье по Л/С (жалобы, оплаты, действия)
+      if (accountId != null)
+        IconButton(
+          key: Key('account_dossier_360_$accountId'),
+          icon: Icon(
+            Icons.person_search_rounded,
+            size: 20,
+            color: appealsCount > 0
+                ? AppTheme.orange(context)
+                : AppTheme.accent(context),
+          ),
+          tooltip: 'Досье 360° (жалобы ГИС, оплаты, действия)',
+          onPressed: () async {
+            await Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => AccountDossier360Screen(
+                  accountId: accountId,
+                  accountTitle: 'Л/С $accountNumber · $fio',
+                ),
+              ),
+            );
+            if (mounted) _loadAccounts();
+          },
+        ),
+      // Судебно-претензионная работа по ЛС
+      if (canReadLegal && accountId != null)
+        IconButton(
+          key: Key('legal_case_account_$accountId'),
+          icon: Icon(
+            Icons.gavel_rounded,
+            size: 19,
+            color: isActiveDecision
+                ? AppTheme.red(context)
+                : (legalCase?.isInWork ?? false)
+                    ? AppTheme.systemPurple
+                    : cs.onSurface.withAlpha(140),
+          ),
+          tooltip: 'Судебное дело',
+          onPressed: () => _openLegalCase(account),
+        ),
+      // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
+      if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
+        IconButton(
+          key: accountId != null ? Key('edit_account_$accountId') : null,
+          icon: Icon(Icons.edit_outlined, size: 19, color: AppTheme.accent(context)),
+          tooltip: 'Редактировать лицевой счёт',
+          onPressed: () => _editAccount(account),
+        ),
+      // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
+      // площади и прочее из шаблона импорта ЛС.
+      IconButton(
+        icon: const Icon(Icons.account_balance_outlined,
+            size: 19, color: Colors.teal),
+        tooltip: 'Данные ГИС ЖКХ',
+        onPressed: () => _openGis(account),
+      ),
+    ];
     return IosGlassCard(
       margin: const EdgeInsets.symmetric(vertical: 4),
       padding: const EdgeInsets.all(14),
@@ -1200,7 +1474,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       child: Row(
         children: [
           // Иконка
-          if (isPending)
+          if (!compact && isPending)
             Tooltip(
               message: 'Ожидает синхронизации',
               child: IosSquircleIcon(
@@ -1209,34 +1483,69 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 size: 42,
               ),
             )
-          else
+          else if (!compact)
             IosSquircleIcon(
               icon: Icons.receipt_long_rounded,
               color: AppTheme.accent(context),
               size: 42,
             ),
-          const SizedBox(width: 12),
+          if (!compact) const SizedBox(width: 12),
           // Инфо
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  fio,
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    if (compact && isPending)
+                      Icon(Icons.cloud_upload_rounded,
+                          color: AppTheme.orange(context), size: 18,
+                          semanticLabel: 'Ожидает синхронизации'),
+                    Expanded(
+                      child: Text(
+                        fio,
+                        style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
+                        overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (compact && !_selectMode)
+                      PopupMenuButton<VoidCallback>(
+                        tooltip: 'Действия с Л/С $accountNumber',
+                        icon: const Icon(Icons.more_horiz_rounded),
+                        onSelected: (action) => action(),
+                        itemBuilder: (_) => [
+                          for (final button in actions)
+                            PopupMenuItem<VoidCallback>(
+                              key: button.key,
+                              value: button.onPressed,
+                              child: ListTile(
+                                leading: button.icon,
+                                contentPadding: EdgeInsets.zero,
+                                title: Text(button.tooltip!),
+                              ),
+                            ),
+                        ],
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  'Л/С: $accountNumber${jku.isNotEmpty ? '  •  ЖКУ: $jku' : ''}',
-                  style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
-                  overflow: TextOverflow.ellipsis,
-                ),
+                if (compact) ...[
+                  Text(
+                    'Л/С: $accountNumber',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                  ),
+                  if (jku.isNotEmpty) Text('ЖКУ: $jku', style: const TextStyle(fontSize: 12)),
+                ] else
+                  Text(
+                    'Л/С: $accountNumber${jku.isNotEmpty ? '  •  ЖКУ: $jku' : ''}',
+                    style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 if (address.isNotEmpty || area != null)
                   Text(
-                    '${address.isNotEmpty ? address : ''}${area != null ? '  •  ${area.toStringAsFixed(1)} м²' : ''}',
-                    style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(120)),
-                    overflow: TextOverflow.ellipsis,
+                    '${address.isNotEmpty ? address : ''}${area != null ? '${address.isNotEmpty ? '  •  ' : ''}${_formatArea(area)} м²' : ''}',
+                    style: TextStyle(fontSize: compact ? 13 : 11.5, color: cs.onSurface.withAlpha(165)),
+                    overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
                   ),
                 // Подъезд, помещение и ЕЛС — прямо в карточке: по
                 // ним видно, что ещё не заполнено перед выгрузкой в
@@ -1445,72 +1754,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               ],
             ),
           ),
-          SizedBox(
-            width: MediaQuery.sizeOf(context).width < 540 ? 96 : null,
-            child: Wrap(
-              alignment: WrapAlignment.end,
-              children: [
-                // Полное 360° досье по Л/С (жалобы, оплаты, действия)
-                if (accountId != null)
-                  IconButton(
-                    key: Key('account_dossier_360_$accountId'),
-                    icon: Icon(
-                      Icons.person_search_rounded,
-                      size: 20,
-                      color: appealsCount > 0
-                          ? AppTheme.orange(context)
-                          : AppTheme.accent(context),
-                    ),
-                    tooltip: 'Досье 360° (жалобы ГИС, оплаты, действия)',
-                    onPressed: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => AccountDossier360Screen(
-                            accountId: accountId,
-                            accountTitle: 'Л/С $accountNumber · $fio',
-                          ),
-                        ),
-                      );
-                      if (mounted) _loadAccounts();
-                    },
-                  ),
-                // Судебно-претензионная работа по ЛС
-                if (canReadLegal && accountId != null)
-                  IconButton(
-                    key: Key('legal_case_account_$accountId'),
-                    icon: Icon(
-                      Icons.gavel_rounded,
-                      size: 19,
-                      color: isActiveDecision
-                          ? AppTheme.red(context)
-                          : (legalCase?.isInWork ?? false)
-                              ? AppTheme.systemPurple
-                              : cs.onSurface.withAlpha(140),
-                    ),
-                    tooltip: 'Судебное дело',
-                    onPressed: () => _openLegalCase(account),
-                  ),
-                // Явная кнопка редактирования ЛС (на десктопе и мобильных, не только свайп)
-                if (ref.watch(permissionStateProvider).hasPermission(PermissionKey.accountUpdate))
-                  IconButton(
-                    key: accountId != null ? Key('edit_account_$accountId') : null,
-                    icon: Icon(Icons.edit_outlined, size: 19, color: AppTheme.accent(context)),
-                    tooltip: 'Редактировать лицевой счёт',
-                    onPressed: () => _editAccount(account),
-                  ),
-                // Правка данных ГИС ЖКХ по этому лицевому счёту: ЕЛС, СНИЛС,
-                // площади и прочее из шаблона импорта ЛС.
-                IconButton(
-                  icon: const Icon(Icons.account_balance_outlined,
-                      size: 19, color: Colors.teal),
-                  tooltip: 'Данные ГИС ЖКХ',
-                  onPressed: () => _openGis(account),
-                ),
-              ],
-            ),
-          ),
+          if (!compact) ...[
+            Wrap(alignment: WrapAlignment.end, children: actions),
           Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90), size: 20),
+          ],
         ],
       ),
     );
@@ -1762,4 +2009,11 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       );
     }
   }
+}
+
+/// Форматирует площадь без потери сотых (`48.75` → `48,75`, `50.0` → `50`, `48.5` → `48,5`).
+String _formatArea(double value) {
+  final fixed = value.toStringAsFixed(2);
+  final trimmed = fixed.replaceFirst(RegExp(r'\.?0+$'), '');
+  return trimmed.replaceAll('.', ',');
 }

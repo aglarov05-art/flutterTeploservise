@@ -14,7 +14,7 @@ class ImportXlsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return const ImportCenterScreen(
       initialScenario: ImportScenario.billingXls,
-      customTitle: 'Импорт XLS',
+      customTitle: 'Импорт начислений XLS',
     );
   }
 }

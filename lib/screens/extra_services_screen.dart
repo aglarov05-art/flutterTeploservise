@@ -130,7 +130,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
           const SizedBox(width: 12),
         ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: _services.isEmpty ? null : FloatingActionButton.extended(
         onPressed: () => _editService(null),
         icon: const Icon(Icons.add_rounded),
         label: const Text('Услуга'),
@@ -155,7 +155,7 @@ class _ExtraServicesScreenState extends ConsumerState<ExtraServicesScreen>
                     child: IosAdaptiveBody(
                       child: _services.isEmpty
                           ? ListView(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                               children: [
                                 _buildHint(context),
                                 const SizedBox(height: 16),
@@ -601,6 +601,44 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
     ));
   }
 
+  String _houseLabel(Map<String, dynamic> house) {
+    final parts = {
+      house['name'],
+      house['address'],
+    }.whereType<String>().where((part) => part.trim().isNotEmpty);
+    return parts.isEmpty ? 'Дом №${house['id']}' : parts.join(' · ');
+  }
+
+  Future<bool> _confirmChange({
+    required String title,
+    required String description,
+    required String action,
+    bool destructive = false,
+  }) async {
+    return await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            scrollable: true,
+            title: Text(title),
+            content: Text('Услуга «${widget.service['name']}»\n\n$description'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена'),
+              ),
+              FilledButton(
+                style: destructive
+                    ? FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx))
+                    : null,
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(action),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+  }
+
   Future<void> _addByHouse() async {
     final dio = ref.read(dioProvider);
     List<Map<String, dynamic>> houses;
@@ -624,7 +662,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setDialogState) => AlertDialog(
-            title: const Text('Подключить всем счетам дома'),
+            title: const Text('Выберите дом'),
             content: SizedBox(
               width: 420,
               height: 420,
@@ -636,10 +674,11 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
                     onChanged: (value) => setDialogState(() {
                       final query = value.toLowerCase();
                       filtered = houses
-                          .where((h) => (h['name'] ?? '')
-                              .toString()
-                              .toLowerCase()
-                              .contains(query))
+                          .where(
+                            (h) => _houseLabel(
+                              h,
+                            ).toLowerCase().contains(query.trim()),
+                          )
                           .toList();
                     }),
                   ),
@@ -656,7 +695,7 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
                                 color: AppTheme.accent(ctx),
                                 size: 28,
                               ),
-                              title: Text(filtered[i]['name'] ?? '—'),
+                              title: Text(_houseLabel(filtered[i])),
                               onTap: () => Navigator.pop(ctx, filtered[i]),
                             ),
                           ),
@@ -675,6 +714,20 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
       },
     );
     if (!mounted || picked == null) return;
+    final count = picked['accounts_count'];
+    if (count == 0) {
+      _toast('В выбранном доме нет лицевых счетов', error: true);
+      return;
+    }
+    final confirmed = await _confirmChange(
+      title: 'Подключить всему дому?',
+      description:
+          '${_houseLabel(picked)}\n'
+          'Всего лицевых счетов в доме — ${count ?? 'неизвестно'}\n\n'
+          'Отключённые подписки снова станут активными. Действующие подписки сохранятся.',
+      action: 'Подключить',
+    );
+    if (!mounted || !confirmed) return;
 
     try {
       final resp = await dio.post(
@@ -751,8 +804,18 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
   }
 
   Future<void> _disconnect(Map<String, dynamic> item) async {
+    final confirmed = await _confirmChange(
+      title: 'Отключить услугу?',
+      description:
+          'ЛС ${item['account_number']}\n${item['fio'] ?? ''}\n${item['address'] ?? ''}',
+      action: 'Отключить',
+      destructive: true,
+    );
+    if (!mounted || !confirmed) return;
     try {
-      await ref.read(dioProvider).delete(
+      await ref
+          .read(dioProvider)
+          .delete(
             '/extra-services/${widget.service['id']}'
             '/subscribers/${item['account_id']}',
           );
@@ -809,86 +872,96 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
                 ],
               ),
             ),
-            SizedBox(
-              height: 360,
-              child: _isLoading
-                  ? const Center(child: CircularProgressIndicator())
-                  : _error != null
-                      ? IosEmptyState(
+            Flexible(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 360),
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                    ? SingleChildScrollView(
+                        child: IosEmptyState(
                           icon: Icons.error_outline_rounded,
                           iconColor: AppTheme.red(context),
                           title: 'Ошибка',
                           subtitle: _error!,
-                        )
-                      : _items.isEmpty
-                          ? IosEmptyState(
-                              icon: Icons.person_off_outlined,
-                              iconColor: AppTheme.accent(context),
-                              title: 'Никому не подключена',
-                              subtitle: 'Подключите услугу по номеру ЛС или сразу всему дому',
-                            )
-                          : ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                              itemCount: _items.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 6),
-                              itemBuilder: (_, i) {
-                                final item = _items[i];
-                                final isActive = item['is_active'] == true;
-                                return IosGlassCard(
-                                  padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                                  child: Row(
+                        ),
+                      )
+                    : _items.isEmpty
+                    ? SingleChildScrollView(
+                        child: IosEmptyState(
+                          icon: Icons.person_off_outlined,
+                          iconColor: AppTheme.accent(context),
+                          title: 'Никому не подключена',
+                          subtitle:
+                              'Подключите услугу по номеру ЛС или сразу всему дому',
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                        itemCount: _items.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (_, i) {
+                          final item = _items[i];
+                          final isActive = item['is_active'] == true;
+                          return IosGlassCard(
+                            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isActive
+                                      ? Icons.check_circle_rounded
+                                      : Icons.pause_circle_outline_rounded,
+                                  color: isActive
+                                      ? AppTheme.green(context)
+                                      : cs.onSurface.withAlpha(90),
+                                  size: 20,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
-                                      Icon(
-                                        isActive
-                                            ? Icons.check_circle_rounded
-                                            : Icons.pause_circle_outline_rounded,
-                                        color: isActive
-                                            ? AppTheme.green(context)
-                                            : cs.onSurface.withAlpha(90),
-                                        size: 20,
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'ЛС ${item['account_number']} · ${item['fio'] ?? '—'}',
-                                              style: TextStyle(
-                                                fontSize: 13.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: cs.onSurface,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                            if ((item['address'] ?? '').toString().isNotEmpty)
-                                              Text(
-                                                item['address'] ?? '',
-                                                style: TextStyle(
-                                                  fontSize: 12,
-                                                  color: cs.onSurface.withAlpha(135),
-                                                ),
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                              ),
-                                          ],
+                                      Text(
+                                        'ЛС ${item['account_number']} · ${item['fio'] ?? '—'}',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w600,
+                                          color: cs.onSurface,
                                         ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
-                                      if (isActive)
-                                        IosCircleIconButton(
-                                          icon: Icons.link_off_rounded,
-                                          size: 32,
-                                          iconSize: 18,
-                                          iconColor: AppTheme.red(context),
-                                          tooltip: 'Отключить',
-                                          onPressed: () => _disconnect(item),
+                                      if ((item['address'] ?? '')
+                                          .toString()
+                                          .isNotEmpty)
+                                        Text(
+                                          item['address'] ?? '',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: cs.onSurface.withAlpha(135),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                     ],
                                   ),
-                                );
-                              },
+                                ),
+                                if (isActive)
+                                  IosCircleIconButton(
+                                    icon: Icons.link_off_rounded,
+                                    size: 32,
+                                    iconSize: 18,
+                                    iconColor: AppTheme.red(context),
+                                    tooltip: 'Отключить',
+                                    onPressed: () => _disconnect(item),
+                                  ),
+                              ],
                             ),
+                          );
+                        },
+                      ),
+              ),
             ),
           ],
         ),

@@ -19,6 +19,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/error_message_mapper.dart';
 import '../utils/upload_file.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
@@ -240,6 +241,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   DateTime? _pdPeriodFrom;
   DateTime? _pdPeriodTo;
   _GisSectionTab _activeTab = _GisSectionTab.housesAndAccounts;
+  int _templatesRefreshToken = 0;
 
   static const _mime =
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -252,7 +254,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   GisPdPeriod get _selection =>
       (period: _pdPeriod, from: _pdPeriodFrom, to: _pdPeriodTo);
 
-  void _refreshPreflight() => ref.invalidate(gisPreflightProvider(_selection));
+  void _refreshPreflight() {
+    ref.invalidate(gisPreflightProvider(_selection));
+    if (mounted) setState(() => _templatesRefreshToken++);
+  }
 
   Future<void> _openRequisites() async {
     await Navigator.push<void>(
@@ -1597,20 +1602,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             ),
           ],
           // Список привязанных шаблонов перечня работ
-          FutureBuilder<Map<String, dynamic>>(
-            future: service.worksTemplatesStatus(),
-            builder: (ctx, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                return const SizedBox.shrink();
-              }
-              if (snap.hasError || snap.data == null) {
-                return const SizedBox.shrink();
-              }
-              final templates =
-                  (snap.data!['templates'] as List? ?? const [])
-                      .map((e) => (e as Map).cast<String, dynamic>())
-                      .toList();
-              if (templates.isEmpty) return const SizedBox.shrink();
+          _GisTemplatesStatusBox(
+            key: const ValueKey('gis_works_templates_box'),
+            refreshToken: _templatesRefreshToken,
+            loader: () => service.worksTemplatesStatus(),
+            emptyLabel: 'Шаблоны перечня работ пока не загружены',
+            builder: (ctx, templates) {
               final bound =
                   templates.where((t) => t['location_id'] != null).toList();
               final unbound =
@@ -1793,20 +1790,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             ),
           ],
           // Список привязанных шаблонов
-          FutureBuilder<Map<String, dynamic>>(
-            future: service.planTemplatesStatus(),
-            builder: (ctx, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                return const SizedBox.shrink();
-              }
-              if (snap.hasError || snap.data == null) {
-                return const SizedBox.shrink();
-              }
-              final templates =
-                  (snap.data!['templates'] as List? ?? const [])
-                      .map((e) => (e as Map).cast<String, dynamic>())
-                      .toList();
-              if (templates.isEmpty) return const SizedBox.shrink();
+          _GisTemplatesStatusBox(
+            key: const ValueKey('gis_plan_templates_box'),
+            refreshToken: _templatesRefreshToken,
+            loader: () => service.planTemplatesStatus(),
+            emptyLabel: 'Шаблоны плана работ пока не загружены',
+            builder: (ctx, templates) {
               final bound =
                   templates.where((t) => t['location_id'] != null).toList();
               final unbound =
@@ -1926,7 +1915,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       await service.deleteWorksTemplate(houseGuid);
       if (!mounted) return;
       _toast('Шаблон удалён');
-      setState(() {});
+      setState(() => _templatesRefreshToken++);
     } catch (e) {
       _toast(_errorText(e), isError: true);
     }
@@ -1947,7 +1936,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       await service.deletePlanTemplate(workListGuid);
       if (!mounted) return;
       _toast('Шаблон удалён');
-      setState(() {});
+      setState(() => _templatesRefreshToken++);
     } catch (e) {
       _toast(_errorText(e), isError: true);
     }
@@ -2083,7 +2072,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     } catch (e) {
       _toast(_errorText(e), isError: true);
     } finally {
-      if (mounted) setState(() => _busyKind = null);
+      if (mounted) {
+        setState(() {
+          _busyKind = null;
+          _templatesRefreshToken++;
+        });
+      }
     }
   }
 
@@ -2231,20 +2225,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             ),
           ],
           // Список привязанных шаблонов
-          FutureBuilder<Map<String, dynamic>>(
-            future: service.reportTemplatesStatus(),
-            builder: (ctx, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                return const SizedBox.shrink();
-              }
-              if (snap.hasError || snap.data == null) {
-                return const SizedBox.shrink();
-              }
-              final templates =
-                  (snap.data!['templates'] as List? ?? const [])
-                      .map((e) => (e as Map).cast<String, dynamic>())
-                      .toList();
-              if (templates.isEmpty) return const SizedBox.shrink();
+          _GisTemplatesStatusBox(
+            key: const ValueKey('gis_report_templates_box'),
+            refreshToken: _templatesRefreshToken,
+            loader: () => service.reportTemplatesStatus(),
+            emptyLabel: 'Шаблоны актов выполненных работ пока не загружены',
+            builder: (ctx, templates) {
               final bound =
                   templates.where((t) => t['location_id'] != null).toList();
               final unbound =
@@ -2364,7 +2350,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       await service.deleteReportTemplate(reportingPeriodGuid);
       if (!mounted) return;
       _toast('Шаблон удалён');
-      setState(() {});
+      setState(() => _templatesRefreshToken++);
     } catch (e) {
       _toast(_errorText(e), isError: true);
     }
@@ -2499,7 +2485,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     } catch (e) {
       _toast(_errorText(e), isError: true);
     } finally {
-      if (mounted) setState(() => _busyKind = null);
+      if (mounted) {
+        setState(() {
+          _busyKind = null;
+          _templatesRefreshToken++;
+        });
+      }
     }
   }
 
@@ -2681,7 +2672,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     } catch (e) {
       _toast(_errorText(e), isError: true);
     } finally {
-      if (mounted) setState(() => _busyKind = null);
+      if (mounted) {
+        setState(() {
+          _busyKind = null;
+          _templatesRefreshToken++;
+        });
+      }
     }
   }
 
@@ -3103,52 +3099,100 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   }
 
   Widget _buildSectionTabBar() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth >= 600) return _sectionTabs();
+        final accent = AppTheme.accent(context);
+        return PopupMenuButton<_GisSectionTab>(
+          tooltip: 'Выбрать раздел ГИС ЖКХ',
+          initialValue: _activeTab,
+          onSelected: (tab) => setState(() => _activeTab = tab),
+          itemBuilder: (_) => [
+            for (final tab in _GisSectionTab.values)
+              PopupMenuItem(
+                value: tab,
+                child: Text(tab.label),
+              ),
+          ],
+          child: IosGlassCard(
+            tintColor: accent,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Icon(_activeTab.icon, color: accent),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Раздел ${_activeTab.index + 1} из ${_GisSectionTab.values.length}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                      Text(
+                        _activeTab.shortLabel,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.expand_more_rounded),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _sectionTabs() {
     final accent = AppTheme.accent(context);
     final surface = Theme.of(context).colorScheme.surface;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: _GisSectionTab.values.map((tab) {
-          final isSelected = _activeTab == tab;
-          return Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                key: ValueKey('gis_tab_${tab.name}'),
-                onTap: () => setState(() => _activeTab = tab),
-                borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 13,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: _GisSectionTab.values.map((tab) {
+        final isSelected = _activeTab == tab;
+        return Semantics(
+          selected: isSelected,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              key: ValueKey('gis_tab_${tab.name}'),
+              onTap: () => setState(() => _activeTab = tab),
+              borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: isSelected
+                      ? Color.alphaBlend(accent.withValues(alpha: 0.16), surface)
+                      : surface,
+                  borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
+                  border: Border.all(
                     color: isSelected
-                        ? Color.alphaBlend(accent.withValues(alpha: 0.16), surface)
-                        : surface,
-                    borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-                    border: Border.all(
-                      color: isSelected
-                          ? accent.withValues(alpha: 0.65)
-                          : AppTheme.glassBorder(context),
-                      width: 0.9,
-                    ),
+                        ? accent.withValues(alpha: 0.65)
+                        : AppTheme.glassBorder(context),
+                    width: 0.9,
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        tab.icon,
-                        size: 16,
-                        color: isSelected ? accent : onSurface.withValues(alpha: 0.65),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      tab.icon,
+                      size: 16,
+                      color: isSelected ? accent : onSurface.withValues(alpha: 0.65),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
                         tab.label,
                         style: TextStyle(
                           color: isSelected ? accent : onSurface.withValues(alpha: 0.88),
@@ -3156,14 +3200,14 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                           fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          );
-        }).toList(),
-      ),
+          ),
+        );
+      }).toList(),
     );
   }
 
@@ -3681,7 +3725,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Все операции разделены на 6 независимых вкладок',
+                  'В ГИС ЖКХ шесть разделов',
                   style: TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w700,
@@ -3693,7 +3737,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Выберите нужную вкладку ниже — внутри каждого раздела расписано по шагам (1 → 2 → 3), какую кнопку нажать здесь и в какой раздел зайти на сайте my.dom.gosuslugi.ru.',
+            'Выберите раздел ниже. В нём есть пошаговая инструкция для работы здесь и на сайте my.dom.gosuslugi.ru.',
             style: TextStyle(fontSize: 12.5, height: 1.38, color: cs.onSurface.withAlpha(175)),
           ),
         ],
@@ -3975,5 +4019,145 @@ class _TemplateCard extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// Отдельный блок состояния привязанных шаблонов раздела 5 (M23):
+/// чётко различает загрузку, пустой список и ошибку с индивидуальным повтором.
+class _GisTemplatesStatusBox extends StatefulWidget {
+  final int refreshToken;
+  final Future<Map<String, dynamic>> Function() loader;
+  final String emptyLabel;
+  final Widget Function(BuildContext context, List<Map<String, dynamic>> templates)
+      builder;
+
+  const _GisTemplatesStatusBox({
+    super.key,
+    required this.refreshToken,
+    required this.loader,
+    required this.emptyLabel,
+    required this.builder,
+  });
+
+  @override
+  State<_GisTemplatesStatusBox> createState() => _GisTemplatesStatusBoxState();
+}
+
+class _GisTemplatesStatusBoxState extends State<_GisTemplatesStatusBox> {
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _templates = const [];
+  int _reqId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _GisTemplatesStatusBox oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshToken != widget.refreshToken) {
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final req = ++_reqId;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final data = await widget.loader();
+      if (!mounted || req != _reqId) return;
+      final list = (data['templates'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => e.cast<String, dynamic>())
+          .toList();
+      setState(() {
+        _templates = list;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted || req != _reqId) return;
+      setState(() {
+        _loading = false;
+        _error = ErrorMessageMapper.map(e);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    if (_loading) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Row(
+          children: [
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Проверка привязанных шаблонов…',
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Icon(Icons.error_outline_rounded,
+                size: 16, color: AppTheme.orange(context)),
+            Text(
+              'Не удалось проверить шаблоны: $_error',
+              style: TextStyle(
+                fontSize: 12,
+                color: AppTheme.orange(context),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _load,
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 15),
+              label: const Text('Повторить'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_templates.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Text(
+          widget.emptyLabel,
+          style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)),
+        ),
+      );
+    }
+    return widget.builder(context, _templates);
   }
 }

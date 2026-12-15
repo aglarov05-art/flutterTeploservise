@@ -40,6 +40,12 @@ class ReportScope {
 
   String get balanceLabel => _balanceLabels[offBalance] ?? 'Исключить';
 
+  String get balanceDescription => switch (offBalance) {
+    'only' => 'Только снятые с баланса',
+    'all' => 'Включая снятые с баланса',
+    _ => 'Исключить снятые с баланса',
+  };
+
   Map<String, dynamic> get query => {
     'location_id': ?locationId,
     if (locationId != 0) 'boiler_house_id': ?boilerHouseId,
@@ -104,54 +110,56 @@ class ReportScopePicker extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final object = _field(
+      context,
+      'Объект',
+      value.label,
+      Icons.apartment_rounded,
+      () => _select(context, ref),
+    );
+    final compact = MediaQuery.sizeOf(context).width < 520;
+    final balance = PopupMenuButton<String>(
+      tooltip: 'Снятые с баланса дома',
+      initialValue: value.offBalance,
+      itemBuilder: (_) => [
+        for (final entry in _balanceLabels.entries)
+          CheckedPopupMenuItem(
+            checked: entry.key == value.offBalance,
+            value: entry.key,
+            child: Text(entry.value),
+          ),
+      ],
+      onSelected: (key) {
+        if (key == value.offBalance) return;
+        onChanged(
+          ReportScope.fromJson({...value.toJson(), 'off_balance': key}),
+        );
+      },
+      child: _field(
+        context,
+        compact ? null : 'Снятые с баланса',
+        compact ? value.balanceDescription : value.balanceLabel,
+        Icons.balance,
+        null,
+      ),
+    );
+    if (compact) {
+      return Column(
+        children: [object, const SizedBox(height: 8), balance],
+      );
+    }
     return Row(
       children: [
-        Expanded(
-          flex: 5,
-          child: _field(
-            context,
-            'Объект',
-            value.label,
-            Icons.apartment_rounded,
-            () => _select(context, ref),
-          ),
-        ),
+        Expanded(flex: 5, child: object),
         const SizedBox(width: 8),
-        Expanded(
-          flex: 4,
-          child: PopupMenuButton<String>(
-            tooltip: 'Снятые с баланса дома',
-            initialValue: value.offBalance,
-            itemBuilder: (_) => [
-              for (final entry in _balanceLabels.entries)
-                CheckedPopupMenuItem(
-                  checked: entry.key == value.offBalance,
-                  value: entry.key,
-                  child: Text(entry.value),
-                ),
-            ],
-            onSelected: (key) {
-              if (key == value.offBalance) return;
-              onChanged(
-                ReportScope.fromJson({...value.toJson(), 'off_balance': key}),
-              );
-            },
-            child: _field(
-              context,
-              'Снятые с баланса',
-              value.balanceLabel,
-              Icons.balance,
-              null,
-            ),
-          ),
-        ),
+        Expanded(flex: 4, child: balance),
       ],
     );
   }
 
   Widget _field(
     BuildContext context,
-    String label,
+    String? label,
     String text,
     IconData icon,
     VoidCallback? onTap,
@@ -160,6 +168,7 @@ class ReportScopePicker extends ConsumerWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
       child: Container(
+        constraints: const BoxConstraints(minHeight: 40),
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
           color: AppTheme.subtleFill(context),
@@ -174,20 +183,16 @@ class ReportScopePicker extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    label,
-                    style: const TextStyle(fontSize: 10),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  if (label != null)
+                    Text(label, style: const TextStyle(fontSize: 11)),
                   Text(
                     text,
                     style: const TextStyle(
                       fontWeight: FontWeight.w600,
                       fontSize: 13,
                     ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    maxLines: onTap == null ? null : 2,
+                    overflow: onTap == null ? null : TextOverflow.ellipsis,
                   ),
                 ],
               ),

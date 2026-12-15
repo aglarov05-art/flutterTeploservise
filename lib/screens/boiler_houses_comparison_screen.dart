@@ -15,6 +15,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
 import '../models/telemetry_models.dart';
 import '../providers/connectivity_provider.dart';
@@ -58,9 +59,54 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
   StreamSubscription<Map<String, dynamic>>? _frames;
   StreamSubscription<Map<String, dynamic>>? _alerts;
   String? _error;
+  DateTime? _lastLoaded;
+  bool _cached = false;
+
+  bool get _stale => _error != null || _cached;
+
+  bool _isOnline(BoilerHouseComparisonItemModel item) =>
+      item.isOnline && item.overallStatus != 'offline' &&
+      !const {'passport', 'manual_shift', 'simulator'}.contains(item.source);
+
+  String _connectionLabel(BoilerHouseComparisonItemModel item) {
+    if (_cached) return 'Из кэша';
+    if (item.source == 'passport') return 'Паспорт без измерений';
+    if (item.source == 'manual_shift') return 'Замер смены';
+    if (item.source == 'simulator') return 'Учебные данные';
+    if (!_isOnline(item)) return 'Офлайн';
+    return _stale ? 'Была онлайн' : 'Онлайн';
+  }
+
+  // Паспорт может содержать аварию без событий датчиков. Ноль событий
+  // сам по себе ничего не говорит о состоянии оборудования.
+  String? _attentionStatus(BoilerHouseComparisonItemModel item) {
+    if (item.overallStatus == 'critical' || item.faultyBoilersCount > 0) return 'critical';
+    if (item.overallStatus == 'alarm' || item.overallStatus == 'warning') return item.overallStatus;
+    if (item.activeAlertsCount > 0) return 'alarm';
+    if (item.activeIncidentsCount > 0) return 'warning';
+    return null;
+  }
+
+  Color _rowColor(BoilerHouseComparisonItemModel item, Brightness brightness) {
+    final severity = _attentionStatus(item);
+    if (severity != null) return TelemetryFormat.statusColor(severity, brightness);
+    return !_stale && _isOnline(item)
+        ? AppTheme.accent(context)
+        : TelemetryFormat.statusColor('offline', brightness);
+  }
+
+  String _alertsLabel(BoilerHouseComparisonItemModel item) {
+    if (item.activeAlertsCount > 0) return 'Тревог: ${item.activeAlertsCount}';
+    return switch (_attentionStatus(item)) {
+      'critical' => 'Авария',
+      'alarm' => 'Тревога',
+      'warning' => 'Внимание',
+      _ => 'Тревог: 0',
+    };
+  }
 
   String _filter = 'all'; // all | alerts | deviation | online
-  String _sortBy = 'status'; // status | eff | power | dev | makeup | alerts
+  String _sortBy = 'status'; // status | address | eff | power | dev | makeup | alerts
   bool _sortAsc = true;
   String _query = '';
 
@@ -76,6 +122,8 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     if (initial != null) {
       _retry?.cancel();
       _pending = false;
+      _lastLoaded = null;
+      _cached = false;
       _items = initial;
       _loading = false;
       _error = null;
@@ -173,18 +221,21 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     _retry?.cancel();
     _fetching = true;
     _pending = false;
-    if (!background) {
+    if (!background && _items.isEmpty) {
       setState(() {
         _loading = true;
         _error = null;
       });
     }
     try {
+      final offline = ref.read(isOfflineProvider);
       final list = await ref.read(telemetryServiceProvider).fetchComparison();
       if (mounted && widget.initialItems == null) {
         setState(() {
           _error = null;
           _items = list;
+          _cached = offline;
+          _lastLoaded = offline ? null : DateTime.now();
           _loading = false;
         });
       }
@@ -193,7 +244,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
         _scheduleRetry();
         setState(() {
           _loading = false;
-          if (_items.isEmpty) _error = ErrorMessageMapper.map(e, fallback: 'Не удалось загрузить сравнение котельных');
+          _error = ErrorMessageMapper.map(e, fallback: 'Не удалось загрузить сравнение котельных');
         });
       }
     } finally {
@@ -243,50 +294,42 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
       }
       switch (_filter) {
         case 'alerts':
-          return it.overallStatus == 'critical' ||
-              it.overallStatus == 'alarm' ||
-              it.overallStatus == 'warning' ||
-              it.activeAlertsCount > 0 ||
-              it.activeIncidentsCount > 0;
+          return _attentionStatus(it) != null;
         case 'deviation':
           return it.tempDeviationC != null &&
               it.tempDeviationC!.abs() > it.tempDeviationWarnC;
         case 'online':
-          return it.isOnline;
+          return _isOnline(it);
         case 'all':
         default:
           return true;
       }
     }).toList();
 
+    num? metric(BoilerHouseComparisonItemModel item) => switch (_sortBy) {
+      'eff' => item.efficiencyPct,
+      'power' => item.thermalPowerGcalH,
+      'dev' => item.tempDeviationC?.abs(),
+      'makeup' => item.makeupFlowTH,
+      'alerts' => item.activeAlertsCount + item.activeIncidentsCount,
+      'status' => _statusWeight(item.overallStatus),
+      _ => null,
+    };
+
     filtered.sort((a, b) {
-      int cmp;
-      switch (_sortBy) {
-        case 'eff':
-          cmp = (a.efficiencyPct ?? 999).compareTo(b.efficiencyPct ?? 999);
-          break;
-        case 'power':
-          cmp = (b.thermalPowerGcalH ?? -1).compareTo(a.thermalPowerGcalH ?? -1);
-          break;
-        case 'dev':
-          cmp = (b.tempDeviationC?.abs() ?? -1).compareTo(a.tempDeviationC?.abs() ?? -1);
-          break;
-        case 'makeup':
-          cmp = (b.makeupFlowTH ?? -1).compareTo(a.makeupFlowTH ?? -1);
-          break;
-        case 'alerts':
-          cmp = (b.activeAlertsCount + b.activeIncidentsCount)
-              .compareTo(a.activeAlertsCount + a.activeIncidentsCount);
-          break;
-        case 'status':
-        default:
-          cmp = _statusWeight(a.overallStatus).compareTo(_statusWeight(b.overallStatus));
-          if (cmp == 0) {
-            cmp = b.activeAlertsCount.compareTo(a.activeAlertsCount);
-          }
-          break;
+      final left = metric(a);
+      final right = metric(b);
+      // Отсутствие измерения не равно нулю. Пропуски остаются в конце.
+      if (left == null && right != null) return 1;
+      if (left != null && right == null) return -1;
+      var cmp = left != null && right != null ? left.compareTo(right) : 0;
+      if (cmp == 0 && _sortBy == 'status') {
+        cmp = b.activeAlertsCount.compareTo(a.activeAlertsCount);
       }
-      return _sortAsc ? cmp : -cmp;
+      final address = a.address.toLowerCase().compareTo(b.address.toLowerCase());
+      if (_sortBy == 'address') cmp = address;
+      if (cmp != 0) return _sortAsc ? cmp : -cmp;
+      return address != 0 ? address : a.boilerHouseId.compareTo(b.boilerHouseId);
     });
     return filtered;
   }
@@ -328,8 +371,8 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     final hPad = AppTheme.pageHorizontalPadding(screenW);
 
     final list = _filteredSorted;
-    final onlineCount = _items.where((e) => e.isOnline).length;
-    final live = _items.where((e) => e.isOnline && e.source != 'simulator');
+    final live = _items.where(_isOnline);
+    final onlineCount = live.length;
     final powers = live.map((e) => e.thermalPowerGcalH).whereType<double>();
     final totalPower = powers.isEmpty ? null : powers.reduce((a, b) => a + b);
     final withEff = live.where((e) => e.efficiencyPct != null).toList();
@@ -397,8 +440,11 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                             ),
                           ),
                           Text(
-                            'Единая сводка режимов, КПД, расхода газа, тревог и заявок',
-                            maxLines: 1,
+                            _lastLoaded == null
+                                ? 'Сводка режимов, КПД, расхода газа, тревог и заявок'
+                                : 'Загружено ${DateFormat('dd.MM.yyyy HH:mm:ss').format(_lastLoaded!)}',
+                            key: const ValueKey('cmp_loaded_at'),
+                            maxLines: _lastLoaded != null ? 2 : 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 11.5,
@@ -408,7 +454,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                         ],
                       ),
                     ),
-                    if (screenW >= 620 && !_loading) ...[
+                    if (screenW >= 620 && !_loading && !_stale) ...[
                       const SizedBox(width: 8),
                       IosStatusPill(
                         showDot: true,
@@ -428,10 +474,31 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                 ),
               ),
 
+              if (_stale && _items.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 6),
+                  child: Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      children: [
+                        Icon(Icons.cloud_off_rounded, color: orange, size: 19),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _error != null
+                                ? 'Не удалось обновить сводку. Показаны предыдущие данные.'
+                                : 'Сводка из кэша. Текущее состояние котельных неизвестно.',
+                            style: TextStyle(color: onSurface, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                    : _error != null
+                    : _error != null && _items.isEmpty
                         ? IosEmptyState(
                             icon: Icons.cloud_off_rounded,
                             iconColor: red,
@@ -590,12 +657,13 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     required int totalAlerts,
     required int totalIncidents,
   }) {
+    final needsAttention = _items.any((it) => _attentionStatus(it) != null);
     final cards = [
       _SummaryKpiCard(
         icon: Icons.domain_rounded,
         label: 'Котельных',
         value: '$totalCount',
-        sub: 'онлайн: $onlineCount',
+        sub: _stale ? 'по прошлой сводке' : 'онлайн: $onlineCount',
         color: accent,
       ),
       _SummaryKpiCard(
@@ -604,7 +672,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
         value: totalPower != null
             ? '${TelemetryFormat.numRu(totalPower, decimals: 1)} Гкал/ч'
             : '—',
-        sub: 'по работающим датчикам',
+        sub: _stale ? 'по прошлой сводке' : 'по работающим датчикам',
         color: orange,
       ),
       _SummaryKpiCard(
@@ -620,8 +688,10 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
         value: '$totalAlerts',
         sub: totalIncidents > 0
             ? 'открытых заявок: $totalIncidents'
-            : (totalAlerts > 0 ? 'требуют внимания' : 'штатно'),
-        color: (totalAlerts > 0 || totalIncidents > 0) ? red : green,
+            : _stale ? 'по прошлой сводке'
+            : needsAttention ? 'требуют внимания'
+            : onlineCount == 0 ? 'нет онлайн-данных' : 'нет открытых заявок',
+        color: needsAttention ? red : accent,
       ),
     ];
 
@@ -672,14 +742,14 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     Color onSurface,
     bool isDark,
   ) {
-    const filters = [
+    final filters = [
       ('all', 'Все'),
       ('alerts', 'Аварии и тревоги'),
-      ('deviation', 'Отклонение > 3°C'),
-      ('online', 'Онлайн'),
+      ('deviation', 'Выше порога отклонения'),
+      ('online', _stale ? 'Были онлайн' : 'Онлайн'),
     ];
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    return Wrap(
+      runSpacing: 4,
       children: [
         for (final f in filters) ...[
           GestureDetector(
@@ -744,23 +814,24 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
               ),
               items: const [
                 DropdownMenuItem(value: 'status', child: Text('Статус')),
+                DropdownMenuItem(value: 'address', child: Text('Адрес')),
                 DropdownMenuItem(value: 'eff', child: Text('КПД')),
                 DropdownMenuItem(value: 'power', child: Text('Мощность')),
-                DropdownMenuItem(value: 'dev', child: Text('Откл. T')),
+                DropdownMenuItem(value: 'dev', child: Text('|Откл. T|')),
                 DropdownMenuItem(value: 'makeup', child: Text('Подпитка')),
                 DropdownMenuItem(value: 'alerts', child: Text('События')),
               ],
               onChanged: (v) {
-                if (v != null) setState(() => _sortBy = v);
+                if (v != null && v != _sortBy) _toggleHeaderSort(v);
               },
             ),
           ),
           IconButton(
-            tooltip: _sortAsc ? 'По возрастанию / приоритету' : 'Обратный порядок',
+            tooltip: _sortAsc ? 'По возрастанию' : 'По убыванию',
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
             icon: Icon(
-              _sortAsc ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+              _sortAsc ? Icons.arrow_upward_rounded : Icons.arrow_downward_rounded,
               size: 15,
               color: onSurface.withValues(alpha: 0.7),
             ),
@@ -799,9 +870,9 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                   flex: 32,
                   child: _SortableHeader(
                     'Котельная',
-                    active: _sortBy == 'status',
+                    active: _sortBy == 'address',
                     asc: _sortAsc,
-                    onTap: () => _toggleHeaderSort('status'),
+                    onTap: () => _toggleHeaderSort('address'),
                   ),
                 ),
                 const Expanded(flex: 9, child: _ColHeader('Котлы', alignRight: true)),
@@ -827,12 +898,15 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                 ),
                 Expanded(
                   flex: 19,
-                  child: _SortableHeader(
-                    'Подача / Обратка',
-                    alignRight: true,
-                    active: _sortBy == 'dev',
-                    asc: _sortAsc,
-                    onTap: () => _toggleHeaderSort('dev'),
+                  child: Tooltip(
+                    message: 'По модулю отклонения температуры подачи от цели',
+                    child: _SortableHeader(
+                      'Подача / Обратка',
+                      alignRight: true,
+                      active: _sortBy == 'dev',
+                      asc: _sortAsc,
+                      onTap: () => _toggleHeaderSort('dev'),
+                    ),
                   ),
                 ),
                 Expanded(
@@ -848,12 +922,15 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                 const Expanded(flex: 10, child: _ColHeader('Газ / Гкал', alignRight: true)),
                 Expanded(
                   flex: 14,
-                  child: _SortableHeader(
-                    'События / Заявки',
-                    alignRight: true,
-                    active: _sortBy == 'alerts',
-                    asc: _sortAsc,
-                    onTap: () => _toggleHeaderSort('alerts'),
+                  child: Tooltip(
+                    message: 'По сумме тревог и заявок',
+                    child: _SortableHeader(
+                      'События / Заявки',
+                      alignRight: true,
+                      active: _sortBy == 'alerts',
+                      asc: _sortAsc,
+                      onTap: () => _toggleHeaderSort('alerts'),
+                    ),
                   ),
                 ),
               ],
@@ -865,7 +942,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
             Builder(
               builder: (_) {
                 final it = list[i];
-                final stColor = TelemetryFormat.statusColor(it.overallStatus, brightness);
+                final stColor = _rowColor(it, brightness);
                 final isLeak = it.makeupFlowTH != null && it.makeupFlowTH! > it.maxMakeupFlowTH;
                 final isDev = it.tempDeviationC != null &&
                     it.tempDeviationC!.abs() > it.tempDeviationWarnC;
@@ -920,7 +997,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                                       ),
                                       const SizedBox(height: 1),
                                       Text(
-                                        '${it.isOnline ? 'Онлайн' : 'Паспорт / офлайн'} · домов: ${it.connectedHousesCount}'
+                                        '${_connectionLabel(it)} · домов: ${it.connectedHousesCount}'
                                         '${it.siteNumber != null && it.siteNumber!.isNotEmpty ? ' · уч. ${it.siteNumber}' : ''}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
@@ -1066,17 +1143,16 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                           ),
                           Expanded(
                             flex: 14,
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.end,
+                            child: Wrap(
+                              alignment: WrapAlignment.end,
+                              spacing: 5,
+                              runSpacing: 4,
                               children: [
                                 IosStatusPill(
-                                  label: it.activeAlertsCount > 0
-                                      ? '${it.activeAlertsCount}'
-                                      : 'Норма',
-                                  color: it.activeAlertsCount > 0 ? red : green,
+                                  label: _alertsLabel(it),
+                                  color: stColor,
                                 ),
                                 if (it.activeIncidentsCount > 0) ...[
-                                  const SizedBox(width: 5),
                                   IosStatusPill(
                                     label: 'З:${it.activeIncidentsCount}',
                                     color: orange,
@@ -1105,7 +1181,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
     Color onSurface,
   ) {
     final brightness = Theme.of(context).brightness;
-    final stColor = TelemetryFormat.statusColor(it.overallStatus, brightness);
+    final stColor = _rowColor(it, brightness);
     final red = AppTheme.red(context);
     final orange = AppTheme.orange(context);
     final green = AppTheme.green(context);
@@ -1149,7 +1225,7 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                           ),
                         ),
                         Text(
-                          '${it.isOnline ? 'Онлайн' : 'Паспорт / офлайн'} · домов: ${it.connectedHousesCount}',
+                          '${_connectionLabel(it)} · домов: ${it.connectedHousesCount}',
                           style: TextStyle(
                             fontSize: 11,
                             color: onSurface.withValues(alpha: 0.56),
@@ -1159,8 +1235,8 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
                     ),
                   ),
                   IosStatusPill(
-                    label: it.activeAlertsCount > 0 ? 'Тревог: ${it.activeAlertsCount}' : 'Норма',
-                    color: it.activeAlertsCount > 0 ? red : green,
+                    label: _alertsLabel(it),
+                    color: stColor,
                   ),
                   const SizedBox(width: 4),
                   Icon(Icons.chevron_right_rounded, size: 18, color: onSurface.withValues(alpha: 0.4)),
@@ -1305,7 +1381,7 @@ class _SortableHeader extends StatelessWidget {
             if (active) ...[
               const SizedBox(width: 2),
               Icon(
-                asc ? Icons.arrow_drop_down_rounded : Icons.arrow_drop_up_rounded,
+                asc ? Icons.arrow_drop_up_rounded : Icons.arrow_drop_down_rounded,
                 size: 16,
                 color: accent,
               ),

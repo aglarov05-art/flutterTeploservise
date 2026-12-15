@@ -35,7 +35,7 @@ class TwinEquipmentTab extends StatefulWidget {
 }
 
 class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
-  String _statusFilter = 'all'; // all | running | alert | standby
+  String _statusFilter = 'all'; // all | running | alert | standby | offline
   final TextEditingController _searchCtrl = TextEditingController();
   String _search = '';
 
@@ -81,13 +81,8 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
     }
   }
 
-  bool _matchesFilter(UnitTelemetryModel u, String? resolvedSev) {
-    if (_statusFilter == 'running' && !u.isRunning) return false;
-    if (_statusFilter == 'alert' && resolvedSev == null && !u.isFault && !u.isWarning) {
-      return false;
-    }
-    if (_statusFilter == 'standby' && (u.state != 'standby' || resolvedSev != null)) return false;
-
+  bool _matchesFilter(UnitTelemetryModel u, String status) {
+    if (_statusFilter != 'all' && _statusFilter != status) return false;
     final q = _search.trim().toLowerCase();
     if (q.isNotEmpty) {
       final hay =
@@ -110,23 +105,18 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
     final allUnits = widget.latest.units;
     final activeEvents = widget.twin.activeEvents;
 
-    int runningCnt = 0;
-    int alertCnt = 0;
-    int standbyCnt = 0;
+    final counts = <String, int>{};
+    final filtered = <UnitTelemetryModel>[];
     final sevByKey = <String, String?>{};
     for (final u in allUnits) {
       final sev = TelemetryAlertResolver.resolveUnitSeverity(u, activeEvents);
       sevByKey[u.nodeKey] = sev;
-      if (sev != null || u.isFault || u.isWarning) {
-        alertCnt++;
-      } else if (u.isRunning) {
-        runningCnt++;
-      } else if (u.state == 'standby') {
-        standbyCnt++;
-      }
+      // Тревога имеет тот же приоритет в карточке, счётчике и выборке.
+      final status = sev == null ? u.state : 'alert';
+      counts[status] = (counts[status] ?? 0) + 1;
+      if (_matchesFilter(u, status)) filtered.add(u);
     }
 
-    final filtered = allUnits.where((u) => _matchesFilter(u, sevByKey[u.nodeKey])).toList();
     final grouped = <String, List<UnitTelemetryModel>>{};
     for (final u in filtered) {
       grouped.putIfAbsent(_groupKey(u), () => []).add(u);
@@ -157,8 +147,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (isCompact) ...[
-                    _buildTitleBlock(theme, onSurface, accent, allUnits.length, runningCnt,
-                        alertCnt, standbyCnt),
+                    _buildTitleBlock(theme, onSurface, accent),
                     const SizedBox(height: 10),
                     IosSearchBar(
                       key: const ValueKey('equip_search_field'),
@@ -172,8 +161,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
                     Row(
                       children: [
                         Expanded(
-                          child: _buildTitleBlock(theme, onSurface, accent, allUnits.length,
-                              runningCnt, alertCnt, standbyCnt),
+                          child: _buildTitleBlock(theme, onSurface, accent),
                         ),
                         const SizedBox(width: 14),
                         SizedBox(
@@ -193,9 +181,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
                   _EquipFilterBar(
                     selected: _statusFilter,
                     allCount: allUnits.length,
-                    runningCount: runningCnt,
-                    alertCount: alertCnt,
-                    standbyCount: standbyCnt,
+                    counts: counts,
                     accent: accent,
                     green: green,
                     red: red,
@@ -443,10 +429,6 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
     ThemeData theme,
     Color onSurface,
     Color accent,
-    int total,
-    int running,
-    int alert,
-    int standby,
   ) {
     return Row(
       children: [
@@ -469,7 +451,9 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
               ),
               const SizedBox(height: 1),
               Text(
-                'Всего: $total · В работе: $running · Тревога: $alert · Резерв: $standby',
+                widget.latest.source == 'passport'
+                    ? 'Статусы по паспорту и инцидентам. Онлайн-измерений нет.'
+                    : widget.latest.sourceLabel,
                 style: TextStyle(fontSize: 12, color: onSurface.withValues(alpha: 0.60)),
               ),
             ],
@@ -483,9 +467,7 @@ class _TwinEquipmentTabState extends State<TwinEquipmentTab> {
 class _EquipFilterBar extends StatelessWidget {
   final String selected;
   final int allCount;
-  final int runningCount;
-  final int alertCount;
-  final int standbyCount;
+  final Map<String, int> counts;
   final Color accent;
   final Color green;
   final Color red;
@@ -494,9 +476,7 @@ class _EquipFilterBar extends StatelessWidget {
   const _EquipFilterBar({
     required this.selected,
     required this.allCount,
-    required this.runningCount,
-    required this.alertCount,
-    required this.standbyCount,
+    required this.counts,
     required this.accent,
     required this.green,
     required this.red,
@@ -509,9 +489,11 @@ class _EquipFilterBar extends StatelessWidget {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final items = <(String, String, Color)>[
       ('all', 'Все ($allCount)', accent),
-      ('running', 'В работе ($runningCount)', green),
-      ('alert', 'Авария / Тревога ($alertCount)', red),
-      ('standby', 'Резерв ($standbyCount)', onSurface.withValues(alpha: 0.6)),
+      ('running', 'В работе (${counts['running'] ?? 0})', green),
+      ('alert', 'Требуют внимания (${counts['alert'] ?? 0})', red),
+      ('standby', 'Резерв (${counts['standby'] ?? 0})', onSurface.withValues(alpha: 0.6)),
+      if (counts.containsKey('offline') || selected == 'offline')
+        ('offline', 'Нет данных (${counts['offline'] ?? 0})', onSurface.withValues(alpha: 0.6)),
     ];
 
     return Wrap(
@@ -657,9 +639,9 @@ class _EquipmentUnitCard extends StatelessWidget {
             : (unit.isRunning ? green : onSurface.withValues(alpha: 0.45)));
     final stLabel = (severity == 'critical' || severity == 'alarm' || unit.isFault)
         ? 'Авария'
-        : (severity == 'warning' || unit.isWarning
+        : ((severity == 'warning' || unit.isWarning) && unit.state != 'maintenance'
             ? 'Внимание'
-            : (unit.isRunning ? 'В работе' : 'Резерв / Стоп'));
+            : unit.stateLabel);
 
     final metrics = <(String, String)>[
       if (unit.loadPct != null)

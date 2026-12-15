@@ -261,8 +261,8 @@ class SummarySection extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Хронические должники (6+ мес. без оплаты): $chronicCount ЛС держат '
-                            '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% валового долга)',
+                            'Хронический долг · $chronicCount ЛС · '
+                            '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,

@@ -197,6 +197,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     setState(() {
       _allLogs = [];
       _hasMore = true;
+      _isLoadingMore = false;
       _loadError = null;
     });
     _loadLogs();
@@ -214,8 +215,11 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
     if (!silent) {
       setState(() {
         _isInitialLoading = true;
+        _isLoadingMore = false;
         _loadError = null;
       });
+    } else if (_isLoadingMore) {
+      setState(() => _isLoadingMore = false);
     }
 
     try {
@@ -234,11 +238,12 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         _allLogs = logs;
         _hasMore = logs.length >= fetchLimit;
         _isInitialLoading = false;
+        _isLoadingMore = false;
         _loadError = null;
       });
       if (savedScroll != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_scrollController.hasClients) {
+          if (mounted && reqId == _loadRequestId && _scrollController.hasClients) {
             final maxExt = _scrollController.position.maxScrollExtent;
             _scrollController.jumpTo(savedScroll.clamp(0.0, maxExt));
           }
@@ -250,6 +255,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
       setState(() {
         _loadError = ErrorMessageMapper.map(e);
         _isInitialLoading = false;
+        _isLoadingMore = false;
       });
     }
   }
@@ -270,6 +276,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         search: _searchQuery.isEmpty ? null : _searchQuery,
         dateFrom: _resolveDateFrom(),
       );
+      // Запоздалый ответ не должен разблокировать уже начатую новую страницу.
       if (!mounted || reqId != _loadRequestId) return;
       final existingIds = _allLogs.map((l) => l.id).toSet();
       final deduped = newLogs.where((l) => !existingIds.contains(l.id)).toList();
@@ -279,7 +286,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         _isLoadingMore = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _isLoadingMore = false);
+      if (mounted && reqId == _loadRequestId) setState(() => _isLoadingMore = false);
     }
   }
 
@@ -289,7 +296,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Аудит операций'),
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Аудит операций')),
         actions: [
           if (_flushing)
             const Padding(
@@ -319,7 +326,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
                 child: IosSearchBar(
                   controller: _searchController,
-                  hintText: 'Поиск по номеру счёта, ФИО, адресу...',
+                  hintText: 'ЛС, ФИО или адрес',
                   onChanged: (text) {
                     setState(() {});
                     _searchDebounce?.cancel();
@@ -373,84 +380,89 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   }
 
   Widget _buildFilterBar(AsyncValue<List<ActionLogUser>> usersAsync) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: Row(
-        children: [
-          _buildDropdown<String>(
-            value: _selectedPeriod,
-            items: _periodOptions.map((o) {
-              return DropdownMenuItem<String>(
-                value: o.value ?? 'all',
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              _selectedPeriod = v ?? 'all';
-              _resetAndLoad();
-            },
-            hint: 'Период',
-          ),
-          const SizedBox(width: 8),
-          _buildDropdown<String?>(
-            value: _selectedCategory,
-            items: _categoryOptions.map((o) {
-              return DropdownMenuItem<String?>(
-                value: o.value,
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              _selectedCategory = v;
-              _resetAndLoad();
-            },
-            hint: 'Категория',
-          ),
-          const SizedBox(width: 8),
-          _buildDropdown<String?>(
-            value: _selectedActionType,
-            items: _actionOptions.map((o) {
-              return DropdownMenuItem<String?>(
-                value: o.value,
-                child: Text(o.label, style: const TextStyle(fontSize: 13)),
-              );
-            }).toList(),
-            onChanged: (v) {
-              _selectedActionType = v;
-              _resetAndLoad();
-            },
-            hint: 'Действие',
-          ),
-          const SizedBox(width: 8),
-          usersAsync.whenOrNull(
-                data: (users) {
-                  final items = <DropdownMenuItem<int?>>[
-                    const DropdownMenuItem<int?>(
-                      value: null,
-                      child: Text('Все пользователи',
-                          style: TextStyle(fontSize: 13)),
-                    ),
-                    ...users.map((u) => DropdownMenuItem<int?>(
-                          value: u.id,
-                          child: Text(u.displayName,
-                              style: const TextStyle(fontSize: 13)),
-                        )),
-                  ];
-                  return _buildDropdown<int?>(
-                    value: _selectedUserId,
-                    items: items,
-                    onChanged: (v) {
-                      _selectedUserId = v;
-                      _resetAndLoad();
-                    },
-                    hint: 'Пользователь',
-                  );
-                },
-              ) ??
-              const SizedBox.shrink(),
-        ],
+    final filters = [
+      _buildDropdown<String>(
+        value: _selectedPeriod,
+        items: _periodOptions.map((o) {
+          return DropdownMenuItem<String>(
+            value: o.value ?? 'all',
+            child: Text(o.label, style: const TextStyle(fontSize: 13)),
+          );
+        }).toList(),
+        onChanged: (v) {
+          _selectedPeriod = v ?? 'all';
+          _resetAndLoad();
+        },
+        hint: 'Период',
       ),
+      _buildDropdown<String?>(
+        value: _selectedCategory,
+        items: _categoryOptions.map((o) {
+          return DropdownMenuItem<String?>(
+            value: o.value,
+            child: Text(o.label, style: const TextStyle(fontSize: 13)),
+          );
+        }).toList(),
+        onChanged: (v) {
+          _selectedCategory = v;
+          _resetAndLoad();
+        },
+        hint: 'Категория',
+      ),
+      _buildDropdown<String?>(
+        value: _selectedActionType,
+        items: _actionOptions.map((o) {
+          return DropdownMenuItem<String?>(
+            value: o.value,
+            child: Text(o.label, style: const TextStyle(fontSize: 13)),
+          );
+        }).toList(),
+        onChanged: (v) {
+          _selectedActionType = v;
+          _resetAndLoad();
+        },
+        hint: 'Действие',
+      ),
+      usersAsync.whenOrNull(
+            data: (users) {
+              final items = <DropdownMenuItem<int?>>[
+                const DropdownMenuItem<int?>(
+                  value: null,
+                  child: Text('Все пользователи',
+                      style: TextStyle(fontSize: 13)),
+                ),
+                ...users.map((u) => DropdownMenuItem<int?>(
+                      value: u.id,
+                      child: Text(u.displayName,
+                          style: const TextStyle(fontSize: 13)),
+                    )),
+              ];
+              return _buildDropdown<int?>(
+                value: _selectedUserId,
+                items: items,
+                onChanged: (v) {
+                  _selectedUserId = v;
+                  _resetAndLoad();
+                },
+                hint: 'Пользователь',
+              );
+            },
+          ) ??
+          const SizedBox.shrink(),
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final columns = constraints.maxWidth < 680 ? 2 : 4;
+        final width = (constraints.maxWidth - 8 * (columns - 1)) / columns;
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final filter in filters) SizedBox(width: width, child: filter),
+          ],
+        );
+      }),
     );
   }
 
@@ -474,6 +486,19 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
         child: DropdownButton<T>(
           value: value,
           items: items,
+          isExpanded: true,
+          itemHeight: null,
+          selectedItemBuilder: (context) => [
+            for (final item in items)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: DefaultTextStyle.merge(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  child: item.value == null ? Text(hint) : item.child,
+                ),
+              ),
+          ],
           onChanged: onChanged,
           dropdownColor: cs.surface,
           isDense: true,
@@ -572,21 +597,27 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    IosStatusPill(
-                      label: categoryLabel,
-                      color: categoryColor,
-                    ),
-                    const Spacer(),
-                    Text(
-                      dateStr,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: cs.onSurface.withAlpha(130),
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    runSpacing: 4,
+                    spacing: 12,
+                    children: [
+                      IosStatusPill(
+                        label: categoryLabel,
+                        color: categoryColor,
                       ),
-                    ),
-                  ],
+                      Text(
+                        dateStr,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(130),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Text(

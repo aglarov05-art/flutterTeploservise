@@ -137,7 +137,7 @@ class _ResidentsManagementScreenState
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Управление жильцами'),
+        title: Text(MediaQuery.sizeOf(context).width < 440 ? 'Жильцы' : 'Управление жильцами'),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -233,81 +233,75 @@ class _ResidentsManagementScreenState
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                for (final entry in <(String, String)>[
-                                  ('all', 'Все'),
-                                  (
-                                    'PENDING',
-                                    pendingCount > 0
-                                        ? 'Заявки ($pendingCount)'
-                                        : 'Заявки'
-                                  ),
-                                  ('ACTIVE', 'Активные'),
-                                  ('BLOCKED', 'Блок.'),
-                                  ('REJECTED', 'Откл.'),
-                                ])
-                                  Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: ChoiceChip(
-                                      key: ValueKey(
-                                          'residents_filter_${entry.$1}'),
-                                      label: Text(
-                                        entry.$2,
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: _statusFilter == entry.$1
-                                              ? FontWeight.w700
-                                              : FontWeight.w500,
-                                        ),
-                                      ),
-                                      selected: _statusFilter == entry.$1,
-                                      selectedColor: entry.$1 == 'PENDING'
-                                          ? AppTheme.orange(context)
-                                              .withAlpha(55)
-                                          : AppTheme.accent(context)
-                                              .withAlpha(45),
-                                      visualDensity: VisualDensity.compact,
-                                      onSelected: (_) {
-                                        if (_statusFilter == entry.$1) return;
-                                        setState(
-                                            () => _statusFilter = entry.$1);
-                                        _load();
-                                      },
-                                    ),
-                                  ),
-                              ],
-                            ),
+                        for (final entry in <(String, String)>[
+                          ('all', 'Все'),
+                          (
+                            'PENDING',
+                            pendingCount > 0
+                                ? 'Заявки ($pendingCount)'
+                                : 'Заявки'
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        IosStatusPill(
-                          label: '${_residents.length} чел.',
-                          color: AppTheme.accent(context),
+                          ('ACTIVE', 'Активные'),
+                          ('BLOCKED', 'Блок.'),
+                          ('REJECTED', 'Откл.'),
+                        ])
+                          ChoiceChip(
+                            key: ValueKey(
+                                'residents_filter_${entry.$1}'),
+                            label: Text(
+                              entry.$2,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: _statusFilter == entry.$1
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                            selected: _statusFilter == entry.$1,
+                            selectedColor: entry.$1 == 'PENDING'
+                                ? AppTheme.orange(context)
+                                    .withAlpha(55)
+                                : AppTheme.accent(context)
+                                    .withAlpha(45),
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) {
+                              if (_statusFilter == entry.$1) return;
+                              setState(
+                                  () => _statusFilter = entry.$1);
+                              _load();
+                            },
+                          ),
+                        FilterChip(
+                          key: const ValueKey('residents_filter_court_decision'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            Icons.gavel_rounded,
+                            size: 15,
+                            color: _onlyCourtDecision ? AppTheme.red(context) : null,
+                          ),
+                          label: const Text('Суд. решение', style: TextStyle(fontSize: 12)),
+                          selected: _onlyCourtDecision,
+                          selectedColor: AppTheme.red(context).withAlpha(45),
+                          onSelected: (v) {
+                            setState(() => _onlyCourtDecision = v);
+                            _load();
+                          },
                         ),
                       ],
                     ),
                     const SizedBox(height: 6),
-                    FilterChip(
-                      key: const ValueKey('residents_filter_court_decision'),
-                      visualDensity: VisualDensity.compact,
-                      avatar: Icon(
-                        Icons.gavel_rounded,
-                        size: 15,
-                        color: _onlyCourtDecision ? AppTheme.red(context) : null,
-                      ),
-                      label: const Text('Суд. решение', style: TextStyle(fontSize: 12)),
-                      selected: _onlyCourtDecision,
-                      selectedColor: AppTheme.red(context).withAlpha(45),
-                      onSelected: (v) {
-                        setState(() => _onlyCourtDecision = v);
-                        _load();
-                      },
+                    IosStatusPill(
+                      label: (_statusFilter == 'all' &&
+                              !_onlyCourtDecision &&
+                              _searchCtrl.text.trim().isEmpty)
+                          ? 'Всего жильцов: ${_residents.length}'
+                          : 'Найдено: ${_residents.length}',
+                      color: AppTheme.accent(context),
                     ),
                   ],
                 ),
@@ -317,7 +311,7 @@ class _ResidentsManagementScreenState
                 child: _isLoading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                        ? IosEmptyState(
+                        ? SingleChildScrollView(child: IosEmptyState(
                             icon: Icons.error_outline_rounded,
                             iconColor: AppTheme.red(context),
                             title: 'Ошибка загрузки',
@@ -327,9 +321,9 @@ class _ResidentsManagementScreenState
                               icon: const Icon(Icons.refresh_rounded, size: 18),
                               label: const Text('Повторить'),
                             ),
-                          )
+                          ))
                         : _residents.isEmpty
-                            ? IosEmptyState(
+                            ? SingleChildScrollView(child: IosEmptyState(
                                 icon: Icons.people_outline_rounded,
                                 iconColor: AppTheme.accent(context),
                                 title: 'Нет жильцов',
@@ -346,7 +340,7 @@ class _ResidentsManagementScreenState
                                         label: const Text('Добавить жильца'),
                                       )
                                     : null,
-                              )
+                              ))
                             : RefreshIndicator(
                                 onRefresh: _load,
                                 child: ListView.builder(

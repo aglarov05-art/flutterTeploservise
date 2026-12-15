@@ -36,25 +36,41 @@ class BulkField {
   /// не пустым значением, иначе очистить поле пачкой было бы нельзя.
   dynamic encode(String raw) {
     if (raw.isEmpty) return null;
+    if (number) {
+      final integer =
+          key.endsWith('_count') ||
+          key.endsWith('_floors') ||
+          key == 'floors' ||
+          key == 'year_built';
+      if (integer) {
+        final count = int.tryParse(raw, radix: 10);
+        if (count == null || count < 0) {
+          throw FormatException('«$label» — введите целое число от 0');
+        }
+        return count;
+      }
+      final value = double.tryParse(raw.replaceAll(',', '.'));
+      if (value == null || !value.isFinite || value < 0) {
+        throw FormatException('«$label» — введите число от 0');
+      }
+      if (key == 'gis_payment_share' && value > 100) {
+        throw FormatException('«$label» — введите число от 0 до 100');
+      }
+      return value;
+    }
     if (raw == 'Да') return true;
     if (raw == 'Нет') return false;
-    if (number) {
-      final normalized = raw.replaceAll(',', '.');
-      return key.endsWith('_count') || key.endsWith('_floors') ||
-              key == 'floors' || key == 'year_built'
-          ? int.tryParse(normalized)
-          : double.tryParse(normalized);
-    }
     return raw;
   }
 }
 
 /// Отправка пачки: экран сам знает свой эндпоинт и ключ списка id.
-typedef BulkSubmit = Future<Map<String, dynamic>> Function(
-  Map<String, dynamic> fields, {
-  required bool overwrite,
-  required bool dryRun,
-});
+typedef BulkSubmit =
+    Future<Map<String, dynamic>> Function(
+      Map<String, dynamic> fields, {
+      required bool overwrite,
+      required bool dryRun,
+    });
 
 /// Лист массовой правки: отметить поля, проверить, применить.
 ///
@@ -65,6 +81,7 @@ Future<bool> showBulkFieldsSheet({
   required BuildContext context,
   required String title,
   required int count,
+  int hiddenCount = 0,
   required List<BulkField> fields,
   required BulkSubmit onSubmit,
 }) async {
@@ -75,6 +92,7 @@ Future<bool> showBulkFieldsSheet({
   var applied = false;
   String? error;
   Map<String, dynamic>? result;
+  Map<String, dynamic>? checkedFields;
 
   await showModalBottomSheet<void>(
     context: context,
@@ -84,33 +102,72 @@ Future<bool> showBulkFieldsSheet({
       builder: (ctx, setSheet) {
         final cs = Theme.of(ctx).colorScheme;
 
+        void edit(VoidCallback update) {
+          if (busy) return;
+          setSheet(() {
+            update();
+            error = null;
+            result = null;
+            checkedFields = null;
+          });
+        }
+
         Future<void> send({required bool dryRun}) async {
-          final payload = <String, dynamic>{};
-          for (final field in fields) {
-            if (!enabled.contains(field.key)) continue;
-            payload[field.key] = field.encode((values[field.key] ?? '').trim());
-          }
-          if (payload.isEmpty) {
-            setSheet(() => error = 'Отметьте хотя бы одно поле');
-            return;
+          if (busy || (!dryRun && checkedFields == null)) return;
+          // Записываем только тот набор, для которого уже показан прогноз.
+          final payload = dryRun ? <String, dynamic>{} : checkedFields!;
+          if (dryRun) {
+            try {
+              for (final field in fields) {
+                if (!enabled.contains(field.key)) continue;
+                payload[field.key] = field.encode(
+                  (values[field.key] ?? '').trim(),
+                );
+              }
+            } on FormatException catch (e) {
+              setSheet(() => error = e.message);
+              return;
+            }
+            if (payload.isEmpty) {
+              setSheet(() => error = 'Отметьте хотя бы одно поле');
+              return;
+            }
           }
           setSheet(() {
             busy = true;
             error = null;
             result = null;
+            checkedFields = null;
           });
           try {
             final data = await onSubmit(
-              payload, overwrite: !onlyEmpty, dryRun: dryRun,
+              payload,
+              overwrite: !onlyEmpty,
+              dryRun: dryRun,
             );
-            setSheet(() => result = data);
-            if (!dryRun) applied = true;
+            if (!ctx.mounted) return;
+            setSheet(() {
+              result = data;
+              if (dryRun) {
+                checkedFields = payload;
+              } else {
+                applied = true;
+              }
+            });
           } catch (e) {
-            setSheet(() => error = _message(e));
+            if (ctx.mounted) setSheet(() => error = _message(e));
           } finally {
-            setSheet(() => busy = false);
+            if (ctx.mounted) setSheet(() => busy = false);
           }
         }
+
+        final cleared = [
+          if (!onlyEmpty)
+            for (final field in fields)
+              if (enabled.contains(field.key) &&
+                  (values[field.key] ?? '').trim().isEmpty)
+                field.label,
+        ];
 
         return DraggableScrollableSheet(
           expand: false,
@@ -120,30 +177,62 @@ Future<bool> showBulkFieldsSheet({
             children: [
               IosSheetHeader(
                 title: '$title ($count)',
-                subtitle: 'Отметьте поля, которые нужно проставить',
+                titleMaxLines: 2,
+                subtitle: hiddenCount > 0
+                    ? 'Включая $hiddenCount вне текущего фильтра · нажмите «Проверить»'
+                    : 'Отметьте поля и нажмите «Проверить»',
+                subtitleMaxLines: 2,
                 icon: Icons.edit_note_rounded,
                 iconColor: AppTheme.accent(ctx),
                 onClose: () => Navigator.pop(ctx),
               ),
+              if (hiddenCount > 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: IosGlassCard(
+                    key: const Key('bulk_fields_hidden_warning'),
+                    tintColor: AppTheme.orange(ctx),
+                    padding: const EdgeInsets.all(10),
+                    child: Text(
+                      'В выборке $hiddenCount из $count счетов скрыты текущим поиском или фильтром. '
+                      'Изменения применятся ко всем $count выбранным счетам.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.orange(ctx),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
               Expanded(
                 child: ListView(
                   controller: controller,
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                   children: [
                     for (final field in fields)
-                      _fieldRow(field, enabled, values, setSheet, cs),
+                      _fieldRow(field, enabled, values, edit, cs, busy),
                     const SizedBox(height: 6),
                     IosGlassCard(
                       child: SwitchListTile.adaptive(
                         value: onlyEmpty,
-                        onChanged: (v) => setSheet(() => onlyEmpty = v),
-                        title: const Text('Только там, где пусто',
-                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500)),
-                        subtitle: Text(
-                          'Записи с заполненным полем останутся как есть — правку '
-                          'руками пачка не затрёт.',
+                        onChanged: busy
+                            ? null
+                            : (v) => edit(() => onlyEmpty = v),
+                        title: const Text(
+                          'Только там, где пусто',
                           style: TextStyle(
-                              fontSize: 11.5, color: cs.onSurface.withAlpha(145)),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        subtitle: Text(
+                          onlyEmpty
+                              ? 'Заполненные поля останутся без изменений.'
+                              : 'Заполненные поля будут перезаписаны.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: cs.onSurface.withAlpha(145),
+                          ),
                         ),
                       ),
                     ),
@@ -152,14 +241,32 @@ Future<bool> showBulkFieldsSheet({
                       IosGlassCard(
                         tintColor: AppTheme.red(ctx),
                         padding: const EdgeInsets.all(12),
-                        child: Text(error!,
-                            style: TextStyle(
-                                fontSize: 12.5, color: AppTheme.red(ctx))),
+                        child: Text(
+                          error!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppTheme.red(ctx),
+                          ),
+                        ),
                       ),
                     ],
                     if (result != null) ...[
                       const SizedBox(height: 12),
-                      _resultCard(ctx, result!),
+                      _resultCard(
+                        ctx,
+                        result!,
+                        preview: checkedFields != null,
+                        hiddenCount: hiddenCount,
+                      ),
+                    ],
+                    if (cleared.isNotEmpty &&
+                        (result == null || checkedFields != null)) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Отмечены для очистки: ${cleared.join(', ')}. '
+                        'Снимите отметки, чтобы сохранить значения.',
+                        style: TextStyle(color: AppTheme.red(ctx)),
+                      ),
                     ],
                     const SizedBox(height: 16),
                     Row(
@@ -173,7 +280,9 @@ Future<bool> showBulkFieldsSheet({
                         const SizedBox(width: 12),
                         Expanded(
                           child: FilledButton(
-                            onPressed: busy ? null : () => send(dryRun: false),
+                            onPressed: busy || checkedFields == null
+                                ? null
+                                : () => send(dryRun: false),
                             child: Text(busy ? 'Подождите…' : 'Применить'),
                           ),
                         ),
@@ -197,6 +306,7 @@ Widget _fieldRow(
   Map<String, String?> values,
   void Function(void Function()) setSheet,
   ColorScheme cs,
+  bool busy,
 ) {
   final on = enabled.contains(field.key);
   return Padding(
@@ -208,28 +318,31 @@ Widget _fieldRow(
           children: [
             Checkbox(
               value: on,
-              onChanged: (v) => setSheet(() {
-                if (v == true) {
-                  enabled.add(field.key);
-                } else {
-                  enabled.remove(field.key);
-                }
-              }),
+              onChanged: busy
+                  ? null
+                  : (v) => setSheet(() {
+                      if (v == true) {
+                        enabled.add(field.key);
+                      } else {
+                        enabled.remove(field.key);
+                      }
+                    }),
             ),
             Expanded(
               child: field.options == null
-                  ? TextField(
-                      enabled: on,
+                  ? TextFormField(
+                      initialValue: values[field.key],
+                      enabled: on && !busy,
                       keyboardType: field.number
-                          ? const TextInputType.numberWithOptions(
-                              decimal: true)
+                          ? const TextInputType.numberWithOptions(decimal: true)
                           : TextInputType.text,
                       decoration: InputDecoration(
                         labelText: field.label,
                         hintText: field.hint,
                         isDense: true,
                       ),
-                      onChanged: (text) => values[field.key] = text,
+                      onChanged: (text) =>
+                          setSheet(() => values[field.key] = text),
                     )
                   : DropdownButtonFormField<String>(
                       initialValue: values[field.key],
@@ -242,12 +355,14 @@ Widget _fieldRow(
                         for (final option in field.options!)
                           DropdownMenuItem(
                             value: option,
-                            child: Text(option,
-                                style: const TextStyle(fontSize: 13),
-                                overflow: TextOverflow.ellipsis),
+                            child: Text(
+                              option,
+                              style: const TextStyle(fontSize: 13),
+                              overflow: TextOverflow.ellipsis,
+                            ),
                           ),
                       ],
-                      onChanged: on
+                      onChanged: on && !busy
                           ? (v) => setSheet(() => values[field.key] = v)
                           : null,
                     ),
@@ -257,16 +372,25 @@ Widget _fieldRow(
         if (field.help != null)
           Padding(
             padding: const EdgeInsets.only(left: 48, bottom: 4),
-            child: Text(field.help!,
-                style: TextStyle(
-                    fontSize: 10.5, color: cs.onSurface.withAlpha(150))),
+            child: Text(
+              field.help!,
+              style: TextStyle(
+                fontSize: 10.5,
+                color: cs.onSurface.withAlpha(150),
+              ),
+            ),
           ),
       ],
     ),
   );
 }
 
-Widget _resultCard(BuildContext context, Map<String, dynamic> result) {
+Widget _resultCard(
+  BuildContext context,
+  Map<String, dynamic> result, {
+  required bool preview,
+  int hiddenCount = 0,
+}) {
   final byField = (result['by_field'] as List?) ?? const [];
   final warnings = (result['warnings'] as List?) ?? const [];
   return IosGlassCard(
@@ -276,20 +400,32 @@ Widget _resultCard(BuildContext context, Map<String, dynamic> result) {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          result['dry_run'] == true
-              ? 'Предпросмотр — ничего не сохранено'
-              : 'Готово',
+          preview ? 'Предпросмотр — ничего не сохранено' : 'Готово',
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
         ),
         const SizedBox(height: 4),
         Text(
-          'Изменится записей: ${result['updated']}. '
-          'Без изменений: ${result['kept']}.',
+          "${preview ? 'Изменится' : 'Изменено'} записей: ${result['updated']}. "
+          "Без изменений: ${result['kept'] ?? result['skipped'] ?? '—'}.",
           style: const TextStyle(fontSize: 12.5),
         ),
+        if (hiddenCount > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              'Включая скрытые текущим фильтром: $hiddenCount.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.orange(context),
+              ),
+            ),
+          ),
         for (final item in byField)
-          Text('• ${item['field']}: ${item['count']}',
-              style: const TextStyle(fontSize: 11.5)),
+          Text(
+            '• ${item['field']}: ${item['count']}',
+            style: const TextStyle(fontSize: 11.5),
+          ),
         for (final w in warnings)
           Text('• $w', style: const TextStyle(fontSize: 11.5)),
       ],

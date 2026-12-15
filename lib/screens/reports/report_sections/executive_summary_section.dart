@@ -212,7 +212,7 @@ class ExecutiveInsightsCard extends StatelessWidget {
       out.add(_InsightItem(
         Icons.gavel_rounded,
         AppTheme.red(context),
-        '${chronicShare.toStringAsFixed(0)}% долга (${fmtRub(chronicSum)}) держат $chronicCount хронических неплательщиков (6+ мес. без оплаты) — здесь нужны претензии и суд, а не общие рассылки.',
+        'На $chronicCount ЛС с хроническим долгом приходится ${chronicShare.toStringAsFixed(0)}% долга (${fmtRub(chronicSum)}). Проверьте историю платежей по этим счетам.',
       ));
     }
     if (courtCount > 0) {
@@ -299,11 +299,10 @@ Future<void> showFinanceGlossarySheet(BuildContext context) {
     (
       Icons.hourglass_bottom_rounded,
       Colors.brown,
-      'Старение долгов и хроники',
-      'Группировка должников по числу месяцев подряд без оплаты:\n'
-          '• 1–2 мес. — рабочая просрочка (напоминание)\n'
-          '• 3–5 мес. — пора направлять претензию\n'
-          '• 6–11 мес. и 12+ / Никогда — хронический долг для юриста и суда.',
+      'Старение и хронический долг',
+      'При длительной недоплате долг может стать хроническим, даже если на лицевой счёт '
+          'регулярно поступают деньги. Для счетов без единой оплаты этот статус возможен '
+          'уже после трёх расчётных периодов. Доля хронического долга считается по сумме задолженности.',
     ),
     (
       Icons.track_changes_rounded,

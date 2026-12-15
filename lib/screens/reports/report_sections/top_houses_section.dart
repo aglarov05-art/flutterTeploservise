@@ -120,7 +120,7 @@ class TopHousesSection extends StatelessWidget {
                           ),
                           if (chronicCount > 0)
                             Text(
-                              'Хроники: $chronicCount (${chronicShare.toStringAsFixed(0)}% долга)',
+                              'Хронический долг · $chronicCount ЛС (${chronicShare.toStringAsFixed(0)}% долга)',
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,

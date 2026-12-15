@@ -3,8 +3,9 @@ import 'package:flutter/material.dart';
 
 /// Глобальный [ScaffoldMessenger], который превращает все [SnackBar] приложения
 /// в компактные ненавязчивые плашки внизу экрана:
-/// - держатся на экране 1.5 секунды ([defaultDuration]) и плавно уезжают вниз,
-///   исчезая без задержки;
+/// - держатся на экране 3 секунды ([defaultDuration]) по умолчанию, а при явной
+///   длительности в [SnackBar.duration] (до 12 с) уважают её и не обрезают
+///   длинные сообщения;
 /// - никогда не залипают навсегда (даже если у [SnackBar] есть [SnackBarAction],
 ///   принудительно ставится `persist: false` и таймаут [actionDuration]);
 /// - не копятся в очередь при серии действий — новое уведомление сразу заменяет
@@ -16,8 +17,8 @@ class AutoDismissScaffoldMessenger extends ScaffoldMessenger {
   const AutoDismissScaffoldMessenger({
     super.key,
     required super.child,
-    this.defaultDuration = const Duration(milliseconds: 1500),
-    this.actionDuration = const Duration(milliseconds: 2500),
+    this.defaultDuration = const Duration(milliseconds: 3000),
+    this.actionDuration = const Duration(milliseconds: 6000),
   });
 
   /// Сколько времени обычное уведомление держится на экране до ухода вниз.
@@ -38,6 +39,9 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
     reverseDuration: Duration(milliseconds: 1),
   );
 
+  static const Duration _flutterDefaultDuration = Duration(milliseconds: 4000);
+  static const Duration _maxExplicitDuration = Duration(seconds: 12);
+
   @override
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason> showSnackBar(
     SnackBar snackBar, {
@@ -45,9 +49,20 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
   }) {
     final config = widget as AutoDismissScaffoldMessenger;
     final hasAction = snackBar.action != null;
-    final maxDisplay = hasAction ? config.actionDuration : config.defaultDuration;
-    final displayDuration =
-        snackBar.duration < maxDisplay ? snackBar.duration : maxDisplay;
+    final baseDuration =
+        hasAction ? config.actionDuration : config.defaultDuration;
+    // S21: уважаем явную длительность, заданную экраном (например, 6 с для
+    // «Вернуть как было» при откате бэкапа), и не обрезаем важные уведомления.
+    final Duration displayDuration;
+    if (snackBar.duration != _flutterDefaultDuration) {
+      final clamped = snackBar.duration > _maxExplicitDuration
+          ? _maxExplicitDuration
+          : snackBar.duration;
+      displayDuration =
+          hasAction && clamped < baseDuration ? baseDuration : clamped;
+    } else {
+      displayDuration = baseDuration;
+    }
 
     // Не копим очередь уведомлений при быстрых действиях пользователя.
     removeCurrentSnackBar(reason: SnackBarClosedReason.remove);
@@ -221,11 +236,14 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
             mainAxisSize: MainAxisSize.min,
             children: [
               Flexible(
-                child: DefaultTextStyle(
-                  style: textStyle,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  child: widget.content,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 220),
+                  child: SingleChildScrollView(
+                    child: DefaultTextStyle(
+                      style: textStyle,
+                      child: widget.content,
+                    ),
+                  ),
                 ),
               ),
               if (widget.action != null) ...[

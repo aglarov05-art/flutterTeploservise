@@ -214,7 +214,7 @@ class CashierHeaderKpi extends StatelessWidget {
 
               // ── 4 KPI-плитки ──
               LayoutBuilder(builder: (ctx, box) {
-                final cols = box.maxWidth >= (compact ? 420 : 540) ? 4 : 2;
+                final cols = box.maxWidth >= (compact ? 560 : 620) ? 4 : 2;
                 final tileWidth = (box.maxWidth - (cols - 1) * 8) / cols;
                 return Wrap(
                   spacing: 8,
@@ -764,15 +764,21 @@ class CashierHeaderKpi extends StatelessWidget {
             style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
           ),
           const SizedBox(height: 1),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: compact ? 12.5 : 13.5,
-              fontWeight: FontWeight.w700,
-              color: color,
+          SizedBox(
+            width: double.infinity,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                value,
+                style: TextStyle(
+                  fontSize: compact ? 12.5 : 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                ),
+                maxLines: 1,
+              ),
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ],
       ),

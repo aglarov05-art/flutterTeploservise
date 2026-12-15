@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/meter_models.dart';
@@ -106,7 +107,7 @@ Map<String, dynamic> _sampleMeterJson({
       ],
     };
 
-Dio _buildFullMockDio() {
+Dio _buildFullMockDio({int bulkTariffs = 1}) {
   final adapter = _SimpleMockAdapter();
   adapter.handlers['GET /locations/'] = (_) => [
         {'id': 10, 'name': 'ул. Примерная, д. 10'},
@@ -181,9 +182,9 @@ Dio _buildFullMockDio() {
             'serial_number': 'SN-12345',
             'brand': 'Бетар',
             'model': 'СХВ-15',
-            'resource': 'cold_water',
-            'resource_label': 'Холодная вода',
-            'tariff_count': 1,
+            'resource': bulkTariffs == 1 ? 'cold_water' : 'electricity',
+            'resource_label': bulkTariffs == 1 ? 'Холодная вода' : 'Электроэнергия',
+            'tariff_count': bulkTariffs,
             'apartment': '15',
             'account_number': '5001',
             'verification_status': 'ok',
@@ -496,6 +497,33 @@ void main() {
         expect(find.textContaining('Памятка по ГИС ЖКХ'), findsOneWidget);
       });
 
+      testWidgets('Ведомость. Tab и Enter переводят фокус на следующий тариф ($tag)', (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+        final dio = _buildFullMockDio(bulkTariffs: 3);
+        addTearDown(dio.close);
+        await tester.pumpWidget(ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(() => _StubPermNotifier(_allMeterPerms)),
+          ],
+          child: const MaterialApp(home: MeterBulkReadingsScreen()),
+        ));
+        await tester.pumpAndSettle();
+        Finder field(int tariff) => find.byKey(Key('bulk_input_t${tariff}_100'));
+        await tester.ensureVisible(field(1));
+        await tester.pumpAndSettle();
+        await tester.tap(field(1));
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field(2)).focusNode?.hasFocus, isTrue);
+        await tester.testTextInput.receiveAction(TextInputAction.next);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(field(3)).focusNode?.hasFocus, isTrue);
+      });
+
       testWidgets('MetersScreen, MeterBulkReadingsScreen & CashierMetersCard render cleanly ($tag)', (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
@@ -535,7 +563,15 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('meter_help_btn')), findsOneWidget);
-        expect(find.textContaining('Клавиатура: Tab'), findsOneWidget);
+        final keyboard = find.textContaining('Клавиатура:');
+        expect(keyboard, findsOneWidget);
+        final hint = tester.widget<Text>(keyboard).data!;
+        // Обе клавиши переходят к следующему тарифу. Порядок их упоминания несущественен.
+        expect(hint, contains('Tab'));
+        expect(hint, contains('Enter'));
+        expect(hint, contains('следующий тариф'));
+        expect(hint, contains('↓'));
+        expect(hint, contains('↑'));
 
         // 3) CashierMetersCard
         await tester.pumpWidget(

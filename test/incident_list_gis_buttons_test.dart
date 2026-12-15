@@ -71,6 +71,31 @@ class CompleterOrNever {
 }
 
 void main() {
+  testWidgets('Показать все инциденты снимает фильтр Мои и поиск', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(ProviderScope(
+      overrides: _overridesFor(canImport: true, canExport: true).cast(),
+      child: const MaterialApp(home: IncidentListScreen()),
+    ));
+    await tester.pumpAndSettle();
+    final ref = ProviderScope.containerOf(tester.element(find.byType(IncidentListScreen)));
+    await tester.tap(find.text('Мои'));
+    await tester.enterText(find.byType(TextField), 'несуществующая запись');
+    await tester.pumpAndSettle();
+    expect(ref.read(incidentFilterProvider).quickFilter, IncidentQuickFilter.assignedToMe);
+    await Scrollable.ensureVisible(tester.element(find.text('Показать все инциденты')), alignment: 0.5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Показать все инциденты'));
+    await tester.pumpAndSettle();
+    expect(ref.read(incidentFilterProvider).quickFilter, IncidentQuickFilter.all);
+    expect(ref.read(incidentFilterProvider).searchQuery, isEmpty);
+    expect(find.text('Показать все инциденты'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('desktop (1200x800) shows Загрузить/Выгрузить and opens export dialog', (tester) async {
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1.0;

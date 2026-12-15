@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../utils/app_theme.dart';
 
 /// Единая библиотека UI-компонентов в стиле **iOS 27.2.1** (Liquid Glass,
@@ -317,20 +318,26 @@ class IosCircleIconButton extends StatelessWidget {
 class IosSheetHeader extends StatelessWidget {
   final String title;
   final String? subtitle;
+  final int titleMaxLines;
+  final int subtitleMaxLines;
   final IconData? icon;
   final Color? iconColor;
   final List<Widget> actions;
   final VoidCallback? onClose;
+  final bool closeEnabled;
   final bool showHandle;
 
   const IosSheetHeader({
     super.key,
     required this.title,
     this.subtitle,
+    this.titleMaxLines = 1,
+    this.subtitleMaxLines = 1,
     this.icon,
     this.iconColor,
     this.actions = const [],
     this.onClose,
+    this.closeEnabled = true,
     this.showHandle = true,
   });
 
@@ -371,7 +378,7 @@ class IosSheetHeader extends StatelessWidget {
                   children: [
                     Text(
                       title,
-                      maxLines: 1,
+                      maxLines: titleMaxLines,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: onSurface,
@@ -384,7 +391,7 @@ class IosSheetHeader extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         subtitle!,
-                        maxLines: 1,
+                        maxLines: subtitleMaxLines,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: onSurface.withAlpha(140),
@@ -399,10 +406,12 @@ class IosSheetHeader extends StatelessWidget {
               const SizedBox(width: 4),
               IosCircleIconButton(
                 icon: Icons.close_rounded,
-                tooltip: 'Закрыть',
+                tooltip: closeEnabled ? 'Закрыть' : 'Подождите завершения',
                 size: 32,
                 iconSize: 18,
-                onPressed: onClose ?? () => Navigator.pop(context),
+                onPressed: closeEnabled
+                    ? (onClose ?? () => Navigator.pop(context))
+                    : null,
               ),
             ],
           ),
@@ -516,62 +525,92 @@ class IosSegmentedControl<T> extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
-    return Container(
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: isDark ? Colors.white.withAlpha(13) : Colors.black.withAlpha(12),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: AppTheme.glassBorder(context),
-          width: 0.7,
+    final entries = segments.entries.toList();
+    final selectedIndex = entries.indexWhere((e) => e.key == selected);
+    final accent = AppTheme.accent(context);
+
+    void selectStep(int delta) {
+      if (entries.isEmpty) return;
+      final base = selectedIndex < 0 ? 0 : selectedIndex;
+      final next = (base + delta).clamp(0, entries.length - 1);
+      if (entries[next].key != selected) {
+        onChanged(entries[next].key);
+      }
+    }
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => selectStep(-1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => selectStep(1),
+      },
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: isDark ? Colors.white.withAlpha(13) : Colors.black.withAlpha(12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: AppTheme.glassBorder(context),
+            width: 0.7,
+          ),
         ),
-      ),
-      child: Row(
-        children: segments.entries.map((entry) {
-          final isSelected = entry.key == selected;
-          return Expanded(
-            child: GestureDetector(
-              onTap: () => onChanged(entry.key),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(9),
-                  border: isSelected && isDark
-                      ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
-                      : null,
-                  boxShadow: isSelected && !isDark
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withAlpha(18),
-                            blurRadius: 4,
-                            offset: const Offset(0, 1),
+        child: Row(
+          children: entries.map((entry) {
+            final isSelected = entry.key == selected;
+            return Expanded(
+              child: Semantics(
+                button: true,
+                selected: isSelected,
+                label: entry.value,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(9),
+                    focusColor: accent.withAlpha(isDark ? 65 : 42),
+                    hoverColor: onSurface.withAlpha(14),
+                    onTap: () => onChanged(entry.key),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(9),
+                        border: isSelected && isDark
+                            ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
+                            : null,
+                        boxShadow: isSelected && !isDark
+                            ? [
+                                BoxShadow(
+                                  color: Colors.black.withAlpha(18),
+                                  blurRadius: 4,
+                                  offset: const Offset(0, 1),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      alignment: Alignment.center,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          entry.value,
+                          maxLines: 1,
+                          style: TextStyle(
+                            color: isSelected ? onSurface : onSurface.withAlpha(145),
+                            fontSize: 13,
+                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
-                        ]
-                      : null,
-                ),
-                alignment: Alignment.center,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    entry.value,
-                    maxLines: 1,
-                    style: TextStyle(
-                      color: isSelected ? onSurface : onSurface.withAlpha(145),
-                      fontSize: 13,
-                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-          );
-        }).toList(),
+            );
+          }).toList(),
+        ),
       ),
     );
   }

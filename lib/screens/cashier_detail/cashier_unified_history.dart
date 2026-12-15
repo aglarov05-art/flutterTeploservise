@@ -487,6 +487,19 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     );
   }
 
+  // Остаток приходит из расчёта по видам операций за дату. Проверяем всю
+  // выписку, чтобы пояснение не исчезало при фильтре «Перерасчёты».
+  bool _hasMixedOperationsOnDate(List<CashierLedgerEvent> events) {
+    final firstKind = <(int?, String), String>{};
+    for (final event in events) {
+      final date = event.date;
+      if (event.isPendingLocal || date == null || date.isEmpty) continue;
+      final kind = firstKind.putIfAbsent((event.docId, date), () => event.kind);
+      if (kind != event.kind) return true;
+    }
+    return false;
+  }
+
   Widget _buildLedgerTab(
     BuildContext context,
     List<CashierLedgerEvent> events,
@@ -510,6 +523,8 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       }
       return true;
     }).toList();
+
+    final explainOrder = _hasMixedOperationsOnDate(events);
 
     // Локальные pending-события поднимаем вверх.
     filtered.sort((a, b) {
@@ -655,10 +670,20 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
               shrinkWrap: !expandList,
               physics: physics,
               padding: EdgeInsets.only(right: isolateTabScroll ? 10 : 0),
-              itemCount: filtered.length,
+              itemCount: filtered.length + (explainOrder ? 1 : 0),
               separatorBuilder: (_, _) => const Divider(height: 1),
               itemBuilder: (ctx, i) {
-                final e = filtered[i];
+                if (explainOrder && i == 0) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Порядок расчёта остатка за одну дату — начисления → перерасчёты → оплаты → корректировки. '
+                      'Чтобы увидеть операции по времени, откройте «Журнал кассира».',
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                    ),
+                  );
+                }
+                final e = filtered[explainOrder ? i - 1 : i];
                 final color = switch (e.kind) {
                   'payment' => green,
                   'charge' => accent,

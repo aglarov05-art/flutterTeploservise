@@ -50,19 +50,32 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     setState(() => _sendingAll = true);
     try {
       final scope = ref.read(outboxActorScopeProvider);
-      await ref.read(offlineOutboxRepositoryProvider).retryAllFailed(
+      final outboxRes = await ref.read(offlineOutboxRepositoryProvider).retryAllFailed(
             organizationId: scope.organizationId,
             userId: scope.userId,
           );
-      await ref.read(syncRepositoryProvider).retryAllFailed();
+      final legacyRes = await ref.read(syncRepositoryProvider).retryAllFailed();
 
       final syncedLegacy = await ref.read(syncWorkerProvider).syncNow();
       if (!mounted) return;
       final syncedOutbox = await ref.read(outboxSyncServiceProvider).syncNow();
       final totalSynced = syncedOutbox + syncedLegacy;
+      final skippedConflicts =
+          outboxRes.skippedConflicts + legacyRes.skippedConflicts;
 
       if (!mounted) return;
-      if (totalSynced > 0) {
+      if (skippedConflicts > 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              totalSynced > 0
+                  ? 'Отправлено операций: $totalSynced · пропущено конфликтов: $skippedConflicts (нужно сравнить)'
+                  : 'Пропущено конфликтов: $skippedConflicts — откройте «Сравнить»',
+            ),
+            backgroundColor: AppTheme.orange(context),
+          ),
+        );
+      } else if (totalSynced > 0) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Отправлено операций: $totalSynced'),
@@ -88,6 +101,14 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
   Future<void> _deleteOutboxItem(OfflineOutboxDb item) async {
     final isCashier = OutboxOperationType.isCashierOperation(item.operationType);
     final isSyncing = item.status == OutboxStatus.syncing;
+    if (isSyncing) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Операция сейчас отправляется и не может быть удалена'),
+        ),
+      );
+      return;
+    }
 
     if (!isCashier) {
       final isChat = OutboxOperationType.isChatOperation(item.operationType);
@@ -96,10 +117,8 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         builder: (ctx) => AlertDialog(
           title: Text(isChat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
           content: Text(
-            isSyncing
-                ? 'Сообщение сейчас отправляется на сервер. Если оно уже успело '
-                    'доставиться, удаление уберёт его только из локальной очереди.'
-                : isChat ? 'Сообщение «${item.title}» не будет отправлено на сервер.'
+            isChat
+                ? 'Сообщение «${item.title}» не будет отправлено на сервер.'
                 : '«${item.title}» будет отменено. Локальные вложения этой операции удалятся.',
             style: const TextStyle(fontSize: 13.5, height: 1.4),
           ),
@@ -119,7 +138,16 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
       );
       if (!mounted || ok != true) return;
       try {
-        await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+        final removed =
+            await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+        if (removed == 0 && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content:
+                  Text('Запись сейчас отправляется или уже синхронизирована'),
+            ),
+          );
+        }
       } on StateError catch (error) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
@@ -135,6 +163,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         builder: (ctx, setDialogState) {
           final danger = AppTheme.red(ctx);
           return AlertDialog(
+            scrollable: true,
             title: Row(
               children: [
                 IosSquircleIcon(
@@ -154,27 +183,21 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   item.title,
                   style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                 ),
-                const SizedBox(height: 8),
-                if (isSyncing) ...[
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    margin: const EdgeInsets.only(bottom: 8),
-                    decoration: BoxDecoration(
-                      color: AppTheme.orange(ctx).withAlpha(25),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppTheme.orange(ctx).withAlpha(90)),
-                    ),
-                    child: Text(
-                      'Внимание: платёж прямо сейчас пытается отправиться на сервер. '
-                      'Если сервер уже принял его, после обновления проверьте баланс.',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: AppTheme.orange(ctx),
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                if (item.amount != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Сумма: ${item.amount!.toStringAsFixed(2)} ₽',
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
                   ),
                 ],
+                if (item.accountNumber?.trim().isNotEmpty == true) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    'Лицевой счёт ${item.accountNumber}',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ],
+                const SizedBox(height: 8),
                 const Text(
                   'Эта операция будет отменена локально и НЕ уйдёт на сервер. '
                   'Если вы уже приняли деньги от плательщика, удаление создаст расхождение в кассе.',
@@ -212,7 +235,15 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
       ),
     );
     if (confirmed != true) return;
-    await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+    final removed =
+        await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
+    if (removed == 0 && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Платёж сейчас отправляется и не может быть удалён'),
+        ),
+      );
+    }
   }
 
   Future<void> _deletePendingChange(PendingChangeDb change) async {
@@ -539,16 +570,22 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                 const SizedBox(width: 8),
               ] else
                 const Spacer(),
-              OutlinedButton.icon(
-                key: Key('outbox_delete_${item.id}'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppTheme.red(context),
-                  side: BorderSide(color: AppTheme.red(context).withAlpha(110)),
+              Tooltip(
+                message: isSyncing
+                    ? 'Нельзя удалить во время отправки'
+                    : (isFailed ? 'Удалить из очереди' : 'Отменить отправку'),
+                child: OutlinedButton.icon(
+                  key: Key('outbox_delete_${item.id}'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppTheme.red(context),
+                    side: BorderSide(color: AppTheme.red(context).withAlpha(110)),
+                  ),
+                  onPressed: isSyncing ? null : () => _deleteOutboxItem(item),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  label: Text(isSyncing
+                      ? 'Отправляется…'
+                      : (isFailed ? 'Удалить' : 'Отменить')),
                 ),
-                onPressed: isSyncing && !isChat && !OutboxOperationType.isCashierOperation(item.operationType)
-                    ? null : () => _deleteOutboxItem(item),
-                icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                label: Text(isFailed ? 'Удалить' : 'Отменить'),
               ),
             ],
           ),

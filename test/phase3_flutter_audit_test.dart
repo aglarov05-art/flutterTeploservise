@@ -198,10 +198,24 @@ void main() {
   });
 
   testWidgets('FLUT-07: после сброса пресета можно повторно редактировать права', (tester) async {
+    var canRead = false;
     final adapter = FakeAdapter()
-      ..on('GET', '/api/v1/permissions/registry', (_) => const FakeReply(200, {'items': []}))
-      ..on('GET', '/api/v1/permissions/7', (_) => const FakeReply(200, {'role': 'OPERATOR'}))
-      ..on('POST', '/api/v1/permissions/7/reset', (_) => const FakeReply(200, {}));
+      ..on('GET', '/api/v1/permissions/registry', (_) => const FakeReply(200, {
+        'items': [
+          {'key': 'account.read', 'category': 'account', 'description': 'Просмотр счетов'},
+        ],
+      }))
+      ..on('GET', '/api/v1/permissions/7', (_) => FakeReply(200, {
+        'role': 'OPERATOR',
+        'permissions': {'account.read': canRead},
+      }))
+      ..on('GET', '/api/v1/permissions/presets', (_) => const FakeReply(200, [
+        {'role_key': 'OPERATOR', 'permissions': {'account.read': true}},
+      ]))
+      ..on('POST', '/api/v1/permissions/7/reset', (_) {
+        canRead = true;
+        return const FakeReply(200, {});
+      });
     await tester.pumpWidget(ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(fakeDio(adapter)),
@@ -212,9 +226,18 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Сбросить'));
     await tester.pumpAndSettle();
+    expect(find.text('Сбросить права доступа?'), findsOneWidget);
+    expect(find.text('• Лицевые счета — Просмотр'), findsOneWidget);
+    expect(adapter.calls, isNot(contains('POST /api/v1/permissions/7/reset')));
+    await tester.tap(find.text('Сбросить права'));
+    await tester.pumpAndSettle();
     expect(adapter.calls, contains('POST /api/v1/permissions/7/reset'));
     final reset = find.widgetWithText(OutlinedButton, 'Сбросить');
     expect(tester.widget<OutlinedButton>(reset).onPressed, isNotNull);
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+    await tester.tap(find.text('Просмотр'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сохранить'), findsOneWidget);
   });
 
   group('FLUT-01: TokenRefreshCoordinator single-flight & JTI rotation safety', () {

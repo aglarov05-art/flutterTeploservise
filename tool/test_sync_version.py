@@ -12,6 +12,9 @@ class ReleaseVersionTest(unittest.TestCase):
         self.root = Path(directory.name)
         self.pubspec = self.root / 'pubspec.yaml'
         self.installer = self.root / 'installer.iss'
+        self.config = self.root / 'lib/utils/app_legal_config.dart'
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text("  static const String appVersion = '5.0.36';\n")
         self.pubspec.write_text(
             'version: 5.0.36+5000036\nmsix_config:\n  msix_version: "5.0.36.0"\n'
         )
@@ -24,6 +27,13 @@ class ReleaseVersionTest(unittest.TestCase):
         self.assertIn('version: 5.1.2+5001002\n', self.pubspec.read_text())
         self.assertIn('  msix_version: "5.1.2.0"\n', self.pubspec.read_text())
         self.assertIn('AppVersion=5.1.2\nAppName=Pulse', self.installer.read_text())
+        self.assertIn("appVersion = '5.1.2';", self.config.read_text())
+
+    def test_check_does_not_rewrite_stale_settings_version(self):
+        self.config.write_text("  static const String appVersion = '1.2.0';\n")
+        with self.assertRaisesRegex(ValueError, 'app_legal_config.dart'):
+            synchronize(self.root, check=True)
+        self.assertIn('1.2.0', self.config.read_text())
 
     def test_build_number_increases_across_minor_and_major_updates(self):
         ordered = ['5.0.36', '5.0.100', '5.0.999', '5.1.0', '5.999.999', '6.0.0']

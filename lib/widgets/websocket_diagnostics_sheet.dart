@@ -60,27 +60,32 @@ WsReasonInfo describeDisconnectReason(String rawReason) {
     case 'client_disconnect_1005':
       return const WsReasonInfo(
         label: 'Закрыто без кода',
-        hint: 'Клиент закрыл соединение без статуса (код 1005)',
+        hint:
+            'Клиент закрыл соединение без статуса (код 1005). Если обновления не приходят, нажмите «Переподключиться».',
       );
     case 'client_disconnect_1006':
       return const WsReasonInfo(
         label: 'Обрыв сети / фон',
-        hint: 'Потеря интернета или ОС усыпила приложение в фоне (код 1006)',
+        hint:
+            'Потеря интернета или ОС усыпила приложение в фоне (код 1006). Проверьте сеть и нажмите «Переподключиться».',
       );
     case 'client_disconnect_1008':
       return const WsReasonInfo(
         label: 'Отклонено политикой',
-        hint: 'Сервер разорвал соединение из-за прав или токена (код 1008)',
+        hint:
+            'Сервер разорвал соединение из-за прав или токена (код 1008). Выйдите из аккаунта и войдите повторно.',
       );
     case 'client_disconnect_1011':
       return const WsReasonInfo(
         label: 'Внутренняя ошибка сокета',
-        hint: 'Сбой обработки соединения на сервере (код 1011)',
+        hint:
+            'Сбой обработки соединения на сервере (код 1011). Повторите попытку через минуту или обратитесь в поддержку.',
       );
     case 'keepalive_timeout':
       return const WsReasonInfo(
         label: 'Таймаут связи (нет ping)',
-        hint: 'Устройство перестало отвечать — вероятно, пропала сеть',
+        hint:
+            'Устройство перестало отвечать — вероятно, пропала сеть. Проверьте подключение и нажмите «Переподключиться».',
       );
     case 'unknown':
       return const WsReasonInfo(
@@ -366,27 +371,27 @@ class _WebSocketDiagnosticsSheetState
     required String? workerId,
     required Color subtleText,
   }) {
-    final shortWorker = (workerId != null && workerId.isNotEmpty)
-        ? (workerId.length > 8 ? workerId.substring(0, 8) : workerId)
-        : null;
+    final fullWorker =
+        (workerId != null && workerId.trim().isNotEmpty) ? workerId.trim() : null;
+    final compact = MediaQuery.sizeOf(context).width < 440;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 12, 12),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const IosSquircleIcon(
-            icon: Icons.hub_outlined,
-            color: Colors.teal,
-            size: 38,
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Диагностика WebSocket',
-                  style: TextStyle(
+          Row(
+            children: [
+              const IosSquircleIcon(
+                icon: Icons.hub_outlined,
+                color: Colors.teal,
+                size: 36,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  compact ? 'Связь с сервером' : 'Диагностика WebSocket',
+                  style: const TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.25,
@@ -394,11 +399,49 @@ class _WebSocketDiagnosticsSheetState
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 2),
-                if (redisConnected != null)
-                  Row(
-                    children: [
-                      Container(
+              ),
+              const SizedBox(width: 6),
+              _isRefreshing
+                  ? const SizedBox(
+                      width: 34,
+                      height: 34,
+                      child: Padding(
+                        padding: EdgeInsets.all(8),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : IosCircleIconButton(
+                      icon: Icons.refresh_rounded,
+                      tooltip: 'Обновить',
+                      size: 32,
+                      iconSize: 18,
+                      onPressed: _refresh,
+                    ),
+              const SizedBox(width: 6),
+              IosCircleIconButton(
+                icon: Icons.close_rounded,
+                tooltip: 'Закрыть',
+                size: 32,
+                iconSize: 18,
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (redisConnected != null)
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
+              onTap: fullWorker == null
+                  ? null
+                  : () => _copyDeviceId(fullWorker),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 5),
+                      child: Container(
                         width: 7,
                         height: 7,
                         decoration: BoxDecoration(
@@ -408,53 +451,33 @@ class _WebSocketDiagnosticsSheetState
                           shape: BoxShape.circle,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          redisConnected
-                              ? 'Redis активен${shortWorker != null ? ' · узел $shortWorker' : ''}'
-                              : 'Локальный режим (без Redis)',
-                          style: TextStyle(fontSize: 12, color: subtleText),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        redisConnected
+                            ? 'Redis активен${fullWorker != null ? ' · узел $fullWorker' : ''}'
+                            : 'Локальный режим (без Redis)${fullWorker != null ? ' · узел $fullWorker' : ''}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: subtleText,
+                          height: 1.35,
                         ),
                       ),
+                    ),
+                    if (fullWorker != null) ...[
+                      const SizedBox(width: 4),
+                      Icon(Icons.copy_rounded, size: 13, color: subtleText),
                     ],
-                  )
-                else
-                  Text(
-                    'Состояние соединений вашей организации',
-                    style: TextStyle(fontSize: 12, color: subtleText),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-          ),
-          _isRefreshing
-              ? const SizedBox(
-                  width: 34,
-                  height: 34,
-                  child: Padding(
-                    padding: EdgeInsets.all(8),
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                )
-              : IosCircleIconButton(
-                  icon: Icons.refresh_rounded,
-                  tooltip: 'Обновить',
-                  size: 32,
-                  iconSize: 18,
-                  onPressed: _refresh,
+                  ],
                 ),
-          const SizedBox(width: 6),
-          IosCircleIconButton(
-            icon: Icons.close_rounded,
-            tooltip: 'Закрыть',
-            size: 32,
-            iconSize: 18,
-            onPressed: () => Navigator.of(context).pop(),
-          ),
+              ),
+            )
+          else
+            Text(
+              'Состояние соединений вашей организации',
+              style: TextStyle(fontSize: 12, color: subtleText),
+            ),
         ],
       ),
     );
@@ -527,6 +550,24 @@ class _WebSocketDiagnosticsSheetState
               ),
             ],
           ),
+          if (!connected) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    key: const Key('ws_reconnect_now_btn'),
+                    onPressed: () {
+                      ws.reconnectNow();
+                      _refresh();
+                    },
+                    icon: const Icon(Icons.sync_rounded, size: 17),
+                    label: const Text('Переподключиться'),
+                  ),
+                ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -550,7 +591,17 @@ class _WebSocketDiagnosticsSheetState
         children: [
           _buildLocalClientCard(context, cardBg: cardBg, borderColor: borderColor, subtleText: subtleText),
           const SizedBox(height: 12),
-          const Text('Без сети показано состояние этого устройства. Показатели сервера можно обновить после подключения.'),
+          const Text('Без сети показано состояние этого устройства. Проверьте подключение и обновите диагностику.'),
+          const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.icon(
+              key: const Key('ws_offline_retry_btn'),
+              onPressed: _refresh,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Повторить проверку'),
+            ),
+          ),
         ],
       );
     }
@@ -1318,7 +1369,7 @@ class _OnlineUserCard extends StatelessWidget {
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
                       ),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (subtitleParts.isNotEmpty) ...[
@@ -1326,14 +1377,20 @@ class _OnlineUserCard extends StatelessWidget {
                       Text(
                         subtitleParts.join(' · '),
                         style: TextStyle(fontSize: 12, color: subtleText),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
+                    ],
+                    if (conn.roleLabel.isNotEmpty &&
+                        MediaQuery.sizeOf(context).width < 420) ...[
+                      const SizedBox(height: 5),
+                      IosStatusPill(label: conn.roleLabel, color: roleColor),
                     ],
                   ],
                 ),
               ),
-              if (conn.roleLabel.isNotEmpty) ...[
+              if (conn.roleLabel.isNotEmpty &&
+                  MediaQuery.sizeOf(context).width >= 420) ...[
                 const SizedBox(width: 8),
                 IosStatusPill(label: conn.roleLabel, color: roleColor),
               ],
@@ -1347,6 +1404,7 @@ class _OnlineUserCard extends StatelessWidget {
                 os: dev.os,
                 type: dev.type,
               );
+              final fullDeviceId = dev.deviceId.trim();
               return Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: InkWell(
@@ -1361,47 +1419,66 @@ class _OnlineUserCard extends StatelessWidget {
                       color: AppTheme.subtleFill(context),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          _deviceIcon(dev),
-                          size: 16,
-                          color: AppTheme.accent(context),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            label,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w500,
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                _deviceIcon(dev),
+                                size: 16,
+                                color: AppTheme.accent(context),
+                              ),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                label,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'ID ${shortDeviceId(dev.deviceId)}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                            color: subtleText,
-                          ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    'ID ${fullDeviceId.isEmpty ? '—' : fullDeviceId}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontFamily: 'monospace',
+                                      color: subtleText,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.copy_rounded,
+                                  size: 12,
+                                  color: subtleText,
+                                ),
+                              ],
+                            ),
+                            if (dev.pendingCount > 0)
+                              IosStatusPill(
+                                label: 'Очередь: ${dev.pendingCount}',
+                                color: AppTheme.orange(context),
+                              ),
+                          ],
                         ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.copy_rounded,
-                          size: 12,
-                          color: subtleText,
-                        ),
-                        if (dev.pendingCount > 0) ...[
-                          const SizedBox(width: 8),
-                          IosStatusPill(
-                            label: 'Очередь: ${dev.pendingCount}',
-                            color: AppTheme.orange(context),
-                          ),
-                        ],
                       ],
                     ),
                   ),

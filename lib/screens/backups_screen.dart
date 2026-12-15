@@ -194,6 +194,7 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         title: const Text('Откатить данные?'),
         content: Column(
           mainAxisSize: MainAxisSize.min,

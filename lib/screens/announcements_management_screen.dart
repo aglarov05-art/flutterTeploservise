@@ -229,26 +229,36 @@ class _AnnouncementsManagementScreenState
     final canUpdate = perms.hasPermission(PermissionKey.announcementUpdate);
     final canDelete = perms.hasPermission(PermissionKey.announcementDelete);
     final page = _page;
+    final compact = MediaQuery.sizeOf(context).width < 520;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Объявления жильцам'),
+        title: Text('Объявления жильцам', maxLines: 2,
+            style: compact ? const TextStyle(fontSize: 17) : null),
         actions: [
-          IosCircleIconButton(
-            key: const Key('announcements_open_whatsapp_btn'),
-            icon: Icons.chat_rounded,
-            iconColor: const Color(0xFF25D366),
-            tooltip: 'WhatsApp-рассылка абонентам',
-            onPressed: _openWhatsappBroadcast,
-          ),
-          const SizedBox(width: 6),
+          if (!compact) ...[
+            IosCircleIconButton(
+              key: const Key('announcements_open_whatsapp_btn'),
+              icon: Icons.chat_rounded,
+              iconColor: const Color(0xFF25D366),
+              tooltip: 'WhatsApp-рассылка абонентам',
+              onPressed: _openWhatsappBroadcast,
+            ),
+            const SizedBox(width: 6),
+          ],
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
             onPressed: _load,
           ),
           const SizedBox(width: 8),
-          if (canCreate)
+          if (canCreate && compact)
+            IconButton(
+              tooltip: 'Создать объявление',
+              icon: const Icon(Icons.add_rounded),
+              onPressed: () => _openEditor(),
+            )
+          else if (canCreate)
             Padding(
               padding: const EdgeInsets.only(right: 12),
               child: FilledButton.icon(
@@ -320,39 +330,33 @@ class _AnnouncementsManagementScreenState
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                child: SegmentedButton<String>(
-                  segments: [
-                    ButtonSegment(
-                      value: 'active',
-                      label: Text(
-                        'Активные${page != null ? ' (${page.activeCount})' : ''}',
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final (value, label, count) in [
+                      ('active', 'Активные', page?.activeCount),
+                      ('scheduled', 'Запланированные', page?.scheduledCount),
+                      ('expired', 'Завершённые', page?.expiredCount),
+                    ])
+                      ChoiceChip(
+                        label: Text(count == null ? label : '$label ($count)'),
+                        showCheckmark: false,
+                        selected: _tab == value,
+                        onSelected: (selected) {
+                          if (!selected) return;
+                          setState(() => _tab = value);
+                          _load();
+                        },
                       ),
-                    ),
-                    ButtonSegment(
-                      value: 'scheduled',
-                      label: Text(
-                        'Заплан.${page != null ? ' (${page.scheduledCount})' : ''}',
-                      ),
-                    ),
-                    ButtonSegment(
-                      value: 'expired',
-                      label: Text(
-                        'Заверш.${page != null ? ' (${page.expiredCount})' : ''}',
-                      ),
-                    ),
                   ],
-                  selected: {_tab},
-                  onSelectionChanged: (s) {
-                    setState(() => _tab = s.first);
-                    _load();
-                  },
                 ),
               ),
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator())
                     : _error != null
-                        ? IosEmptyState(
+                        ? SingleChildScrollView(child: IosEmptyState(
                             icon: Icons.error_outline_rounded,
                             iconColor: AppTheme.red(context),
                             title: 'Ошибка загрузки',
@@ -362,9 +366,9 @@ class _AnnouncementsManagementScreenState
                               icon: const Icon(Icons.refresh_rounded, size: 18),
                               label: const Text('Повторить'),
                             ),
-                          )
+                          ))
                         : (page == null || page.items.isEmpty)
-                            ? IosEmptyState(
+                            ? SingleChildScrollView(child: IosEmptyState(
                                 icon: Icons.campaign_outlined,
                                 title: 'Нет объявлений',
                                 subtitle: _tab == 'active'
@@ -377,7 +381,7 @@ class _AnnouncementsManagementScreenState
                                         label: const Text('Новое объявление'),
                                       )
                                     : null,
-                              )
+                              ))
                             : RefreshIndicator(
                                 onRefresh: _load,
                                 child: ListView.separated(

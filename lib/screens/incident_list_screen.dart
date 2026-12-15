@@ -172,35 +172,48 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         (hasRso && filterState.stoppedHeating == true ? 1 : 0) +
         (hasRso && filterState.telemetryFilter != IncidentTelemetryFilter.all ? 1 : 0);
 
-    // Счётчики по сегментам
+    // Счётчики по сегментам (M11: разделяем текущие активные и будущие запланированные)
     int activeCount = 0;
+    int scheduledCount = 0;
     int myCount = 0;
+    int myDoneCount = 0;
     int completedCount = 0;
     for (final inc in allRaw) {
       final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
       if (isDone) {
         completedCount++;
+      } else if (inc.isScheduledLocal) {
+        scheduledCount++;
       } else {
         activeCount++;
       }
-      if (currentUserId != null && inc.assignedTo == currentUserId && !isDone) {
+      if (currentUserId != null && inc.assignedTo == currentUserId) {
         myCount++;
+        if (isDone) myDoneCount++;
       }
     }
 
     final screenWidth = MediaQuery.sizeOf(context).width;
     final isWideScreen = screenWidth >= 880;
+    final shortWindow = MediaQuery.sizeOf(context).height < 440;
     final scopeSubtitle = _scopeLocationName != null
         ? 'Дом: $_scopeLocationName'
         : (hasRso && _scopeBoilerHouseName != null ? 'Котельная: $_scopeBoilerHouseName' : null);
 
+    final title = Text(
+      screenWidth < 460 ? 'Инциденты' : 'Журнал инцидентов',
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: screenWidth < 380 ? const TextStyle(fontSize: 15) : null,
+    );
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: screenWidth < 380 ? 2 : null,
         title: scopeSubtitle != null
             ? Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Журнал инцидентов', maxLines: 1, overflow: TextOverflow.ellipsis),
+                  title,
                   Text(
                     scopeSubtitle,
                     maxLines: 1,
@@ -213,7 +226,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   ),
                 ],
               )
-            : const Text('Журнал инцидентов', maxLines: 1, overflow: TextOverflow.ellipsis),
+            : title,
         actions: [
           if ((canImportGis || canExportGis) && isWideScreen) ...[
             GisAppealsExchangeBar(
@@ -225,6 +238,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               onExport: _exportGisAppeals,
             ),
             const SizedBox(width: 8),
+          ],
+          if (canCreate && shortWindow && !isWideScreen) ...[
+            IosCircleIconButton(
+              icon: Icons.add_rounded,
+              tooltip: 'Создать инцидент',
+              onPressed: _createIncident,
+              size: 34,
+              iconSize: 18,
+            ),
+            const SizedBox(width: 6),
           ],
           if (canCreate && isWideScreen) ...[
             SizedBox(
@@ -329,8 +352,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           final hPad = AppTheme.pageHorizontalPadding(width);
           final isDesktopRow = width >= 960;
 
+          final activeLabel = allRaw.isNotEmpty
+              ? (scheduledCount > 0
+                  ? 'Активные $activeCount (+$scheduledCount план)'
+                  : 'Активные $activeCount')
+              : 'Активные';
           final segments = <IncidentQuickFilter, String>{
-            IncidentQuickFilter.active: allRaw.isNotEmpty ? 'Активные $activeCount' : 'Активные',
+            IncidentQuickFilter.active: activeLabel,
             IncidentQuickFilter.assignedToMe: myCount > 0 ? 'Мои $myCount' : 'Мои',
             IncidentQuickFilter.completed: allRaw.isNotEmpty ? 'Заверш. $completedCount' : 'Заверш.',
             IncidentQuickFilter.all: allRaw.isNotEmpty ? 'Все ${allRaw.length}' : 'Все',
@@ -386,6 +414,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 viewModels: viewModelsAsync.asData?.value ?? const [],
                 filterState: filterState,
                 activeFiltersCount: activeFiltersCount,
+                myDoneCount: myDoneCount,
                 showMobileGisBar: !isWideScreen && (canImportGis || canExportGis),
                 canImportGis: canImportGis,
                 canExportGis: canExportGis,
@@ -418,7 +447,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         },
         ),
       ),
-      floatingActionButton: canCreate && !isWideScreen
+      floatingActionButton: canCreate && !isWideScreen && !shortWindow
           ? FloatingActionButton.extended(
               onPressed: _createIncident,
               icon: const Icon(Icons.add_rounded, color: Colors.white),
@@ -437,6 +466,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required List<IncidentViewModel> viewModels,
     required IncidentFilterState filterState,
     required int activeFiltersCount,
+    int myDoneCount = 0,
     required bool showMobileGisBar,
     required bool canImportGis,
     required bool canExportGis,
@@ -459,6 +489,12 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final notifier = ref.read(incidentFilterProvider.notifier);
 
     final chips = <Widget>[
+      if (filterState.quickFilter == IncidentQuickFilter.assignedToMe && myDoneCount > 0)
+        IosStatusPill(
+          label: 'Все ваши (вкл. заверш.: $myDoneCount)',
+          color: cs.onSurface.withAlpha(155),
+          icon: Icons.history_rounded,
+        ),
       if (overdueCount > 0)
         IosStatusPill(
           label: 'Просрочено: $overdueCount',
@@ -662,9 +698,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              label,
-              style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: color, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
             ),
             const SizedBox(width: 4),
             Icon(Icons.close_rounded, size: 13, color: color),
@@ -677,7 +717,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   Widget _buildContent(List<IncidentViewModel> viewModels, double width, double hPad) {
     if (viewModels.isEmpty) {
       final filterState = ref.read(incidentFilterProvider);
-      final hasAnyFilter = filterState.searchQuery.trim().isNotEmpty ||
+      final hasAnyFilter = filterState.quickFilter != IncidentQuickFilter.all ||
+          filterState.searchQuery.trim().isNotEmpty ||
           filterState.period != IncidentPeriod.allTime ||
           filterState.stoppedHotWater == true ||
           filterState.stoppedHeating == true ||
@@ -686,8 +727,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           _scopeBoilerHouseId != null;
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.only(bottom: 88),
         children: [
-          const SizedBox(height: 60),
+          if (MediaQuery.sizeOf(context).height >= 700) const SizedBox(height: 60),
           IosEmptyState(
             icon: Icons.search_off_rounded,
             iconColor: AppTheme.accent(context),
@@ -698,6 +740,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                     onPressed: () {
                       final notifier = ref.read(incidentFilterProvider.notifier);
                       _searchController.clear();
+                      notifier.setQuickFilter(IncidentQuickFilter.all);
                       notifier.updateSearchQuery('');
                       notifier.setPeriod(IncidentPeriod.allTime);
                       notifier.setStoppedHotWater(null);
@@ -819,7 +862,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             ),
         ],
       ),
-      child: _buildIncidentCardWidget(vm, unreadCounts, showPopupActions: false),
+      child: _buildIncidentCardWidget(vm, unreadCounts, showPopupActions: true),
     );
   }
 

@@ -67,6 +67,20 @@ class CashierOperationPanel extends ConsumerStatefulWidget {
 class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   static const _uuid = Uuid();
 
+  // Не преобразуем опечатку «1 2» в 12 рублей и не округляем введённые
+  // доли копеек незаметно. Допустимы точка, запятая и пробелы по разрядам.
+  static final _rubles = RegExp(
+    r'^[+−-]?(?:\d+|\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?:[.,]\d{1,2})?$',
+  );
+
+  double? _cashierAmount(String input) {
+    final text = input.trim();
+    if (!_rubles.hasMatch(text)) return null;
+    return parseMoneyInput(text.replaceAll('\u202f', ''));
+  }
+
+  static const _amountHint = 'Введите сумму в рублях и копейках, например 123,45';
+
   late CashierPanelMode _mode;
   late CashierPaySubMode _paySubMode;
   late String _selectedService;
@@ -118,7 +132,31 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   @override
   void didUpdateWidget(covariant CashierOperationPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final docSwitched = widget.details.id != oldWidget.details.id;
+    final docSwitched = widget.details.id != oldWidget.details.id ||
+        widget.details.accountId != oldWidget.details.accountId ||
+        widget.details.periodDate != oldWidget.details.periodDate;
+    if (docSwitched) {
+      _debounce?.cancel();
+      _previewCancel?.cancel();
+      _preview = null;
+      _previewLoading = false;
+      _previewError = _validationError = _amountFieldError = _noteFieldError = null;
+      _resetPaymentOptions();
+      _paymentDate = DateTime.now();
+      _paymentMethod = 'cashier';
+      _capToDebt = false;
+      _selectedService = _resolveInitialService(widget.selectedServiceKey);
+      _smartAmountCtrl.clear();
+      _serviceAmountCtrl.clear();
+      _chargeAmountCtrl.clear();
+      _recalcAmountCtrl.clear();
+      _noteCtrl.clear();
+      _syncManualControllers();
+      for (final controller in _manualCtrls.values) {
+        controller.clear();
+      }
+      _syncCorrectFieldValue();
+    }
     if (widget.refreshRequired || widget.isDocumentDeleted) {
       _debounce?.cancel();
       _previewCancel?.cancel();
@@ -134,7 +172,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     final servicesChanged =
         widget.details.services.length != oldWidget.details.services.length ||
         widget.details.services.any((s) => !_manualCtrls.containsKey(s.key));
-    if (servicesChanged || docSwitched) {
+    if (servicesChanged && !docSwitched) {
       _resetPaymentOptions();
       _syncManualControllers();
       if (!widget.details.services.any((s) => s.key == _selectedService)) {
@@ -228,6 +266,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   void _syncCorrectFieldValue() {
     final row = _currentServiceRow;
     if (row == null) return;
+    if (_mode == CashierPanelMode.correct) _amountFieldError = null;
     final val = switch (_correctField) {
       'debt_start' => row.debtStart,
       'charged' => row.charged,
@@ -263,7 +302,6 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         _smartAmountCtrl.text = amount.toStringAsFixed(2);
         _amountFromChip = true;
         _amountFieldError = null;
-        _validationError = null;
       }
     });
     _schedulePreview(immediate: true);
@@ -287,11 +325,30 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     }
   }
 
+  // Для предпросмотра и записи проверяем весь набор услуг целиком.
+  ({Map<String, double> amounts, String? error}) _manualPayment() {
+    final amounts = <String, double>{};
+    for (final row in widget.details.services) {
+      final text = _manualCtrls[row.key]?.text.trim() ?? '';
+      if (text.isEmpty) continue;
+      final value = _cashierAmount(text);
+      if (value == null) return (amounts: amounts, error: '«${row.label}». $_amountHint');
+      if (value < 0) {
+        return (amounts: amounts, error: 'Отрицательные суммы в оплате запрещены');
+      }
+      if (value > 0) amounts[row.key] = value;
+    }
+    return (
+      amounts: amounts,
+      error: amounts.isEmpty ? 'Укажите сумму хотя бы по одной услуге' : null,
+    );
+  }
+
   Map<String, dynamic>? _buildPreviewBody() {
     switch (_mode) {
       case CashierPanelMode.pay:
         if (_paySubMode == CashierPaySubMode.smart) {
-          final amt = parseMoneyInput(_smartAmountCtrl.text);
+          final amt = _cashierAmount(_smartAmountCtrl.text);
           if (amt == null || amt < 0.005) return null;
           return {
             'operation': 'pay_smart',
@@ -301,7 +358,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           };
         }
         if (_paySubMode == CashierPaySubMode.byService) {
-          final amt = parseMoneyInput(_serviceAmountCtrl.text);
+          final amt = _cashierAmount(_serviceAmountCtrl.text);
           if (amt == null || amt < 0.005) return null;
           return {
             'operation': 'pay',
@@ -310,18 +367,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ..._paymentOptions,
           };
         }
-        final map = <String, double>{};
-        for (final entry in _manualCtrls.entries) {
-          final v = parseMoneyInput(entry.value.text);
-          if (v != null && v >= 0.005) {
-            map[entry.key] = v;
-          }
-        }
-        if (map.isEmpty) return null;
-        return {'operation': 'pay', 'amounts_by_service': map, ..._paymentOptions};
+        final manual = _manualPayment();
+        if (manual.error != null) return null;
+        return {'operation': 'pay', 'amounts_by_service': manual.amounts, ..._paymentOptions};
 
       case CashierPanelMode.recalc:
-        final raw = parseMoneyInput(_recalcAmountCtrl.text);
+        final raw = _cashierAmount(_recalcAmountCtrl.text);
         if (raw == null || raw.abs() < 0.005) return null;
         final signed = _recalcIsMinus ? -raw.abs() : raw.abs();
         return {
@@ -331,7 +382,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         };
 
       case CashierPanelMode.charge:
-        final amt = parseMoneyInput(_chargeAmountCtrl.text);
+        final amt = _cashierAmount(_chargeAmountCtrl.text);
         if (amt == null || amt < 0.005) return null;
         return {
           'operation': 'charge',
@@ -340,7 +391,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         };
 
       case CashierPanelMode.correct:
-        final val = parseMoneyInput(_correctValueCtrl.text);
+        final val = _cashierAmount(_correctValueCtrl.text);
         if (val == null) return null;
         return {
           'operation': 'correct',
@@ -464,8 +515,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     if (_mode == CashierPanelMode.correct) {
       String? valErr;
       String? noteErr;
-      if (parseMoneyInput(_correctValueCtrl.text) == null) {
-        valErr = 'Введите корректное числовое значение';
+      if (_cashierAmount(_correctValueCtrl.text) == null) {
+        valErr = _correctValueCtrl.text.trim().isEmpty
+            ? 'Введите корректное числовое значение' : _amountHint;
       }
       if (note.length < 3) {
         noteErr = 'Укажите причину корректировки (минимум 3 символа)';
@@ -474,7 +526,6 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         setState(() {
           _amountFieldError = valErr;
           _noteFieldError = noteErr;
-          _validationError = valErr ?? noteErr;
         });
         return;
       }
@@ -500,11 +551,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
 
       if (_mode == CashierPanelMode.pay) {
         if (_paySubMode == CashierPaySubMode.smart) {
-          final amt = parseMoneyInput(_smartAmountCtrl.text);
+          final amt = _cashierAmount(_smartAmountCtrl.text);
           if (amt == null || amt < 0.005) {
             setState(() {
-              _amountFieldError = 'Введите сумму оплаты больше 0';
-              _validationError = _amountFieldError;
+              _amountFieldError = amt == null && _smartAmountCtrl.text.trim().isNotEmpty
+                  ? _amountHint : 'Введите сумму оплаты больше 0';
               _busy = false;
             });
             return;
@@ -533,16 +584,19 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
+          final paid = (res?['total_paid'] as num?)?.toDouble() ?? amt;
+          final excess = (res?['capped_excess'] as num?)?.toDouble() ?? 0;
           successMsg = res == null
               ? 'Оплата ${formatRub(amt)} ($methodLabel) сохранена в офлайн-очередь'
-              : 'Оплата ${formatRub(amt)} ($methodLabel) принята';
+              : 'Оплата ${formatRub(paid)} ($methodLabel) принята'
+                  '${excess > 0 ? ". Не зачислено сверх долга ${formatRub(excess)}" : ""}';
           _smartAmountCtrl.clear();
         } else if (_paySubMode == CashierPaySubMode.byService) {
-          final amt = parseMoneyInput(_serviceAmountCtrl.text);
+          final amt = _cashierAmount(_serviceAmountCtrl.text);
           if (amt == null || amt < 0.005) {
             setState(() {
-              _amountFieldError = 'Введите сумму оплаты по услуге больше 0';
-              _validationError = _amountFieldError;
+              _amountFieldError = amt == null && _serviceAmountCtrl.text.trim().isNotEmpty
+                  ? _amountHint : 'Введите сумму оплаты по услуге больше 0';
               _busy = false;
             });
             return;
@@ -585,28 +639,17 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             'client_tx_id': txId,
             'client_created_at': createdAtUtc.toIso8601String(),
           };
-          var total = 0.0;
-          for (final entry in _manualCtrls.entries) {
-            final v = parseMoneyInput(entry.value.text);
-            if (v != null && v < 0) {
-              setState(() {
-                _validationError = 'Отрицательные суммы в оплате запрещены';
-                _busy = false;
-              });
-              return;
-            }
-            if (v != null && v >= 0.005) {
-              payload['paid_${entry.key}'] = v;
-              total += v;
-            }
-          }
-          if (total < 0.005) {
-            setState(() {
-              _validationError = 'Укажите сумму хотя бы по одной услуге';
-              _busy = false;
-            });
+          final manual = _manualPayment();
+          if (manual.error != null) {
+            setState(() => _amountFieldError = manual.error);
             return;
           }
+          var kopecks = 0;
+          for (final entry in manual.amounts.entries) {
+            payload['paid_${entry.key}'] = entry.value;
+            kopecks += (entry.value * 100).round();
+          }
+          final total = kopecks / 100;
           final res = await _executeOrEnqueue(
             endpoint: '/payment-documents/$docId/pay',
             opType: OutboxOperationType.cashierPayment,
@@ -628,11 +671,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           }
         }
       } else if (_mode == CashierPanelMode.recalc) {
-        final raw = parseMoneyInput(_recalcAmountCtrl.text);
+        final raw = _cashierAmount(_recalcAmountCtrl.text);
         if (raw == null || raw.abs() < 0.005) {
           setState(() {
-            _amountFieldError = 'Сумма перерасчёта должна отличаться от 0';
-            _validationError = _amountFieldError;
+            _amountFieldError = raw == null && _recalcAmountCtrl.text.trim().isNotEmpty
+                  ? _amountHint : 'Сумма перерасчёта должна отличаться от 0';
             _busy = false;
           });
           return;
@@ -664,11 +707,11 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             : 'Перерасчёт по «$svcLabel» выполнен';
         _recalcAmountCtrl.clear();
       } else if (_mode == CashierPanelMode.charge) {
-        final amt = parseMoneyInput(_chargeAmountCtrl.text);
+        final amt = _cashierAmount(_chargeAmountCtrl.text);
         if (amt == null || amt < 0.005) {
           setState(() {
-            _amountFieldError = 'Сумма начисления должна быть больше 0';
-            _validationError = _amountFieldError;
+            _amountFieldError = amt == null && _chargeAmountCtrl.text.trim().isNotEmpty
+                  ? _amountHint : 'Сумма начисления должна быть больше 0';
             _busy = false;
           });
           return;
@@ -699,7 +742,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             : 'Начисление по «$svcLabel» выполнено';
         _chargeAmountCtrl.clear();
       } else if (_mode == CashierPanelMode.correct) {
-        final val = parseMoneyInput(_correctValueCtrl.text)!;
+        final val = _cashierAmount(_correctValueCtrl.text)!;
         final svcLabel = _currentServiceRow?.label ?? _selectedService;
         final payload = <String, dynamic>{
           'service': _selectedService,
@@ -851,6 +894,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
     final isOffline = ref.watch(isOfflineProvider);
+    // Ошибки полей исчезают при правке соответствующего поля. Сообщения о
+    // конфликте, сбое сети или записи остаются до следующей попытки.
+    final visibleError = _validationError ?? _amountFieldError ?? _noteFieldError;
 
     if (!widget.canCreate && !widget.canUpdate) {
       return IosGlassCard(
@@ -1046,7 +1092,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ),
 
           // Inline-ошибка валидации
-          if (_validationError != null) ...[
+          if (visibleError != null) ...[
             const SizedBox(height: 8),
             Container(
               key: const Key('cashier_validation_error'),
@@ -1057,7 +1103,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                 border: Border.all(color: red.withAlpha(110)),
               ),
               child: Text(
-                _validationError!,
+                visibleError,
                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: red),
               ),
             ),
@@ -1228,6 +1274,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       ? null
                       : () {
                           _smartAmountCtrl.text = debt.toStringAsFixed(2);
+                          _amountFieldError = null;
                           _amountFromChip = false;
                           _schedulePreview(immediate: true);
                         },
@@ -1240,6 +1287,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       ? null
                       : () {
                           _smartAmountCtrl.text = charged.toStringAsFixed(2);
+                          _amountFieldError = null;
                           _amountFromChip = false;
                           _schedulePreview(immediate: true);
                         },
@@ -1303,6 +1351,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                     : () {
                         _serviceAmountCtrl.text =
                             _currentServiceRow!.debtEnd.toStringAsFixed(2);
+                          _amountFieldError = null;
                         _schedulePreview(immediate: true);
                       },
               ),
@@ -1345,7 +1394,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                         isDense: true,
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      onChanged: (_) => _schedulePreview(),
+                      onChanged: (_) {
+                        if (_amountFieldError != null) {
+                          setState(() => _amountFieldError = null);
+                        }
+                        _schedulePreview();
+                      },
                     ),
                   ),
                 ],

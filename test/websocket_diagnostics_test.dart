@@ -170,7 +170,7 @@ void main() {
       expect(find.text('Агларов Шамиль'), findsAtLeastNWidgets(1));
       expect(find.text('Администратор'), findsOneWidget);
       expect(find.text('iPhone 16 Pro · iOS 18.5'), findsOneWidget);
-      expect(find.text('ID 3518624d'), findsOneWidget);
+      expect(find.text('ID 3518624d-0aa7-440d-b34e-afbf2dacd663'), findsOneWidget);
       expect(find.textContaining('Пользователь #28'), findsNothing);
 
       // Русская расшифровка причины
@@ -257,10 +257,9 @@ void main() {
       expect(find.text('Вход в систему'), findsOneWidget);
       expect(find.text('Выход из системы'), findsOneWidget);
 
-      // Открываем дропдаун фильтра типа действия (второй из трёх фильтров «Все»)
-      final dropdowns = find.text('Все');
-      expect(dropdowns, findsAtLeastNWidgets(2));
-      await tester.tap(dropdowns.at(1));
+      expect(find.text('Все объекты'), findsOneWidget);
+      expect(find.text('Все действия'), findsOneWidget);
+      await tester.tap(find.text('Все действия'));
       await tester.pumpAndSettle();
 
       expect(find.text('Вход'), findsWidgets);

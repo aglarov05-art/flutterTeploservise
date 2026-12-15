@@ -135,8 +135,8 @@ class DebtAgingSection extends StatelessWidget {
                         if (chronicCount > 0) ...[
                           if (top10Count > 0) const SizedBox(height: 4),
                           Text(
-                            'Хроники (6+ мес. / никогда): $chronicCount ЛС — '
-                            '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% всего долга)',
+                            'Хронический долг · $chronicCount ЛС · '
+                            '${fmtRub(chronicSum)} (${chronicShare.toStringAsFixed(1)}% долга)',
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,

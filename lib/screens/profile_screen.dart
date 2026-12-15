@@ -61,11 +61,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Future<void> _showChangePasswordDialog() async {
-    final oldCtrl = TextEditingController();
-    final newCtrl = TextEditingController();
-    final confirmCtrl = TextEditingController();
+    var oldPass = '';
+    var newPass = '';
+    var confirm = '';
     bool obscureOld = true;
     bool obscureNew = true;
+    bool obscureConfirmation = true;
     bool saving = false;
     String? localError;
 
@@ -79,12 +80,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextField(
-                  controller: oldCtrl,
+                  onChanged: (value) => oldPass = value,
                   obscureText: obscureOld,
                   decoration: InputDecoration(
                     labelText: 'Текущий пароль',
                     isDense: true,
                     suffixIcon: IconButton(
+                      tooltip: obscureOld ? 'Показать текущий пароль' : 'Скрыть текущий пароль',
                       icon: Icon(obscureOld ? Icons.visibility : Icons.visibility_off, size: 18),
                       onPressed: () => setDlgState(() => obscureOld = !obscureOld),
                     ),
@@ -92,12 +94,13 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
                 const SizedBox(height: 12),
                 TextField(
-                  controller: newCtrl,
+                  onChanged: (value) => newPass = value,
                   obscureText: obscureNew,
                   decoration: InputDecoration(
                     labelText: 'Новый пароль',
                     isDense: true,
                     suffixIcon: IconButton(
+                      tooltip: obscureNew ? 'Показать новый пароль' : 'Скрыть новый пароль',
                       icon: Icon(obscureNew ? Icons.visibility : Icons.visibility_off, size: 18),
                       onPressed: () => setDlgState(() => obscureNew = !obscureNew),
                     ),
@@ -105,11 +108,16 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                 ),
                 const SizedBox(height: 12),
                 TextField(
-                  controller: confirmCtrl,
-                  obscureText: obscureNew,
-                  decoration: const InputDecoration(
+                  onChanged: (value) => confirm = value,
+                  obscureText: obscureConfirmation,
+                  decoration: InputDecoration(
                     labelText: 'Подтвердите новый пароль',
                     isDense: true,
+                    suffixIcon: IconButton(
+                      tooltip: obscureConfirmation ? 'Показать подтверждение' : 'Скрыть подтверждение',
+                      icon: Icon(obscureConfirmation ? Icons.visibility : Icons.visibility_off, size: 18),
+                      onPressed: () => setDlgState(() => obscureConfirmation = !obscureConfirmation),
+                    ),
                   ),
                 ),
                 if (localError != null) ...[
@@ -128,11 +136,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               onPressed: saving
                   ? null
                   : () async {
-                      final oldPass = oldCtrl.text;
-                      final newPass = newCtrl.text;
-                      final confirm = confirmCtrl.text;
-                      if (oldPass.isEmpty || newPass.isEmpty) {
-                        setDlgState(() => localError = 'Заполните оба поля пароля');
+                      if (oldPass.isEmpty || newPass.isEmpty || confirm.isEmpty) {
+                        setDlgState(() => localError = oldPass.isEmpty
+                            ? 'Введите текущий пароль'
+                            : newPass.isEmpty
+                                ? 'Введите новый пароль'
+                                : 'Повторите новый пароль');
                         return;
                       }
                       if (newPass != confirm) {
@@ -159,6 +168,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                           );
                         }
                       } on DioException catch (e) {
+                        if (!ctx.mounted) return;
                         final data = e.response?.data;
                         final detail = data is Map && data['detail'] != null
                             ? data['detail'].toString()
@@ -170,6 +180,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                               : detail;
                         });
                       } catch (e) {
+                        if (!ctx.mounted) return;
                         setDlgState(() {
                           saving = false;
                           localError = e.toString();
@@ -184,9 +195,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
         ),
       ),
     );
-    oldCtrl.dispose();
-    newCtrl.dispose();
-    confirmCtrl.dispose();
   }
 
   Future<void> _handleLogout() async {
@@ -608,24 +616,39 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   }
 
   Widget _buildDeviceIdRow() {
-    final displayId = _deviceId ?? '—';
+    final rawId = _deviceId?.trim();
+    final hasId = rawId != null && rawId.isNotEmpty;
+    final displayId = hasId ? rawId : 'Не определён';
     String shortId = displayId;
-    if (displayId.length > 24) {
+    if (hasId && displayId.length > 24) {
       shortId =
           '${displayId.substring(0, 12)}…${displayId.substring(displayId.length - 12)}';
     }
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
     return InkWell(
-      onTap: () {
-        Clipboard.setData(ClipboardData(text: displayId));
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Device ID скопирован'),
-            duration: Duration(seconds: 1),
-          ),
-        );
-      },
+      onTap: !hasId
+          ? null
+          : () async {
+              try {
+                await Clipboard.setData(ClipboardData(text: rawId));
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Device ID скопирован'),
+                    duration: Duration(seconds: 2),
+                  ),
+                );
+              } catch (_) {
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: const Text('Не удалось скопировать Device ID'),
+                    backgroundColor: AppTheme.red(context),
+                  ),
+                );
+              }
+            },
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         child: Row(
@@ -637,12 +660,17 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               child: Text(
                 shortId,
                 textAlign: TextAlign.right,
-                style: TextStyle(color: onSurface, fontSize: 13),
+                style: TextStyle(
+                  color: hasId ? onSurface : onSurface.withAlpha(120),
+                  fontSize: 13,
+                ),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            const SizedBox(width: 8),
-            Icon(Icons.copy_rounded, color: AppTheme.accent(context), size: 17),
+            if (hasId) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.copy_rounded, color: AppTheme.accent(context), size: 17),
+            ],
           ],
         ),
       ),

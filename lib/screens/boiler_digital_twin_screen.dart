@@ -1,7 +1,7 @@
 /// Полноэкранный «Цифровой двойник котельной и Онлайн-телеметрия» в стиле **iOS 27.2.1 Liquid Glass**.
 ///
 /// 7-раздельная адаптивная оболочка (Mobile 375px / Tablet / Web / macOS / Windows):
-/// - Навигация `← Карта`, адрес котельной, LIVE-индикатор, тренажёр сценариев (24 ч / 7 д), KPI пилота, `⚙`;
+/// - Навигация `← Назад`, адрес котельной, LIVE-индикатор, тренажёр сценариев (24 ч / 7 д), KPI пилота, `⚙`;
 /// - Боковая стеклянная панель (`>= 960px`) / капсульная лента (`< 960px`) с сохранением скролла и состояния;
 /// - «Обзор»: однооконная компоновка (Слайд 6 PDF) — 3D-разрез + боковая живая панель KPI на Desktop,
 ///   компактные KPI-карточки и контурные полосы на Mobile/Tablet;
@@ -163,10 +163,13 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
     final useSingleWindowOverview = screenW >= 1120;
     final hPad = AppTheme.pageHorizontalPadding(screenW);
 
-    final statusColor = TelemetryFormat.statusColor(
-      latest?.overallStatus ?? 'normal',
-      brightness,
-    );
+    final status = latest?.overallStatus;
+    final statusColor = switch (status) {
+      'critical' || 'alarm' || 'warning' => TelemetryFormat.statusColor(status!, brightness),
+      _ when twin?.activeEvents.isNotEmpty == true => AppTheme.orange(context),
+      _ when latest?.isOnline == true && status != 'offline' => AppTheme.accent(context),
+      _ => TelemetryFormat.statusColor('offline', brightness),
+    };
 
     void openUnitObject(UnitTelemetryModel unit) {
       if (twin == null || latest == null) return;
@@ -254,7 +257,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                 if (!isCompact) ...[
                                   const SizedBox(width: 4),
                                   Text(
-                                    'Карта',
+                                    'Назад',
                                     style: TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
@@ -299,8 +302,8 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
                                   Flexible(
                                     child: Text(
                                       latest != null
-                                          ? '${latest.sourceLabel} · Цифровой двойник'
-                                          : 'Технологическая схема · онлайн',
+                                          ? '${latest.source == 'passport' ? 'Паспорт и инциденты' : latest.sourceLabel} · Цифровой двойник'
+                                          : 'Технологическая схема',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -997,7 +1000,7 @@ class _BoilerDigitalTwinScreenState extends ConsumerState<BoilerDigitalTwinScree
               const SizedBox(height: 14),
             ],
             _RecentEventsCard(
-              events: twin.recentEvents,
+              events: twin.recentEvents.isEmpty ? twin.activeEvents : twin.recentEvents,
               activeCount: twin.activeEvents.length,
               canAck: canWrite || canCreateIncident,
               canCreateIncident: canCreateIncident,
@@ -1263,6 +1266,22 @@ class _StatusAndScenarioBar extends StatelessWidget {
     return code;
   }
 
+  String get _headline {
+    final status = latest.overallStatus;
+    if (status == 'critical' || status == 'alarm' || status == 'warning') {
+      return latest.statusHeadline ?? (status == 'warning' ? 'Внимание' : 'Авария');
+    }
+    if (twin.activeEvents.isNotEmpty) return 'Активных событий: ${twin.activeEvents.length}';
+    if (latest.source == 'passport') return 'Паспорт · нет онлайн-измерений';
+    if (latest.source == 'manual_shift') return 'Данные сменного замера';
+    if (latest.source == 'simulator') return 'Данные тренажёра';
+    if (!latest.isOnline || status == 'offline') return 'Нет связи с контроллером';
+    final hasReadings = latest.supplyTempC != null || latest.returnTempC != null ||
+        latest.thermalPowerGcalH != null || latest.efficiencyPct != null;
+    if (hasReadings && latest.statusHeadline?.isNotEmpty == true) return latest.statusHeadline!;
+    return 'Контроллер на связи';
+  }
+
   @override
   Widget build(BuildContext context) {
     final activeScenario = twin.config.activeScenarioCode;
@@ -1275,7 +1294,7 @@ class _StatusAndScenarioBar extends StatelessWidget {
         IosStatusPill(
           showDot: true,
           color: statusColor,
-          label: latest.statusHeadline ?? 'Работает штатно',
+          label: _headline,
         ),
         if (activeScenario != null && activeScenario.isNotEmpty)
           IosGlassCard(
@@ -1722,7 +1741,7 @@ class _RecentEventsCardState extends State<_RecentEventsCard> {
           const SizedBox(height: 8),
           if (shown.isEmpty)
             Text(
-              'Нештатных событий не зафиксировано — все параметры в пределах уставок.',
+              'В журнале пока нет событий.',
               style: TextStyle(fontSize: 12.5, color: onSurface.withValues(alpha: 0.6)),
             )
           else

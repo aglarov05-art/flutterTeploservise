@@ -324,7 +324,44 @@ class LegalInfoScreen extends StatelessWidget {
               icon: Icons.language_rounded,
               iconColor: Colors.indigo,
               title: 'Портал поддержки',
-              subtitle: AppLegalConfig.supportUrl,
+              subtitle: Uri.parse(AppLegalConfig.supportUrl).host,
+              trailing: IconButton(
+                key: const ValueKey('support_url_show_full_btn'),
+                tooltip: 'Показать полный адрес портала',
+                icon: const Icon(Icons.link_rounded, size: 19),
+                onPressed: () {
+                  showDialog<void>(
+                    context: context,
+                    builder: (dlg) => AlertDialog(
+                      title: const Text('Адрес портала поддержки'),
+                      content: SelectableText(AppLegalConfig.supportUrl),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(dlg),
+                          child: const Text('Закрыть'),
+                        ),
+                        FilledButton.icon(
+                          onPressed: () async {
+                            await Clipboard.setData(
+                              const ClipboardData(text: AppLegalConfig.supportUrl),
+                            );
+                            if (dlg.mounted) Navigator.pop(dlg);
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Адрес портала скопирован'),
+                                ),
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Копировать'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
               onTap: () => _openExternalUrl(context, AppLegalConfig.supportUrl),
             ),
           ],

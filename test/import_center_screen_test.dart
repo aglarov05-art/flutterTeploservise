@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/screens/import_center/import_center_screen.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/auth_service.dart';
@@ -148,8 +149,98 @@ void main() {
         });
   }
 
+  for (final width in [320.0, 360.0]) {
+    testWidgets('Импорт XLS показывает шаг и название на ширине $width', (tester) async {
+      tester.view.physicalSize = Size(width, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final adapter = _CenterAdapter();
+      setupBaseHandlers(adapter, housesTotal: 10);
+      await tester.pumpWidget(wrapApp(
+        adapter,
+        const ImportCenterScreen(
+          initialScenario: ImportScenario.billingXls,
+          customTitle: 'Импорт XLS',
+        ),
+        perms: const PermissionSnapshot(isLoaded: true, permissions: {
+          PermissionKey.dataImport: true,
+          PermissionKey.receiptReconcileRead: true,
+          PermissionKey.meterGisExchange: true,
+        }),
+      ));
+      await tester.pumpAndSettle();
+      final step = find.byKey(const ValueKey('import_step_3'));
+      final rect = tester.getRect(step);
+      expect(rect.left, greaterThanOrEqualTo(16));
+      expect(rect.right, lessThanOrEqualTo(width - 16));
+      expect(tester.widget<ChoiceChip>(step).selected, isTrue);
+      expect(find.text('Импорт XLS'), findsOneWidget);
+      expect(find.byTooltip('История импортов'), findsOneWidget);
+      await tester.tap(find.byTooltip('Другие инструменты импорта'));
+      await tester.pumpAndSettle();
+      expect(find.text('Сверка по чекам'), findsOneWidget);
+      await tester.tapAt(const Offset(2, 2));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Реестр оплат'), 100,
+        scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first,
+      );
+      expect(find.text('Реестр оплат'), findsOneWidget);
+      expect(find.textContaining('BD9GISTO или 2BD9GISTOODN'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Повторный выбор шага ЛС сохраняет файл и источник ГИС', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 10);
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.gisAccountsTemplate,
+        initialFiles: [UploadFile(name: 'gis.xlsx', bytes: Uint8List(4))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('import_step_1')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.textContaining('Загрузка шаблона «Лицевые счета»'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('gis.xlsx'), 100,
+      scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first,
+    );
+    expect(find.text('gis.xlsx'), findsOneWidget);
+    await tester.ensureVisible(find.text('Таблица квартир (Excel)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Таблица квартир (Excel)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сменить источник импорта?'), findsOneWidget);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Загрузка шаблона «Лицевые счета»'), findsOneWidget);
+    expect(find.text('gis.xlsx'), findsOneWidget);
+    await tester.tap(find.text('Таблица квартир (Excel)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Перейти'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Загрузка лицевых счетов из Excel'), findsOneWidget);
+    expect(find.text('gis.xlsx'), findsNothing);
+    await tester.tap(find.text('Шаблон ЛС ГИС'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('import_step_1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Загрузка шаблона «Лицевые счета»'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
-      'Dry-Run shows missing houses and 1-click jump navigates to Step 1 (МКД)',
+      'Dry-Run shows missing houses and a confirmed jump navigates to Step 1 (МКД)',
       (tester) async {
     tester.view.physicalSize = const Size(1000, 1200);
     tester.view.devicePixelRatio = 1.0;
@@ -216,6 +307,15 @@ void main() {
     await tester.ensureVisible(jumpBtn);
     await tester.pumpAndSettle();
     await tester.tap(jumpBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Сменить источник импорта?'), findsOneWidget);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ул. Новая, д. 7'), findsOneWidget);
+    await tester.tap(jumpBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Перейти'));
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Шаг 1. Загрузите шаблон'), findsOneWidget);
@@ -389,6 +489,7 @@ void main() {
               ),
             ),
           ),
+          outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider.overrideWith(
             (ref) => Stream.value(const PendingCounts()),
           ),
