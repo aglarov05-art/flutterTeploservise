@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
+
+bool get _nativeMac => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
 /// Глобальный [ScaffoldMessenger], который превращает все [SnackBar] приложения
 /// в компактные ненавязчивые плашки внизу экрана:
 /// - держатся на экране 3 секунды ([defaultDuration]) по умолчанию, а при явной
 ///   длительности в [SnackBar.duration] (до 12 с) уважают её и не обрезают
 ///   длинные сообщения;
-/// - при включённой навигации с диктором действие доступно до явного закрытия;
+/// - при включённом дикторе текст и действие доступны до явного закрытия;
 /// - не копятся в очередь при серии действий — новое уведомление сразу заменяет
 ///   предыдущее;
 /// - не растягиваются на всю ширину экрана (компактная ширина до 400 px по центру),
@@ -48,11 +53,19 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
   }) {
     final config = widget as AutoDismissScaffoldMessenger;
     final hasAction = snackBar.action != null;
-    final keepAction = hasAction &&
-        (context.getInheritedWidgetOfExactType<MediaQuery>()?.data.accessibleNavigation ??
-            WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation);
-    final baseDuration =
-        hasAction ? config.actionDuration : config.defaultDuration;
+    final accessibleNavigation =
+        context
+            .getInheritedWidgetOfExactType<MediaQuery>()
+            ?.data
+            .accessibleNavigation ??
+        WidgetsBinding
+            .instance
+            .platformDispatcher
+            .accessibilityFeatures
+            .accessibleNavigation;
+    final baseDuration = hasAction
+        ? config.actionDuration
+        : config.defaultDuration;
     // S21: уважаем явную длительность, заданную экраном (например, 6 с для
     // «Вернуть как было» при откате бэкапа), и не обрезаем важные уведомления.
     final Duration displayDuration;
@@ -60,8 +73,9 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       final clamped = snackBar.duration > _maxExplicitDuration
           ? _maxExplicitDuration
           : snackBar.duration;
-      displayDuration =
-          hasAction && clamped < baseDuration ? baseDuration : clamped;
+      displayDuration = hasAction && clamped < baseDuration
+          ? baseDuration
+          : clamped;
     } else {
       displayDuration = baseDuration;
     }
@@ -70,7 +84,10 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
     removeCurrentSnackBar(reason: SnackBarClosedReason.remove);
 
     final totalShellDuration =
-        _enterDuration + displayDuration + _exitDuration + const Duration(milliseconds: 200);
+        _enterDuration +
+        displayDuration +
+        _exitDuration +
+        const Duration(milliseconds: 200);
 
     final wrapped = SnackBar(
       key: snackBar.key,
@@ -84,7 +101,9 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       clipBehavior: Clip.none,
       dismissDirection: snackBar.dismissDirection ?? DismissDirection.down,
       duration: totalShellDuration,
-      persist: keepAction,
+      // На Mac решение принимает таймер самого уведомления после ответа
+      // AppKit. Второй таймер Scaffold не должен сработать раньше него.
+      persist: accessibleNavigation || _nativeMac,
       onVisible: snackBar.onVisible,
       content: _SlideDownToastBody(
         content: snackBar.content,
@@ -92,8 +111,8 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
         elevation: snackBar.elevation,
         shape: snackBar.shape,
         action: snackBar.action,
-        keepAction: keepAction,
-        showCloseIcon: keepAction ? true : snackBar.showCloseIcon,
+        accessibleNavigation: accessibleNavigation,
+        showCloseIcon: snackBar.showCloseIcon,
         closeIconColor: snackBar.closeIconColor,
         enterDuration: _enterDuration,
         displayDuration: displayDuration,
@@ -111,7 +130,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
 class _SlideDownToastBody extends StatefulWidget {
   const _SlideDownToastBody({
     required this.content,
-    required this.keepAction,
+    required this.accessibleNavigation,
     required this.enterDuration,
     required this.displayDuration,
     required this.exitDuration,
@@ -130,7 +149,7 @@ class _SlideDownToastBody extends StatefulWidget {
   final SnackBarAction? action;
   final bool? showCloseIcon;
   final Color? closeIconColor;
-  final bool keepAction;
+  final bool accessibleNavigation;
   final Duration enterDuration;
   final Duration displayDuration;
   final Duration exitDuration;
@@ -146,6 +165,42 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
   late final Animation<double> _fadeAnimation;
   Timer? _hideTimer;
   bool _exiting = false;
+  bool _voiceOver = false;
+
+  // На macOS accessibleNavigation может быть false при активном VoiceOver.
+  // В свою очередь, семантику может включить и обычный инспектор интерфейса.
+  static const _accessibility = MethodChannel('pulse/accessibility');
+
+  Future<void> _checkVoiceOver() async {
+    bool enabled;
+    try {
+      enabled =
+          await _accessibility.invokeMethod<bool>('isVoiceOverEnabled') ??
+          false;
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      return;
+    }
+    if (!enabled || !mounted || _exiting) return;
+    _hideTimer?.cancel();
+    setState(() => _voiceOver = true);
+    final content = widget.content;
+    if (content is! Text || !MediaQuery.supportsAnnounceOf(context)) return;
+    final message =
+        content.semanticsLabel ??
+        content.data ??
+        content.textSpan?.toPlainText();
+    if (message == null || message.trim().isEmpty) return;
+    final action = widget.action;
+    await SemanticsService.sendAnnouncement(
+      View.of(context),
+      action == null
+          ? message
+          : '$message Доступно действие «${action.label}».',
+      Directionality.of(context),
+    );
+  }
 
   @override
   void initState() {
@@ -155,16 +210,14 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
       duration: widget.enterDuration,
       reverseDuration: widget.exitDuration,
     );
-    _slideAnimation = Tween<Offset>(
-      begin: const Offset(0, 1.35),
-      end: Offset.zero,
-    ).animate(
-      CurvedAnimation(
-        parent: _controller,
-        curve: Curves.easeOutCubic,
-        reverseCurve: Curves.easeInCubic,
-      ),
-    );
+    _slideAnimation =
+        Tween<Offset>(begin: const Offset(0, 1.35), end: Offset.zero).animate(
+          CurvedAnimation(
+            parent: _controller,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          ),
+        );
     _fadeAnimation = CurvedAnimation(
       parent: _controller,
       curve: Curves.easeOut,
@@ -172,7 +225,9 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
     );
 
     _controller.forward().whenComplete(() {
-      if (!mounted || _exiting || widget.keepAction) return;
+      if (!mounted || _exiting) return;
+      if (_nativeMac) unawaited(_checkVoiceOver());
+      if (widget.accessibleNavigation || _voiceOver) return;
       _hideTimer = Timer(
         widget.displayDuration,
         () => _startSlideDownExit(reason: SnackBarClosedReason.timeout),
@@ -202,23 +257,29 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final snackTheme = theme.snackBarTheme;
-    final bg = widget.backgroundColor ??
+    final bg =
+        widget.backgroundColor ??
         snackTheme.backgroundColor ??
         (theme.brightness == Brightness.dark
             ? const Color(0xFF2C2C2E)
             : const Color(0xFF1C1C1E));
-    final shape = widget.shape ??
+    final shape =
+        widget.shape ??
         RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(14),
           side: BorderSide(color: Colors.white.withAlpha(24), width: 0.75),
         );
-    final textStyle = snackTheme.contentTextStyle ??
+    final textStyle =
+        snackTheme.contentTextStyle ??
         const TextStyle(
           color: Colors.white,
           fontSize: 13.5,
           fontWeight: FontWeight.w500,
         );
-    final showClose = widget.showCloseIcon ?? snackTheme.showCloseIcon ?? false;
+    final showClose =
+        _voiceOver ||
+        widget.accessibleNavigation ||
+        (widget.showCloseIcon ?? snackTheme.showCloseIcon ?? false);
 
     final pill = Material(
       color: bg,
@@ -246,7 +307,12 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
                   child: SingleChildScrollView(
                     child: DefaultTextStyle(
                       style: textStyle,
-                      child: widget.content,
+                      child: Semantics(
+                        // Прокрутка отделяет текст от liveRegion самого SnackBar.
+                        container: true,
+                        liveRegion: !_nativeMac,
+                        child: widget.content,
+                      ),
                     ),
                   ),
                 ),
@@ -256,18 +322,27 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
                 widget.action!,
               ],
               if (showClose)
-                IconButton(
-                  tooltip: 'Закрыть уведомление',
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  icon: Icon(
-                    Icons.close_rounded,
-                    size: 18,
-                    color: widget.closeIconColor ?? Colors.white.withAlpha(220),
+                Tooltip(
+                  message: 'Закрыть уведомление',
+                  excludeFromSemantics: true,
+                  child: IconButton(
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      semanticLabel: 'Закрыть уведомление',
+                      size: 18,
+                      color:
+                          widget.closeIconColor ?? Colors.white.withAlpha(220),
+                    ),
+                    onPressed: () => _startSlideDownExit(
+                      reason: SnackBarClosedReason.dismiss,
+                    ),
                   ),
-                  onPressed: () =>
-                      _startSlideDownExit(reason: SnackBarClosedReason.dismiss),
                 ),
             ],
           ),
@@ -284,10 +359,7 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
           ignoring: _exiting,
           child: SlideTransition(
             position: _slideAnimation,
-            child: FadeTransition(
-              opacity: _fadeAnimation,
-              child: pill,
-            ),
+            child: FadeTransition(opacity: _fadeAnimation, child: pill),
           ),
         ),
       ),

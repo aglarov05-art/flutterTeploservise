@@ -19,6 +19,7 @@ import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/gis_executor_service.dart';
+import 'package:teploservice_flutter/services/incident_dictation.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
@@ -220,6 +221,33 @@ const _requestId = 'X-AI-Request-ID';
 const _accept = 'Принять и использовать письмо';
 const _suggestion = 'Уточнить сроки';
 
+class _Dictation implements IncidentDictation {
+  int starts = 0;
+  int stops = 0;
+  int cancellations = 0;
+  String? denied;
+  late ValueChanged<String> words;
+  late VoidCallback done;
+
+  @override
+  Future<void> start({
+    required ValueChanged<String> onText,
+    required VoidCallback onDone,
+    required ValueChanged<String> onError,
+  }) async {
+    starts++;
+    words = onText;
+    done = onDone;
+    if (denied case final message?) onError(message);
+  }
+
+  @override
+  Future<void> stop() async => stops++;
+
+  @override
+  Future<void> cancel() async => cancellations++;
+}
+
 class _LetterApi extends _Api {
   _LetterApi() : super.google() {
     settings['ai_letter_sessions'] = true;
@@ -272,7 +300,10 @@ class _LetterApi extends _Api {
       history.add({
         'version': n,
         'ai_mode': body['ai_mode'],
-        'instruction': body['instruction'] ?? body['extra_instruction'],
+        'instruction':
+            body['instruction'] ??
+            body['director_notes'] ??
+            body['extra_instruction'],
         'letter_text': 'Письмо №$n',
         'ai_comment': 'Комментарий №$n',
         'suggested_actions': [_suggestion, 'Короче'],
@@ -314,6 +345,7 @@ Future<void> _settle(WidgetTester tester) async {
 Future<_Api> _open(
   WidgetTester tester, {
   _Api? server,
+  IncidentDictation? dictation,
   Widget? page,
   PermissionSnapshot rights = _permission,
   String text = '',
@@ -334,6 +366,8 @@ Future<_Api> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
+        if (dictation != null)
+          incidentDictationProvider.overrideWithValue(dictation),
         isOfflineProvider.overrideWithValue(offline),
         permissionStateProvider.overrideWithBuild((_, _) => rights),
         currentOrganizationProvider.overrideWithBuild((_, _) => 7),
@@ -447,6 +481,197 @@ void main() {
     final mode = _key('incident_ai_google_mode');
     String body(WidgetTester tester) =>
         tester.widget<TextField>(editor).controller!.text;
+
+    group('Диктовка', () {
+      const dictate = 'Надиктовать письмо';
+      const edit = 'Надиктовать правки';
+      const submit = 'Сформировать письмо';
+      final transcript = _key('incident_ai_dictation_text');
+      String words(WidgetTester tester) =>
+          tester.widget<TextField>(transcript).controller!.text;
+
+      testWidgets(
+        'Набросок и голосовая правка идут в один диалог Google',
+        (tester) async {
+          final api = _LetterApi()
+            ..settings['ai_director_notes'] = true
+            ..settings['default_provider'] = 'groq'
+            ..settings['default_tone'] = 'short_resident';
+          final speech = _Dictation();
+          await _open(tester, server: api, width: 320, dictation: speech);
+          await _tap(tester, _openLabel);
+          expect(speech.starts, 0);
+          await tester.enterText(_key('incident_ai_instruction'), 'По заявке.');
+          await _tap(tester, dictate);
+          expect(speech.starts, 1);
+          speech.words('Мастер');
+          speech.words('Мастер устранил');
+          await _settle(tester);
+          expect(words(tester), 'По заявке. Мастер устранил');
+          await _tap(tester, submit);
+          expect(speech.stops, 1);
+          expect(api.requests, hasLength(1));
+          speech.words('Мастер устранил течь.');
+          speech.done();
+          speech.done();
+          await _settle(tester);
+          final create = api.requests.last;
+          expect(create.path, _letters);
+          expect(create.data, {
+            'provider': 'google_chromium',
+            'tone': 'official',
+            'ai_mode': true,
+            'director_notes': 'По заявке. Мастер устранил течь.',
+          });
+          expect(create.headers['Cache-Control'], 'no-store');
+          expect(create.extra[offlineBypassExtraKey], isTrue);
+          expect(create.extra[offlineNoStoreExtraKey], isTrue);
+          expect(create.extra[retrySkipExtraKey], isTrue);
+          expect(body(tester), 'Письмо №1');
+          expect(_text(tester), isEmpty);
+
+          await tester.enterText(editor, 'Письмо с ручной правкой');
+          await _tap(tester, edit);
+          speech.words('Сделай тон деловым.');
+          speech.done();
+          await _settle(tester);
+          await _tap(tester, 'Диктовать ещё');
+          speech.words('Убери слово приложение.');
+          await _tap(tester, 'Остановить и проверить');
+          speech.done();
+          await _settle(tester);
+          expect(words(tester), 'Сделай тон деловым. Убери слово приложение.');
+          expect(api.history, hasLength(1));
+          const correction = 'Сделай тон деловым. Убери слово «приложить».';
+          await tester.enterText(transcript, correction);
+          await _tap(tester, 'Доработать письмо');
+          expect(api.requests.last.path, '$_letter/refine');
+          expect(api.requests.last.data, {
+            'ai_mode': true,
+            'expected_version': 1,
+            'instruction': correction,
+            'current_letter_text': 'Письмо с ручной правкой',
+          });
+          expect(
+            api.requests.last.headers[_requestId],
+            isNot(create.headers[_requestId]),
+          );
+          expect(body(tester), 'Письмо №2');
+          expect(_text(tester), isEmpty);
+          await _tap(tester, _accept);
+          expect(_text(tester), 'Письмо №2');
+          expect(_autoSend(tester), isFalse);
+        },
+        variant: TargetPlatformVariant({
+          TargetPlatform.android,
+          TargetPlatform.iOS,
+        }),
+      );
+
+      testWidgets(
+        'Отказ в доступе, лимит, повтор без повторного запуска микрофона',
+        (tester) async {
+          final api = _LetterApi()
+            ..settings['ai_director_notes'] = true
+            ..settings['allow_user_override'] = false
+            ..timeout = true;
+          final speech = _Dictation()..denied = 'Нет доступа к микрофону';
+          await _open(tester, server: api, dictation: speech);
+          await _tap(tester, _openLabel);
+          await _tap(tester, dictate);
+          expect(find.text(speech.denied!), findsOneWidget);
+          await tester.enterText(transcript, 'а' * 4001);
+          await _settle(tester);
+          final send = _key('incident_ai_dictation_submit');
+          expect(tester.widget<FilledButton>(send).onPressed, isNull);
+          final long = 'Работы завершены. ' * 90;
+          await tester.enterText(transcript, long);
+          await _tap(tester, submit);
+          expect(find.textContaining('не успел ответить'), findsOneWidget);
+          final first = api.requests.last;
+          expect(first.data['provider'], isNull);
+          expect(first.data['director_notes'], long.trim());
+          expect(words(tester).trim(), long.trim());
+          expect(speech.starts, 1);
+          await _tap(tester, submit);
+          expect(
+            api.requests.last.headers[_requestId],
+            first.headers[_requestId],
+          );
+          expect(body(tester), 'Письмо №1');
+          expect(speech.starts, 1);
+          expect(find.text(long.trim()), findsNothing);
+          await _tap(tester, 'v1 · Показать указания');
+          expect(find.text(long.trim()), findsOneWidget);
+          await _tap(tester, 'Отмена');
+        },
+      );
+
+      testWidgets('Отмена и уход в фон не отправляют поздние результаты', (
+        tester,
+      ) async {
+        final api = _LetterApi()..settings['ai_director_notes'] = true;
+        final speech = _Dictation();
+        await _open(tester, server: api, dictation: speech);
+        await _tap(tester, _openLabel);
+        await _tap(tester, dictate);
+        speech.words('Не отправлять');
+        await _tap(tester, submit);
+        for (final state in [
+          AppLifecycleState.inactive,
+          AppLifecycleState.hidden,
+          AppLifecycleState.inactive,
+          AppLifecycleState.resumed,
+        ]) {
+          tester.binding.handleAppLifecycleStateChanged(state);
+        }
+        await _settle(tester);
+        expect(speech.cancellations, 1);
+        speech.done();
+        expect(api.requests, hasLength(1));
+        await _tap(tester, 'Диктовать ещё');
+        await _tap(tester, 'Отменить диктовку');
+        speech.words('Опоздавшая расшифровка');
+        speech.done();
+        await _settle(tester);
+        expect(speech.cancellations, 2);
+        expect(api.requests, hasLength(1));
+        await _tap(tester, 'Сформировать');
+        expect(api.requests.last.data.containsKey('director_notes'), isFalse);
+        expect(api.requests.last.data['extra_instruction'], isEmpty);
+        await tester.enterText(refine, 'Предыдущие указания');
+        await _tap(tester, edit);
+        speech.words('Случайные слова');
+        await _tap(tester, 'Отменить диктовку');
+        expect(
+          tester.widget<TextField>(refine).controller!.text,
+          'Предыдущие указания',
+        );
+        expect(body(tester), 'Письмо №1');
+        expect(api.history, hasLength(1));
+        await _tap(tester, 'Отмена');
+      });
+
+      testWidgets(
+        'На прежнем сервере и при запрете смены провайдера набросок скрыт',
+        (tester) async {
+          final api = _LetterApi();
+          await _open(tester, server: api);
+          await _tap(tester, _openLabel);
+          expect(find.text(dictate), findsNothing);
+          await _tap(tester, 'Отмена');
+          api.settings.addAll({
+            'ai_director_notes': true,
+            'default_provider': 'auto',
+            'allow_user_override': false,
+            'fallback_order': ['google_chromium', 'groq'],
+          });
+          await _tap(tester, _openLabel);
+          expect(find.text(dictate), findsNothing);
+          expect(find.text('Сформировать'), findsOneWidget);
+        },
+      );
+    }, skip: kIsWeb);
 
     testWidgets(
       'AI Mode сохраняется по сотруднику, переключается без потери текста и учитывается при повторе',

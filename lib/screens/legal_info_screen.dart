@@ -1,16 +1,19 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../services/installer_downloads.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/native_update_panel.dart';
 
 enum LegalInfoMode { privacy, support, terms }
 
 /// Встроенный экран «Политика конфиденциальности» / «Условия использования» / «Поддержка».
-/// Работает полностью автономно (офлайн) и предоставляет ссылки на внешние
-/// HTTPS-страницы и почту службы поддержки (Guidelines 1.2, 1.5, 5.1.1(i)).
+/// Тексты и контакты доступны офлайн. Проверка обновлений на поддерживаемых
+/// платформах не мешает открывать экран отдельно от основного приложения.
 class LegalInfoScreen extends StatelessWidget {
   final LegalInfoMode mode;
 
@@ -63,8 +66,9 @@ class LegalInfoScreen extends StatelessWidget {
             child: switch (mode) {
               LegalInfoMode.privacy =>
                 _buildPrivacyContent(context, accent, onSurface, muted),
-              LegalInfoMode.support =>
-                _buildSupportContent(context, accent, onSurface, muted),
+              LegalInfoMode.support => ProviderScope(
+                child: _buildSupportContent(context, accent, onSurface, muted),
+              ),
               LegalInfoMode.terms =>
                 _buildTermsContent(context, accent, onSurface, muted),
             },
@@ -378,37 +382,64 @@ class LegalInfoScreen extends StatelessWidget {
           title: 'О приложении',
           body:
               '${AppLegalConfig.appName} — ${AppLegalConfig.appSubtitle}\n'
-              'Версия: ${AppLegalConfig.appVersion}',
+              '${kIsWeb ? "Версия сайта" : "Версия"} ${AppLegalConfig.appVersion}',
         ),
         if (kIsWeb) ...[
           const SizedBox(height: 12),
-          IosGroupedSection(
-            header: 'Скачать приложение',
-            dividerIndent: 52,
-            children: [
-              IosNavTile(
-                icon: Icons.desktop_windows_rounded,
-                iconColor: Colors.blue,
-                title: 'Скачать для Windows',
-                subtitle: 'Последний релиз установщика (.exe)',
-                onTap: () => _openExternalUrl(
-                  context,
-                  Uri.base.resolve('/api/v1/downloads/windows/latest').toString(),
-                ),
-              ),
-              IosNavTile(
-                icon: Icons.android_rounded,
-                iconColor: Colors.green,
-                title: 'Скачать для Android',
-                subtitle: 'Последний релиз приложения (.apk)',
-                onTap: () => _openExternalUrl(
-                  context,
-                  Uri.base.resolve('/api/v1/downloads/android/latest').toString(),
-                ),
-              ),
-            ],
+          SupportInstallerDownloads(
+            onDownload: (uri) => _openExternalUrl(context, uri.toString()),
           ),
         ],
+        if (NativeUpdatePanel.supported)
+          const NativeUpdatePanel(onlyWhenAvailable: true),
+      ],
+    );
+  }
+}
+
+class SupportInstallerDownloads extends ConsumerWidget {
+  const SupportInstallerDownloads({super.key, required this.onDownload});
+
+  final ValueChanged<Uri> onDownload;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(installerDownloadsProvider);
+
+    IosNavTile tile(
+      InstallerDownload file,
+      String platform,
+      String extension,
+      IconData icon,
+      Color color,
+    ) {
+      final uri = file.uri;
+      return IosNavTile(
+        icon: icon,
+        iconColor: uri == null ? Colors.grey : color,
+        title: 'Скачать для $platform',
+        subtitle: '${file.label} · .$extension',
+        showChevron: uri != null,
+        onTap: uri == null ? null : () => onDownload(uri),
+      );
+    }
+
+    return IosGroupedSection(
+      header: 'Скачать приложение',
+      dividerIndent: 52,
+      children: [
+        tile(
+          downloads.windows, 'Windows', 'exe', Icons.desktop_windows_rounded, Colors.blue,
+        ),
+        tile(
+          downloads.android, 'Android', 'apk', Icons.android_rounded, Colors.green,
+        ),
+        if (downloads.hasError)
+          TextButton.icon(
+            onPressed: () => ref.invalidate(installerDownloadsProvider),
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Проверить версии ещё раз'),
+          ),
       ],
     );
   }

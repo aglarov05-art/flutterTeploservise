@@ -30,6 +30,7 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/full_dump_service.dart';
+import '../services/installer_downloads.dart';
 import '../services/data_sync_service.dart';
 import '../services/print_service.dart';
 import '../utils/app_legal_config.dart';
@@ -41,6 +42,7 @@ import '../widgets/user_avatar_widget.dart';
 import '../widgets/create_user_sheet.dart';
 import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/incident_ai_controls.dart';
+import '../widgets/native_update_panel.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
@@ -1898,9 +1900,31 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
 
       if (kIsWeb)
-        settingsDownloadsCategory(
-          onWindows: () => _downloadApp(hostContext, 'windows'),
-          onAndroid: () => _downloadApp(hostContext, 'android'),
+        _webDownloads(hostContext, r),
+
+      if (NativeUpdatePanel.supported)
+        SettingsCategory(
+          id: 'app_updates',
+          title: 'Обновление приложения',
+          icon: Icons.system_update_alt_rounded,
+          color: Colors.blue,
+          groupIndex: 2,
+          shortSummary: 'Проверить и установить новую версию',
+          trailingLabel: 'v${AppLegalConfig.appVersion}',
+          introDescription: 'Обновления Pulse для этого устройства',
+          subgroups: [
+            SettingsSubgroup(entries: [
+              SettingsEntry(
+                id: 'update_pulse',
+                title: 'Обновить Pulse',
+                subtitle: 'Проверить версию и установить обновление',
+                icon: Icons.system_update_alt_rounded,
+                iconColor: Colors.blue,
+                keywords: const ['версия', 'установка', 'обновления', 'android', 'windows'],
+                customBuilder: (_) => const NativeUpdatePanel(),
+              ),
+            ]),
+          ],
         ),
 
       SettingsCategory(
@@ -2003,8 +2027,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return categories.where((c) => c.isNotEmpty).toList();
   }
 
-  Future<void> _downloadApp(BuildContext hostContext, String platform) async {
-    final uri = Uri.base.resolve('/api/v1/downloads/$platform/latest');
+  SettingsCategory _webDownloads(BuildContext hostContext, WidgetRef r) {
+    final downloads = r.watch(installerDownloadsProvider);
+    final windows = downloads.windows;
+    final android = downloads.android;
+    // Ссылка принадлежит тому же снимку, что и видимый номер версии.
+    VoidCallback? download(Uri? uri) =>
+        uri == null ? null : () => _downloadApp(hostContext, uri);
+    return settingsDownloadsCategory(
+      windowsStatus: windows.label,
+      androidStatus: android.label,
+      onWindows: download(windows.uri),
+      onAndroid: download(android.uri),
+      onRetry: downloads.hasError && !downloads.isLoading
+          ? () => r.invalidate(installerDownloadsProvider)
+          : null,
+    );
+  }
+
+  Future<void> _downloadApp(BuildContext hostContext, Uri uri) async {
     try {
       if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
     } catch (_) {

@@ -17,6 +17,15 @@ final incidentAiReplyServiceProvider = Provider<IncidentAiReplyService>(
   (ref) => IncidentAiReplyService(ref.watch(dioProvider)),
 );
 
+/// Один и тот же идентификатор может принадлежать инциденту и диалогу.
+/// История, проверка Google и закрытие всегда используют путь своего канала.
+final class AiReplyTarget {
+  AiReplyTarget.incident(int id) : _path = '/incidents/$id';
+  AiReplyTarget.whatsapp(int id) : _path = '/whatsapp/dialogs/$id';
+
+  final String _path;
+}
+
 /// Общение только с сервером организации. Получение текста не сохраняет
 /// ответ, не отправляет комментарий и не попадает в отложенные операции.
 class IncidentAiReplyService {
@@ -131,7 +140,7 @@ class IncidentAiReplyService {
     // Данные карточки и настройки модели берёт сервер. Черновик оператора,
     // реквизиты обращения и текст переписки с устройства не пересылаются.
     return _generate(
-      '/incidents/$incidentId',
+      AiReplyTarget.incident(incidentId),
       endpoint: letterRequestId == null
           ? 'ai-draft-reply'
           : 'ai-letter/sessions',
@@ -150,8 +159,36 @@ class IncidentAiReplyService {
     );
   }
 
-  Future<IncidentAiDraft> refineLetter({
+  Future<IncidentAiDraft> generateFromNotes({
     required int incidentId,
+    required String notes,
+    required bool allowUserOverride,
+    required String requestId,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    final draft = await _generate(
+      AiReplyTarget.incident(incidentId),
+      endpoint: 'ai-letter/sessions',
+      requestId: requestId,
+      data: {
+        'provider': allowUserOverride ? IncidentAiEngine.browser.id : null,
+        'tone': IncidentAiTone.official.id,
+        'ai_mode': true,
+        'director_notes': notes.trim(),
+      },
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    if (draft.letter == null ||
+        draft.providerUsed != IncidentAiEngine.browser.id) {
+      throw const FormatException();
+    }
+    return draft;
+  }
+
+  Future<IncidentAiDraft> refineLetter({
+    required AiReplyTarget target,
     required IncidentAiLetter letter,
     required String instruction,
     required String currentLetterText,
@@ -161,7 +198,7 @@ class IncidentAiReplyService {
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
     final draft = await _generate(
-      '/incidents/$incidentId',
+      target,
       endpoint: 'ai-letter/sessions/${letter.id}/refine',
       requestId: requestId,
       data: {
@@ -181,12 +218,12 @@ class IncidentAiReplyService {
   }
 
   Future<IncidentAiDraft> getLetter(
-    int incidentId,
+    AiReplyTarget target,
     String sessionId,
     CancelToken token,
   ) async {
     final response = await _dio.get<Map<String, dynamic>>(
-      '/incidents/$incidentId/ai-letter/sessions/$sessionId',
+      '${target._path}/ai-letter/sessions/$sessionId',
       options: _options(),
       cancelToken: token,
     );
@@ -195,10 +232,10 @@ class IncidentAiReplyService {
     return draft;
   }
 
-  Future<void> closeLetter(int incidentId, String sessionId) async {
+  Future<void> closeLetter(AiReplyTarget target, String sessionId) async {
     try {
       await _dio.post<void>(
-        '/incidents/$incidentId/ai-letter/sessions/$sessionId/close',
+        '${target._path}/ai-letter/sessions/$sessionId/close',
         options: _options()..receiveTimeout = const Duration(seconds: 8),
       );
     } on DioException {
@@ -213,12 +250,19 @@ class IncidentAiReplyService {
     required String extraInstruction,
     required bool forceRegenerate,
     required CancelToken cancelToken,
+    String? letterRequestId,
+    bool aiMode = true,
     void Function(IncidentAiVerificationFrame?)? onVerification,
   }) {
     // Текст сообщения и контекст диалога сервер находит по идентификаторам.
     return _generate(
-      '/whatsapp/dialogs/$conversationId',
+      AiReplyTarget.whatsapp(conversationId),
+      endpoint: letterRequestId == null
+          ? 'ai-draft-reply'
+          : 'ai-letter/sessions',
+      requestId: letterRequestId,
       data: {
+        if (letterRequestId != null) 'ai_mode': aiMode,
         'message_id': messageId,
         'provider': provider?.id,
         'extra_instruction': extraInstruction.trim(),
@@ -230,13 +274,14 @@ class IncidentAiReplyService {
   }
 
   Future<IncidentAiDraft> _generate(
-    String path, {
-    String endpoint = 'ai-draft-reply',
+    AiReplyTarget target, {
+    required String endpoint,
     String? requestId,
     required Map<String, dynamic> data,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?)? onVerification,
   }) async {
+    final path = target._path;
     final verification = onVerification == null
         ? null
         : _GoogleVerification(this, path, cancelToken, onVerification);
@@ -256,14 +301,25 @@ class IncidentAiReplyService {
     }
   }
 
+  static Object? _errorCode(Response? response) {
+    final data = response?.data;
+    return (data is Map ? data['code'] : null) ??
+        response?.headers.value('X-AI-Error');
+  }
+
+  // Старый API возвращал 409 только при смене сообщения жильца.
+  // У сессий конфликт версий можно разрешить, обновив историю в редакторе.
+  static bool whatsappQuestionChanged(DioException error) =>
+      error.response?.statusCode == 409 &&
+      (error.requestOptions.path.endsWith('/ai-draft-reply') ||
+          _errorCode(error.response) == 'whatsapp_message_changed');
+
   static String errorMessage(Object error) {
     if (error is! DioException) return 'Некорректный ответ сервера.';
     final response = error.response;
     final data = response?.data;
     final detail = data is Map ? data['detail'] : null;
-    final code =
-        (data is Map ? data['code'] : null) ??
-        response?.headers.value('X-AI-Error');
+    final code = _errorCode(response);
     if (detail is String &&
         detail.trim().isNotEmpty &&
         !detail.startsWith('permission_denied')) {

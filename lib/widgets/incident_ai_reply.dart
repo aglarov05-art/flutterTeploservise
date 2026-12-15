@@ -15,7 +15,9 @@ import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/platform_info.dart';
 import 'incident_ai_controls.dart';
+import 'incident_ai_dictation.dart';
 import 'incident_ai_letter.dart';
 import 'incident_text_editor.dart';
 import 'ios_ui.dart';
@@ -33,6 +35,8 @@ const _changedQuestion =
     'Сообщение жильца изменилось. Откройте подготовку ответа заново.';
 const _changedIncident =
     'Инцидент изменился. Откройте подготовку ответа заново.';
+const _whatsappLimit = 4000;
+const _shortenReply = 'Сократите ответ до $_whatsappLimit символов.';
 
 /// Общий вход из ГИС, комментариев инцидента и диалога WhatsApp.
 /// Намеренно нет ссылки на методы сохранения и отправки сообщений.
@@ -155,18 +159,27 @@ class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
       final existing = target.text;
       var text = result.text;
       if (existing.trim().isNotEmpty) {
+        final appended = '$existing\n\n$text';
+        final canAppend =
+            source == null || appended.runes.length <= _whatsappLimit;
         final action = await showDialog<_Insertion>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('В поле уже есть текст'),
-            content: const Text('Как вставить черновик?'),
+            content: Text(
+              canAppend
+                  ? 'Как вставить черновик?'
+                  : 'Два текста вместе превышают лимит WhatsApp в $_whatsappLimit символов. Можно заменить текст или отменить вставку.',
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
                 child: const Text('Отмена'),
               ),
               TextButton(
-                onPressed: () => Navigator.pop(ctx, _Insertion.append),
+                onPressed: canAppend
+                    ? () => Navigator.pop(ctx, _Insertion.append)
+                    : null,
                 child: const Text('Добавить ниже'),
               ),
               FilledButton(
@@ -197,7 +210,7 @@ class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
           );
           return;
         }
-        if (action == _Insertion.append) text = '$existing\n\n$text';
+        if (action == _Insertion.append) text = appended;
       }
 
       widget.onInserted?.call();
@@ -228,7 +241,7 @@ class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
         key: const ValueKey('wa_dialog_ai_reply_btn'),
         onPressed: widget.enabled ? _open : null,
         icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-        label: const Text('Подготовить ответ'),
+        label: const Text('Сформировать ответ (ИИ)'),
         style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
       );
     }
@@ -285,9 +298,18 @@ class _IncidentAiReplySheetState
   ({Record input, String id})? _attempt;
   IncidentAiVerificationFrame? _verification;
   String? _reason;
+  String? _dictationText;
 
   @override
   bool get whatsapp => widget.source != null;
+
+  bool get _supportsDictation => !whatsapp && AppPlatform.isMobile;
+
+  late final _target = widget.source == null
+      ? AiReplyTarget.incident(widget.incidentId!)
+      : AiReplyTarget.whatsapp(widget.source!.conversationId);
+
+  bool _tooLong(String text) => whatsapp && text.runes.length > _whatsappLimit;
 
   @override
   void initState() {
@@ -306,12 +328,15 @@ class _IncidentAiReplySheetState
   @override
   void initialize(IncidentAiSettings value) {
     _engine = value.defaultProvider;
-    _tone = value.defaultTone;
-    if (whatsapp || !value.letterSessions) return;
+    _tone = whatsapp ? IncidentAiTone.shortResident : value.defaultTone;
+    if (!value.letterSessions) return;
     final identity = ref.read(offlineIdentityProvider);
     if (identity.user != null) {
-      _bookmarkKey =
-          'ai_letter_${identity.folder}_${widget.incidentId}_${widget.gis ? "gis" : "chat"}';
+      final source = widget.source;
+      final scope = source == null
+          ? '${widget.incidentId}_${widget.gis ? "gis" : "chat"}'
+          : 'whatsapp_${source.conversationId}_${source.messageId}';
+      _bookmarkKey = 'ai_letter_${identity.folder}_$scope';
       _modeKey = 'google_ai_mode_${identity.folder}';
       _loadingPreferences = true;
       unawaited(_readPreferences());
@@ -383,7 +408,7 @@ class _IncidentAiReplySheetState
   void _releaseLetter() {
     final letter = _draft?.letter;
     if (letter != null && _session == TenantService.sessionGeneration) {
-      unawaited(_api.closeLetter(widget.incidentId!, letter.id));
+      unawaited(_api.closeLetter(_target, letter.id));
     }
   }
 
@@ -419,13 +444,13 @@ class _IncidentAiReplySheetState
 
   @override
   void onAccessLost() {
-    _draft = null;
     _recentId = null;
     _instruction.clear();
     _setDraft();
   }
 
   void _setDraft([IncidentAiDraft? draft]) {
+    _dictationText = null;
     final letter = draft?.letter;
     final same = letter != null && _draft?.letter?.id == letter.id;
     if (!same) {
@@ -485,9 +510,12 @@ class _IncidentAiReplySheetState
     await request<IncidentAiDraft>(
       (api, token) async {
         try {
-          return await api.getLetter(widget.incidentId!, id, token);
+          return await api.getLetter(_target, id, token);
         } on DioException catch (e) {
-          if (!token.isCancelled && e.response?.statusCode == 404) {
+          if (!token.isCancelled &&
+              (e.response?.statusCode == 404 ||
+                  (whatsapp &&
+                      IncidentAiReplyService.whatsappQuestionChanged(e)))) {
             _recentId = null;
             unawaited(_writeBookmark(null));
           }
@@ -510,17 +538,71 @@ class _IncidentAiReplySheetState
     if (mounted) _showResult();
   }
 
+  void _openDictation() {
+    if (busy || !_supportsDictation) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      error = null;
+      _dictationText = _draft == null ? _instruction.text : _followUp.text;
+    });
+  }
+
+  void _cancelDictation() {
+    setState(() {
+      _dictationText = null;
+      error = null;
+    });
+  }
+
+  Future<void> _submitDictation(String text) async {
+    final config = settings;
+    if (busy || config == null || _dictationText == null || text.isEmpty) {
+      return;
+    }
+    if (_draft?.letter != null) {
+      // Тот же маршрут, версия и ручные правки, что и при вводе с клавиатуры.
+      setState(() {
+        _dictationText = null;
+        _followUp.text = text;
+        _aiMode = true;
+      });
+      await _refine(text);
+      return;
+    }
+    if (!config.canDraftFromNotes) return;
+    _dictationText = text;
+    _restoring = false;
+    final id = _requestId((
+      directorNotes: text,
+      override: config.allowUserOverride,
+    ));
+    await request<IncidentAiDraft>(
+      (api, token) => api.generateFromNotes(
+        incidentId: widget.incidentId!,
+        notes: text,
+        allowUserOverride: config.allowUserOverride,
+        requestId: id,
+        cancelToken: token,
+        onVerification: _showVerification,
+      ),
+      _setDraft,
+    );
+    if (mounted && error == null) _showResult();
+  }
+
   Future<void> _refine(String instruction) async {
     final letter = _draft?.letter;
     final text = _reply.text;
     final prompt = instruction.trim();
-    if (busy || letter == null || prompt.isEmpty) return;
+    if (busy || letter == null || prompt.isEmpty || _tooLong(text)) return;
     if (prompt.runes.length > 1000 ||
         text.trim().isEmpty ||
         text.runes.length > 34000) {
       setState(
         () => error = prompt.runes.length > 1000
             ? 'Сократите указания до 1000 символов.'
+            : whatsapp
+            ? 'Укажите текст ответа.'
             : 'В письме должно быть от 1 до 34 000 символов.',
       );
       return;
@@ -537,7 +619,7 @@ class _IncidentAiReplySheetState
     ));
     await request<IncidentAiDraft>(
       (api, token) => api.refineLetter(
-        incidentId: widget.incidentId!,
+        target: _target,
         letter: letter,
         instruction: prompt,
         currentLetterText: text,
@@ -586,7 +668,7 @@ class _IncidentAiReplySheetState
     final provider = config.allowUserOverride ? _engine : null;
     final verify = config.usesBrowser(_engine) ? _showVerification : null;
     _restoring = false;
-    final letterRequestId = !whatsapp && config.letterSessions && verify != null
+    final letterRequestId = config.letterSessions && verify != null
         ? _requestId((
             provider,
             _tone,
@@ -600,6 +682,8 @@ class _IncidentAiReplySheetState
           ? api.generateWhatsapp(
               conversationId: source.conversationId,
               messageId: source.messageId,
+              letterRequestId: letterRequestId,
+              aiMode: _aiMode,
               provider: provider,
               extraInstruction: _instruction.text,
               forceRegenerate: _draft != null,
@@ -638,7 +722,9 @@ class _IncidentAiReplySheetState
 
   void _insert(IncidentAiDraft draft) {
     final text = _reply.text;
-    if (busy || draft != _draft || text.trim().isEmpty) return;
+    if (busy || draft != _draft || text.trim().isEmpty || _tooLong(text)) {
+      return;
+    }
     Navigator.pop<_ChosenDraft>(context, (
       text: text,
       provider: draft.providerLabel(settings!),
@@ -650,6 +736,7 @@ class _IncidentAiReplySheetState
     final theme = Theme.of(context);
     final draft = _draft;
     final pendingLetter = busy && (_restoring || _attempt != null);
+    final dictating = _dictationText != null && !busy;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -659,9 +746,13 @@ class _IncidentAiReplySheetState
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               IosSheetHeader(
-                title: 'Черновик ответа',
-                icon: Icons.auto_awesome_rounded,
-                onClose: _close,
+                title: dictating
+                    ? (draft == null ? 'Набросок письма' : 'Правки голосом')
+                    : 'Черновик ответа',
+                icon: dictating
+                    ? Icons.mic_rounded
+                    : Icons.auto_awesome_rounded,
+                onClose: dictating ? _cancelDictation : _close,
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(18, 14, 18, 16),
@@ -674,74 +765,91 @@ class _IncidentAiReplySheetState
                       const LinearProgressIndicator()
                     else if (_verification case final frame?)
                       _GoogleVerificationPane(frame)
+                    else if (_dictationText case final notes?)
+                      if (busy) ...[
+                        const Text('ИИ готовит письмо по вашему наброску…'),
+                        const LinearProgressIndicator(),
+                      ] else
+                        IncidentAiDictation(
+                          initialText: notes,
+                          refining: draft != null,
+                          requestError: error,
+                          onCancel: _cancelDictation,
+                          onSubmit: _submitDictation,
+                        )
                     else if (draft?.letter case final letter?)
                       ..._letterForm(theme, letter)
                     else
                       ..._form(theme, settings!),
                     const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        alignment: WrapAlignment.end,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (pendingLetter)
-                            TextButton(
-                              onPressed: _stop,
-                              child: const Text('Остановить'),
-                            )
-                          else
-                            TextButton(
-                              onPressed: _close,
-                              child: const Text('Отмена'),
-                            ),
-                          if (busy && settings != null)
-                            const SizedBox.square(
-                              dimension: 22,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2.5,
-                              ),
-                            ),
-                          if (settings != null &&
-                              !busy &&
-                              !_loadingPreferences) ...[
-                            if (draft == null)
-                              FilledButton(
-                                onPressed: settings!.available(_engine)
-                                    ? _generate
-                                    : null,
-                                child: Text(
-                                  _attempt == null || error == null
-                                      ? 'Сформировать'
-                                      : 'Повторить',
-                                ),
+                    if (!dictating)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (pendingLetter)
+                              TextButton(
+                                onPressed: _stop,
+                                child: const Text('Остановить'),
                               )
-                            else ...[
-                              if (draft.letter == null)
-                                OutlinedButton(
-                                  onPressed: _generate,
-                                  child: const Text('Новый вариант'),
+                            else
+                              TextButton(
+                                onPressed: _close,
+                                child: const Text('Отмена'),
+                              ),
+                            if (busy && settings != null)
+                              const SizedBox.square(
+                                dimension: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.5,
                                 ),
-                              ValueListenableBuilder(
-                                valueListenable: _reply,
-                                builder: (context, value, _) => FilledButton(
-                                  onPressed: value.text.trim().isEmpty
-                                      ? null
-                                      : () => _insert(draft),
+                              ),
+                            if (settings != null &&
+                                !busy &&
+                                !_loadingPreferences) ...[
+                              if (draft == null)
+                                FilledButton(
+                                  onPressed: settings!.available(_engine)
+                                      ? _generate
+                                      : null,
                                   child: Text(
-                                    draft.letter == null
-                                        ? 'Вставить'
-                                        : 'Принять и использовать письмо',
+                                    _attempt == null || error == null
+                                        ? 'Сформировать'
+                                        : 'Повторить',
+                                  ),
+                                )
+                              else ...[
+                                if (draft.letter == null)
+                                  OutlinedButton(
+                                    onPressed: _generate,
+                                    child: const Text('Новый вариант'),
+                                  ),
+                                ValueListenableBuilder(
+                                  valueListenable: _reply,
+                                  builder: (context, value, _) => FilledButton(
+                                    onPressed:
+                                        value.text.trim().isEmpty ||
+                                            _tooLong(value.text)
+                                        ? null
+                                        : () => _insert(draft),
+                                    child: Text(
+                                      draft.letter == null
+                                          ? 'Вставить'
+                                          : whatsapp
+                                          ? 'Принять и использовать ответ'
+                                          : 'Принять и использовать письмо',
+                                    ),
                                   ),
                                 ),
-                              ),
+                              ],
                             ],
                           ],
-                        ],
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -780,7 +888,7 @@ class _IncidentAiReplySheetState
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text(
-            'Письмо · ${_draft!.previewLabel(settings!)}',
+            '${whatsapp ? "Ответ" : "Письмо"} · ${_draft!.previewLabel(settings!)}',
             style: theme.textTheme.titleMedium,
           ),
           TextButton(
@@ -812,7 +920,7 @@ class _IncidentAiReplySheetState
         ),
       if (selected.rawFallback)
         Text(
-          'ИИ не отделил письмо от пояснений. Проверьте текст перед вставкой.',
+          'ИИ не отделил ${whatsapp ? "ответ" : "письмо"} от пояснений. Проверьте текст перед вставкой.',
           style: TextStyle(color: AppTheme.orange(context)),
         ),
       for (final warning in {
@@ -862,11 +970,16 @@ class _IncidentAiReplySheetState
         selected: selected,
         instruction: _followUp,
         onRefine: _refine,
+        onDictate: _supportsDictation ? _openDictation : null,
         busy: busy,
         retry: error != null && _attempt != null,
       ),
       if (busy) ...[
-        Text(_restoring ? 'Загружаем историю…' : 'ИИ дорабатывает письмо…'),
+        Text(
+          _restoring
+              ? 'Загружаем историю…'
+              : 'ИИ дорабатывает ${whatsapp ? "ответ" : "письмо"}…',
+        ),
         const LinearProgressIndicator(),
       ],
       if (error != null) ...[
@@ -886,13 +999,33 @@ class _IncidentAiReplySheetState
     final note =
         _reason ?? (config.available(_engine) ? null : config.reason(_engine));
     final active = config.autoCandidates;
-    final googleLetter =
-        !whatsapp && config.letterSessions && config.usesBrowser(_engine);
+    final googleLetter = config.letterSessions && config.usesBrowser(_engine);
     final maskPii =
         whatsapp ||
         config.maskPii ||
         (googleLetter && _engine == IncidentAiEngine.browser);
     return [
+      if (_draft == null && _supportsDictation && config.canDraftFromNotes) ...[
+        ListTile(
+          key: const ValueKey('incident_ai_dictate_letter'),
+          enabled: !busy,
+          onTap: _openDictation,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          tileColor: theme.colorScheme.primary.withValues(alpha: .09),
+          iconColor: theme.colorScheme.primary,
+          leading: const Icon(Icons.mic_rounded),
+          title: Text('Надиктовать письмо', style: theme.textTheme.titleSmall),
+          subtitle: Text(
+            'Деловой ответ · Google AI Mode',
+            style: theme.textTheme.bodySmall,
+          ),
+          trailing: const Icon(Icons.chevron_right_rounded),
+        ),
+        const SizedBox(height: 12),
+      ],
       if (_recentId != null && _draft == null)
         OutlinedButton.icon(
           onPressed: busy ? null : _resume,
@@ -978,20 +1111,21 @@ class _IncidentAiReplySheetState
           if (_draft != null || error != null) setState(_setDraft);
         },
       ),
-      Text(
-        maskPii
-            ? 'Сервер маскирует персональные данные. Не добавляйте их в указания.'
-            : 'Маскировка персональных данных отключена. Перед генерацией проверьте, что текст инцидента и указания можно передать сервису ИИ.',
-        style: theme.textTheme.bodySmall?.copyWith(
-          color: maskPii ? null : AppTheme.orange(context),
+      if (!googleLetter || !maskPii)
+        Text(
+          maskPii
+              ? 'Сервер маскирует персональные данные. Не добавляйте их в указания.'
+              : 'Маскировка персональных данных отключена. Перед генерацией проверьте, что текст инцидента и указания можно передать сервису ИИ.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: maskPii ? null : AppTheme.orange(context),
+          ),
         ),
-      ),
       if (_engine == IncidentAiEngine.browser ||
           (_engine == IncidentAiEngine.auto &&
               config.fallbackOrder.contains(IncidentAiEngine.browser)))
         Text(
           googleLetter
-              ? 'Для браузера Google сервер маскирует персональные данные и сохраняет историю письма.'
+              ? 'Сервер маскирует персональные данные для Google и сохраняет историю ${whatsapp ? "ответа" : "письма"}. Не добавляйте личные данные в указания.'
               : incidentAiBrowserNotice(maskPii),
           style: theme.textTheme.bodySmall?.copyWith(
             color: maskPii ? null : AppTheme.orange(context),
@@ -1003,7 +1137,11 @@ class _IncidentAiReplySheetState
           style: theme.textTheme.bodySmall,
         ),
       if (busy && (_attempt != null || _restoring))
-        Text(_restoring ? 'Загружаем историю…' : 'ИИ готовит письмо…'),
+        Text(
+          _restoring
+              ? 'Загружаем историю…'
+              : 'ИИ готовит ${whatsapp ? "ответ" : "письмо"}…',
+        ),
       if (busy) const LinearProgressIndicator(),
       SizedBox(key: _resultStart),
       if (error != null)
@@ -1054,10 +1192,21 @@ class _IncidentAiReplySheetState
           alignLabelWithHint: true,
         ),
       ),
+      if (whatsapp)
+        ValueListenableBuilder(
+          valueListenable: _reply,
+          builder: (context, value, _) => _tooLong(value.text)
+              ? Text(
+                  _shortenReply,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                )
+              : const SizedBox.shrink(),
+        ),
       IncidentTextActions(
         controller: _reply,
         title: 'Редактировать ответ',
         enabled: !busy,
+        characterLimit: whatsapp ? _whatsappLimit : null,
       ),
     ],
   );

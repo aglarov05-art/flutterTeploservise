@@ -12,6 +12,7 @@ import 'package:teploservice_flutter/screens/meters/meter_bulk_readings_screen.d
 import 'package:teploservice_flutter/screens/meters/meters_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
 
 import 'offline/fake_adapter.dart';
 
@@ -101,6 +102,7 @@ void main() {
     Widget screen, {
     bool full = true,
     Size size = const Size(320, 568),
+    ThemeData? theme,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -114,6 +116,7 @@ void main() {
           permissionStateProvider.overrideWith(() => _Permissions(full)),
         ],
         child: MaterialApp(
+          theme: theme,
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(
@@ -327,38 +330,42 @@ void main() {
     });
   }
 
+  void useTwoTariffSheet() {
+    get('/meters/bulk-sheet', {
+      'location_id': 1,
+      'location_name': 'Дом 1',
+      'period': '2026-01-01',
+      'scope': 'ipu',
+      'rows_count': 6,
+      'rows': [
+        for (var i = 0; i < 6; i++)
+          {
+            'meter_id': 11 + i,
+            'meter_resource_id': 15 + i,
+            'meter_kind': 'individual',
+            'serial_number': 'AB-12345678$i',
+            'apartment': '${567 + i}',
+            'resource': 'electricity',
+            'unit_code': '245',
+            'tariff_count': 2,
+            'previous': {
+              'id': 21 + i,
+              'meter_id': 11 + i,
+              'meter_resource_id': 15 + i,
+              'reading_date': '2025-12-01',
+              'value_t1': '${12340 + i}',
+              'value_t2': '${5671 + i}',
+            },
+          },
+      ],
+    });
+  }
+
   for (final size in [portrait, landscape]) {
     testWidgets('Два тарифа и соседняя квартира над клавиатурой на $size', (
       tester,
     ) async {
-      get('/meters/bulk-sheet', {
-        'location_id': 1,
-        'location_name': 'Дом 1',
-        'period': '2026-01-01',
-        'scope': 'ipu',
-        'rows_count': 6,
-        'rows': [
-          for (var i = 0; i < 6; i++)
-            {
-              'meter_id': 11 + i,
-              'meter_resource_id': 15 + i,
-              'meter_kind': 'individual',
-              'serial_number': 'AB-12345678$i',
-              'apartment': '${567 + i}',
-              'resource': 'electricity',
-              'unit_code': '245',
-              'tariff_count': 2,
-              'previous': {
-                'id': 21 + i,
-                'meter_id': 11 + i,
-                'meter_resource_id': 15 + i,
-                'reading_date': '2025-12-01',
-                'value_t1': '${12340 + i}',
-                'value_t2': '${5671 + i}',
-              },
-            },
-        ],
-      });
+      useTwoTariffSheet();
       await start(tester, const MeterBulkReadingsScreen(), size: size);
       final t1 = find.byKey(const Key('bulk_input_t1_15'));
       await tester.showKeyboard(t1);
@@ -430,6 +437,146 @@ void main() {
       await move(LogicalKeyboardKey.arrowDown, next);
     });
   }
+
+  testWidgets(
+    'Ведомость на iPhone сохраняет разряды и фокус при повороте с клавиатурой',
+    (tester) async {
+      useTwoTariffSheet();
+      const vertical = FakeViewPadding(top: 47, bottom: 34);
+      tester.view
+        ..viewPadding = vertical
+        ..padding = vertical;
+      await start(
+        tester,
+        const MeterBulkReadingsScreen(),
+        size: portrait,
+        theme: AppTheme.lightTheme,
+      );
+      final t1 = find.byKey(const Key('bulk_input_t1_15'));
+      final t2 = find.byKey(const Key('bulk_input_t2_15'));
+      final nextFlat = find.byKey(const Key('bulk_input_t1_16'));
+      final previous = find.byKey(const Key('bulk_keyboard_previous'));
+      final next = find.byKey(const Key('bulk_keyboard_next'));
+      final done = find.byKey(const Key('bulk_keyboard_done'));
+
+      void checkVisible(Finder target) {
+        expect(target.hitTestable(), findsOneWidget);
+        final rect = tester.getRect(target);
+        final view = tester.view;
+        expect(rect.left, greaterThanOrEqualTo(view.padding.left));
+        expect(
+          rect.right,
+          lessThanOrEqualTo(view.physicalSize.width - view.padding.right),
+        );
+        expect(
+          rect.top,
+          greaterThanOrEqualTo(tester.getBottomLeft(find.byType(AppBar)).dy),
+        );
+        expect(
+          rect.bottom,
+          lessThanOrEqualTo(view.physicalSize.height - view.viewInsets.bottom),
+        );
+      }
+
+      void checkDigits() {
+        // Текст контроллера остаётся верным даже при прокрутке за первую цифру.
+        const reading = '12400,5';
+        expect(tester.widget<TextField>(t1).controller!.text, reading);
+        final editable = find.descendant(
+          of: t1,
+          matching: find.byType(EditableText),
+        );
+        final render = tester.state<EditableTextState>(editable).renderEditable;
+        expect(render.offset.pixels, 0);
+        final boxes = render.getBoxesForSelection(
+          TextSelection(baseOffset: 0, extentOffset: reading.length),
+        );
+        expect(boxes.first.left, greaterThanOrEqualTo(0));
+        expect(boxes.last.right, lessThanOrEqualTo(render.size.width));
+      }
+
+      Future<void> move(Finder button, Finder target) async {
+        expect(button.hitTestable(), findsOneWidget);
+        await tester.tap(button);
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<TextField>(target).focusNode!.hasPrimaryFocus,
+          isTrue,
+        );
+        checkVisible(target);
+      }
+
+      expect(next, findsNothing);
+      await tester.showKeyboard(t1);
+      tester.view
+        ..padding = const FakeViewPadding(top: 47)
+        ..viewInsets = const FakeViewPadding(bottom: 307);
+      await tester.pumpAndSettle();
+      tester.testTextInput.enterText('12400,5');
+      await tester.pumpAndSettle();
+      checkDigits();
+      expect(tester.widget<IconButton>(previous).onPressed, isNull);
+
+      // iOS может сообщить новый размер окна раньше высоты клавиатуры.
+      tester.view
+        ..physicalSize = landscape
+        ..viewPadding = const FakeViewPadding(left: 47, right: 47, bottom: 21)
+        ..padding = const FakeViewPadding(left: 47, right: 47);
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 164);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(t1).focusNode!.hasPrimaryFocus, isTrue);
+      checkDigits();
+      checkVisible(t1);
+      checkVisible(find.text('кв. 567'));
+      await move(next, t2);
+      tester.testTextInput.enterText('5800');
+      await tester.pumpAndSettle();
+      checkDigits();
+      for (final target in [
+        find.text('кв. 567'),
+        find.textContaining('Т1 12340 · Т2 5671'),
+        t1,
+        t2,
+        find.text('Δ 189,5'),
+      ]) {
+        checkVisible(target);
+      }
+      await move(next, nextFlat);
+      await move(previous, t2);
+      await move(previous, t1);
+
+      tester.view
+        ..physicalSize = portrait
+        ..viewPadding = vertical
+        ..padding = const FakeViewPadding(top: 47);
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 307);
+      await tester.pumpAndSettle();
+      checkDigits();
+      const longReading = '123456789012345,1234567';
+      tester.testTextInput.enterText(longReading);
+      await tester.pumpAndSettle();
+      checkVisible(find.byKey(const Key('bulk_full_t1_15')));
+      final full = find.text('Т1 $longReading');
+      expect(
+        tester.renderObject<RenderParagraph>(full).didExceedMaxLines,
+        isFalse,
+      );
+
+      await tester.tap(done);
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isFalse);
+      tester.view
+        ..padding = vertical
+        ..viewInsets = FakeViewPadding.zero;
+      await tester.pumpAndSettle();
+      expect(done, findsNothing);
+      expect(tester.widget<TextField>(t1).controller!.text, longReading);
+      expect(tester.widget<TextField>(t2).controller!.text, '5800');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   for (final width in [320.0, 390.0, 430.0]) {
     testWidgets('Три тарифа видны на $width, выход защищён при вводе', (

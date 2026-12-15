@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/widgets/auto_dismiss_scaffold_messenger.dart';
 
@@ -16,6 +18,90 @@ Widget _buildTestApp({
 }
 
 void main() {
+  // AppKit может запустить VoiceOver без accessibleNavigation. При этом
+  // включённая семантика сама по себе не означает, что диктор запущен.
+  const macChannel = MethodChannel('pulse/accessibility');
+  void voiceOver(WidgetTester tester, bool enabled) {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(macChannel, (call) async {
+      expect(call.method, 'isVoiceOverEnabled');
+      return enabled;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(macChannel, null));
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(supportsAnnounce: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+  }
+
+  const longMessage =
+      'Не удалось сохранить данные. Проверьте сумму, номер счёта и дату. '
+      'После восстановления связи повторите ввод или отмените действие. '
+      'Конец уведомления.';
+
+  testWidgets('S21 macOS сообщает весь текст и сохраняет отмену для VoiceOver',
+      (tester) async {
+    voiceOver(tester, true);
+    var taps = 0;
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(_buildTestApp(messengerKey: key, home: const Scaffold()));
+    key.currentState!.showSnackBar(SnackBar(
+      content: const Text(longMessage),
+      action: SnackBarAction(label: 'Отменить', onPressed: () => taps++),
+    ));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+    final announcement = tester.takeAnnouncements().single.message;
+    expect(announcement, startsWith(longMessage));
+    expect(announcement, contains('Отменить'));
+    expect(find.semantics.byLabel('Закрыть уведомление'), findsOne);
+    tester.semantics.tap(find.semantics.byLabel('Отменить'));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.takeAnnouncements(), isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: kIsWeb);
+
+  testWidgets('S21 macOS даёт дочитать ошибку без действия и закрыть её',
+      (tester) async {
+    voiceOver(tester, true);
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(_buildTestApp(messengerKey: key, home: const Scaffold()));
+    key.currentState!.showSnackBar(const SnackBar(content: Text(longMessage)));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 20));
+    await tester.pumpAndSettle();
+    expect(tester.takeAnnouncements().single.message, longMessage);
+    tester.semantics.tap(find.semantics.byLabel('Закрыть уведомление'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: kIsWeb);
+
+  testWidgets('S21 macOS без диктора оставляет прежний таймер',
+      (tester) async {
+    voiceOver(tester, false);
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(_buildTestApp(messengerKey: key, home: const Scaffold()));
+    key.currentState!.showSnackBar(const SnackBar(content: Text(longMessage)));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
+    expect(tester.takeAnnouncements(), isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS), skip: kIsWeb);
+
+  testWidgets('S21 текст внутри прокрутки имеет собственную живую область',
+      (tester) async {
+    final key = GlobalKey<ScaffoldMessengerState>();
+    await tester.pumpWidget(_buildTestApp(messengerKey: key, home: const Scaffold()));
+    key.currentState!.showSnackBar(const SnackBar(content: Text(longMessage)));
+    await tester.pumpAndSettle();
+    final node = find.semantics.byLabel(longMessage).evaluate().single;
+    expect(node.getSemanticsData().flagsCollection.isLiveRegion, isTrue);
+    key.currentState!.removeCurrentSnackBar();
+    await tester.pumpAndSettle();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('Экранный диктор оставляет отмену до явного выбора', (tester) async {
     final messenger = GlobalKey<ScaffoldMessengerState>();
     var taps = 0;

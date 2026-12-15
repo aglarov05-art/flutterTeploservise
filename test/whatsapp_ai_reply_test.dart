@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/whatsapp_dialog_chat_sheet.dart';
@@ -15,6 +16,7 @@ import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/services/whatsapp_drafts.dart';
 
 import 'incident_ai_verification_fixture.dart';
 
@@ -22,9 +24,14 @@ const _dialog = '/whatsapp/dialogs/17';
 const _providers = '/whatsapp/ai/providers';
 const _generate = '$_dialog/ai-draft-reply';
 const _verify = '$_dialog/ai-verification';
+const _sessions = '$_dialog/ai-letter/sessions';
+const _sessionId = 'c4a4f6c1-3b73-47db-8f91-88874f3c08fe';
+const _session = '$_sessions/$_sessionId';
+const _suggestion = 'Спросить о модели счётчика';
 const _question = 'Как передать показания?';
 const _answer = 'Уточните, пожалуйста, тип счётчика.';
-const _button = 'Подготовить ответ';
+const _button = 'Сформировать ответ (ИИ)';
+const _accept = 'Принять и использовать ответ';
 const _draftField = Key('incident_ai_reply_text');
 const _field = Key('wa_dialog_reply_input');
 const _send = Key('wa_dialog_reply_send_btn');
@@ -40,6 +47,8 @@ class _Api implements HttpClientAdapter {
   final calls = <RequestOptions>[];
   Iterable<RequestOptions> get aiCalls =>
       calls.where((r) => r.path == _providers || r.path == _generate);
+  Iterable<RequestOptions> get sessionCalls =>
+      calls.where((r) => r.path.startsWith(_sessions));
   Iterable<RequestOptions> get sent =>
       calls.where((r) => r.path == '$_dialog/reply');
   final messages = [
@@ -51,6 +60,8 @@ class _Api implements HttpClientAdapter {
   bool allowOverride = true;
   List<String>? variants;
   bool verifyGoogle = false;
+  bool letterSessions = false;
+  final history = <Map<String, dynamic>>[];
   bool conflict = false;
   Completer<void>? wait;
   bool cancelled = false;
@@ -70,6 +81,16 @@ class _Api implements HttpClientAdapter {
             Headers.contentTypeHeader: ['application/json'],
           },
         );
+    if (wait != null &&
+        const {
+          _generate,
+          _sessions,
+          '$_session/refine',
+        }.contains(options.path)) {
+      cancelFuture?.then((_) => cancelled = true);
+      await wait!.future;
+      if (options.cancelToken?.isCancelled == true) return json({}, 499);
+    }
     switch ((options.method, options.path)) {
       case ('GET', _dialog):
       case ('POST', '$_dialog/reply'):
@@ -80,20 +101,56 @@ class _Api implements HttpClientAdapter {
           'fallback_order': ['gigachat', 'groq'],
           'mask_pii': false,
           'allow_user_override': allowOverride,
+          if (letterSessions) 'ai_letter_sessions': true,
           'providers': [
             {'id': 'groq', 'label': 'Groq', 'available': true},
             {'id': 'gigachat', 'label': 'GigaChat', 'available': true},
-            if (verifyGoogle) {'id': 'google_chromium', 'available': true},
+            if (verifyGoogle || letterSessions)
+              {'id': 'google_chromium', 'available': true},
           ],
         });
       case ('POST', _verify):
         return json(fakeGoogleFrame);
+      case ('POST', '$_session/close'):
+        return ResponseBody.fromString('', 204);
+      case ('GET', _session):
+      case ('POST', _sessions):
+      case ('POST', '$_session/refine'):
+        if (options.method == 'POST') {
+          final data = options.data as Map;
+          if (conflict) {
+            return json({'detail': 'Новый вопрос'}, 409)
+              ..headers['x-ai-error'] = ['whatsapp_message_changed'];
+          }
+          if (options.path == '$_session/refine' &&
+              data['expected_version'] != history.length) {
+            return json({'detail': 'Обновите историю'}, 409);
+          }
+          final current = data['current_letter_text'];
+          final edited =
+              history.isNotEmpty && current != history.last['letter_text'];
+          final n = history.length + 1;
+          history.add({
+            'version': n,
+            'instruction': data['instruction'] ?? data['extra_instruction'],
+            'ai_mode': data['ai_mode'],
+            'letter_text': 'Ответ №$n',
+            'ai_comment': 'Комментарий №$n',
+            'suggested_actions': [_suggestion],
+            'manually_edited': edited,
+            if (edited) 'current_letter_text': current,
+          });
+        }
+        return json({
+          'session_id': _sessionId,
+          'provider': 'google_chromium',
+          'provider_used': 'google_chromium',
+          'tone': 'short_resident',
+          'history': history,
+          ...history.last,
+        });
       case ('POST', _generate):
         if (conflict) return json({'detail': 'Новый вопрос'}, 409);
-        if (wait != null) {
-          cancelFuture?.then((_) => cancelled = true);
-          await wait!.future;
-        }
         return json({
           'draft_text': _answer,
           'draft_variants': ?variants,
@@ -140,6 +197,11 @@ Future<void> _open(
         dioProvider.overrideWithValue(dio),
         isOfflineProvider.overrideWithValue(offline),
         currentOrganizationProvider.overrideWithBuild((_, _) => 7),
+        whatsappDraftsProvider.overrideWithValue(null),
+        if (api.letterSessions)
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 7, user: 1, suffix: '_1', folder: 'server_7_1'),
+          ),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
             isLoaded: true,
@@ -177,7 +239,197 @@ Future<void> _tap(WidgetTester tester, String label) async {
 String _text(WidgetTester tester) =>
     tester.widget<TextField>(find.byKey(_field)).controller!.text;
 
+Future<_Api> _openGoogle(WidgetTester tester, {String? existing}) async {
+  final api = _Api()
+    ..verifyGoogle = true
+    ..letterSessions = true;
+  await _open(tester, api);
+  if (existing != null) await tester.enterText(find.byKey(_field), existing);
+  await _tap(tester, _button);
+  await _tap(tester, 'Сформировать');
+  return api;
+}
+
+void _expectNoStore(Iterable<RequestOptions> requests) {
+  for (final request in requests) {
+    expect(request.headers['Cache-Control'], 'no-store');
+    expect(request.extra[offlineBypassExtraKey], isTrue);
+    expect(request.extra[offlineNoStoreExtraKey], isTrue);
+    expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
+    expect(request.extra[retrySkipExtraKey], isTrue);
+  }
+}
+
 void main() {
+  testWidgets(
+    'WhatsApp и Google на 320 px: две правки, смена режима, восстановление и откат без отправки',
+    (tester) async {
+      final api = _Api()..letterSessions = true;
+      await _open(tester, api);
+      await _tap(tester, _button);
+      expect(find.text('AI Mode'), findsNothing);
+      await _tap(tester, 'Браузер Google');
+      expect(find.text('AI Mode'), findsOneWidget);
+      await tester.enterText(
+        find.byKey(const Key('wa_dialog_ai_instruction')),
+        ' Уточнить тип ',
+      );
+      await _tap(tester, 'Сформировать');
+      expect(api.sessionCalls.single.data, {
+        'message_id': 9,
+        'provider': 'google_chromium',
+        'extra_instruction': 'Уточнить тип',
+        'force_regenerate': false,
+        'ai_mode': true,
+      });
+      expect(find.text('Ответ №1'), findsOneWidget);
+      expect(find.textContaining('Комментарий №1'), findsOneWidget);
+      expect(_text(tester), isEmpty);
+
+      const manual = 'Уточните тип прибора учёта.';
+      await tester.enterText(find.byKey(_draftField), manual);
+      await _tap(tester, 'AI Mode');
+      await _tap(tester, _suggestion);
+      expect(api.sessionCalls.last.data, {
+        'ai_mode': false,
+        'expected_version': 1,
+        'instruction': _suggestion,
+        'current_letter_text': manual,
+      });
+      expect(find.text('Ответ №2'), findsOneWidget);
+      expect(find.textContaining('С учётом ручных правок'), findsOneWidget);
+      await _tap(tester, 'AI Mode');
+      await tester.enterText(
+        find.byKey(const Key('incident_ai_refine_instruction')),
+        'Сократи ответ',
+      );
+      await _tap(tester, 'Доработать');
+      expect(api.sessionCalls.last.data, {
+        'ai_mode': true,
+        'expected_version': 2,
+        'instruction': 'Сократи ответ',
+        'current_letter_text': 'Ответ №2',
+      });
+      expect(find.text('Ответ №3'), findsOneWidget);
+      for (final header in ['X-AI-Request-ID', 'X-AI-Verification']) {
+        final ids = api.sessionCalls.map((r) => r.headers[header]).toSet();
+        expect(ids, hasLength(3));
+        expect(ids, isNot(contains(null)));
+      }
+
+      await _tap(tester, 'Отмена');
+      expect(_text(tester), isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().where((k) => k.startsWith('ai_letter_'));
+      expect(keys, ['ai_letter_server_7_1_whatsapp_17_9']);
+      expect(prefs.getString(keys.single), _sessionId);
+      await _tap(tester, _button);
+      await _tap(tester, 'Продолжить диалог с ИИ');
+      expect(find.text('Ответ №3'), findsOneWidget);
+      await _tap(tester, 'v2');
+      expect(find.text('Ответ №2'), findsOneWidget);
+      await _tap(tester, _accept);
+      expect(_text(tester), 'Ответ №2');
+      expect(api.sent, isEmpty);
+      expect(api.sessionCalls.map((r) => (r.method, r.path)), [
+        ('POST', _sessions),
+        ('POST', '$_session/refine'),
+        ('POST', '$_session/refine'),
+        ('POST', '$_session/close'),
+        ('GET', _session),
+        ('POST', '$_session/close'),
+      ]);
+      _expectNoStore(api.sessionCalls);
+      await tester.tap(find.byKey(_send));
+      await _settle(tester);
+      expect(api.sent.single.data, {'text': 'Ответ №2'});
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Новый вопрос отменяет правку Google и не предлагает старую историю WhatsApp',
+    (tester) async {
+      final api = await _openGoogle(tester, existing: 'Текст оператора');
+      api.wait = Completer<void>();
+      final chip = find.text('Короче');
+      await tester.ensureVisible(chip);
+      await _settle(tester);
+      await tester.tap(chip);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.sessionCalls.last.path, '$_session/refine');
+      expect(find.text(_accept), findsNothing);
+      expect(find.text('ИИ дорабатывает ответ…'), findsOneWidget);
+      api.messages.add(_incoming(20, 'Новый вопрос'));
+      await tester.pump(const Duration(seconds: 5));
+      await _settle(tester);
+      api.wait!.complete();
+      await _settle(tester);
+      expect(api.cancelled, isTrue);
+      expect(api.sessionCalls.last.path, '$_session/close');
+      expect(
+        find.textContaining('Сообщение жильца изменилось'),
+        findsOneWidget,
+      );
+      expect(find.text('Ответ №1'), findsNothing);
+      await _tap(tester, 'Отмена');
+      await _tap(tester, _button);
+      expect(find.text('Продолжить диалог с ИИ'), findsNothing);
+      expect(_text(tester), 'Текст оператора');
+      expect(api.sent, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'WhatsApp различает новую версию ответа и смену входящего сообщения на сервере',
+    (tester) async {
+      final api = await _openGoogle(tester);
+      await tester.enterText(find.byKey(_draftField), 'Моя правка');
+      api.history.add({
+        ...api.history.single,
+        'version': 2,
+        'letter_text': 'Версия с другого устройства',
+      });
+      await _tap(tester, 'Короче');
+      expect(find.text('Моя правка'), findsOneWidget);
+      await _tap(tester, 'Обновить историю');
+      expect(find.text('Версия с другого устройства'), findsOneWidget);
+      await _tap(tester, 'v1');
+      expect(find.text('Моя правка'), findsOneWidget);
+      api.conflict = true;
+      await _tap(tester, 'Мягче');
+      expect(find.byKey(_draftField), findsNothing);
+      expect(find.text(_accept), findsNothing);
+      expect(_text(tester), isEmpty);
+      expect(api.sent, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'WhatsApp считает лимит в символах и оставляет длинный ответ для правки',
+    (tester) async {
+      final api = await _openGoogle(tester, existing: 'Было');
+      final accept = find.widgetWithText(FilledButton, _accept);
+      final limit = '${'я' * 3999}📩';
+      await tester.enterText(find.byKey(_draftField), '$limit!');
+      await _settle(tester);
+      expect(tester.widget<FilledButton>(accept).onPressed, isNull);
+      expect(find.textContaining('Сократите ответ до 4000'), findsOneWidget);
+      expect(_text(tester), 'Было');
+      await tester.enterText(find.byKey(_draftField), limit);
+      await _settle(tester);
+      expect(tester.widget<FilledButton>(accept).onPressed, isNotNull);
+      await _tap(tester, _accept);
+      final append = find.widgetWithText(TextButton, 'Добавить ниже');
+      expect(tester.widget<TextButton>(append).onPressed, isNull);
+      expect(_text(tester), 'Было');
+      await _tap(tester, 'Заменить');
+      expect(_text(tester), limit);
+      expect(api.sent, isEmpty);
+    },
+  );
+
   testWidgets(
     'WhatsApp на 320 px: выбор сервиса, ответ на последний вопрос, правка и ручная отправка',
     (tester) async {
@@ -237,13 +489,7 @@ void main() {
         _generate,
         _generate,
       ]);
-      for (final request in api.aiCalls) {
-        expect(request.headers['Cache-Control'], 'no-store');
-        expect(request.extra[offlineNoStoreExtraKey], isTrue);
-        expect(request.extra[offlineBypassExtraKey], isTrue);
-        expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
-        expect(request.extra[retrySkipExtraKey], isTrue);
-      }
+      _expectNoStore(api.aiCalls);
       await tester.enterText(find.byKey(_field), 'Изменённый ответ');
       await tester.tap(find.byKey(_send));
       await _settle(tester);
@@ -258,7 +504,9 @@ void main() {
     'WhatsApp сбрасывает выбор при смене сервиса и добавляет только один ответ без отправки',
     (tester) async {
       const second = 'Пришлите фото счётчика, пожалуйста.';
-      final api = _Api()..variants = [_answer, second];
+      final api = _Api()
+        ..letterSessions = true
+        ..variants = [_answer, second];
       await _open(tester, api);
       await tester.enterText(find.byKey(_field), 'Здравствуйте!');
       await _tap(tester, _button);
@@ -282,6 +530,7 @@ void main() {
       await _tap(tester, 'Вставить');
       await _tap(tester, 'Добавить ниже');
       expect(_text(tester), 'Здравствуйте!\n\n$edited');
+      expect(api.sessionCalls, isEmpty);
       expect(api.sent, isEmpty);
       expect(tester.takeException(), isNull);
     },

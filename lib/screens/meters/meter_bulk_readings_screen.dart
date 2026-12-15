@@ -53,6 +53,7 @@ class _BulkRowEditors {
   final FocusNode focusT1;
   final FocusNode focusT2;
   final FocusNode focusT3;
+  List<FocusNode> get focusNodes => [focusT1, focusT2, focusT3];
   String initialT1;
   String initialT2;
   String initialT3;
@@ -242,10 +243,14 @@ class _MeterBulkReadingsScreenState
   void didChangeDependencies() {
     super.didChangeDependencies();
     final size = MediaQuery.sizeOf(context);
+    // При повороте iOS может прислать высоту клавиатуры следующим кадром.
+    final keyboardHeight = Theme.of(context).platform == TargetPlatform.iOS
+        ? MediaQuery.viewInsetsOf(context).bottom
+        : 0.0;
+    final viewport = Size(size.width, size.height - keyboardHeight);
     final previous = _viewport;
-    _viewport = size;
-    if (previous == null || previous == size) return;
-    // После поворота прежний сдвиг списка может скрыть активную квартиру.
+    _viewport = viewport;
+    if (previous == null || previous == viewport) return;
     final focus = FocusManager.instance.primaryFocus;
     if (focus == null || !_editors.values.any((ed) =>
         focus == ed.focusT1 || focus == ed.focusT2 || focus == ed.focusT3)) {
@@ -399,6 +404,50 @@ class _MeterBulkReadingsScreenState
     if (nextRowIdx < 0 || nextRowIdx >= rows.length) return;
     final nextResId = rows[nextRowIdx].meterResourceId;
     _editors[nextResId]?.focusT1.requestFocus();
+  }
+
+  // На цифровой клавиатуре iPhone нет кнопки Return. Оставляем всю
+  // высоту списка для показаний и помещаем навигацию в AppBar.
+  Widget _buildKeyboardControls() {
+    final fields = [
+      for (final row in _sheet!.rows)
+        if (row.meterResourceId != _individualResourceId)
+          ..._editors[row.meterResourceId]!.focusNodes.take(row.tariffCount.clamp(1, 3)),
+    ];
+    return TextFieldTapRegion(
+      child: ListenableBuilder(
+        listenable: FocusManager.instance,
+        builder: (context, _) {
+          final index = fields.indexWhere((node) => node.hasPrimaryFocus);
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                key: const Key('bulk_keyboard_previous'),
+                tooltip: 'Предыдущее поле',
+                onPressed: index > 0 ? fields[index - 1].requestFocus : null,
+                icon: const Icon(Icons.keyboard_arrow_up_rounded),
+              ),
+              IconButton(
+                key: const Key('bulk_keyboard_next'),
+                tooltip: 'Следующее поле',
+                onPressed: index >= 0 && index + 1 < fields.length
+                    ? fields[index + 1].requestFocus
+                    : null,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded),
+              ),
+              Flexible(
+                child: TextButton(
+                  key: const Key('bulk_keyboard_done'),
+                  onPressed: index >= 0 ? fields[index].unfocus : null,
+                  child: const Text('Готово'),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
   }
 
   KeyEventResult _handleKeyEvent(int rowIdx, KeyEvent event) {
@@ -794,6 +843,10 @@ class _MeterBulkReadingsScreenState
     final canReadings = perms.hasPermission(PermissionKey.meterReadings);
     final dirty = _dirtyCount;
     final compactBar = MediaQuery.sizeOf(context).width < 560;
+    final ios = Theme.of(context).platform == TargetPlatform.iOS;
+    final showKeyboardControls = ios && canReadings &&
+        (_sheet?.rows.isNotEmpty ?? false) &&
+        MediaQuery.viewInsetsOf(context).bottom > 0;
     final save = _canSave && dirty > 0 ? _saveBulk : null;
     final saveIcon = _saving && _individualResourceId == null
         ? const SizedBox(
@@ -808,9 +861,13 @@ class _MeterBulkReadingsScreenState
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Text(compactBar ? 'Ведомость' : 'Ведомость показаний'),
+          titleSpacing: showKeyboardControls ? 0 : null,
+          title: showKeyboardControls
+              ? _buildKeyboardControls()
+              : Text(compactBar ? 'Ведомость' : 'Ведомость показаний'),
           actions: [
-            const MeterHelpButton(initialSection: MeterHelpSection.readings),
+            if (!showKeyboardControls)
+              const MeterHelpButton(initialSection: MeterHelpSection.readings),
             if (canReadings)
               Padding(
                 padding: EdgeInsets.only(right: compactBar ? 8 : 12),
@@ -832,7 +889,9 @@ class _MeterBulkReadingsScreenState
               ),
           ],
         ),
-        body: Center(
+        body: SafeArea(
+          top: false,
+          bottom: false,
           child: IosAdaptiveBody(
             child: ListView(
               padding: const EdgeInsets.only(bottom: 28),
@@ -870,10 +929,12 @@ class _MeterBulkReadingsScreenState
                   )
                 else ...[
                   if (canReadings)
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
                       child: MeterFieldHint(
-                        'Клавиатура: Enter или Tab — следующий тариф, после последнего — следующая квартира. Стрелки вверх и вниз — переход по квартирам.',
+                        ios
+                            ? 'Стрелки вверху переключают тарифы и квартиры. «Готово» скрывает клавиатуру. Чтобы записать показания, нажмите «Сохранить».'
+                            : 'Клавиатура: Enter или Tab — следующий тариф, после последнего — следующая квартира. Стрелки вверх и вниз — переход по квартирам.',
                         padding: EdgeInsets.zero,
                       ),
                     ),
@@ -1089,6 +1150,8 @@ class _MeterBulkReadingsScreenState
 
   Widget _buildRowsCard(List<MeterBulkSheetRow> rows, bool canReadings) {
     final cs = Theme.of(context).colorScheme;
+    final inputStyle = Theme.of(context).textTheme.bodyLarge!;
+    final scaler = MediaQuery.textScalerOf(context);
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
@@ -1116,7 +1179,31 @@ class _MeterBulkReadingsScreenState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       LayoutBuilder(builder: (ctx, constraints) {
-                        final compact = constraints.maxWidth < 610;
+                        final width = constraints.maxWidth;
+                        final compact = width < 610;
+                        final count = row.tariffCount.clamp(1, 3);
+                        final columns = (width / 112).floor().clamp(1, count);
+                        final fieldWidth = compact
+                            ? (width - 8 * (columns - 1)) / columns
+                            : ((width - 320) / count).clamp(112.0, 160.0);
+                        final controllers = [ed.t1, ed.t2, ed.t3];
+                        final focusNodes = ed.focusNodes;
+                        const horizontalPadding = 10.0;
+                        // Однострочный редактор может скрыть старшие разряды,
+                        // даже когда курсор уже перешёл к другому тарифу.
+                        bool needsFullValue(String value) {
+                          const cursorSpace = 6.0;
+                          final space = fieldWidth - 2 * horizontalPadding - cursorSpace;
+                          if (value.length * scaler.scale(inputStyle.fontSize!) <= space) {
+                            return false;
+                          }
+                          return TextPainter.computeWidth(
+                            text: TextSpan(text: value, style: inputStyle),
+                            textDirection: Directionality.of(ctx),
+                            textScaler: scaler,
+                          ) > space;
+                        }
+
                         final details = Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
@@ -1174,6 +1261,16 @@ class _MeterBulkReadingsScreenState
                                 color: cs.onSurface.withAlpha(150),
                               ),
                             ),
+                            for (int i = 0; i < count; i++)
+                              if (needsFullValue(controllers[i].text))
+                                Text(
+                                  'Т${i + 1} ${controllers[i].text}',
+                                  key: Key('bulk_full_t${i + 1}_${row.meterResourceId}'),
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                           ],
                         );
                         final status = Column(
@@ -1201,11 +1298,11 @@ class _MeterBulkReadingsScreenState
                           ],
                         );
                         final fields = <Widget>[
-                          for (var tariff = 1; tariff <= row.tariffCount.clamp(1, 3); tariff++)
+                          for (var tariff = 1; tariff <= count; tariff++)
                             TextField(
                               key: Key('bulk_input_t${tariff}_${row.meterResourceId}'),
-                              controller: [ed.t1, ed.t2, ed.t3][tariff - 1],
-                              focusNode: [ed.focusT1, ed.focusT2, ed.focusT3][tariff - 1],
+                              controller: controllers[tariff - 1],
+                              focusNode: focusNodes[tariff - 1],
                               enabled: canReadings &&
                                   _individualResourceId != row.meterResourceId,
                               // При показе клавиатуры оставляем видимыми квартиру,
@@ -1219,7 +1316,7 @@ class _MeterBulkReadingsScreenState
                                   : TextInputAction.done,
                               onSubmitted: (_) {
                                 if (tariff < row.tariffCount && tariff < 3) {
-                                  [ed.focusT2, ed.focusT3][tariff - 1].requestFocus();
+                                  focusNodes[tariff].requestFocus();
                                 } else {
                                   _focusRow(i + 1);
                                 }
@@ -1227,15 +1324,14 @@ class _MeterBulkReadingsScreenState
                               decoration: InputDecoration(
                                 labelText: row.tariffCount > 1 ? 'Т$tariff' : 'Показание',
                                 isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: horizontalPadding,
+                                  vertical: 10,
+                                ),
                                 border: const OutlineInputBorder(),
                               ),
                             ),
                         ];
-                        final width = constraints.maxWidth;
-                        final columns = (width / 112).floor().clamp(1, fields.length);
-                        final fieldWidth = compact
-                            ? (width - 8 * (columns - 1)) / columns
-                            : fields.length == 1 ? 120.0 : 96.0;
                         // При повороте меняем ось, сохраняя поля и фокус ввода.
                         return Flex(
                           direction: compact ? Axis.vertical : Axis.horizontal,

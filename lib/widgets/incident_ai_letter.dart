@@ -18,7 +18,7 @@ class IncidentAiLetterDiff extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (previous == current) return const Text('Сохранённые письма совпадают.');
+    if (previous == current) return const Text('Сохранённые версии совпадают.');
     final theme = Theme.of(context);
     final red = theme.colorScheme.error;
     final green = theme.brightness == Brightness.dark
@@ -86,6 +86,7 @@ class IncidentAiLetterDialog extends StatelessWidget {
     required this.selected,
     required this.instruction,
     required this.onRefine,
+    this.onDictate,
     required this.busy,
     required this.retry,
   });
@@ -94,6 +95,7 @@ class IncidentAiLetterDialog extends StatelessWidget {
   final IncidentAiLetterVersion selected;
   final TextEditingController instruction;
   final ValueChanged<String> onRefine;
+  final VoidCallback? onDictate;
   final bool busy;
   final bool retry;
 
@@ -128,6 +130,16 @@ class IncidentAiLetterDialog extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        if (onDictate != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+              key: const ValueKey('incident_ai_dictate_refine'),
+              onPressed: busy ? null : onDictate,
+              icon: const Icon(Icons.mic_rounded),
+              label: const Text('Надиктовать правки'),
+            ),
           ),
         _Turn(selected),
         const SizedBox(height: 8),
@@ -166,7 +178,7 @@ class IncidentAiLetterDialog extends StatelessWidget {
           maxLines: 4,
           maxLength: 1000,
           decoration: const InputDecoration(
-            labelText: 'Что изменить в письме?',
+            labelText: 'Что изменить в ответе?',
             border: OutlineInputBorder(),
           ),
         ),
@@ -202,10 +214,20 @@ class _Turn extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'v${turn.version} · ${turn.instruction.isEmpty ? "Сформировать письмо" : turn.instruction}',
-            style: theme.textTheme.titleSmall,
-          ),
+          if (turn.instruction.length > 200)
+            ExpansionTile(
+              key: ValueKey(turn.version),
+              tilePadding: EdgeInsets.zero,
+              dense: true,
+              title: Text('v${turn.version} · Показать указания'),
+              expandedAlignment: Alignment.centerLeft,
+              children: [Text(turn.instruction)],
+            )
+          else
+            Text(
+              'v${turn.version} · ${turn.instruction.isEmpty ? "Сформировать ответ" : turn.instruction}',
+              style: theme.textTheme.titleSmall,
+            ),
           if (turn.aiMode case final mode?)
             Text(
               mode ? 'Google · AI Mode' : 'Google · обычный поиск',
@@ -214,9 +236,7 @@ class _Turn extends StatelessWidget {
           if (turn.manuallyEdited)
             Text('С учётом ручных правок', style: theme.textTheme.bodySmall),
           const SizedBox(height: 4),
-          Text(
-            'ИИ · ${turn.comment.isEmpty ? "Письмо готово." : turn.comment}',
-          ),
+          Text('ИИ · ${turn.comment.isEmpty ? "Ответ готов." : turn.comment}'),
         ],
       ),
     );

@@ -232,7 +232,9 @@ abstract class IncidentAiState<T extends ConsumerStatefulWidget>
     } catch (e) {
       if (!mounted || token.isCancelled) return;
       if (_session != TenantService.sessionGeneration) expire();
-      if (whatsapp && e is DioException && e.response?.statusCode == 409) {
+      if (whatsapp &&
+          e is DioException &&
+          IncidentAiReplyService.whatsappQuestionChanged(e)) {
         expire('Диалог изменился. Откройте подготовку ответа заново.');
       }
       if (mounted && !token.isCancelled) {

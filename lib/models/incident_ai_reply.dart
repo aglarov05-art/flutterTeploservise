@@ -62,6 +62,7 @@ class IncidentAiSettings {
     required this.canConfigure,
     required this.providers,
     this.letterSessions = false,
+    this.directorNotes = false,
   });
 
   static const geminiModels = [
@@ -83,6 +84,7 @@ class IncidentAiSettings {
   final IncidentAiTone defaultTone;
   final bool canConfigure;
   final bool letterSessions;
+  final bool directorNotes;
   final Map<IncidentAiEngine, IncidentAiAvailability> providers;
 
   factory IncidentAiSettings.fromJson(Map<String, dynamic> json) {
@@ -114,6 +116,7 @@ class IncidentAiSettings {
           : IncidentAiTone.official,
       canConfigure: json['can_configure'] == true,
       letterSessions: json['ai_letter_sessions'] == true,
+      directorNotes: json['ai_director_notes'] == true,
       providers: providers,
     );
   }
@@ -132,6 +135,16 @@ class IncidentAiSettings {
       engine == IncidentAiEngine.browser ||
       (engine == IncidentAiEngine.auto &&
           autoCandidates.contains(IncidentAiEngine.browser));
+
+  // Набросок должен остаться в диалоге Google даже при сбое провайдера.
+  bool get canDraftFromNotes =>
+      letterSessions &&
+      directorNotes &&
+      available(IncidentAiEngine.browser) &&
+      (allowUserOverride ||
+          defaultProvider == IncidentAiEngine.browser ||
+          (defaultProvider == IncidentAiEngine.auto &&
+              autoCandidates.singleOrNull == IncidentAiEngine.browser));
 
   String engineTitle(IncidentAiEngine engine) =>
       engine == IncidentAiEngine.gemini && geminiModel != geminiModels.first

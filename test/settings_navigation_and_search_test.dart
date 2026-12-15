@@ -1,5 +1,6 @@
 import 'dart:ui' show Tristate;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +14,7 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/screens/settings/settings_catalog.dart';
 import 'package:teploservice_flutter/screens/settings/settings_ios_widgets.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
+import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
@@ -180,6 +182,7 @@ void main() {
       PermissionSnapshot? perms,
       PendingCounts counts = const PendingCounts(),
       String? standaloneCategoryId,
+      Future<InstallerDownloads> Function()? downloads,
     }) {
       return ProviderScope(
         overrides: [
@@ -190,6 +193,8 @@ void main() {
           outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
           themeControllerProvider.overrideWith(_FixedThemeController.new),
+          installerDownloadsProvider.overrideWith((_) async =>
+              downloads == null ? const InstallerDownloads(windows: null, android: null) : await downloads()),
         ],
         child: Consumer(
           builder: (_, ref, _) => MaterialApp(
@@ -200,6 +205,33 @@ void main() {
           ),
         ),
       );
+    }
+
+    if (kIsWeb) {
+      testWidgets('Загрузки показывают версии и повторяют запрос при ошибке', (tester) async {
+        var attempts = 0;
+        await tester.pumpWidget(buildSettingsApp(
+          standaloneCategoryId: 'downloads',
+          downloads: () async {
+            if (attempts++ == 0) throw const FormatException();
+            return const InstallerDownloads(windows: '5.1.3', android: null);
+          },
+        ));
+        await tester.pumpAndSettle();
+        SettingsNavTile row(String os) => tester.widget<SettingsNavTile>(
+          find.widgetWithText(SettingsNavTile, 'Скачать для $os'),
+        );
+        expect(row('Windows').subtitle, 'Версия неизвестна · .exe');
+        expect(row('Windows').onTap, isNotNull);
+        await tester.tap(find.text('Проверить версии ещё раз'));
+        await tester.pumpAndSettle();
+        expect(attempts, 2);
+        expect(row('Windows').subtitle, 'Версия 5.1.3 · .exe');
+        expect(row('Windows').onTap, isNotNull);
+        expect(row('Android').subtitle, 'Пока недоступно · .apk');
+        expect(row('Android').onTap, isNull);
+        expect(find.text('Проверить версии ещё раз'), findsNothing);
+      });
     }
 
     testWidgets('S22 — стрелки перемещают выбор и фокус, включая край списка карт', (tester) async {

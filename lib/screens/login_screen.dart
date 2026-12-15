@@ -3,11 +3,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../providers/auth_providers.dart';
+import '../services/installer_downloads.dart';
 import '../services/server_manager.dart';
 import '../services/saved_credentials_service.dart';
 import '../utils/app_legal_config.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/native_update_panel.dart';
 import 'legal_info_screen.dart';
 import 'server_list_screen.dart';
 import 'add_server_screen.dart';
@@ -316,8 +318,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                         _buildLoginButton(authState, isDark, accentCyan),
                         if (kIsWeb) ...[
                           const SizedBox(height: 12),
-                          _buildDownloadWindowsButton(linkAccent),
+                          LoginInstallerButtons(
+                            accent: linkAccent,
+                            onDownload: _openInstallerDownload,
+                          ),
                         ],
+                        if (NativeUpdatePanel.supported)
+                          const NativeUpdatePanel(onlyWhenAvailable: true),
                         const SizedBox(height: 16),
 
                         // ── B2B access note & legal links (Guidelines 1.5, 5.1.1(i)) ──
@@ -453,9 +460,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
     );
   }
 
-  Future<void> _openInstallerDownload(String path, String platformLabel) async {
+  Future<void> _openInstallerDownload(Uri uri, String platformLabel) async {
     try {
-      final uri = Uri.base.resolve(path);
       final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
       if (!opened && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -477,71 +483,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
         );
       }
     }
-  }
-
-  Widget _buildDownloadWindowsButton(Color linkAccent) {
-    final buttonStyle = OutlinedButton.styleFrom(
-      side: BorderSide(color: linkAccent.withValues(alpha: 0.6)),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-    );
-    return Row(
-      children: [
-        Expanded(
-          child: SizedBox(
-            height: 46,
-            child: OutlinedButton.icon(
-              key: const ValueKey('login_download_windows_button'),
-              onPressed: () => _openInstallerDownload(
-                '/api/v1/downloads/windows/latest',
-                'Windows',
-              ),
-              icon: Icon(Icons.desktop_windows_rounded, size: 18, color: linkAccent),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Скачать Windows',
-                  style: TextStyle(
-                    color: linkAccent,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-              style: buttonStyle,
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: SizedBox(
-            height: 46,
-            child: OutlinedButton.icon(
-              key: const ValueKey('login_download_android_button'),
-              onPressed: () => _openInstallerDownload(
-                '/api/v1/downloads/android/latest',
-                'Android',
-              ),
-              icon: Icon(Icons.android_rounded, size: 18, color: linkAccent),
-              label: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  'Скачать Android',
-                  style: TextStyle(
-                    color: linkAccent,
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-              style: buttonStyle,
-            ),
-          ),
-        ),
-      ],
-    );
   }
 
   Widget _buildLogo(bool isDark, Color accentCyan) {
@@ -936,6 +877,89 @@ class _LoginScreenState extends ConsumerState<LoginScreen>
                 ),
               ),
       ),
+    );
+  }
+}
+
+class LoginInstallerButtons extends ConsumerWidget {
+  const LoginInstallerButtons({
+    super.key,
+    required this.accent,
+    required this.onDownload,
+  });
+
+  final Color accent;
+  final void Function(Uri, String) onDownload;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(installerDownloadsProvider);
+    final style = OutlinedButton.styleFrom(
+      foregroundColor: accent,
+      minimumSize: const Size(0, 48),
+      visualDensity: VisualDensity.standard,
+      side: BorderSide(color: accent.withValues(alpha: 0.6)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+    );
+
+    Widget button(InstallerDownload file, String platform, IconData icon) {
+      final uri = file.uri;
+      return OutlinedButton.icon(
+        key: ValueKey('login_download_${platform.toLowerCase()}_button'),
+        onPressed: uri == null ? null : () => onDownload(uri, platform),
+        style: style,
+        icon: Icon(icon, size: 18),
+        label: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'Скачать $platform',
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+            ),
+            Text(
+              file.label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        const gap = 10.0;
+        final half = (box.maxWidth - gap) / 2;
+        final minWidth = 44 + MediaQuery.textScalerOf(context).scale(13) * 10;
+        final width = half >= minWidth
+            ? half
+            : box.maxWidth;
+        return Wrap(
+          spacing: gap,
+          runSpacing: 6,
+          alignment: WrapAlignment.center,
+          children: [
+            SizedBox(
+              width: width,
+              child: button(
+                downloads.windows, 'Windows', Icons.desktop_windows_rounded,
+              ),
+            ),
+            SizedBox(
+              width: width,
+              child: button(downloads.android, 'Android', Icons.android_rounded),
+            ),
+            if (downloads.hasError)
+              TextButton.icon(
+                onPressed: () => ref.invalidate(installerDownloadsProvider),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Проверить версии ещё раз'),
+              ),
+          ],
+        );
+      },
     );
   }
 }

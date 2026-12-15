@@ -118,8 +118,11 @@ class SettingsCategory {
 
 /// Отдельный раздел веб-версии, доступный и через общий поиск настроек.
 SettingsCategory settingsDownloadsCategory({
-  required VoidCallback onWindows,
-  required VoidCallback onAndroid,
+  required VoidCallback? onWindows,
+  required VoidCallback? onAndroid,
+  String windowsStatus = 'Версия неизвестна',
+  String androidStatus = 'Версия неизвестна',
+  VoidCallback? onRetry,
 }) {
   const installation = ['скачать', 'установить', 'установка', 'установщик', 'приложение', 'релиз'];
   return SettingsCategory(
@@ -137,21 +140,33 @@ SettingsCategory settingsDownloadsCategory({
           SettingsEntry(
             id: 'download_windows_app',
             title: 'Скачать для Windows',
-            subtitle: 'Последняя версия для компьютера (.exe)',
+            subtitle: '$windowsStatus · .exe',
             icon: Icons.desktop_windows_rounded,
             iconColor: Colors.blue,
-            keywords: const [...installation, 'windows', 'виндовс', 'exe', 'десктоп'],
+            keywords: const [...installation, 'windows', 'виндовс', 'exe', 'десктоп', 'компьютер'],
+            showChevron: onWindows != null,
             onTap: onWindows,
           ),
           SettingsEntry(
             id: 'download_android_app',
             title: 'Скачать для Android',
-            subtitle: 'Последняя версия для телефона (.apk)',
+            subtitle: '$androidStatus · .apk',
             icon: Icons.android_rounded,
             iconColor: Colors.green,
             keywords: const [...installation, 'android', 'андроид', 'apk', 'телефон'],
+            showChevron: onAndroid != null,
             onTap: onAndroid,
           ),
+          if (onRetry != null)
+            SettingsEntry(
+              id: 'check_installer_versions',
+              title: 'Проверить версии ещё раз',
+              subtitle: 'Сейчас можно скачать файлы без проверки версии.',
+              icon: Icons.refresh_rounded,
+              iconColor: Colors.blue,
+              showChevron: false,
+              onTap: onRetry,
+            ),
         ],
       ),
     ],
