@@ -1,3 +1,6 @@
+import 'dart:ui' show Tristate;
+
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -188,12 +191,48 @@ void main() {
           pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
           themeControllerProvider.overrideWith(_FixedThemeController.new),
         ],
-        child: MaterialApp(
-          theme: AppTheme.darkTheme,
-          home: SettingsScreen(standaloneCategoryId: standaloneCategoryId),
+        child: Consumer(
+          builder: (_, ref, _) => MaterialApp(
+            theme: AppTheme.lightTheme,
+            darkTheme: AppTheme.darkTheme,
+            themeMode: ref.watch(themeModeProvider),
+            home: SettingsScreen(standaloneCategoryId: standaloneCategoryId),
+          ),
         ),
       );
     }
+
+    testWidgets('S22 — стрелки перемещают выбор и фокус, включая край списка карт', (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(buildSettingsApp(standaloneCategoryId: 'appearance'));
+      await tester.pumpAndSettle();
+      Future<void> checkChoice(String label) async {
+        await tester.pumpAndSettle();
+        final item = find.bySemanticsLabel(label);
+        final data = tester.getSemantics(item).flagsCollection;
+        expect(data.isSelected, Tristate.isTrue, reason: label);
+        expect(data.isFocused, Tristate.isTrue, reason: label);
+        expect(item.hitTestable(), findsOneWidget);
+      }
+
+      await tester.tap(find.text('Тёмная'));
+      await checkChoice('Тема: Тёмная');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await checkChoice('Тема: Светлая');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await checkChoice('Тема: Тёмная');
+      await tester.ensureVisible(find.text('OpenStreetMap'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('OpenStreetMap'));
+      await checkChoice('Подложка карты: OpenStreetMap');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await checkChoice('Подложка карты: Улицы Esri');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await checkChoice('Подложка карты: OpenStreetMap');
+    });
 
     testWidgets('На высоте 300 можно дойти до сброса поиска', (tester) async {
       tester.view.physicalSize = const Size(568, 300);

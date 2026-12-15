@@ -673,7 +673,7 @@ void main() {
       expect(find.byKey(const Key('cashier_debt_pending_note')), findsOneWidget);
       expect(
         (tester.widget<Text>(find.byKey(const Key('cashier_debt_pending_note')))).data,
-        '(с учётом 1500 ₽ в очереди отправки)',
+        '(с учётом 1 500 ₽ в очереди отправки)',
       );
 
       // Нажимаем «Отменить» на карточке pending-платежа → локальное удаление БЕЗ /undo!
@@ -687,7 +687,7 @@ void main() {
       expect(adapter.calls.where((c) => c.contains('undo')), isEmpty);
       expect(
         (tester.widget<Text>(find.byKey(const Key('cashier_debt_badge_amount')))).data,
-        '2000 ₽',
+        '2 000 ₽',
       );
 
       await tester.pumpWidget(const SizedBox.shrink());

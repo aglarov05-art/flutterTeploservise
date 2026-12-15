@@ -16,6 +16,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/money_format.dart' show formatRub;
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
@@ -871,11 +872,31 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: color.withAlpha(80), width: 0.8),
         ),
-        child: Row(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 15, color: color),
-            const SizedBox(width: 6),
-            Expanded(
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 15, color: color),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      value,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: color,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            FittedBox(
+              fit: BoxFit.scaleDown,
               child: Text(
                 label,
                 style: TextStyle(
@@ -883,15 +904,6 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   fontWeight: FontWeight.w600,
                   color: color,
                 ),
-              ),
-            ),
-            const SizedBox(width: 4),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w800,
-                color: color,
               ),
             ),
           ],
@@ -964,12 +976,15 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final content = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          value,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: color,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
           ),
         ),
         const SizedBox(height: 1),
@@ -1050,9 +1065,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
     final stackAmount = MediaQuery.sizeOf(context).width < 500;
     final amount = Text(
-      debt < -0.01
-          ? 'Аванс ${(-debt).toStringAsFixed(0)} ₽'
-          : '${debt.toStringAsFixed(0)} ₽',
+      debt <= -0.01 ? 'Аванс ${formatRub(-debt)}' : formatRub(debt),
       style: TextStyle(
         fontWeight: FontWeight.w700,
         fontSize: isWide ? 14.5 : 13.5,
@@ -1114,63 +1127,47 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   ),
                 ],
                 const SizedBox(height: 6),
-                Row(children: [
-                  SizedBox(
-                    width: isWide ? 120 : (stackAmount ? 56 : 82),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: (payRatio / 100).clamp(0.0, 1.0),
-                        backgroundColor: cs.onSurface.withAlpha(22),
-                        color: payRatio >= 70
-                            ? green
-                            : payRatio >= 30
-                                ? orange
-                                : red,
-                        minHeight: 5,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '$paidPeriods/$totalPeriods',
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: cs.onSurface.withAlpha(135),
-                    ),
-                  ),
-                  if (neverPaid) ...[
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        'никогда не платил',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: red,
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 3,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: isWide ? 120 : (stackAmount ? 56 : 82),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: (payRatio / 100).clamp(0.0, 1.0),
+                          backgroundColor: cs.onSurface.withAlpha(22),
+                          color: payRatio >= 70
+                              ? green
+                              : payRatio >= 30
+                                  ? orange
+                                  : red,
+                          minHeight: 5,
                         ),
                       ),
                     ),
-                  ] else if (unpaidStreak >= 2) ...[
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        'без опл. $unpaidStreak мес.',
-                        overflow: TextOverflow.ellipsis,
+                    Text(
+                      '$paidPeriods/$totalPeriods',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: cs.onSurface.withAlpha(135),
+                      ),
+                    ),
+                    if (neverPaid || unpaidStreak >= 2)
+                      Text(
+                        neverPaid ? 'никогда не платил' : 'без опл. $unpaidStreak мес.',
                         style: TextStyle(
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
-                          color: orange,
+                          color: neverPaid ? red : orange,
                         ),
                       ),
-                    ),
+                    if (hasPromise)
+                      Icon(Icons.handshake_rounded, size: 13, color: accent),
                   ],
-                  if (hasPromise) ...[
-                    const SizedBox(width: 6),
-                    Icon(Icons.handshake_rounded, size: 13, color: accent),
-                  ],
-                ]),
+                ),
               ],
             ),
           ),
@@ -1267,20 +1264,27 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                               ),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Text(
-                                  debt > 0 ? 'Текущая задолженность' : 'Баланс',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    color: cs.onSurface.withAlpha(160),
-                                  ),
-                                ),
-                              ),
-                              Text(
-                                '${debt.toStringAsFixed(2)} ₽',
-                                style: TextStyle(
-                                  fontSize: 17,
-                                  fontWeight: FontWeight.w700,
-                                  color: debtColor,
+                                child: Wrap(
+                                  alignment: WrapAlignment.spaceBetween,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  spacing: 8,
+                                  children: [
+                                    Text(
+                                      debt > 0 ? 'Текущая задолженность' : 'Баланс',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        color: cs.onSurface.withAlpha(160),
+                                      ),
+                                    ),
+                                    Text(
+                                      formatRub(debt),
+                                      style: TextStyle(
+                                        fontSize: 17,
+                                        fontWeight: FontWeight.w700,
+                                        color: debtColor,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -1401,13 +1405,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                             _detailRow(
                               ctx,
                               'Всего начислено',
-                              '${(item['total_charged'] as num?)?.toStringAsFixed(2) ?? '0'} ₽',
+                              formatRub((item['total_charged'] as num?) ?? 0),
                               icon: Icons.receipt_long_rounded,
                             ),
                             _detailRow(
                               ctx,
                               'Всего оплачено',
-                              '${(item['total_paid'] as num?)?.toStringAsFixed(2) ?? '0'} ₽',
+                              formatRub((item['total_paid'] as num?) ?? 0),
                               icon: Icons.payments_rounded,
                             ),
                           ]),

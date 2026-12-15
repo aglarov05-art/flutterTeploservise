@@ -865,26 +865,33 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                   _selected.clear();
                 }),
               ),
-              title: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('Выбрано: ${_selected.length}'),
-                  if (hiddenSelectedCount > 0)
-                    Text(
-                      'Вне фильтра: $hiddenSelectedCount',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: AppTheme.orange(context),
-                        fontWeight: FontWeight.w600,
+              titleSpacing: compact ? 4 : null,
+              title: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Выбрано: ${_selected.length}'),
+                    if (hiddenSelectedCount > 0)
+                      Text(
+                        'Вне фильтра: $hiddenSelectedCount',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: AppTheme.orange(context),
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
               actions: [
                 IosCircleIconButton(
                   icon: Icons.select_all,
-                  tooltip: 'Выбрать всё найденное',
+                  tooltip: _hasMore
+                      ? 'Выбрать загруженные (${visible.length})'
+                      : 'Выбрать всё найденное',
                   onPressed: _selectAllFiltered,
                 ),
                 const SizedBox(width: 6),
@@ -1104,6 +1111,18 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                         ),
                       ),
                     ),
+                    if (_hasMore && !_isLoading && _error == null)
+                      IconButton(
+                        key: const Key('accounts_load_more_top_btn'),
+                        tooltip: 'Загрузить ещё лицевые счета',
+                        onPressed: _isLoadingMore ? null : () => _loadAccounts(append: true),
+                        icon: _isLoadingMore
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.expand_circle_down_outlined),
+                      ),
                     if (widget.locationId == null && !_selectMode &&
                         GisContactTransferScreen.available(ref))
                       TextButton.icon(
@@ -1124,6 +1143,13 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 ),
               ),
 
+              if (_loadMoreError != null)
+                Text(
+                  _loadMoreError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: AppTheme.red(context)),
+                ),
               // Список
               Expanded(
                 child: _isLoading

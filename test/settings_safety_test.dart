@@ -382,16 +382,39 @@ void main() {
         ..on('POST', reset, (_) => const FakeReply(200, {}));
     });
 
-    Widget editor() => ProviderScope(
+    Widget editor([String name = 'Анна Иванова']) => ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(fakeDio(server)),
         currentUserIdProvider.overrideWithValue(1),
         isOfflineProvider.overrideWithValue(false),
       ],
-      child: const MaterialApp(
-        home: PermissionEditorScreen(userId: 42, userName: 'Анна Иванова'),
+      child: MaterialApp(
+        home: PermissionEditorScreen(userId: 42, userName: name),
       ),
     );
+
+    for (final width in [320.0, 375.0]) {
+      testWidgets('Сотрудник различим после изменения права и прокрутки на $width', (tester) async {
+        const name = 'Проверочный-Длиннофамильский Иннокентий Александрович Второй';
+        tester.view.physicalSize = Size(width, 568);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(editor(name));
+        await tester.pumpAndSettle();
+        final identity = find.text('Сотрудник: $name');
+        final top = tester.getTopLeft(identity);
+        await tester.ensureVisible(find.text('Создание'));
+        await tester.tap(find.text('Создание'));
+        await tester.pumpAndSettle();
+        expect(find.text('Сохранить'), findsOneWidget);
+        await tester.drag(find.byType(ListView).last, const Offset(0, -350));
+        await tester.pumpAndSettle();
+        expect(tester.getTopLeft(identity), top);
+        expect(tester.getBottomLeft(identity).dy, lessThan(226));
+        expect(tester.widget<Text>(identity).maxLines, isNull);
+        expect(tester.takeException(), isNull);
+      });
+    }
 
     testWidgets(
       'Диалог показывает изменения сохранённых прав, отмена оставляет черновик',

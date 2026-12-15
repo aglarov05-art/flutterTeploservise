@@ -435,6 +435,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     var firstConfirmed = false;
     String? failure;
     var pending = <int>[];
+    final uncertain = <int>[];
     final svc = ref.read(locationServiceProvider);
     Future<void> run(List<int> ids, {bool force = false}) async {
       pending = ids;
@@ -459,6 +460,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (count < 0 || count > remaining.length) {
         throw const FormatException('Сервер вернул противоречивый итог.');
       }
+      if (count < remaining.length) uncertain.addAll(remaining);
       deleted += count;
       pending = [];
     }
@@ -526,8 +528,11 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         unknown > 0 ? '$total по подтверждённым ответам.' : total,
         ?failure,
         if (unknown > 0) 'Нет подтверждения по адресам ($unknown). Проверьте обновлённый список.',
-        if (pending.length == unknown)
-          for (final id in pending) '${selected[id]!.name} (№ $id)',
+        if (uncertain.isNotEmpty) ...[
+          'Для этих домов сервер сообщил только общее число удалённых адресов.',
+          for (final id in uncertain) '${selected[id]!.name} (№ $id)',
+        ],
+        for (final id in pending) '${selected[id]!.name} (№ $id)',
         if (skipped.isNotEmpty) ...['\nПропущено ${skipped.length}', ...skipped.values],
         if (errors.isNotEmpty) ...['\nОшибки (${errors.length})', ...errors],
       ]);
@@ -598,7 +603,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       if (data is Map && data['detail'] != null) return data['detail'].toString();
       return e.message ?? e.toString();
     }
-    return e.toString();
+    return e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
   }
 
   void _showError(Object e) {

@@ -454,7 +454,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         child: IosAdaptiveBody(
           child: Column(
             children: [
-              if (!shortHeight) _buildKpiStrip(),
+              if (!shortHeight && (!_selectionMode || showGuide)) _buildKpiStrip(),
               if (!compactBar && showGuide)
                 _buildTabGuideHint()
               else if (compactBar && showGuide)
@@ -474,7 +474,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                   ]),
                 ),
               if (compactBar || shortHeight)
-                _compactFilters(canGis)
+                _compactFilters(canGis, inline: shortHeight && !compactBar)
               else
                 _buildFiltersBar(canGis),
               if (_selectionMode && _selectedIds.isNotEmpty)
@@ -745,38 +745,45 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     _load(reset: true);
   }
 
-  Widget _compactFilters(bool canGis) {
+  Widget _compactFilters(bool canGis, {required bool inline}) {
     final house = _locations.where((h) => h['id'] == _filterLocationId).firstOrNull;
     final active = [
       if (_filterLocationId != null) house?['name']?.toString() ?? 'Дом №$_filterLocationId',
       if (_filterResource != null) MeterUiHelper.resourceShortLabel(_filterResource!),
       if (_includeArchived && _tabController.index < 2) 'С архивными',
     ];
+    final search = IosSearchBar(
+      controller: _searchCtrl,
+      hintText: 'Прибор, Л/С, ФИО, адрес',
+      onChanged: _onSearchChanged,
+    );
+    final actions = Wrap(alignment: WrapAlignment.spaceBetween, children: [
+      TextButton.icon(
+        onPressed: _editFilters,
+        icon: const Icon(Icons.tune, size: 17),
+        label: Text(active.isEmpty ? 'Фильтры' : 'Фильтры (${active.length})'),
+      ),
+      if (canGis)
+        TextButton.icon(
+          key: const Key('meters_toggle_select_btn'),
+          icon: Icon(_selectionMode ? Icons.close : Icons.checklist, size: 17),
+          label: Text(_selectionMode ? 'Отмена' : 'Выбор для ГИС'),
+          onPressed: () => setState(() {
+            _selectionMode = !_selectionMode;
+            if (!_selectionMode) _selectedIds.clear();
+          }),
+        ),
+    ]);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        IosSearchBar(
-          controller: _searchCtrl,
-          hintText: 'Прибор, Л/С, ФИО, адрес',
-          onChanged: _onSearchChanged,
-        ),
-        Wrap(alignment: WrapAlignment.spaceBetween, children: [
-          TextButton.icon(
-            onPressed: _editFilters,
-            icon: const Icon(Icons.tune, size: 17),
-            label: Text(active.isEmpty ? 'Фильтры' : 'Фильтры (${active.length})'),
-          ),
-          if (canGis)
-            TextButton.icon(
-              key: const Key('meters_toggle_select_btn'),
-              icon: Icon(_selectionMode ? Icons.close : Icons.checklist, size: 17),
-              label: Text(_selectionMode ? 'Отмена' : 'Выбор для ГИС'),
-              onPressed: () => setState(() {
-                _selectionMode = !_selectionMode;
-                if (!_selectionMode) _selectedIds.clear();
-              }),
-            ),
-        ]),
+        if (inline)
+          Row(children: [
+            Expanded(child: search),
+            const SizedBox(width: 8),
+            actions,
+          ])
+        else ...[search, actions],
         if (active.isNotEmpty)
           Text(active.join(' · '), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
       ]),
@@ -906,8 +913,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             Expanded(
               child: Text(
                 'Выбрано приборов: ${_selectedIds.length}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
               ),
             ),
@@ -1011,13 +1016,15 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
                 });
               },
             ),
-          IosSquircleIcon(
-            icon: MeterUiHelper.resourceIcon(resCode),
-            color: resColor,
-            size: 36,
-            soft: true,
-          ),
-          const SizedBox(width: 11),
+          if (!compact || !_selectionMode) ...[
+            IosSquircleIcon(
+              icon: MeterUiHelper.resourceIcon(resCode),
+              color: resColor,
+              size: 36,
+              soft: true,
+            ),
+            const SizedBox(width: 11),
+          ],
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,

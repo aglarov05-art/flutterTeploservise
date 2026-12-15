@@ -108,8 +108,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// Предзагрузка тайлов соседних уровней зума (throttled + cancellable)
   Timer? _preloadTimer;
   Timer? _resizeTileRecoveryTimer;
-  final StreamController<void> _tileResetController =
-      StreamController<void>.broadcast();
+  int _tileRevision = 0;
   int _tileErrorCount = 0;
   DateTime? _lastTileErrorAt;
   bool _showTileRetryPill = false;
@@ -682,10 +681,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
         // V46: при изменении размера окна (например 1366→320) отменённые тайлы
         // могут оставить серую область; после стабилизации размера перезапрашиваем слой.
         _resizeTileRecoveryTimer?.cancel();
-        _resizeTileRecoveryTimer = Timer(const Duration(milliseconds: 260), () {
-          if (!mounted || _tileResetController.isClosed) return;
-          _tileResetController.add(null);
-        });
+        _resizeTileRecoveryTimer = Timer(
+          const Duration(milliseconds: 260),
+          _refreshMapTiles,
+        );
       }
       if (event is MapEventWithMove || event is MapEventMoveEnd ||
           event is MapEventFlingAnimationEnd || event is MapEventRotateEnd) {
@@ -730,13 +729,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   }
 
   void _refreshMapTiles() {
-    if (_tileResetController.isClosed) return;
+    if (!mounted) return;
+    _resizeTileRecoveryTimer?.cancel();
     setState(() {
+      _tileRevision++;
       _tileErrorCount = 0;
       _lastTileErrorAt = null;
       _showTileRetryPill = false;
     });
-    _tileResetController.add(null);
   }
 
   void _onTileLoadError(TileImage tile, Object error, StackTrace? stackTrace) {
@@ -748,12 +748,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
     _lastTileErrorAt = now;
     _tileErrorCount++;
-    if (_tileErrorCount >= 3 && !_showTileRetryPill) {
+    if (_tileErrorCount == 3 && !_showTileRetryPill) {
+      final revision = _tileRevision;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_showTileRetryPill) {
+        if (mounted && revision == _tileRevision && !_showTileRetryPill) {
           setState(() => _showTileRetryPill = true);
         }
       });
+      // Ошибка тайла без errorImage сама по себе не запрашивает кадр.
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 
@@ -763,7 +766,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     _preloadGeneration++;
     _preloadTimer?.cancel();
     _resizeTileRecoveryTimer?.cancel();
-    _tileResetController.close();
     _footprintTimer?.cancel();
     _mapEventSubscription?.cancel();
     _zoomAnimation?.dispose();
@@ -3742,8 +3744,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
                           urlTemplate: tileConfig.urlTemplate,
                           subdomains: tileConfig.subdomains,
                           userAgentPackageName: 'com.example.teploservice',
-                          // При восстановлении сети заменяем пропуски в локальном наборе.
-                          key: ValueKey(offlineTiles),
+                          // В flutter_map 7.0.2 подписка на reset создаётся только
+                          // при dispose. Пересоздаём слой, сохраняя камеру и кэш.
+                          key: ValueKey((offlineTiles, _tileRevision)),
                           tileProvider: offlineTiles
                               ? CachedTileProviderManager.instance.offlineTileProvider
                               : CachedTileProviderManager.instance.tileProvider,
@@ -3757,7 +3760,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               : tileConfig.maxNativeZoom,
                           evictErrorTileStrategy:
                               EvictErrorTileStrategy.notVisibleRespectMargin,
-                          reset: _tileResetController.stream,
                           errorTileCallback: _onTileLoadError,
                           tileDisplay: const TileDisplay.instantaneous(),
                           tileBuilder: tileConfig.needsDarkFilter

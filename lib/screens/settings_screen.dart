@@ -2875,7 +2875,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   Text(
                     breadcrumb,
                     style: TextStyle(
-                      color: AppTheme.accent(context).withAlpha(220),
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? const Color(0xFF81C7FF)
+                          : const Color(0xFF00549E),
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,
                     ),
@@ -2885,9 +2887,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     HighlightedText(
                       text: subtitle,
                       query: _searchQuery,
-                      maxLines: 2,
+                      maxLines: 4,
                       style: TextStyle(
-                        color: onSurface.withAlpha(135),
+                        color: onSurface.withAlpha(190),
                         fontSize: 12,
                         height: 1.25,
                       ),
@@ -3001,22 +3003,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-                const values = ThemePreference.values;
-                final i = values.indexOf(currentTheme);
-                final prev = values[(i - 1 + values.length) % values.length];
-                r.read(themeControllerProvider.notifier).setTheme(prev);
-              },
-              const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-                const values = ThemePreference.values;
-                final i = values.indexOf(currentTheme);
-                final next = values[(i + 1) % values.length];
-                r.read(themeControllerProvider.notifier).setTheme(next);
-              },
-            },
-            child: Container(
+          _SettingsChoiceGroup(
+            count: ThemePreference.values.length,
+            changesTheme: true,
+            onSelect: (i) => r
+                .read(themeControllerProvider.notifier)
+                .setTheme(ThemePreference.values[i]),
+            builder: (nodes, select) => Container(
               padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
                 color: isDark
@@ -3026,9 +3019,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               child: Row(
                 children: [
-                  _buildThemeButton(ctx, r, 'Система', ThemePreference.system, currentTheme),
-                  _buildThemeButton(ctx, r, 'Светлая', ThemePreference.light, currentTheme),
-                  _buildThemeButton(ctx, r, 'Тёмная', ThemePreference.dark, currentTheme),
+                  for (final pref in ThemePreference.values)
+                    _buildThemeButton(
+                      ctx, _themeLabel(pref), pref == currentTheme,
+                      nodes[pref.index], () => select(pref.index),
+                    ),
                 ],
               ),
             ),
@@ -3040,23 +3035,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Widget _buildThemeButton(
     BuildContext ctx,
-    WidgetRef r,
     String label,
-    ThemePreference pref,
-    ThemePreference currentTheme,
+    bool isSelected,
+    FocusNode focusNode,
+    VoidCallback onSelect,
   ) {
-    final isSelected = currentTheme == pref;
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
     final onSurface = Theme.of(ctx).colorScheme.onSurface;
     final accent = AppTheme.accent(ctx);
 
     return Expanded(
       child: _FocusableSettingsChoice(
+        focusNode: focusNode,
         semanticLabel: 'Тема: $label',
         selected: isSelected,
         borderRadius: BorderRadius.circular(9),
         focusBorderColor: accent,
-        onTap: () => r.read(themeControllerProvider.notifier).setTheme(pref),
+        onTap: onSelect,
         builder: (hasFocus) => AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.symmetric(vertical: 8),
@@ -3134,35 +3129,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
-                final i = mapTileDisplayOptions
-                    .indexWhere((o) => o.source == currentSource);
-                final prevIdx = i <= 0 ? mapTileDisplayOptions.length - 1 : i - 1;
-                r
-                    .read(mapTileSourceProvider.notifier)
-                    .setSource(mapTileDisplayOptions[prevIdx].source);
-              },
-              const SingleActivator(LogicalKeyboardKey.arrowRight): () {
-                final i = mapTileDisplayOptions
-                    .indexWhere((o) => o.source == currentSource);
-                final nextIdx = (i + 1) % mapTileDisplayOptions.length;
-                r
-                    .read(mapTileSourceProvider.notifier)
-                    .setSource(mapTileDisplayOptions[nextIdx].source);
-              },
-            },
-            child: SizedBox(
+          _SettingsChoiceGroup(
+            count: mapTileDisplayOptions.length,
+            onSelect: (i) => r
+                .read(mapTileSourceProvider.notifier)
+                .setSource(mapTileDisplayOptions[i].source),
+            builder: (nodes, select) => SizedBox(
               height: 92,
-              child: ListView.separated(
+              child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
-                itemCount: mapTileDisplayOptions.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (itemCtx, index) {
-                  final option = mapTileDisplayOptions[index];
-                  return _buildTileOption(itemCtx, r, option, currentSource);
-                },
+                child: Row(
+                  spacing: 8,
+                  children: [
+                    for (int i = 0; i < mapTileDisplayOptions.length; i++)
+                      _buildTileOption(
+                        ctx, mapTileDisplayOptions[i], currentSource,
+                        nodes[i], () => select(i),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -3173,9 +3158,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Widget _buildTileOption(
     BuildContext ctx,
-    WidgetRef r,
     MapTileDisplayInfo option,
     MapTileSource currentSource,
+    FocusNode focusNode,
+    VoidCallback onSelect,
   ) {
     final isSelected = currentSource == option.source;
     final isDark = Theme.of(ctx).brightness == Brightness.dark;
@@ -3183,11 +3169,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accent = AppTheme.accent(ctx);
 
     return _FocusableSettingsChoice(
+      focusNode: focusNode,
       semanticLabel: 'Подложка карты: ${option.displayName}',
       selected: isSelected,
       borderRadius: BorderRadius.circular(14),
       focusBorderColor: accent,
-      onTap: () => r.read(mapTileSourceProvider.notifier).setSource(option.source),
+      onTap: onSelect,
       builder: (hasFocus) => AnimatedContainer(
         duration: const Duration(milliseconds: 180),
         width: 102,
@@ -3465,7 +3452,6 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
 
     // Build subtitle parts
     final subtitleParts = <String>[];
-    subtitleParts.add(user.username); // Добавляем логин (username) всегда
     if (position.isNotEmpty) subtitleParts.add(position);
     if (email.isNotEmpty) subtitleParts.add(email);
     if (phone.isNotEmpty) subtitleParts.add(phone);
@@ -3522,8 +3508,6 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 4),
                     IosStatusPill(
@@ -3549,8 +3533,6 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
                             ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -3568,10 +3550,15 @@ class _UserManagementScreenState extends ConsumerState<UserManagementScreen>
                         ),
                       ],
                     ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '$role • ${user.username}',
+                    style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
+                  ),
                   if (subtitleParts.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
-                      '$role • ${subtitleParts.join(' • ')}',
+                      subtitleParts.join(' • '),
                       style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -4878,8 +4865,86 @@ class _UserAccountActivityListState
   }
 }
 
-/// Фокусируемый элемент выбора с видимым focus-контуром и семантикой (S22).
+// У темы и подложки фиксированные наборы вариантов. Держим все кнопки
+// смонтированными, чтобы с первой можно было перейти сразу к последней.
+class _SettingsChoiceGroup extends StatefulWidget {
+  final int count;
+  final ValueChanged<int> onSelect;
+  final bool changesTheme;
+  final Widget Function(List<FocusNode>, ValueChanged<int>) builder;
+
+  const _SettingsChoiceGroup({
+    this.changesTheme = false,
+    required this.count,
+    required this.onSelect,
+    required this.builder,
+  });
+
+  @override
+  State<_SettingsChoiceGroup> createState() => _SettingsChoiceGroupState();
+}
+
+class _SettingsChoiceGroupState extends State<_SettingsChoiceGroup> {
+  late final _nodes = List.generate(widget.count, (_) => FocusNode());
+
+  @override
+  void dispose() {
+    for (final node in _nodes) {
+      node.dispose();
+    }
+    super.dispose();
+  }
+
+  int _selection = 0;
+
+  void _select(int index) {
+    final target = _nodes[index];
+    final selection = ++_selection;
+    target.requestFocus();
+    widget.onSelect(index);
+    if (kIsWeb && widget.changesTheme) {
+      _retainThemeFocus(target, selection);
+    }
+  }
+
+  // На Web при смене темы фокус может сброситься на страницу дважды:
+  // после смены выбранной кнопки и после обновления палитры MaterialApp.
+  Future<void> _retainThemeFocus(FocusNode target, int selection) async {
+    bool restoreIfLost() {
+      if (!mounted || selection != _selection) return false;
+      if (ModalRoute.isCurrentOf(context) == false) return false;
+      if (target.hasFocus) return true;
+      final current = FocusManager.instance.primaryFocus;
+      // Не перехватываем фокус, если пользователь уже перешёл дальше.
+      if (current?.context != null && current is! FocusScopeNode) return false;
+      target.requestFocus();
+      return true;
+    }
+
+    await WidgetsBinding.instance.endOfFrame;
+    if (!restoreIfLost()) return;
+    await Future<void>.delayed(kThemeAnimationDuration);
+    await WidgetsBinding.instance.endOfFrame;
+    restoreIfLost();
+  }
+
+  void _move(int delta) {
+    final current = _nodes.indexWhere((node) => node.hasFocus);
+    if (current >= 0) _select((current + delta) % _nodes.length);
+  }
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.arrowLeft): () => _move(-1),
+      const SingleActivator(LogicalKeyboardKey.arrowRight): () => _move(1),
+    },
+    child: widget.builder(_nodes, _select),
+  );
+}
+
 class _FocusableSettingsChoice extends StatefulWidget {
+  final FocusNode focusNode;
   final String semanticLabel;
   final bool selected;
   final BorderRadius borderRadius;
@@ -4888,6 +4953,7 @@ class _FocusableSettingsChoice extends StatefulWidget {
   final Widget Function(bool hasFocus) builder;
 
   const _FocusableSettingsChoice({
+    required this.focusNode,
     required this.semanticLabel,
     required this.selected,
     required this.borderRadius,
@@ -4914,15 +4980,23 @@ class _FocusableSettingsChoiceState extends State<_FocusableSettingsChoice> {
         color: Colors.transparent,
         borderRadius: widget.borderRadius,
         child: InkWell(
+          focusNode: widget.focusNode,
           borderRadius: widget.borderRadius,
           focusColor: widget.focusBorderColor.withAlpha(36),
           onFocusChange: (focused) {
+            if (focused) {
+              final scroll = Scrollable.maybeOf(context, axis: Axis.horizontal);
+              final box = context.findRenderObject();
+              if (scroll != null && box != null) {
+                scroll.position.ensureVisible(box, alignment: 0.5);
+              }
+            }
             if (_hasFocus != focused) {
               setState(() => _hasFocus = focused);
             }
           },
           onTap: widget.onTap,
-          child: widget.builder(_hasFocus),
+          child: ExcludeSemantics(child: widget.builder(_hasFocus)),
         ),
       ),
     );

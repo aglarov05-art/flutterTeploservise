@@ -497,7 +497,7 @@ void main() {
         api.app(const ReportsScreen(initialReportType: 'benefit_stats')),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Всего: 3 льготников'), findsOneWidget);
+      expect(find.textContaining('Всего: 3 льготника'), findsOneWidget);
       expect(find.text('Записи о льготах (1)'), findsOneWidget);
       expect(find.textContaining('3 чел.'), findsWidgets);
       await tester.tap(find.byTooltip('Экспорт в PDF'));

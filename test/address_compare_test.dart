@@ -274,7 +274,7 @@ class _FakeAddressMatcherService extends AddressMatcherService {
       total: list.length,
       offset: offset,
       limit: limit,
-      items: list,
+      items: list.skip(offset).take(limit).toList(),
       streetGroups: groupByStreet ? streetGroups : const [],
     );
   }
@@ -729,6 +729,92 @@ void main() {
       expect(find.text(title), findsOneWidget);
     }
   });
+
+  for (final size in [const Size(320, 568), const Size(390, 844)]) {
+    testWidgets('Проверка 999 спорных строк на $size', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final service = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo.fromJson({
+            'session_id': 'disputed',
+            'status': 'completed',
+            'stats': {'total': 999, 'disputed_remaining': 999},
+          }),
+        ],
+        items: [
+          for (var i = 0; i < 999; i++)
+            MatcherRowItem.fromJson({
+              'row_index': i,
+              'raw_address': 'Улица Академика Королёва, дом $i, корпус 4',
+              'effective_status': 'DISPUTED',
+              'confidence': 83,
+              'top_candidates': [
+                {'ref_index': i, 'ref_raw': 'Королёва, дом $i, корпус 4А'},
+              ],
+            }),
+        ],
+      );
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(service),
+          secureStorageServiceProvider.overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: const AddressCompareScreen(initialSessionId: 'disputed'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      for (final label in ['Списки', '2 · 999', 'Проверка', 'Отчёт']) {
+        expect(find.text(label).hitTestable(), findsOneWidget);
+      }
+      final view = find.text('Таблица');
+      await tester.scrollUntilVisible(view, 100,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      for (final label in ['Таблица', 'Карточки', 'По улицам']) {
+        final selector = find.text(label);
+        expect(selector.hitTestable(), findsOneWidget);
+        expect(tester.getSize(selector).height, lessThan(24));
+      }
+      for (final labels in [
+        ['Списки', 'Проверка', 'Отчёт'],
+        ['Таблица', 'Карточки', 'По улицам'],
+      ]) {
+        for (var i = 1; i < labels.length; i++) {
+          final left = tester.getTopRight(find.text(labels[i - 1])).dx;
+          final right = tester.getTopLeft(find.text(labels[i])).dx;
+          expect(right - left, greaterThanOrEqualTo(12));
+        }
+      }
+      final steps = tester.widget<SegmentedButton<int>>(
+        find.byType(SegmentedButton<int>),
+      );
+      final views = tester.widget<SegmentedButton<String>>(
+        find.byType(SegmentedButton<String>),
+      );
+      for (final style in [steps.style!, views.style!]) {
+        const selected = {WidgetState.selected};
+        final bg = style.backgroundColor!.resolve(selected)!.computeLuminance();
+        final fg = style.foregroundColor!.resolve(selected)!.computeLuminance();
+        final ratio = (bg + 0.05) / (fg + 0.05);
+        expect(ratio > 1 ? ratio : 1 / ratio, greaterThanOrEqualTo(4.5));
+      }
+      expect(find.text('Точность: 95%'), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more), findsWidgets);
+      expect(find.byIcon(Icons.arrow_forward_rounded), findsWidgets);
+      final counter = find.textContaining('Показано 150 из 999');
+      await tester.scrollUntilVisible(counter, 200,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      expect(counter.hitTestable(), findsOneWidget);
+      expect(find.text('Принять').first.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Редактировать').first.hitTestable(), findsOneWidget);
+      expect(find.byTooltip('Вперёд'), findsOneWidget);
+    });
+  }
 
   testWidgets(
       'Шаг 1: пресеты (Файл ↔ База сервера / Два файла / Шаблоны), карточки сторон и обмен местами',

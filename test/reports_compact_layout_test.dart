@@ -16,6 +16,7 @@ Future<void> _open(
   WidgetTester tester,
   Widget screen, {
   Size size = _phone,
+  ThemeData? theme,
   Map<String, Object> responses = const {},
 }) async {
   tester.view.devicePixelRatio = 1;
@@ -74,7 +75,7 @@ Future<void> _open(
     ProviderScope(
       overrides: [dioProvider.overrideWithValue(dio)],
       child: MaterialApp(
-        theme: AppTheme.darkTheme,
+        theme: theme ?? AppTheme.darkTheme,
         home: const SizedBox(),
         initialRoute: '/screen',
         routes: {'/screen': (_) => screen},
@@ -220,23 +221,51 @@ void main() {
     );
   }
 
-  testWidgets('Должники — подпись и пояснение видны на тёмном фоне', (
-    tester,
-  ) async {
-    await _open(tester, const ReportsScreen(initialReportType: 'debtors'));
-    for (final finder in [
-      find.text('С хроническим долгом'),
-      find.textContaining('Можно подать на судебный приказ'),
+  for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+    for (final (type, labels) in const [
+      ('debtors', ['С хроническим долгом', 'Можно подать на судебный приказ']),
+      ('monthly', ['Ср. тек. сбор', 'Ср. охват ЛС', 'Δ долга за период']),
+      ('house_summary', ['Охват ЛС', 'Сальдо на конец', 'Валовой долг']),
+      ('benefit_stats', ['Все дома · Исключить снятые с баланса']),
     ]) {
-      final color = tester.widget<Text>(finder).style!.color!;
-      final bg = AppTheme.darkTheme.colorScheme.surfaceContainerHighest;
-      final fg = Color.alphaBlend(color, bg);
-      expect(
-        (fg.computeLuminance() + .05) / (bg.computeLuminance() + .05),
-        greaterThanOrEqualTo(4.5),
-      );
+      testWidgets('Контраст пояснений — $type, ${theme.brightness}', (
+        tester,
+      ) async {
+        await _open(
+          tester,
+          ReportsScreen(initialReportType: type),
+          size: const Size(360, 740),
+          theme: theme,
+          responses: const {
+            'collection-analytics': {
+              'totals': {'total_accounts': 2, 'paid_accounts': 1},
+              'houses': [
+                {'name': 'Мира 42'},
+              ],
+            },
+          },
+        );
+        final bg = theme.colorScheme.surfaceContainerHighest;
+        for (final label in labels) {
+          final finder = find.textContaining(label);
+          expect(finder, findsWidgets);
+          for (final element in finder.evaluate()) {
+            final paragraph = element.renderObject! as RenderParagraph;
+            final color = paragraph.text.style!.color!;
+            final fg = Color.alphaBlend(color, bg);
+            final a = fg.computeLuminance() + .05;
+            final b = bg.computeLuminance() + .05;
+            expect(
+              a > b ? a / b : b / a,
+              greaterThanOrEqualTo(4.5),
+              reason: label,
+            );
+          }
+        }
+        expect(find.textContaining(RegExp(r'• (\d+) \1 ')), findsNothing);
+      });
     }
-  });
+  }
 
   testWidgets('Одна кнопка назад возвращает на ту же позицию в каталоге', (
     tester,
@@ -298,6 +327,8 @@ void main() {
       const ReportsScreen(initialReportType: 'benefit_stats'),
     );
     expect(find.textContaining('Для выбранного дома'), findsNothing);
+    expect(find.text('Нет активных льгот'), findsOneWidget);
+    expect(find.text('Все дома · Исключить снятые с баланса'), findsWidgets);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     final monthly = find.text('Помесячная динамика');
@@ -309,6 +340,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(monthly);
     await tester.pumpAndSettle();
-    expect(find.textContaining('1 период · закрыто 0'), findsOneWidget);
+    expect(find.textContaining('• 1 период · закрыто 0'), findsOneWidget);
   });
 }

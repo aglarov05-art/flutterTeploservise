@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -126,6 +129,21 @@ void main() {
       ),
     );
     await tester.tap(find.text('Открыть'));
+    if (kIsWeb && screen is MeterBulkReadingsScreen) {
+      // В Chrome обработка ответов Dio продолжается вне fakeAsync. Ждём
+      // первый тариф, чтобы отличить готовую ведомость от ошибки загрузки.
+      final ready = find.byKey(const Key('bulk_input_t1_15'));
+      for (var i = 0; i < 20 && ready.evaluate().isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.text('Не удалось загрузить ведомость').evaluate().isNotEmpty) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      expect(ready, findsOneWidget, reason: 'Запросы к серверу в тесте ${api.calls}');
+    }
     await tester.pumpAndSettle();
   }
 
@@ -223,6 +241,195 @@ void main() {
     await tap(tester, find.text('Снять все'));
     expect(find.textContaining('ВЫБРАНО 0'), findsOneWidget);
   });
+
+  const portrait = Size(390, 844);
+  const landscape = Size(844, 390);
+  for (final size in [const Size(320, 568), portrait, landscape]) {
+    testWidgets('Выбор для ГИС на $size сохраняет счётчик и первую строку', (
+      tester,
+    ) async {
+      get('/meters/', {
+        'items': [
+          for (var i = 1; i <= 12; i++)
+            {
+              'id': i,
+              'location_name': address,
+              'meter_kind': 'individual',
+              'serial_number': 'AB-1234567${80 + i}',
+              'brand': 'Тест',
+              'model': 'Электро',
+              'resources': [
+                {'id': i, 'meter_id': i, 'resource': 'electricity'},
+              ],
+            },
+        ],
+        'total': 12,
+      });
+      await start(tester, const MetersScreen(), size: size);
+      await tester.tap(find.text('Выбор для ГИС'));
+      await tester.pumpAndSettle();
+      final card = find.byKey(const Key('meters_card_1'));
+      await tester.tap(
+        find.descendant(of: card, matching: find.byType(Checkbox)),
+      );
+      await tester.pumpAndSettle();
+      final count = find.text('Выбрано приборов: 1');
+      final button = find.byKey(const Key('meters_export_selected_btn'));
+      expect(count.hitTestable(), findsOneWidget);
+      expect(
+        tester.renderObject<RenderParagraph>(count).didExceedMaxLines,
+        isFalse,
+      );
+      expect(button.hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(count).right,
+        lessThan(tester.getRect(button).left),
+      );
+      expect(find.textContaining('AB-123456781').hitTestable(), findsOneWidget);
+      expect(tester.getRect(card).bottom, lessThanOrEqualTo(size.height));
+      api.on('POST', '/api/v1/meters/gis/validate', (r) {
+        return const FakeReply(200, {
+          'total_checked': 1,
+          'ready_count': 1,
+          'valid_meter_ids': [1],
+        });
+      });
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('приборы: 1 шт.'), findsOneWidget);
+      final check = api.requests.singleWhere(
+        (r) => r.path == '/meters/gis/validate',
+      );
+      expect(check.data['meter_ids'], [1]);
+    });
+  }
+
+  for (final size in [const Size(320, 568), portrait, landscape]) {
+    testWidgets('Дома с разными строениями видны в ведомости на $size', (
+      tester,
+    ) async {
+      const street = 'Улица Академика Королёва, дом 116, корпус 4, строение';
+      get('/locations/', [
+        {'id': 1, 'name': '$street 25А'},
+        {'id': 2, 'name': '$street 25Б'},
+      ]);
+      await start(tester, const MeterBulkReadingsScreen(), size: size);
+      void checkAddress(Finder label) {
+        expect(label.hitTestable(), findsOneWidget);
+        expect(tester.renderObject<RenderParagraph>(label).didExceedMaxLines, isFalse);
+      }
+
+      checkAddress(find.text('$street 25А'));
+      await tester.tap(find.byKey(const Key('bulk_location_dropdown')));
+      await tester.pumpAndSettle();
+      checkAddress(find.text('$street 25А').last);
+      checkAddress(find.text('$street 25Б').last);
+    });
+  }
+
+  for (final size in [portrait, landscape]) {
+    testWidgets('Два тарифа и соседняя квартира над клавиатурой на $size', (
+      tester,
+    ) async {
+      get('/meters/bulk-sheet', {
+        'location_id': 1,
+        'location_name': 'Дом 1',
+        'period': '2026-01-01',
+        'scope': 'ipu',
+        'rows_count': 6,
+        'rows': [
+          for (var i = 0; i < 6; i++)
+            {
+              'meter_id': 11 + i,
+              'meter_resource_id': 15 + i,
+              'meter_kind': 'individual',
+              'serial_number': 'AB-12345678$i',
+              'apartment': '${567 + i}',
+              'resource': 'electricity',
+              'unit_code': '245',
+              'tariff_count': 2,
+              'previous': {
+                'id': 21 + i,
+                'meter_id': 11 + i,
+                'meter_resource_id': 15 + i,
+                'reading_date': '2025-12-01',
+                'value_t1': '${12340 + i}',
+                'value_t2': '${5671 + i}',
+              },
+            },
+        ],
+      });
+      await start(tester, const MeterBulkReadingsScreen(), size: size);
+      final t1 = find.byKey(const Key('bulk_input_t1_15'));
+      await tester.showKeyboard(t1);
+      final keyboardHeight = size == portrait ? 300.0 : 180.0;
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboardHeight);
+      await tester.pumpAndSettle();
+
+      void checkRows(int current) {
+        for (final i in [current, current + 1]) {
+          final row = find.byKey(Key('bulk_row_${15 + i}'));
+          expect(
+            tester.getRect(row).bottom,
+            lessThanOrEqualTo(size.height - keyboardHeight),
+          );
+          expect(find.text('кв. ${567 + i}').hitTestable(), findsOneWidget);
+          expect(
+            find
+                .textContaining('Т1 ${12340 + i} · Т2 ${5671 + i}')
+                .hitTestable(),
+            findsOneWidget,
+          );
+          for (final tariff in [1, 2]) {
+            final field = find.byKey(Key('bulk_input_t${tariff}_${15 + i}'));
+            expect(field.hitTestable(), findsOneWidget);
+          }
+        }
+      }
+
+      checkRows(0);
+      await tester.enterText(t1, '12400');
+      await tester.testTextInput.receiveAction(TextInputAction.next);
+      await tester.pumpAndSettle();
+      final t2 = find.byKey(const Key('bulk_input_t2_15'));
+      expect(tester.widget<TextField>(t2).focusNode!.hasFocus, isTrue);
+      await tester.enterText(t2, '5800');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      checkRows(1);
+
+      final next = find.byKey(const Key('bulk_input_t1_16'));
+      Future<void> move(LogicalKeyboardKey key, Finder target) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        expect(tester.widget<TextField>(target).focusNode!.hasPrimaryFocus, isTrue);
+      }
+
+      await move(LogicalKeyboardKey.arrowUp, t1);
+      await move(LogicalKeyboardKey.tab, t2);
+      await move(LogicalKeyboardKey.tab, next);
+      await tester.enterText(next, '12401');
+      await tester.pumpAndSettle();
+      final editor = find.descendant(of: next, matching: find.byType(EditableText));
+      final editing = tester.state<EditableTextState>(editor);
+      tester.view.physicalSize = size.flipped;
+      tester.view.viewInsets = FakeViewPadding(
+        bottom: size == portrait ? 180 : 300,
+      );
+      await tester.pumpAndSettle();
+      final active = tester.widget<TextField>(next);
+      expect(tester.state<EditableTextState>(editor), same(editing));
+      expect(active.focusNode!.hasPrimaryFocus, isTrue);
+      expect(active.controller!.text, '12401');
+      expect(next.hitTestable(), findsOneWidget);
+      expect(find.text('кв. 568').hitTestable(), findsOneWidget);
+      tester.testTextInput.enterText('12402');
+      await tester.pumpAndSettle();
+      expect(active.controller!.text, '12402');
+      await move(LogicalKeyboardKey.arrowUp, t1);
+      await move(LogicalKeyboardKey.arrowDown, next);
+    });
+  }
 
   for (final width in [320.0, 390.0, 430.0]) {
     testWidgets('Три тарифа видны на $width, выход защищён при вводе', (

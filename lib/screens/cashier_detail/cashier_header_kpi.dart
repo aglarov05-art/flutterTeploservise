@@ -197,13 +197,18 @@ class CashierHeaderKpi extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (isWide)
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: _accountMeta(context, theme, statusBadge)),
-                    SizedBox(width: compact ? 14 : 20),
-                    _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
-                  ],
+                LayoutBuilder(
+                  builder: (context, box) => Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: _accountMeta(context, theme, statusBadge)),
+                      SizedBox(width: compact ? 14 : 20),
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+                        child: _mainBalanceCard(context, totals.debtEnd, balanceColor, isOverpaid),
+                      ),
+                    ],
+                  ),
                 )
               else ...[
                 _accountMeta(context, theme, statusBadge),
@@ -214,44 +219,51 @@ class CashierHeaderKpi extends StatelessWidget {
 
               // ── 4 KPI-плитки ──
               LayoutBuilder(builder: (ctx, box) {
-                final cols = box.maxWidth >= (compact ? 560 : 620) ? 4 : 2;
+                final amounts = [
+                  formatRub(totals.debtStart.abs()),
+                  formatRub(totals.charged),
+                  formatRub(totals.paid),
+                  formatRub(totals.recalc, showSign: true),
+                ];
+                // На широком шрифте или при увеличении текста лучше перенести
+                // показатели в отдельные строки, чем уменьшать цифры до нечитаемых.
+                final minAmountWidth = TextPainter.computeWidth(
+                  text: TextSpan(
+                    text: amounts.join('\n'),
+                    style: DefaultTextStyle.of(ctx).style.copyWith(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  textScaler: MediaQuery.textScalerOf(ctx),
+                  textDirection: Directionality.of(ctx),
+                );
+                final minTileWidth = minAmountWidth + (compact ? 18 : 22);
+                final four = box.maxWidth >= (compact ? 560 : 620) &&
+                    box.maxWidth >= 4 * minTileWidth + 24;
+                final cols = four ? 4 : (box.maxWidth >= 2 * minTileWidth + 8 ? 2 : 1);
                 final tileWidth = (box.maxWidth - (cols - 1) * 8) / cols;
+                Widget tile(int index, String label, Color color) => _kpiTile(
+                  ctx,
+                  width: tileWidth,
+                  label: label,
+                  value: amounts[index],
+                  color: color,
+                  rowAmountWidth: cols == 1
+                      ? minAmountWidth.clamp(0.0, tileWidth * .70)
+                      : null,
+                );
                 return Wrap(
                   spacing: 8,
-                  runSpacing: 8,
+                  runSpacing: cols == 1 ? 4 : 8,
                   children: [
-                    _kpiTile(
-                      ctx,
-                      width: tileWidth,
-                      label: 'На начало',
-                      value: totals.debtStart <= -0.005
-                          ? 'Аванс ${formatRub(totals.debtStart.abs())}'
-                          : formatRub(totals.debtStart),
-                      color: cs.onSurface.withAlpha(190),
-                    ),
-                    _kpiTile(
-                      ctx,
-                      width: tileWidth,
-                      label: 'Начислено',
-                      value: formatRub(totals.charged),
-                      color: accent,
-                    ),
-                    _kpiTile(
-                      ctx,
-                      width: tileWidth,
-                      label: 'Оплачено',
-                      value: formatRub(totals.paid),
-                      color: green,
-                    ),
-                    _kpiTile(
-                      ctx,
-                      width: tileWidth,
-                      label: 'Перерасчёт',
-                      value: formatRub(totals.recalc, showSign: true),
-                      color: totals.recalc < -0.005
-                          ? green
-                          : (totals.recalc > 0.005 ? orange : cs.onSurface.withAlpha(160)),
-                    ),
+                    tile(0, totals.debtStart <= -0.005 ? 'Аванс на начало' : 'На начало',
+                        cs.onSurface.withAlpha(190)),
+                    tile(1, 'Начислено', accent),
+                    tile(2, 'Оплачено', green),
+                    tile(3, 'Перерасчёт', totals.recalc < -0.005
+                        ? green
+                        : (totals.recalc > 0.005 ? orange : cs.onSurface.withAlpha(160))),
                   ],
                 );
               }),
@@ -687,9 +699,7 @@ class CashierHeaderKpi extends StatelessWidget {
     bool isOverpaid,
   ) {
     final orange = AppTheme.orange(context);
-    final displayText = isOverpaid
-        ? formatRub(debtEnd.abs())
-        : formatLegacyCompactRub(debtEnd);
+    final displayText = formatRub(debtEnd.abs(), trimZeroCents: !isOverpaid);
 
     return IosGlassCard(
       tintColor: color,
@@ -710,20 +720,23 @@ class CashierHeaderKpi extends StatelessWidget {
             ),
           ),
           SizedBox(height: compact ? 1 : 3),
-          Text(
-            displayText,
-            key: const Key('cashier_debt_badge_amount'),
-            style: TextStyle(
-              fontSize: compact ? 20 : (isWide ? 25 : 22),
-              fontWeight: FontWeight.w800,
-              color: color,
-              letterSpacing: -0.4,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              displayText,
+              key: const Key('cashier_debt_badge_amount'),
+              style: TextStyle(
+                fontSize: compact ? 20 : (isWide ? 25 : 22),
+                fontWeight: FontWeight.w800,
+                color: color,
+                letterSpacing: -0.4,
+              ),
             ),
           ),
           if (pendingPaidSum > 0.001) ...[
             const SizedBox(height: 3),
             Text(
-              '(с учётом ${formatLegacyCompactNum(pendingPaidSum)} ₽ в очереди отправки)',
+              '(с учётом ${formatRub(pendingPaidSum, trimZeroCents: true)} в очереди отправки)',
               key: const Key('cashier_debt_pending_note'),
               style: TextStyle(
                 fontSize: 11,
@@ -743,45 +756,54 @@ class CashierHeaderKpi extends StatelessWidget {
     required String label,
     required String value,
     required Color color,
+    required double? rowAmountWidth,
   }) {
     final cs = Theme.of(context).colorScheme;
+    final singleColumn = rowAmountWidth != null;
+    final caption = Text(
+      label,
+      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+    );
+    final amount = FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: singleColumn ? Alignment.centerRight : Alignment.centerLeft,
+      child: Text(
+        value,
+        style: TextStyle(
+          fontSize: compact ? 12.5 : 13.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+        maxLines: 1,
+      ),
+    );
     return Container(
       width: width,
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 8 : 10,
-        vertical: compact ? 5 : 8,
+        vertical: singleColumn ? 4 : (compact ? 5 : 8),
       ),
       decoration: BoxDecoration(
         color: cs.surface.withAlpha(210),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: AppTheme.glassBorder(context)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
-          ),
-          const SizedBox(height: 1),
-          SizedBox(
-            width: double.infinity,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                value,
-                style: TextStyle(
-                  fontSize: compact ? 12.5 : 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: color,
-                ),
-                maxLines: 1,
-              ),
+      child: singleColumn
+          ? Row(
+              children: [
+                Expanded(child: caption),
+                const SizedBox(width: 6),
+                SizedBox(width: rowAmountWidth, child: amount),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                caption,
+                const SizedBox(height: 1),
+                SizedBox(width: double.infinity, child: amount),
+              ],
             ),
-          ),
-        ],
-      ),
     );
   }
 

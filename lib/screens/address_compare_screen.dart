@@ -3082,7 +3082,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
               child: SegmentedButton<int>(
                 showSelectedIcon: false,
-                style: SegmentedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 5)),
+                style: _segmentStyle(dense: true),
                 segments: [
                   for (final (index, label) in const ['Списки', 'Проверка', 'Отчёт'].indexed)
                     ButtonSegment(
@@ -3092,7 +3092,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(index == 1 && disputedRem > 0 ? '2 · $disputedRem' : '${index + 1}'),
-                          Text(label, style: const TextStyle(fontSize: 12)),
+                          _compactSegmentLabel(label),
                         ],
                       ),
                     ),
@@ -3135,6 +3135,39 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       ),
     )),
   );
+
+  Widget _compactSegmentLabel(String label) => FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Text(label, maxLines: 1, style: const TextStyle(fontSize: 12)),
+  );
+
+  ButtonStyle _segmentStyle({bool dense = false}) {
+    final colors = Theme.of(context).colorScheme;
+    return SegmentedButton.styleFrom(
+      padding: dense ? const EdgeInsets.symmetric(horizontal: 8, vertical: 5) : null,
+      foregroundColor: colors.onSurface,
+      selectedForegroundColor: colors.onSurface,
+      selectedBackgroundColor: Color.alphaBlend(
+        colors.primary.withAlpha(56),
+        colors.surface,
+      ),
+    );
+  }
+
+  Widget _sessionLabel(MatcherSessionInfo session, TextStyle style) {
+    return Text.rich(
+      TextSpan(children: [
+        TextSpan(text: '${session.sourceLabel} '),
+        const WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: Icon(Icons.arrow_forward_rounded, size: 16),
+        ),
+        TextSpan(text: ' ${session.referenceLabel}'),
+      ]),
+      style: style,
+      semanticsLabel: '${session.sourceLabel}, эталон ${session.referenceLabel}',
+    );
+  }
 
   Widget _buildStep1Setup() {
     final offline = ref.watch(isOfflineProvider);
@@ -3187,6 +3220,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 width: double.infinity,
                 child: SegmentedButton<String>(
                   key: const ValueKey('match_mode_selector'),
+                  style: _segmentStyle(),
                   segments: const [
                     ButtonSegment(
                       value: 'houses',
@@ -3959,9 +3993,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         spacing: 10,
                         runSpacing: 8,
                         children: [
-                          Text(
-                            '${sess.sourceLabel}  →  ${sess.referenceLabel}',
-                            style: const TextStyle(
+                          _sessionLabel(
+                            sess,
+                            const TextStyle(
                               fontWeight: FontWeight.w700,
                               fontSize: 14.5,
                             ),
@@ -4103,7 +4137,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       ),
                       const SizedBox(height: 10),
 
-                      // Поиск + Переключатель вида + кнопка «Точность: 95% ▾»
+                      // Поиск, выбор вида и настройка точности
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
@@ -4145,22 +4179,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                             ),
                           ),
                           SegmentedButton<String>(
-                            segments: const [
-                              ButtonSegment(
-                                value: 'table',
-                                icon: Icon(Icons.table_rows_outlined, size: 15),
-                                label: Text('Таблица'),
-                              ),
-                              ButtonSegment(
-                                value: 'card',
-                                icon: Icon(Icons.view_agenda_outlined, size: 15),
-                                label: Text('Карточки'),
-                              ),
-                              ButtonSegment(
-                                value: 'groups',
-                                icon: Icon(Icons.workspaces_outline, size: 15),
-                                label: Text('По улицам'),
-                              ),
+                            showSelectedIcon: width >= 520,
+                            style: _segmentStyle(dense: width < 520),
+                            segments: [
+                              for (final (value, label, icon) in const [
+                                ('table', 'Таблица', Icons.table_rows_outlined),
+                                ('card', 'Карточки', Icons.view_agenda_outlined),
+                                ('groups', 'По улицам', Icons.workspaces_outline),
+                              ])
+                                ButtonSegment(
+                                  value: value,
+                                  icon: width < 520 ? null : Icon(icon, size: 15),
+                                  label: width < 520
+                                      ? _compactSegmentLabel(label)
+                                      : Text(label),
+                                ),
                             ],
                             selected: {_reviewViewMode},
                             onSelectionChanged: (s) {
@@ -4183,10 +4216,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                             onPressed: () => setState(
                               () => _showThresholdPanel = !_showThresholdPanel,
                             ),
-                            icon: const Icon(Icons.tune_rounded, size: 16),
-                            label: Text(
-                              'Точность: ${_autoThreshold.toStringAsFixed(0)}% ${_showThresholdPanel ? '▴' : '▾'}',
+                            icon: Icon(
+                              _showThresholdPanel ? Icons.expand_less : Icons.expand_more,
+                              size: 18,
                             ),
+                            label: Text('Точность: ${_autoThreshold.toStringAsFixed(0)}%'),
                           ),
                         ],
                       ),
@@ -4345,6 +4379,47 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     );
   }
 
+  Widget _pageControls(int totalPages, VoidCallback reload) {
+    final compact = MediaQuery.sizeOf(context).width < 560;
+
+    Widget button(int delta, IconData icon, String label) {
+      final next = _resultsPage + delta;
+      final onPressed = next < 0 || next >= totalPages
+          ? null
+          : () {
+              setState(() => _resultsPage = next);
+              reload();
+            };
+      if (compact) {
+        return IconButton.outlined(
+          tooltip: label,
+          onPressed: onPressed,
+          icon: Icon(icon),
+        );
+      }
+      return OutlinedButton.icon(
+        onPressed: onPressed,
+        icon: Icon(icon),
+        label: Text(label),
+      );
+    }
+
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: compact ? 6 : 14,
+      runSpacing: 4,
+      children: [
+        button(-1, Icons.chevron_left_rounded, 'Назад'),
+        Text(
+          'Страница ${_resultsPage + 1} из $totalPages',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        button(1, Icons.chevron_right_rounded, 'Вперёд'),
+      ],
+    );
+  }
+
   Widget _buildUnmatchedReferenceView(MatcherSessionInfo sess) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
@@ -4499,38 +4574,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           ),
         if (totalPages > 1) ...[
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _resultsPage > 0
-                    ? () {
-                        setState(() => _resultsPage--);
-                        _loadUnmatchedReferenceItems();
-                      }
-                    : null,
-                icon: const Icon(Icons.chevron_left_rounded),
-                label: const Text('Назад'),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Text(
-                  'Страница ${_resultsPage + 1} из $totalPages',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _resultsPage + 1 < totalPages
-                    ? () {
-                        setState(() => _resultsPage++);
-                        _loadUnmatchedReferenceItems();
-                      }
-                    : null,
-                icon: const Icon(Icons.chevron_right_rounded),
-                label: const Text('Вперёд'),
-              ),
-            ],
-          ),
+          _pageControls(totalPages, _loadUnmatchedReferenceItems),
         ],
       ],
     );
@@ -4635,14 +4679,16 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         },
                       ),
                       const SizedBox(width: 4),
-                      Text(
-                        'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onSurface
-                              .withAlpha(150),
+                      Expanded(
+                        child: Text(
+                          'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withAlpha(150),
+                          ),
                         ),
                       ),
                     ],
@@ -4687,38 +4733,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
         if (totalPages > 1) ...[
           const SizedBox(height: 12),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _resultsPage > 0
-                    ? () {
-                        setState(() => _resultsPage--);
-                        _loadResultsItems();
-                      }
-                    : null,
-                icon: const Icon(Icons.chevron_left_rounded),
-                label: const Text('Назад'),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Text(
-                  'Страница ${_resultsPage + 1} из $totalPages',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _resultsPage + 1 < totalPages
-                    ? () {
-                        setState(() => _resultsPage++);
-                        _loadResultsItems();
-                      }
-                    : null,
-                icon: const Icon(Icons.chevron_right_rounded),
-                label: const Text('Вперёд'),
-              ),
-            ],
-          ),
+          _pageControls(totalPages, _loadResultsItems),
         ],
       ],
     );
@@ -4897,9 +4912,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    '${sess.sourceLabel}  →  ${sess.referenceLabel}',
-                    style: TextStyle(
+                  _sessionLabel(
+                    sess,
+                    TextStyle(
                       fontSize: 13,
                       color:
                           Theme.of(context).colorScheme.onSurface.withAlpha(160),

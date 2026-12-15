@@ -1,3 +1,5 @@
+import 'package:uuid/uuid.dart';
+
 enum IncidentAiEngine {
   auto('auto', 'Авто'),
   gemini('gemini_api', 'Gemini 3.8'),
@@ -59,6 +61,7 @@ class IncidentAiSettings {
     required this.defaultTone,
     required this.canConfigure,
     required this.providers,
+    this.letterSessions = false,
   });
 
   static const geminiModels = [
@@ -79,6 +82,7 @@ class IncidentAiSettings {
   final bool allowUserOverride;
   final IncidentAiTone defaultTone;
   final bool canConfigure;
+  final bool letterSessions;
   final Map<IncidentAiEngine, IncidentAiAvailability> providers;
 
   factory IncidentAiSettings.fromJson(Map<String, dynamic> json) {
@@ -109,6 +113,7 @@ class IncidentAiSettings {
           ? IncidentAiTone.shortResident
           : IncidentAiTone.official,
       canConfigure: json['can_configure'] == true,
+      letterSessions: json['ai_letter_sessions'] == true,
       providers: providers,
     );
   }
@@ -160,7 +165,71 @@ class IncidentAiSettings {
   };
 }
 
+class IncidentAiLetterVersion {
+  final int version;
+  final bool? aiMode;
+  final String instruction;
+  final String text;
+  final String comment;
+  final List<String> suggestions;
+  final bool rawFallback;
+  final bool manuallyEdited;
+  final String? currentLetterText;
+  final List<String> warnings;
+
+  IncidentAiLetterVersion.fromJson(Map json)
+    : version = json['version'] as int,
+      aiMode = json['ai_mode'] as bool?,
+      instruction = json['instruction'] as String? ?? '',
+      text = json['letter_text'] as String,
+      comment = (json['ai_comment'] as String? ?? '').trim(),
+      suggestions = (json['suggested_actions'] as List? ?? [])
+          .whereType<String>()
+          .map((value) => value.trim())
+          .where((value) => value.isNotEmpty && value.runes.length <= 1000)
+          .toSet()
+          .toList(growable: false),
+      rawFallback = json['raw_fallback'] == true,
+      manuallyEdited = json['manually_edited'] == true,
+      currentLetterText = json['current_letter_text'] as String?,
+      warnings = (json['warnings'] as List? ?? [])
+          .whereType<String>()
+          .toList() {
+    if (text.trim().isEmpty) throw const FormatException();
+  }
+}
+
+class IncidentAiLetter {
+  final String id;
+  final bool? aiMode;
+  final List<IncidentAiLetterVersion> history;
+  final IncidentAiEngine provider;
+  final IncidentAiTone tone;
+
+  IncidentAiLetter.fromJson(Map<String, dynamic> json)
+    : id = json['session_id'] as String,
+      aiMode = json['ai_mode'] as bool?,
+      history = (json['history'] as List)
+          .cast<Map>()
+          .map(IncidentAiLetterVersion.fromJson)
+          .toList(growable: false),
+      provider =
+          IncidentAiEngine.parse(json['provider']) ?? IncidentAiEngine.browser,
+      tone = json['tone'] == IncidentAiTone.shortResident.id
+          ? IncidentAiTone.shortResident
+          : IncidentAiTone.official {
+    if (!Uuid.isValidUUID(fromString: id) ||
+        history.isEmpty ||
+        history.indexed.any((item) => item.$2.version != item.$1 + 1) ||
+        history.last.version != json['version'] ||
+        history.last.text != json['letter_text']) {
+      throw const FormatException();
+    }
+  }
+}
+
 class IncidentAiDraft {
+  final IncidentAiLetter? letter;
   final String text;
   final List<String> variants;
   final String providerUsed;
@@ -172,7 +241,10 @@ class IncidentAiDraft {
   final List<String> warnings;
 
   IncidentAiDraft.fromJson(Map<String, dynamic> json)
-    : text = (json['draft_text'] as String).trim(),
+    : letter = json['session_id'] == null
+          ? null
+          : IncidentAiLetter.fromJson(json),
+      text = ((json['letter_text'] ?? json['draft_text']) as String).trim(),
       variants = (json['draft_variants'] as List? ?? [])
           .whereType<String>()
           .map((value) => value.trim())
@@ -191,7 +263,7 @@ class IncidentAiDraft {
     if (text.isEmpty) throw const FormatException();
   }
 
-  bool get hasVariants => variants.length > 1;
+  bool get hasVariants => letter == null && variants.length > 1;
 
   String providerLabel(IncidentAiSettings settings) {
     final engine = IncidentAiEngine.parse(providerUsed);

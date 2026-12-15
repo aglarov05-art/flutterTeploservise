@@ -38,6 +38,39 @@ class ResultsRowTile extends StatelessWidget {
     final topCand = item.topCandidates.isNotEmpty ? item.topCandidates.first : null;
     final reasonHuman = AddressMatcherLabels.humanizeReason(item.reason);
 
+    final compact = MediaQuery.sizeOf(context).width < 560;
+    final actions = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        if (item.effectiveStatus == 'DISPUTED' &&
+            topCand != null &&
+            onQuickAcceptTop1 != null)
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: FilledButton.tonalIcon(
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 10, vertical: 6),
+                foregroundColor: green,
+                backgroundColor: green.withAlpha(28),
+              ),
+              onPressed: onQuickAcceptTop1,
+              icon: const Icon(Icons.check_rounded, size: 16),
+              label: const Text(
+                'Принять',
+                style: TextStyle(fontSize: 12.5),
+              ),
+            ),
+          ),
+        IconButton(
+          icon: const Icon(Icons.edit_outlined, size: 19),
+          tooltip: 'Редактировать',
+          onPressed: onOpenEdit,
+        ),
+      ],
+    );
+
     return Material(
       color: activeInDrawer
           ? accent.withAlpha(22)
@@ -69,7 +102,7 @@ class ResultsRowTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Было (исходный адрес — спокойный шрифт, до 2 строк)
+                    // Исходный адрес
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -84,9 +117,9 @@ class ResultsRowTile extends StatelessWidget {
                         Expanded(
                           child: Text(
                             item.rawAddress,
-                            maxLines: 2,
+                            maxLines: compact ? null : 2,
                             softWrap: true,
-                            overflow: TextOverflow.ellipsis,
+                            overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w500,
@@ -217,7 +250,7 @@ class ResultsRowTile extends StatelessWidget {
                             child: AddressDiffText(
                               source: item.workingQuery ?? item.rawAddress,
                               candidate: topCand.refRaw,
-                              maxLines: 2,
+                              maxLines: compact ? null : 2,
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w700,
@@ -254,43 +287,17 @@ class ResultsRowTile extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (compact) ...[
+                      const SizedBox(height: 4),
+                      actions,
+                    ],
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-
-              // 2 понятные быстрые кнопки без открытия панели
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (item.effectiveStatus == 'DISPUTED' &&
-                      topCand != null &&
-                      onQuickAcceptTop1 != null)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 4),
-                      child: FilledButton.tonalIcon(
-                        style: FilledButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 10, vertical: 6),
-                          foregroundColor: green,
-                          backgroundColor: green.withAlpha(28),
-                        ),
-                        onPressed: onQuickAcceptTop1,
-                        icon: const Icon(Icons.check_rounded, size: 16),
-                        label: const Text(
-                          'Принять',
-                          style: TextStyle(fontSize: 12.5),
-                        ),
-                      ),
-                    ),
-                  IconButton(
-                    icon: const Icon(Icons.edit_outlined, size: 19),
-                    tooltip: 'Редактировать',
-                    onPressed: onOpenEdit,
-                  ),
-                ],
-              ),
+              if (!compact) ...[
+                const SizedBox(width: 8),
+                actions,
+              ],
             ],
           ),
         ),

@@ -16,6 +16,31 @@ Widget _buildTestApp({
 }
 
 void main() {
+  testWidgets('Экранный диктор оставляет отмену до явного выбора', (tester) async {
+    final messenger = GlobalKey<ScaffoldMessengerState>();
+    var taps = 0;
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(accessibleNavigation: true),
+        child: AutoDismissScaffoldMessenger(key: messenger, child: child!),
+      ),
+      home: const Scaffold(),
+    ));
+    messenger.currentState!.showSnackBar(SnackBar(
+      content: const Text('Завершена проверка'),
+      action: SnackBarAction(label: 'Отменить', onPressed: () => taps++),
+    ));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle();
+    expect(find.text('Отменить'), findsOneWidget);
+    expect(find.byTooltip('Закрыть уведомление'), findsOneWidget);
+    await tester.tap(find.text('Отменить'));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+
   testWidgets(
       'Явная длительность SnackBar (6с) соблюдается, после чего плавно уезжает вниз (S21)',
       (tester) async {

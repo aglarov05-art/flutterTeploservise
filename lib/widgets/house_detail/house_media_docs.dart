@@ -924,6 +924,7 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
                 IosSheetHeader(
                   title: 'Документы',
                   subtitle: widget.houseName,
+                  subtitleMaxLines: 6,
                   icon: Icons.folder_rounded,
                   iconColor: AppTheme.systemIndigo,
                   actions: [
@@ -1056,118 +1057,104 @@ class _HouseDocumentsSheetState extends ConsumerState<_HouseDocumentsSheet> {
       onTap: isBusy ? null : () => _showDocumentPreviewDialog(doc),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            IosSquircleIcon(
-              icon: icon,
-              color: iconColor,
-              size: 38,
-              iconSize: 20,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: onSurface,
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.1,
-                    ),
-                  ),
-                  if (filename.isNotEmpty && filename != title) ...[
-                    const SizedBox(height: 1),
-                    Text(
-                      filename,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: onSurface.withAlpha(145),
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 2),
-                  Text(
+            Row(
+              children: [
+                IosSquircleIcon(
+                  icon: icon,
+                  color: iconColor,
+                  size: 38,
+                  iconSize: 20,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
                     metaLine,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: onSurface.withAlpha(135),
+                      color: onSurface.withAlpha(155),
                       fontSize: 12,
                     ),
                   ),
-                  if (description.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: onSurface.withAlpha(115),
-                        fontSize: 11.5,
+                ),
+                const SizedBox(width: 8),
+                if (isDownloading)
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: Center(
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: accent,
+                        ),
                       ),
                     ),
-                  ],
+                  )
+                else if (downloadUrl.isNotEmpty)
+                  IosCircleIconButton(
+                    icon: Icons.download_rounded,
+                    iconColor: accent,
+                    tooltip: 'Скачать ${filename.isEmpty ? title : filename}',
+                    size: 32,
+                    iconSize: 17,
+                    onPressed: isBusy ? null : () => _downloadDocument(doc),
+                  ),
+                if (docId != null) ...[
+                  const SizedBox(width: 6),
+                  if (isDeleting)
+                    SizedBox(
+                      width: 32,
+                      height: 32,
+                      child: Center(
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: red,
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    IosCircleIconButton(
+                      icon: Icons.delete_outline_rounded,
+                      iconColor: red,
+                      tooltip: 'Удалить ${filename.isEmpty ? title : filename}',
+                      size: 32,
+                      iconSize: 17,
+                      onPressed: isBusy ? null : () => _deleteDocument(doc),
+                    ),
                 ],
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              title,
+              style: TextStyle(
+                color: onSurface,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.1,
               ),
             ),
-            const SizedBox(width: 8),
-            if (isDownloading)
-              SizedBox(
-                width: 32,
-                height: 32,
-                child: Center(
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: accent,
-                    ),
-                  ),
-                ),
-              )
-            else if (downloadUrl.isNotEmpty)
-              IosCircleIconButton(
-                icon: Icons.download_rounded,
-                iconColor: accent,
-                tooltip: 'Скачать',
-                size: 32,
-                iconSize: 17,
-                onPressed: isBusy ? null : () => _downloadDocument(doc),
+            if (filename.isNotEmpty && filename != title) ...[
+              const SizedBox(height: 3),
+              Text(
+                filename,
+                style: TextStyle(color: onSurface.withAlpha(165), fontSize: 12),
               ),
-            if (docId != null) ...[
-              const SizedBox(width: 6),
-              if (isDeleting)
-                SizedBox(
-                  width: 32,
-                  height: 32,
-                  child: Center(
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: red,
-                      ),
-                    ),
-                  ),
-                )
-              else
-                IosCircleIconButton(
-                  icon: Icons.delete_outline_rounded,
-                  iconColor: red,
-                  tooltip: 'Удалить',
-                  size: 32,
-                  iconSize: 17,
-                  onPressed: isBusy ? null : () => _deleteDocument(doc),
-                ),
+            ],
+            if (description.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                description,
+                style: TextStyle(color: onSurface.withAlpha(145), fontSize: 12),
+              ),
             ],
           ],
         ),

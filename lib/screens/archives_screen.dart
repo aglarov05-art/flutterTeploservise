@@ -137,6 +137,8 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
 
   Widget _buildSummary(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final documents = (_summary['total_documents'] as num?)?.toInt() ?? 0;
+    final periods = (_summary['total_periods'] as num?)?.toInt() ?? 0;
     String localDate(Object? value) {
       final date = DateTime.tryParse('$value');
       if (date == null) return value?.toString() ?? '—';
@@ -159,7 +161,7 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '${_summary['total_documents'] ?? 0} документов',
+                  pluralRu(documents, 'документ', 'документа', 'документов'),
                   style: TextStyle(
                     color: cs.onSurface,
                     fontSize: 17,
@@ -169,7 +171,7 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '${_summary['total_periods'] ?? 0} периодов'
+                  '${pluralRu(periods, 'период', 'периода', 'периодов')}'
                   '${_summary['earliest_period'] != null ? ' · с ${localDate(_summary['earliest_period'])} по ${localDate(_summary['latest_period'])}' : ''}',
                   style: TextStyle(
                     color: cs.onSurface.withAlpha(145),
@@ -233,17 +235,19 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
               color: AppTheme.subtleFill(context),
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Row(
-              children: [
-                _miniStat(context, 'Начислено', charged, accent),
-                _miniStat(context, 'Оплачено', paid, green),
-                _miniStat(
-                  context,
-                  'Долг',
-                  debt,
-                  debt > 0 ? red : cs.onSurface.withAlpha(140),
-                ),
-              ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final compact = constraints.maxWidth < 440;
+                final stats = [
+                  _miniStat(context, 'Начислено', charged, accent, compact),
+                  _miniStat(context, 'Оплачено', paid, green, compact),
+                  _miniStat(context, 'Долг', debt,
+                      debt > 0 ? red : cs.onSurfaceVariant, compact),
+                ];
+                return compact
+                    ? Column(spacing: 4, children: stats)
+                    : Row(children: stats);
+              },
             ),
           ),
         ],
@@ -251,32 +255,33 @@ class _ArchivesScreenState extends ConsumerState<ArchivesScreen>
     );
   }
 
-  Widget _miniStat(
-      BuildContext context, String label, double value, Color color) {
-    final cs = Theme.of(context).colorScheme;
-    return Expanded(
-      child: Column(
-        children: [
-          Text(
-            formatRub(value, trimZeroCents: true),
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              color: cs.onSurface.withAlpha(135),
-            ),
-          ),
-        ],
+  Widget _miniStat(BuildContext context, String label, double value,
+      Color color, bool compact) {
+    final caption = Text(
+      label,
+      style: TextStyle(
+        fontSize: 11,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
       ),
     );
+    final amount = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        formatRub(value, trimZeroCents: true),
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      ),
+    );
+    if (compact) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [caption, Flexible(child: amount)],
+      );
+    }
+    return Expanded(child: Column(spacing: 2, children: [amount, caption]));
   }
 
   void _showPeriodDetails(String? period, String? label) {
@@ -397,6 +402,8 @@ class _PeriodDetailSheetState extends State<_PeriodDetailSheet> {
         children: [
           IosSheetHeader(
             title: widget.label,
+            titleMaxLines: 2,
+            subtitleMaxLines: 2,
             subtitle: _isLoading || _loadError != null
                 ? null
                 : (hasMore

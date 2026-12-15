@@ -260,7 +260,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      return IosEmptyState(
+      return Center(child: SingleChildScrollView(child: IosEmptyState(
         icon: Icons.error_outline_rounded,
         iconColor: AppTheme.red(context),
         title: 'Ошибка загрузки',
@@ -270,10 +270,10 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           icon: const Icon(Icons.refresh_rounded, size: 18),
           label: const Text('Повторить'),
         ),
-      );
+      )));
     }
     if (_tariffs.isEmpty) {
-      return IosEmptyState(
+      return Center(child: SingleChildScrollView(child: IosEmptyState(
         icon: Icons.price_change_rounded,
         iconColor: AppTheme.accent(context),
         title: _selectedService != null
@@ -285,7 +285,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           icon: const Icon(Icons.add_rounded, size: 18),
           label: const Text('Добавить тариф'),
         ),
-      );
+      )));
     }
 
     final grouped = <String, List<Map<String, dynamic>>>{};
@@ -612,7 +612,17 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                     if (guard.hasWarning) LiveConflictBanner(controller: guard),
                     if (isNew) ...[
                       DropdownButtonFormField<String>(
+                        key: ValueKey(selectedService),
                         initialValue: selectedService,
+                        isDense: false,
+                        itemHeight: null,
+                        selectedItemBuilder: (_) => [
+                          for (final service in _allServices.entries)
+                            if (service.key == selectedService)
+                              Text(service.value)
+                            else
+                              const SizedBox.shrink(),
+                        ],
                         decoration: const InputDecoration(
                           labelText: 'Услуга',
                           isDense: true,
@@ -631,10 +641,10 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                       color: _colorFor(ctx, e.key),
                                     ),
                                     const SizedBox(width: 8),
-                                    Flexible(
-                                      child: Text(
-                                        e.value,
-                                        overflow: TextOverflow.ellipsis,
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 8),
+                                        child: Text(e.value),
                                       ),
                                     ),
                                   ],
@@ -747,6 +757,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       builder: (ctx, constraints) {
                         final full = constraints.maxWidth;
                         final width = full < 450 ? full : (full - 10) / 2;
+                        // Оставляем место для всех десяти символов и кнопки очистки.
+                        final showIcons = width >= 280;
                         return Wrap(
                           spacing: 10,
                           runSpacing: 14,
@@ -755,13 +767,13 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                               width: width,
                               child: TextField(
                                 controller: fromCtrl,
-                                decoration: const InputDecoration(
+                                style: const TextStyle(fontSize: 15),
+                                decoration: InputDecoration(
                                   labelText: 'Действует с',
                                   isDense: true,
-                                  prefixIcon: Icon(
-                                    Icons.event_rounded,
-                                    size: 18,
-                                  ),
+                                  prefixIcon: showIcons
+                                      ? const Icon(Icons.event_rounded, size: 18)
+                                      : null,
                                   hintText: 'ГГГГ-ММ-ДД',
                                 ),
                                 onTap: () => _pickDate(ctx, fromCtrl),
@@ -772,16 +784,16 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                               width: width,
                               child: TextFormField(
                                 controller: toCtrl,
+                                style: const TextStyle(fontSize: 15),
                                 validator: (v) =>
                                     validateBillingDates(fromCtrl.text, v),
                                 decoration: InputDecoration(
                                   labelText: 'Действует до',
                                   errorMaxLines: 3,
                                   isDense: true,
-                                  prefixIcon: const Icon(
-                                    Icons.event_busy_rounded,
-                                    size: 18,
-                                  ),
+                                  prefixIcon: showIcons
+                                      ? const Icon(Icons.event_busy_rounded, size: 18)
+                                      : null,
                                   hintText: 'Бессрочно',
                                   suffixIcon: toCtrl.text.isNotEmpty
                                       ? IconButton(

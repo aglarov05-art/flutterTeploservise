@@ -570,8 +570,7 @@ void main() {
         expect(hint, contains('Tab'));
         expect(hint, contains('Enter'));
         expect(hint, contains('следующий тариф'));
-        expect(hint, contains('↓'));
-        expect(hint, contains('↑'));
+        expect(hint, contains('Стрелки вверх и вниз'));
 
         // 3) CashierMetersCard
         await tester.pumpWidget(

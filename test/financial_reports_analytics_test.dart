@@ -978,7 +978,7 @@ void main() {
     await tester.tap(find.text('Статистика льгот'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Льготники не заведены'), findsOneWidget);
+    expect(find.text('Нет активных льгот'), findsOneWidget);
     expect(find.text('Добавить льготу'), findsOneWidget);
 
     await tester.ensureVisible(find.text('Добавить льготу'));

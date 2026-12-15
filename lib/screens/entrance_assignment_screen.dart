@@ -658,12 +658,22 @@ class _EntranceAssignmentScreenState
             }),
       icon: const Icon(Icons.close_rounded, size: 18),
     );
-    final limits = Row(
-      children: [
-        Expanded(child: field('с кв.', row.from)),
-        const SizedBox(width: 8),
-        Expanded(child: field('по кв.', row.to)),
-      ],
+    final limits = LayoutBuilder(
+      builder: (context, constraints) {
+        final from = field('с кв.', row.from);
+        final to = field('по кв.', row.to);
+        final scale = MediaQuery.textScalerOf(context).scale(16) / 16;
+        if (constraints.maxWidth < 240 * scale) {
+          return Column(children: [from, const SizedBox(height: 8), to]);
+        }
+        return Row(
+          children: [
+            Expanded(child: from),
+            const SizedBox(width: 8),
+            Expanded(child: to),
+          ],
+        );
+      },
     );
     final entranceText = row.entrance.text.trim();
     final fromText = row.from.text.trim();

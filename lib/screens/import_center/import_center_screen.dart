@@ -1698,33 +1698,60 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       3 => 'Этап 4 из 5 · Начисления XLS',
       _ => 'Этап 5 из 5 · Миграция БД',
     };
+    final titleStyle = compact
+        ? TextStyle(fontSize: widget.lockedSingleScenario ? 18 : 16.5)
+        : null;
+    final stepStyle = TextStyle(
+      fontSize: 11.5,
+      fontWeight: FontWeight.w500,
+      color: cs.onSurfaceVariant,
+    );
+    final showStep = !widget.lockedSingleScenario;
+    const compactSpacing = 4.0;
+    double? toolbarHeight;
+    if (compact && showStep) {
+      // Кнопки инструментов и истории занимают место в зависимости от прав
+      // и сценария. Учитываем их при переносе заголовка и названия этапа.
+      final theme = Theme.of(context);
+      final style = theme.appBarTheme.titleTextStyle ?? theme.textTheme.titleLarge!;
+      final width = MediaQuery.sizeOf(context).width -
+          MediaQuery.paddingOf(context).horizontal -
+          kToolbarHeight -
+          2 * compactSpacing -
+          (tools.isNotEmpty ? kMinInteractiveDimension : 0) -
+          (_scenario == ImportScenario.billingXls ? kMinInteractiveDimension : 0);
+      final painter = TextPainter(
+        text: TextSpan(style: style, children: [
+          TextSpan(text: '$title\n', style: titleStyle),
+          TextSpan(text: activeStepLabel, style: stepStyle),
+        ]),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout(maxWidth: width.clamp(1.0, double.infinity));
+      toolbarHeight = (painter.height.ceilToDouble() + 8).clamp(kToolbarHeight, double.infinity);
+      painter.dispose();
+    }
     return Scaffold(
       appBar: AppBar(
-        title: widget.lockedSingleScenario
-            ? Text(
-                title,
-                maxLines: 2,
-                style: compact ? const TextStyle(fontSize: 18) : null,
-              )
+        toolbarHeight: toolbarHeight,
+        titleSpacing: compact ? compactSpacing : null,
+        title: !showStep
+            ? Text(title, maxLines: 2, style: titleStyle)
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     title,
-                    maxLines: 1,
+                    maxLines: compact ? 4 : 1,
                     overflow: TextOverflow.ellipsis,
-                    style: compact ? const TextStyle(fontSize: 16.5) : null,
+                    style: titleStyle,
                   ),
                   Text(
                     activeStepLabel,
-                    maxLines: 1,
+                    maxLines: compact ? 4 : 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: cs.onSurfaceVariant,
-                    ),
+                    style: stepStyle,
                   ),
                 ],
               ),

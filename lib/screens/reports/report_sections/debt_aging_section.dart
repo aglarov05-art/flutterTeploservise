@@ -2,6 +2,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../../widgets/ios_ui.dart';
 import '../../../utils/app_theme.dart';
+import '../../../utils/money_format.dart' show pluralRu;
 import '../report_utils.dart';
 import 'section_card.dart';
 
@@ -97,7 +98,7 @@ class DebtAgingSection extends StatelessWidget {
       icon: Icons.hourglass_bottom,
       title: 'Старение долгов и дисциплина',
       color: Colors.brown,
-      subtitle: '$totalDebtors должников · ${fmtRub(grossDebt)} · вся база',
+      subtitle: '${pluralRu(totalDebtors, 'должник', 'должника', 'должников')} · ${fmtRub(grossDebt)}',
       child: groups.isEmpty && segments.isEmpty
           ? const Center(child: Text('Нет данных', style: TextStyle(fontSize: 13)))
           : Column(

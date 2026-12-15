@@ -23,13 +23,14 @@ class IncidentAiReplyService {
   const IncidentAiReplyService(this._dio);
   final Dio _dio;
 
-  Options _options({String? verificationId}) => Options(
-    receiveTimeout: const Duration(seconds: 70),
+  Options _options({String? verificationId, String? requestId}) => Options(
+    receiveTimeout: Duration(seconds: requestId == null ? 70 : 78),
     // Оставляем запрос в HTTP. Данные черновика не должны попадать
     // в журнал команд WebSocket и в локальный кэш приложения.
     headers: {
       'Cache-Control': 'no-store',
       'X-AI-Verification': ?verificationId,
+      'X-AI-Request-ID': ?requestId,
     },
     extra: const {
       offlineBypassExtraKey: true,
@@ -123,13 +124,20 @@ class IncidentAiReplyService {
     required String extraInstruction,
     required bool forceRegenerate,
     required CancelToken cancelToken,
+    String? letterRequestId,
+    bool aiMode = true,
     void Function(IncidentAiVerificationFrame?)? onVerification,
   }) {
     // Данные карточки и настройки модели берёт сервер. Черновик оператора,
     // реквизиты обращения и текст переписки с устройства не пересылаются.
     return _generate(
       '/incidents/$incidentId',
+      endpoint: letterRequestId == null
+          ? 'ai-draft-reply'
+          : 'ai-letter/sessions',
+      requestId: letterRequestId,
       data: {
+        if (letterRequestId != null) 'ai_mode': aiMode,
         'provider': provider?.id,
         'model': null,
         'tone': tone.id,
@@ -140,6 +148,62 @@ class IncidentAiReplyService {
       onVerification: onVerification,
       cancelToken: cancelToken,
     );
+  }
+
+  Future<IncidentAiDraft> refineLetter({
+    required int incidentId,
+    required IncidentAiLetter letter,
+    required String instruction,
+    required String currentLetterText,
+    required bool aiMode,
+    required String requestId,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    final draft = await _generate(
+      '/incidents/$incidentId',
+      endpoint: 'ai-letter/sessions/${letter.id}/refine',
+      requestId: requestId,
+      data: {
+        'ai_mode': aiMode,
+        'instruction': instruction.trim(),
+        'current_letter_text': currentLetterText,
+        'expected_version': letter.history.last.version,
+      },
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    if (draft.letter?.id != letter.id ||
+        draft.letter!.history.length <= letter.history.length) {
+      throw const FormatException();
+    }
+    return draft;
+  }
+
+  Future<IncidentAiDraft> getLetter(
+    int incidentId,
+    String sessionId,
+    CancelToken token,
+  ) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/incidents/$incidentId/ai-letter/sessions/$sessionId',
+      options: _options(),
+      cancelToken: token,
+    );
+    final draft = IncidentAiDraft.fromJson(response.data!);
+    if (draft.letter?.id != sessionId) throw const FormatException();
+    return draft;
+  }
+
+  Future<void> closeLetter(int incidentId, String sessionId) async {
+    try {
+      await _dio.post<void>(
+        '/incidents/$incidentId/ai-letter/sessions/$sessionId/close',
+        options: _options()..receiveTimeout = const Duration(seconds: 8),
+      );
+    } on DioException {
+      // При потере сети вкладку закроет сервер по TTL.
+    }
   }
 
   Future<IncidentAiDraft> generateWhatsapp({
@@ -167,6 +231,8 @@ class IncidentAiReplyService {
 
   Future<IncidentAiDraft> _generate(
     String path, {
+    String endpoint = 'ai-draft-reply',
+    String? requestId,
     required Map<String, dynamic> data,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?)? onVerification,
@@ -176,9 +242,12 @@ class IncidentAiReplyService {
         : _GoogleVerification(this, path, cancelToken, onVerification);
     try {
       final response = await _dio.post<Map<String, dynamic>>(
-        '$path/ai-draft-reply',
+        '$path/$endpoint',
         data: data,
-        options: _options(verificationId: verification?.id),
+        options: _options(
+          verificationId: verification?.id,
+          requestId: requestId,
+        ),
         cancelToken: cancelToken,
       );
       return IncidentAiDraft.fromJson(response.data!);

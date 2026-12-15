@@ -549,7 +549,7 @@ class HighlightedText extends StatelessWidget {
     }
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accent = isDark ? AppTheme.primaryBlue : AppTheme.primaryBlueLight;
+    final accent = isDark ? const Color(0xFF90D0FF) : const Color(0xFF004D93);
     final spans = <TextSpan>[];
 
     int i = 0;

@@ -1835,7 +1835,39 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canCreate,
     required bool canUpdate,
   }) {
-    final green = AppTheme.green(context);
+    final width = MediaQuery.sizeOf(context).width;
+    final scaledSize = MediaQuery.textScalerOf(context).scale(13);
+    final compact = width < 440 || scaledSize > 15;
+    final stackButtons = width < 400 && scaledSize > 15;
+    final padding = compact ? const EdgeInsets.symmetric(horizontal: 4, vertical: 8) : null;
+    final labelStyle = compact ? const TextStyle(fontSize: 13, fontWeight: FontWeight.w600) : null;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final paymentButtons = [
+      FilledButton.icon(
+        onPressed: () => _openMobileOperationSheet(
+          mode: CashierPanelMode.pay,
+          paySubMode: CashierPaySubMode.smart,
+        ),
+        style: FilledButton.styleFrom(
+          backgroundColor: dark ? AppTheme.green(context) : const Color(0xFF007436),
+          foregroundColor: dark ? Colors.black : Colors.white,
+          padding: padding,
+        ),
+        icon: compact ? null : const Icon(Icons.payments_rounded, size: 18),
+        label: Text('Принять оплату', textAlign: TextAlign.center, style: labelStyle),
+      ),
+      OutlinedButton(
+        onPressed: () => _openMobileOperationSheet(
+          mode: CashierPanelMode.pay,
+          paySubMode: CashierPaySubMode.byService,
+        ),
+        style: OutlinedButton.styleFrom(
+          padding: padding,
+          foregroundColor: dark ? const Color(0xFF70B7FF) : const Color(0xFF005CBF),
+        ),
+        child: Text('Оплата по услуге', textAlign: TextAlign.center, style: labelStyle),
+      ),
+    ];
     return SafeArea(
       top: false,
       child: Container(
@@ -1847,31 +1879,21 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ),
         child: Row(
           children: [
-            if (canCreate) ...[
+            if (canCreate)
               Expanded(
-                flex: 3,
-                child: FilledButton.icon(
-                  onPressed: () => _openMobileOperationSheet(
-                    mode: CashierPanelMode.pay,
-                    paySubMode: CashierPaySubMode.smart,
-                  ),
-                  style: FilledButton.styleFrom(backgroundColor: green),
-                  icon: const Icon(Icons.payments_rounded, size: 18),
-                  label: const Text('Принять оплату'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 3,
-                child: OutlinedButton(
-                  onPressed: () => _openMobileOperationSheet(
-                    mode: CashierPanelMode.pay,
-                    paySubMode: CashierPaySubMode.byService,
-                  ),
-                  child: const Text('Оплата по услуге', overflow: TextOverflow.ellipsis),
-                ),
-              ),
-            ] else if (canUpdate)
+                child: stackButtons
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        spacing: 4,
+                        children: paymentButtons,
+                      )
+                    : Row(
+                        spacing: 8,
+                        children: [for (final button in paymentButtons) Expanded(child: button)],
+                      ),
+              )
+            else if (canUpdate)
               Expanded(
                 child: FilledButton.tonalIcon(
                   onPressed: () => _openMobileOperationSheet(

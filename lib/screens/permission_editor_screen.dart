@@ -490,6 +490,28 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
 
   // ─── Build ───
 
+  // Закрепляем имя, чтобы после прокрутки было видно, чьи права меняются.
+  Widget _withIdentity(Widget child) {
+    return Column(
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .24),
+          child: SingleChildScrollView(
+            primary: false,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              'Сотрудник: ${widget.userName}',
+              key: const ValueKey('permission_employee'),
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
+        Expanded(child: child),
+      ],
+    );
+  }
+
   Widget _savedPermissions() {
     final own = ref.watch(currentUserIdProvider) == widget.userId;
     final snapshot = ref.watch(permissionStateProvider);
@@ -502,8 +524,8 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             : const <String, bool>{};
     final keys = saved.keys.toList()..sort();
     return Scaffold(
-      appBar: AppBar(title: Text('Права: ${widget.userName}')),
-      body: IosAdaptiveBody(
+      appBar: AppBar(title: const Text('Права доступа')),
+      body: _withIdentity(IosAdaptiveBody(
         child: ListView.builder(
           itemCount: keys.length + 1,
           itemBuilder: (context, index) {
@@ -528,7 +550,7 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             );
           },
         ),
-      ),
+      )),
     );
   }
 
@@ -563,7 +585,9 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
   Widget _editor(ThemeData theme) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Права: ${widget.userName}'),
+        titleSpacing: 0,
+        leadingWidth: 44,
+        title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Права')),
         actions: [
           IosCircleIconButton(
             icon: Icons.layers_outlined,
@@ -600,11 +624,11 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
             const SizedBox(width: 12),
         ],
       ),
-      body: _isLoading
+      body: _withIdentity(_isLoading
           ? const Center(child: CircularProgressIndicator())
           : _error != null
               ? _buildError()
-              : _buildContent(theme),
+              : _buildContent(theme)),
     );
   }
 
@@ -644,14 +668,6 @@ class _PermissionEditorScreenState extends ConsumerState<PermissionEditorScreen>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            'Сотрудник: ${widget.userName}',
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
                           Text('Базовый пресет', style: theme.textTheme.labelSmall),
                           Text(
                             _roleName!,

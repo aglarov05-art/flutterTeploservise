@@ -369,7 +369,10 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Резервные копии'),
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('Резервные копии'),
+        ),
         actions: [
           IosCircleIconButton(
             icon: Icons.refresh_rounded,
@@ -671,21 +674,20 @@ class _BackupsScreenState extends ConsumerState<BackupsScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Flexible(
-                        child: Text(
-                          b.dateLabel,
-                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                        ),
+                      Text(
+                        b.dateLabel,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                       ),
-                      if (isLatest) ...[
-                        const SizedBox(width: 6),
+                      if (isLatest)
                         IosStatusPill(
                           label: 'последняя',
                           color: AppTheme.green(context),
                         ),
-                      ],
                     ],
                   ),
                   const SizedBox(height: 3),

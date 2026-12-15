@@ -43,12 +43,14 @@ class ReviewStatusBadge extends StatelessWidget {
             color: color,
           ),
           const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: compact ? 11 : 11.5,
-              fontWeight: FontWeight.w700,
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: compact ? 11 : 11.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],

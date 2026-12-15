@@ -1108,9 +1108,27 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
         : null;
     final annSeen = activeAnn?['seen'] == true;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
-      child: Row(
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final details = Column(
+      crossAxisAlignment: compact ? CrossAxisAlignment.start : CrossAxisAlignment.end,
+      children: [
+        Text(
+          '${debt.toStringAsFixed(2)} ₽',
+          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: red),
+        ),
+        const SizedBox(height: 3),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            IosStatusPill(label: n['notice_type_label'] ?? type, color: color),
+            IosStatusPill(label: n['status_label'] ?? status, color: stColor),
+          ],
+        ),
+      ],
+    );
+
+    final header = Row(
         children: [
           if (_selectionMode)
             Padding(
@@ -1133,13 +1151,13 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
                     fontWeight: FontWeight.w600, fontSize: 14.5,
                     color: cs.onSurface,
                   ),
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  maxLines: compact ? 2 : 1, overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 2),
                 Text(
                   'ЛС: ${n['account_number'] ?? ''} · ${n['address'] ?? ''}',
                   style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
-                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  maxLines: compact ? 2 : 1, overflow: TextOverflow.ellipsis,
                 ),
                 if (hasVisibleLegalBadge || activeAnn != null) ...[
                   const SizedBox(height: 5),
@@ -1171,24 +1189,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               ],
             ),
           ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                '${debt.toStringAsFixed(2)} ₽',
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 15, color: red),
-              ),
-              const SizedBox(height: 3),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IosStatusPill(label: n['notice_type_label'] ?? type, color: color),
-                  const SizedBox(width: 4),
-                  IosStatusPill(label: n['status_label'] ?? status, color: stColor),
-                ],
-              ),
-            ],
-          ),
+          if (!compact) details,
           if (!_selectionMode)
             PopupMenuButton<String>(
               padding: EdgeInsets.zero,
@@ -1256,7 +1257,15 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
               ],
             ),
         ],
-      ),
+      );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 0),
+      child: compact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [header, const SizedBox(height: 6), details],
+            )
+          : header,
     );
   }
 

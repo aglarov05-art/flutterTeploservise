@@ -6,8 +6,7 @@ import 'package:flutter/material.dart';
 /// - держатся на экране 3 секунды ([defaultDuration]) по умолчанию, а при явной
 ///   длительности в [SnackBar.duration] (до 12 с) уважают её и не обрезают
 ///   длинные сообщения;
-/// - никогда не залипают навсегда (даже если у [SnackBar] есть [SnackBarAction],
-///   принудительно ставится `persist: false` и таймаут [actionDuration]);
+/// - при включённой навигации с диктором действие доступно до явного закрытия;
 /// - не копятся в очередь при серии действий — новое уведомление сразу заменяет
 ///   предыдущее;
 /// - не растягиваются на всю ширину экрана (компактная ширина до 400 px по центру),
@@ -49,6 +48,9 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
   }) {
     final config = widget as AutoDismissScaffoldMessenger;
     final hasAction = snackBar.action != null;
+    final keepAction = hasAction &&
+        (context.getInheritedWidgetOfExactType<MediaQuery>()?.data.accessibleNavigation ??
+            WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.accessibleNavigation);
     final baseDuration =
         hasAction ? config.actionDuration : config.defaultDuration;
     // S21: уважаем явную длительность, заданную экраном (например, 6 с для
@@ -82,7 +84,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
       clipBehavior: Clip.none,
       dismissDirection: snackBar.dismissDirection ?? DismissDirection.down,
       duration: totalShellDuration,
-      persist: false,
+      persist: keepAction,
       onVisible: snackBar.onVisible,
       content: _SlideDownToastBody(
         content: snackBar.content,
@@ -90,7 +92,8 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
         elevation: snackBar.elevation,
         shape: snackBar.shape,
         action: snackBar.action,
-        showCloseIcon: snackBar.showCloseIcon,
+        keepAction: keepAction,
+        showCloseIcon: keepAction ? true : snackBar.showCloseIcon,
         closeIconColor: snackBar.closeIconColor,
         enterDuration: _enterDuration,
         displayDuration: displayDuration,
@@ -108,6 +111,7 @@ class AutoDismissScaffoldMessengerState extends ScaffoldMessengerState {
 class _SlideDownToastBody extends StatefulWidget {
   const _SlideDownToastBody({
     required this.content,
+    required this.keepAction,
     required this.enterDuration,
     required this.displayDuration,
     required this.exitDuration,
@@ -126,6 +130,7 @@ class _SlideDownToastBody extends StatefulWidget {
   final SnackBarAction? action;
   final bool? showCloseIcon;
   final Color? closeIconColor;
+  final bool keepAction;
   final Duration enterDuration;
   final Duration displayDuration;
   final Duration exitDuration;
@@ -167,7 +172,7 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
     );
 
     _controller.forward().whenComplete(() {
-      if (!mounted || _exiting) return;
+      if (!mounted || _exiting || widget.keepAction) return;
       _hideTimer = Timer(
         widget.displayDuration,
         () => _startSlideDownExit(reason: SnackBarClosedReason.timeout),
@@ -252,6 +257,7 @@ class _SlideDownToastBodyState extends State<_SlideDownToastBody>
               ],
               if (showClose)
                 IconButton(
+                  tooltip: 'Закрыть уведомление',
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(minWidth: 28, minHeight: 28),

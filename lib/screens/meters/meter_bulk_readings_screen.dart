@@ -153,6 +153,7 @@ class _MeterBulkReadingsScreenState
   bool _refreshFailed = false;
   bool _merging = false;
   final _locationField = GlobalKey<FormFieldState<int?>>();
+  Size? _viewport;
 
   bool get _canSave =>
       !_saving && !_loadingLocations && !_loadingSheet && !_houseRemoved &&
@@ -235,6 +236,27 @@ class _MeterBulkReadingsScreenState
     if (!mounted || !_refreshQueued) return;
     _refreshQueued = false;
     _requestRefresh();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final size = MediaQuery.sizeOf(context);
+    final previous = _viewport;
+    _viewport = size;
+    if (previous == null || previous == size) return;
+    // После поворота прежний сдвиг списка может скрыть активную квартиру.
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus == null || !_editors.values.any((ed) =>
+        focus == ed.focusT1 || focus == ed.focusT2 || focus == ed.focusT3)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final field = focus.context;
+      if (mounted && field != null && field.mounted && focus.hasPrimaryFocus) {
+        Scrollable.ensureVisible(field, alignment: 0.2);
+      }
+    });
   }
 
   @override
@@ -851,7 +873,7 @@ class _MeterBulkReadingsScreenState
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 6),
                       child: MeterFieldHint(
-                        'Клавиатура: Enter или Tab — следующий тариф (для 1 тарифа Enter переходит к следующей квартире) · ↓ / ↑ — переход по квартирам.',
+                        'Клавиатура: Enter или Tab — следующий тариф, после последнего — следующая квартира. Стрелки вверх и вниз — переход по квартирам.',
                         padding: EdgeInsets.zero,
                       ),
                     ),
@@ -885,7 +907,7 @@ class _MeterBulkReadingsScreenState
           children: [
             SizedBox(
               key: const Key('bulk_location_dropdown'),
-              width: 240,
+              width: 360,
               child: DropdownButtonFormField<int?>(
                 key: _locationField,
                 isExpanded: true,
@@ -894,20 +916,23 @@ class _MeterBulkReadingsScreenState
                 )
                     ? _locationId
                     : null,
-                isDense: true,
+                isDense: false,
+                itemHeight: null,
+                style: Theme.of(context).textTheme.bodyMedium,
                 decoration: const InputDecoration(
                   labelText: 'Дом',
                   border: OutlineInputBorder(),
                   isDense: true,
+                  contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 ),
                 items: [
                   for (final l in _locations)
                     if (l['id'] != null)
                       DropdownMenuItem<int?>(
                         value: (l['id'] as num).toInt(),
-                        child: Text(
-                          l['name']?.toString() ?? 'Дом #${l['id']}',
-                          overflow: TextOverflow.ellipsis,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(l['name']?.toString() ?? 'Дом #${l['id']}'),
                         ),
                       ),
                 ],
@@ -1081,6 +1106,8 @@ class _MeterBulkReadingsScreenState
               final unit = MeterUiHelper.unitLabel(row.resource, row.unitCode);
 
               return Focus(
+                skipTraversal: true,
+                includeSemantics: false,
                 onKeyEvent: (_, ev) => _handleKeyEvent(i, ev),
                 child: Padding(
                   key: Key('bulk_row_${row.meterResourceId}'),
@@ -1181,6 +1208,11 @@ class _MeterBulkReadingsScreenState
                               focusNode: [ed.focusT1, ed.focusT2, ed.focusT3][tariff - 1],
                               enabled: canReadings &&
                                   _individualResourceId != row.meterResourceId,
+                              // При показе клавиатуры оставляем видимыми квартиру,
+                              // прошлое показание и начало следующей строки.
+                              scrollPadding: EdgeInsets.fromLTRB(
+                                20, compact ? 90 : 24, 20, compact ? 172 : 96,
+                              ),
                               keyboardType: const TextInputType.numberWithOptions(decimal: true),
                               textInputAction: tariff < row.tariffCount
                                   ? TextInputAction.next
@@ -1199,35 +1231,36 @@ class _MeterBulkReadingsScreenState
                               ),
                             ),
                         ];
-                        if (compact) {
-                          final width = constraints.maxWidth;
-                          final columns = (width / 112).floor().clamp(1, fields.length);
-                          return Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              details,
-                              const SizedBox(height: 10),
-                              Wrap(spacing: 8, runSpacing: 10, children: [
-                                for (final field in fields)
-                                  SizedBox(
-                                    width: (width - 8 * (columns - 1)) / columns,
-                                    child: field,
-                                  ),
-                              ]),
-                              if (ed.justSaved || eval.totalDelta != null)
-                                Padding(padding: const EdgeInsets.only(top: 6), child: status),
-                            ],
-                          );
-                        }
-                        return Row(children: [
-                          Expanded(child: details),
-                          for (final field in fields) ...[
-                            const SizedBox(width: 8),
-                            SizedBox(width: fields.length == 1 ? 120 : 96, child: field),
+                        final width = constraints.maxWidth;
+                        final columns = (width / 112).floor().clamp(1, fields.length);
+                        final fieldWidth = compact
+                            ? (width - 8 * (columns - 1)) / columns
+                            : fields.length == 1 ? 120.0 : 96.0;
+                        // При повороте меняем ось, сохраняя поля и фокус ввода.
+                        return Flex(
+                          direction: compact ? Axis.vertical : Axis.horizontal,
+                          crossAxisAlignment: compact
+                              ? CrossAxisAlignment.stretch
+                              : CrossAxisAlignment.center,
+                          children: [
+                            // Если заменить Expanded на Column и одновременно
+                            // убрать статус, Flutter пересоздаст и соседние
+                            // поля. В Web это разрывает ввод через экранный диктор.
+                            Expanded(flex: compact ? 0 : 1, child: details),
+                            const SizedBox(width: 8, height: 10),
+                            Wrap(spacing: 8, runSpacing: 10, children: [
+                              for (final field in fields)
+                                SizedBox(width: fieldWidth, child: field),
+                            ]),
+                            if (!compact || ed.justSaved || eval.totalDelta != null)
+                              Padding(
+                                padding: compact
+                                    ? const EdgeInsets.only(top: 6)
+                                    : const EdgeInsets.only(left: 8),
+                                child: SizedBox(width: compact ? null : 90, child: status),
+                              ),
                           ],
-                          const SizedBox(width: 8),
-                          SizedBox(width: 90, child: status),
-                        ]);
+                        );
                       }),
                       if (ed.conflicts.isNotEmpty)
                         Wrap(

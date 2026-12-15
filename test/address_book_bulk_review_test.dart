@@ -2,9 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/address_book_screen.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+
+import 'offline/fake_adapter.dart';
+
+class _LocalHouses extends Fake implements SyncRepository {
+  final removed = <int>[];
+
+  @override
+  Future<void> deleteSavedLocation(int backendId) async =>
+      removed.add(backendId);
+}
 
 class _Permissions extends PermissionStateNotifier {
   @override
@@ -111,6 +122,37 @@ Future<void> _press(WidgetTester t, String label) async {
 }
 
 void main() {
+  test('Кэш удаляет лишь однозначно подтверждённые сервером дома', () async {
+    final api = FakeAdapter();
+    final dio = fakeDio(api);
+    addTearDown(dio.close);
+    final cache = _LocalHouses();
+    final service = LocationService(dio, cache);
+    Future<void> run(int count, List<int> skipped) async {
+      api.on(
+        'POST',
+        '/api/v1/locations/bulk-delete',
+        (_) => FakeReply(200, {
+          'deleted': count,
+          'skipped': [
+            for (final id in skipped) {'id': id},
+          ],
+          'errors': [
+            {'id': 3},
+          ],
+        }),
+      );
+      await service.bulkDeleteLocations([1, 2, 3]);
+    }
+
+    await run(1, []);
+    await run(2, [99]);
+    await run(1, [2, 2]);
+    expect(cache.removed, isEmpty);
+    await run(1, [2]);
+    expect(cache.removed, [1]);
+  });
+
   for (final refresh in [false, true]) {
     testWidgets(
       'Сбой первого удаления сохраняет выбор без повтора, сверка $refresh',
@@ -119,6 +161,8 @@ void main() {
         svc.failFirst = true;
         await _press(t, 'Удалить без связей');
         expect(find.text('Результат удаления неизвестен'), findsOneWidget);
+        expect(find.textContaining('Нет связи'), findsOneWidget);
+        expect(find.textContaining('Exception:'), findsNothing);
         expect(
           find.textContaining('Нет подтверждения по адресам (3)'),
           findsOneWidget,
@@ -177,6 +221,9 @@ void main() {
     final svc = await _open(t);
     svc.first = {'deleted': 2, 'skipped': [], 'errors': []};
     await _press(t, 'Удалить без связей');
+    for (final id in [1, 2, 3]) {
+      expect(find.textContaining('Мира, $id (№ $id)'), findsOneWidget);
+    }
     expect(find.textContaining('Удалено 2 из 3'), findsOneWidget);
     expect(
       find.textContaining('Нет подтверждения по адресам (1)'),

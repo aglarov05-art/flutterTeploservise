@@ -283,22 +283,22 @@ class LocationService {
     );
     final result = response.data as Map<String, dynamic>;
 
-    // Чистим из локальной БД удалённые дома.
-    final deletedCount = (result['deleted'] as num?)?.toInt() ?? 0;
-    if (deletedCount > 0) {
-      // Удалённые — это те, которых нет в skipped и errors.
-      final skippedIds = ((result['skipped'] as List?) ?? [])
-          .map((e) => (e as Map)['id'] as int)
-          .toSet();
-      final errorIds = ((result['errors'] as List?) ?? [])
-          .map((e) => (e as Map)['id'] as int)
-          .toSet();
-      for (final id in ids) {
-        if (!skippedIds.contains(id) && !errorIds.contains(id)) {
+    // Сервер возвращает число удалённых и отдельные списки отказов.
+    // При неполном ответе нельзя угадывать, какие дома удалять из кэша.
+    final deletedCount = result['deleted'];
+    if (deletedCount is int && deletedCount > 0) {
+      invalidateAllLocationsCache();
+      final deletedIds = ids.toSet();
+      for (final key in ['skipped', 'errors']) {
+        for (final row in result[key] as List? ?? const []) {
+          if (!deletedIds.remove(row['id'])) return result;
+        }
+      }
+      if (deletedIds.length == deletedCount) {
+        for (final id in deletedIds) {
           await _syncRepository.deleteSavedLocation(id);
         }
       }
-      invalidateAllLocationsCache();
     }
 
     return result;

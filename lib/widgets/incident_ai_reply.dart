@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import '../database/offline_identity.dart';
 import '../models/incident_ai_reply.dart';
@@ -13,6 +16,7 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'incident_ai_controls.dart';
+import 'incident_ai_letter.dart';
 import 'incident_text_editor.dart';
 import 'ios_ui.dart';
 
@@ -261,12 +265,24 @@ class _IncidentAiReplySheetState
     extends IncidentAiState<_IncidentAiReplySheet> {
   final _instruction = TextEditingController();
   final _reply = TextEditingController();
-  final _edits = <String, TextEditingValue>{};
+  final _followUp = TextEditingController();
+  final _edits = <Object, TextEditingValue>{};
   final _resultStart = GlobalKey();
   late IncidentAiEngine _engine;
   late IncidentAiTone _tone;
   IncidentAiDraft? _draft;
   String? _selectedVariant;
+  final _session = TenantService.sessionGeneration;
+  late final IncidentAiReplyService _api;
+  String? _bookmarkKey;
+  String? _modeKey;
+  bool _loadingPreferences = false;
+  bool _defaultAiMode = true;
+  bool _aiMode = true;
+  String? _recentId;
+  int? _version;
+  bool _restoring = false;
+  ({Record input, String id})? _attempt;
   IncidentAiVerificationFrame? _verification;
   String? _reason;
 
@@ -276,6 +292,7 @@ class _IncidentAiReplySheetState
   @override
   void initState() {
     super.initState();
+    _api = ref.read(incidentAiReplyServiceProvider);
     widget.questionChanged.then((_) {
       if (mounted) expire(whatsapp ? _changedQuestion : _changedIncident);
     });
@@ -290,10 +307,91 @@ class _IncidentAiReplySheetState
   void initialize(IncidentAiSettings value) {
     _engine = value.defaultProvider;
     _tone = value.defaultTone;
+    if (whatsapp || !value.letterSessions) return;
+    final identity = ref.read(offlineIdentityProvider);
+    if (identity.user != null) {
+      _bookmarkKey =
+          'ai_letter_${identity.folder}_${widget.incidentId}_${widget.gis ? "gis" : "chat"}';
+      _modeKey = 'google_ai_mode_${identity.folder}';
+      _loadingPreferences = true;
+      unawaited(_readPreferences());
+    }
+  }
+
+  // Режим выбирается для сотрудника на этом сервере, UUID — для конкретного
+  // поля ответа. Текст и история загружаются заново по HTTP.
+  Future<void> _readPreferences() async {
+    String? id;
+    var mode = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      mode = prefs.getBool(_modeKey!) ?? true;
+      id = prefs.getString(_bookmarkKey!);
+    } catch (_) {
+      // Недоступное хранилище не должно блокировать создание нового письма.
+    }
+    if (!mounted || settings == null) return;
+    if (_session != TenantService.sessionGeneration) return expire();
+    setState(() {
+      _loadingPreferences = false;
+      _defaultAiMode = _aiMode = mode;
+      if (id != null && Uuid.isValidUUID(fromString: id)) _recentId = id;
+    });
+  }
+
+  Future<void> _changeMode(bool value) async {
+    if (busy ||
+        _loadingPreferences ||
+        _session != TenantService.sessionGeneration) {
+      return;
+    }
+    setState(() {
+      _defaultAiMode = _aiMode = value;
+      error = null;
+    });
+    final key = _modeKey;
+    if (key == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_session == TenantService.sessionGeneration &&
+          _defaultAiMode == value) {
+        await prefs.setBool(key, value);
+      }
+    } catch (_) {
+      // Текущий выбор действует и при недоступном локальном хранилище.
+    }
+  }
+
+  Future<void> _writeBookmark(String? id) async {
+    final key = _bookmarkKey;
+    if (key == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (id != _recentId || _session != TenantService.sessionGeneration) {
+        return;
+      }
+      if (id == null) {
+        await prefs.remove(key);
+      } else {
+        await prefs.setString(key, id);
+      }
+    } catch (_) {
+      // Хранение ссылки необязательно для работы с текущей вкладкой.
+    }
+  }
+
+  void _releaseLetter() {
+    final letter = _draft?.letter;
+    if (letter != null && _session == TenantService.sessionGeneration) {
+      unawaited(_api.closeLetter(widget.incidentId!, letter.id));
+    }
   }
 
   @override
   void dispose() {
+    cancel();
+    _releaseLetter();
+    _followUp.dispose();
     _instruction.dispose();
     _reply.dispose();
     super.dispose();
@@ -303,6 +401,11 @@ class _IncidentAiReplySheetState
     cancel();
     Navigator.pop(context);
   }
+
+  void _stop() => setState(() {
+    cancel();
+    error = 'Запрос отменён.';
+  });
 
   @override
   void cancel() {
@@ -315,15 +418,148 @@ class _IncidentAiReplySheetState
   }
 
   @override
-  void onAccessLost() => _setDraft();
+  void onAccessLost() {
+    _draft = null;
+    _recentId = null;
+    _instruction.clear();
+    _setDraft();
+  }
 
   void _setDraft([IncidentAiDraft? draft]) {
+    final letter = draft?.letter;
+    final same = letter != null && _draft?.letter?.id == letter.id;
+    if (!same) {
+      _releaseLetter();
+      _edits.clear();
+      _followUp.clear();
+    }
     _draft = draft;
     _selectedVariant = null;
-    _edits.clear();
-    _reply.text = draft == null || draft.hasVariants ? '' : draft.text;
+    _version = letter?.history.last.version;
+    _attempt = null;
+    if (letter != null) {
+      _engine = settings!.allowUserOverride
+          ? letter.provider
+          : settings!.defaultProvider;
+      _tone = letter.tone;
+      _aiMode = letter.aiMode ?? letter.history.last.aiMode ?? _aiMode;
+      if (_recentId != letter.id) {
+        _recentId = letter.id;
+        unawaited(_writeBookmark(letter.id));
+      }
+      _reply.value =
+          _edits[_version] ?? TextEditingValue(text: letter.history.last.text);
+    } else {
+      _aiMode = _defaultAiMode;
+      _reply.text = draft == null || draft.hasVariants ? '' : draft.text;
+    }
     _reason = null;
     error = null;
+  }
+
+  void _selectVersion(int next) {
+    if (busy || next == _version) return;
+    setState(() {
+      _edits[_version!] = _reply.value.copyWith(composing: TextRange.empty);
+      _version = next;
+      _reply.value =
+          _edits[next] ??
+          TextEditingValue(text: _draft!.letter!.history[next - 1].text);
+      error = null;
+    });
+  }
+
+  // Повтор после обрыва связи должен получить тот же результат. Изменение
+  // режима, инструкции, версии или текста начинает отдельную операцию.
+  String _requestId(Record input) {
+    if (_attempt?.input != input) {
+      _attempt = (input: input, id: const Uuid().v4());
+    }
+    return _attempt!.id;
+  }
+
+  Future<void> _resume() async {
+    final id = _recentId;
+    if (id == null || busy) return;
+    _restoring = true;
+    await request<IncidentAiDraft>(
+      (api, token) async {
+        try {
+          return await api.getLetter(widget.incidentId!, id, token);
+        } on DioException catch (e) {
+          if (!token.isCancelled && e.response?.statusCode == 404) {
+            _recentId = null;
+            unawaited(_writeBookmark(null));
+          }
+          rethrow;
+        }
+      },
+      (draft) {
+        // Пока сервер обрабатывает исходную правку, GET ещё может вернуть
+        // прежнюю версию. Сохраняем локальный текст, выбор и ключ повтора.
+        if (_draft?.letter?.id == id &&
+            _draft!.letter!.history.length == draft.letter!.history.length) {
+          return;
+        }
+        if (_version case final version?) {
+          _edits[version] = _reply.value.copyWith(composing: TextRange.empty);
+        }
+        _setDraft(draft);
+      },
+    );
+    if (mounted) _showResult();
+  }
+
+  Future<void> _refine(String instruction) async {
+    final letter = _draft?.letter;
+    final text = _reply.text;
+    final prompt = instruction.trim();
+    if (busy || letter == null || prompt.isEmpty) return;
+    if (prompt.runes.length > 1000 ||
+        text.trim().isEmpty ||
+        text.runes.length > 34000) {
+      setState(
+        () => error = prompt.runes.length > 1000
+            ? 'Сократите указания до 1000 символов.'
+            : 'В письме должно быть от 1 до 34 000 символов.',
+      );
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    _restoring = false;
+    _followUp.text = prompt;
+    final id = _requestId((
+      letter.id,
+      letter.history.last.version,
+      text,
+      prompt,
+      _aiMode,
+    ));
+    await request<IncidentAiDraft>(
+      (api, token) => api.refineLetter(
+        incidentId: widget.incidentId!,
+        letter: letter,
+        instruction: prompt,
+        currentLetterText: text,
+        aiMode: _aiMode,
+        requestId: id,
+        cancelToken: token,
+        onVerification: _showVerification,
+      ),
+      (draft) {
+        final previous = _version!;
+        final edited = _reply.value.copyWith(composing: TextRange.empty);
+        _edits[previous] = edited;
+        _setDraft(draft);
+        _followUp.clear();
+        if (edited.text != text) {
+          // Не затираем правки, сделанные во время генерации.
+          _version = previous;
+          _reply.value = edited;
+        }
+      },
+    );
+    if (mounted && error == null) _showResult();
   }
 
   void _selectVariant(String? value) {
@@ -339,7 +575,7 @@ class _IncidentAiReplySheetState
 
   Future<void> _generate() async {
     final config = settings!;
-    if (busy || !config.available(_engine)) return;
+    if (busy || _loadingPreferences || !config.available(_engine)) return;
     if (_instruction.text.runes.length > 1000) {
       setState(() => error = 'Сократите указания до 1000 символов.');
       return;
@@ -349,6 +585,16 @@ class _IncidentAiReplySheetState
     final source = widget.source;
     final provider = config.allowUserOverride ? _engine : null;
     final verify = config.usesBrowser(_engine) ? _showVerification : null;
+    _restoring = false;
+    final letterRequestId = !whatsapp && config.letterSessions && verify != null
+        ? _requestId((
+            provider,
+            _tone,
+            _instruction.text.trim(),
+            _draft != null,
+            _aiMode,
+          ))
+        : null;
     await request<IncidentAiDraft>(
       (api, token) => source != null
           ? api.generateWhatsapp(
@@ -362,6 +608,8 @@ class _IncidentAiReplySheetState
             )
           : api.generate(
               incidentId: widget.incidentId!,
+              letterRequestId: letterRequestId,
+              aiMode: _aiMode,
               provider: provider,
               tone: _tone,
               extraInstruction: _instruction.text,
@@ -371,7 +619,10 @@ class _IncidentAiReplySheetState
             ),
       _setDraft,
     );
-    if (!mounted) return;
+    if (mounted) _showResult();
+  }
+
+  void _showResult() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final start = _resultStart.currentContext;
       if (mounted && start != null) {
@@ -398,6 +649,7 @@ class _IncidentAiReplySheetState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final draft = _draft;
+    final pendingLetter = busy && (_restoring || _attempt != null);
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: SafeArea(
@@ -418,8 +670,12 @@ class _IncidentAiReplySheetState
                   children: [
                     if (initialStatus case final status?)
                       status
+                    else if (_loadingPreferences)
+                      const LinearProgressIndicator()
                     else if (_verification case final frame?)
                       _GoogleVerificationPane(frame)
+                    else if (draft?.letter case final letter?)
+                      ..._letterForm(theme, letter)
                     else
                       ..._form(theme, settings!),
                     const SizedBox(height: 8),
@@ -431,10 +687,16 @@ class _IncidentAiReplySheetState
                         alignment: WrapAlignment.end,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          TextButton(
-                            onPressed: _close,
-                            child: const Text('Отмена'),
-                          ),
+                          if (pendingLetter)
+                            TextButton(
+                              onPressed: _stop,
+                              child: const Text('Остановить'),
+                            )
+                          else
+                            TextButton(
+                              onPressed: _close,
+                              child: const Text('Отмена'),
+                            ),
                           if (busy && settings != null)
                             const SizedBox.square(
                               dimension: 22,
@@ -442,26 +704,37 @@ class _IncidentAiReplySheetState
                                 strokeWidth: 2.5,
                               ),
                             ),
-                          if (settings != null && !busy) ...[
+                          if (settings != null &&
+                              !busy &&
+                              !_loadingPreferences) ...[
                             if (draft == null)
                               FilledButton(
                                 onPressed: settings!.available(_engine)
                                     ? _generate
                                     : null,
-                                child: const Text('Сформировать'),
+                                child: Text(
+                                  _attempt == null || error == null
+                                      ? 'Сформировать'
+                                      : 'Повторить',
+                                ),
                               )
                             else ...[
-                              OutlinedButton(
-                                onPressed: _generate,
-                                child: const Text('Новый вариант'),
-                              ),
+                              if (draft.letter == null)
+                                OutlinedButton(
+                                  onPressed: _generate,
+                                  child: const Text('Новый вариант'),
+                                ),
                               ValueListenableBuilder(
                                 valueListenable: _reply,
                                 builder: (context, value, _) => FilledButton(
                                   onPressed: value.text.trim().isEmpty
                                       ? null
                                       : () => _insert(draft),
-                                  child: const Text('Вставить'),
+                                  child: Text(
+                                    draft.letter == null
+                                        ? 'Вставить'
+                                        : 'Принять и использовать письмо',
+                                  ),
                                 ),
                               ),
                             ],
@@ -479,12 +752,153 @@ class _IncidentAiReplySheetState
     );
   }
 
+  Widget _modeSwitch() => SwitchListTile.adaptive(
+    key: const ValueKey('incident_ai_google_mode'),
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    title: const Text('AI Mode'),
+    subtitle: Text(
+      [
+        if (_draft?.letter != null)
+          'Выбор применяется к следующей правке в Google.'
+        else if (_aiMode)
+          'При отключении Google использует обычный поиск.',
+        if (!_aiMode)
+          'В обычном поиске Google может не показать «Обзор от ИИ».',
+      ].join(' '),
+    ),
+    value: _aiMode,
+    onChanged: busy ? null : _changeMode,
+  );
+
+  List<Widget> _letterForm(ThemeData theme, IncidentAiLetter letter) {
+    final selected = letter.history[_version! - 1];
+    return [
+      SizedBox(key: _resultStart),
+      Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            'Письмо · ${_draft!.previewLabel(settings!)}',
+            style: theme.textTheme.titleMedium,
+          ),
+          TextButton(
+            onPressed: busy ? null : () => setState(_setDraft),
+            child: const Text('Новый черновик'),
+          ),
+        ],
+      ),
+      SingleChildScrollView(
+        key: ValueKey(letter.history.length),
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        child: Row(
+          spacing: 6,
+          children: [
+            for (final item in letter.history)
+              ChoiceChip(
+                label: Text('v${item.version}'),
+                selected: item.version == _version,
+                showCheckmark: false,
+                onSelected: busy ? null : (_) => _selectVersion(item.version),
+              ),
+          ],
+        ),
+      ),
+      if (_version != letter.history.last.version)
+        Text(
+          'В редакторе v$_version. Последняя версия — v${letter.history.last.version}.',
+        ),
+      if (selected.rawFallback)
+        Text(
+          'ИИ не отделил письмо от пояснений. Проверьте текст перед вставкой.',
+          style: TextStyle(color: AppTheme.orange(context)),
+        ),
+      for (final warning in {
+        ...selected.warnings,
+        if (_version == letter.history.last.version) ..._draft!.warnings,
+      })
+        Text(warning, style: TextStyle(color: AppTheme.orange(context))),
+      const SizedBox(height: 8),
+      _replyEditor(),
+      ValueListenableBuilder(
+        valueListenable: _reply,
+        builder: (_, value, _) => Wrap(
+          children: [
+            if (selected.currentLetterText case final original?
+                when original.trim().isNotEmpty && value.text != original)
+              TextButton(
+                onPressed: () => _reply.text = original,
+                child: const Text('До правки ИИ'),
+              ),
+            if (value.text != selected.text)
+              TextButton(
+                onPressed: () => _reply.text = selected.text,
+                child: Text('Вернуть v$_version без ручных правок'),
+              ),
+          ],
+        ),
+      ),
+      if (selected.version > 1)
+        ExpansionTile(
+          key: ValueKey(('diff', selected.version)),
+          dense: true,
+          tilePadding: EdgeInsets.zero,
+          title: Text(
+            'Сравнить v${selected.version} с v${selected.version - 1}',
+          ),
+          children: [
+            IncidentAiLetterDiff(
+              previous: letter.history[selected.version - 2].text,
+              current: selected.text,
+            ),
+          ],
+        ),
+      const Divider(height: 24),
+      _modeSwitch(),
+      IncidentAiLetterDialog(
+        letter: letter,
+        selected: selected,
+        instruction: _followUp,
+        onRefine: _refine,
+        busy: busy,
+        retry: error != null && _attempt != null,
+      ),
+      if (busy) ...[
+        Text(_restoring ? 'Загружаем историю…' : 'ИИ дорабатывает письмо…'),
+        const LinearProgressIndicator(),
+      ],
+      if (error != null) ...[
+        Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+        if (_recentId != null)
+          TextButton(onPressed: _resume, child: const Text('Обновить историю')),
+      ],
+      const SizedBox(height: 8),
+      Text(
+        'Проверьте факты. Черновик не отправится автоматически.',
+        style: theme.textTheme.bodySmall,
+      ),
+    ];
+  }
+
   List<Widget> _form(ThemeData theme, IncidentAiSettings config) {
     final note =
         _reason ?? (config.available(_engine) ? null : config.reason(_engine));
     final active = config.autoCandidates;
-    final maskPii = whatsapp || config.maskPii;
+    final googleLetter =
+        !whatsapp && config.letterSessions && config.usesBrowser(_engine);
+    final maskPii =
+        whatsapp ||
+        config.maskPii ||
+        (googleLetter && _engine == IncidentAiEngine.browser);
     return [
+      if (_recentId != null && _draft == null)
+        OutlinedButton.icon(
+          onPressed: busy ? null : _resume,
+          icon: const Icon(Icons.history_rounded),
+          label: const Text('Продолжить диалог с ИИ'),
+        ),
       if (widget.source case final source?) ...[
         Text('Последнее сообщение жильца', style: theme.textTheme.titleSmall),
         const SizedBox(height: 4),
@@ -527,6 +941,7 @@ class _IncidentAiReplySheetState
         )
       else if (config.modelFor(_engine) case final model?)
         Text(model, style: theme.textTheme.bodySmall),
+      if (googleLetter) _modeSwitch(),
       if ((_engine == IncidentAiEngine.groq && note == null) ||
           (_engine == IncidentAiEngine.auto &&
               active.contains(IncidentAiEngine.groq)))
@@ -575,7 +990,9 @@ class _IncidentAiReplySheetState
           (_engine == IncidentAiEngine.auto &&
               config.fallbackOrder.contains(IncidentAiEngine.browser)))
         Text(
-          incidentAiBrowserNotice(maskPii),
+          googleLetter
+              ? 'Для браузера Google сервер маскирует персональные данные и сохраняет историю письма.'
+              : incidentAiBrowserNotice(maskPii),
           style: theme.textTheme.bodySmall?.copyWith(
             color: maskPii ? null : AppTheme.orange(context),
           ),
@@ -585,6 +1002,8 @@ class _IncidentAiReplySheetState
           'Проверку Google с флажком или картинками можно пройти в этом окне.',
           style: theme.textTheme.bodySmall,
         ),
+      if (busy && (_attempt != null || _restoring))
+        Text(_restoring ? 'Загружаем историю…' : 'ИИ готовит письмо…'),
       if (busy) const LinearProgressIndicator(),
       SizedBox(key: _resultStart),
       if (error != null)
@@ -617,13 +1036,13 @@ class _IncidentAiReplySheetState
 
   Widget _replyEditor() => Column(
     // При смене варианта не переносим прокрутку, фокус и историю отмены.
-    key: ValueKey((_draft, _selectedVariant)),
+    key: ValueKey((_draft?.letter?.id ?? _draft, _selectedVariant, _version)),
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       TextField(
         key: const ValueKey('incident_ai_reply_text'),
         controller: _reply,
-        enabled: !busy,
+        enabled: !busy || _version != null,
         keyboardType: TextInputType.multiline,
         textInputAction: TextInputAction.newline,
         style: const TextStyle(fontSize: 16, height: 1.45),

@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/database/offline_identity.dart';
+import 'package:teploservice_flutter/models/incident_ai_letter_diff.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
@@ -25,6 +27,7 @@ import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/incident_ai_controls.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/gis_appeal_card.dart';
 import 'package:teploservice_flutter/widgets/incident_detail/incident_chat_card.dart';
+import 'package:uuid/uuid.dart';
 
 import 'incident_ai_verification_fixture.dart';
 
@@ -210,6 +213,90 @@ class _Api implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+const _letters = '/incidents/21/ai-letter/sessions';
+const _sessionId = 'c4a4f6c1-3b73-47db-8f91-88874f3c08fe';
+const _letter = '$_letters/$_sessionId';
+const _requestId = 'X-AI-Request-ID';
+const _accept = 'Принять и использовать письмо';
+const _suggestion = 'Уточнить сроки';
+
+class _LetterApi extends _Api {
+  _LetterApi() : super.google() {
+    settings['ai_letter_sessions'] = true;
+    wait = null;
+  }
+
+  bool timeout = false;
+  final history = <Map<String, dynamic>>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancel,
+  ) async {
+    if (!options.path.startsWith(_letters)) {
+      return super.fetch(options, requestStream, cancel);
+    }
+    requests.add(options);
+    ResponseBody json(Object data, [int status = 200]) =>
+        ResponseBody.fromString(
+          jsonEncode(data),
+          status,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+    if (options.path == '$_letter/close' && options.method == 'POST') {
+      return ResponseBody.fromString('', 204);
+    }
+    if (options.method == 'POST' &&
+        (options.path == _letters || options.path == '$_letter/refine')) {
+      if (timeout) {
+        timeout = false;
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.receiveTimeout,
+        );
+      }
+      if (fallback) {
+        return json({'draft_text': _draft, 'provider_used': 'groq'});
+      }
+      await wait?.future;
+      if (options.cancelToken?.isCancelled == true) return json({}, 499);
+      final body = options.data as Map;
+      final n = history.length + 1;
+      if (n > 1 && body['expected_version'] != n - 1) {
+        return json({'detail': 'Обновите историю'}, 409);
+      }
+      history.add({
+        'version': n,
+        'ai_mode': body['ai_mode'],
+        'instruction': body['instruction'] ?? body['extra_instruction'],
+        'letter_text': 'Письмо №$n',
+        'ai_comment': 'Комментарий №$n',
+        'suggested_actions': [_suggestion, 'Короче'],
+        'raw_fallback': n == 2,
+        if (n > 1 && body['current_letter_text'] != history.last['letter_text'])
+          'current_letter_text': body['current_letter_text'],
+        'manually_edited':
+            n > 1 && body['current_letter_text'] != history.last['letter_text'],
+      });
+    } else if (options.method != 'GET' || options.path != _letter) {
+      throw StateError('Неожиданный запрос ${options.path}');
+    }
+    return json({
+      'session_id': _sessionId,
+      'draft_text': 'Не вставлять в письмо',
+      'provider': settings['default_provider'],
+      'provider_used': 'google_chromium',
+      'tone': 'official',
+      'history': history,
+      ...history.last,
+    });
+  }
+}
+
 // Dio в веб-тесте завершает чтение ответа в очереди событий браузера.
 // pumpAndSettle сам по себе прокручивает только тестовые часы, и индикатор
 // загрузки остаётся активным. Даём браузеру выполнить события между кадрами.
@@ -250,6 +337,10 @@ Future<_Api> _open(
         isOfflineProvider.overrideWithValue(offline),
         permissionStateProvider.overrideWithBuild((_, _) => rights),
         currentOrganizationProvider.overrideWithBuild((_, _) => 7),
+        if (api is _LetterApi)
+          offlineIdentityProvider.overrideWithBuild(
+            (_, _) => (org: 7, user: 1, suffix: '_1', folder: 'server_7_1'),
+          ),
         currentUserIdProvider.overrideWithValue(1),
         unreadCountsProvider.overrideWith(_Unread.new),
         gisExecutorsProvider.overrideWith((_) async => <GisExecutor>[]),
@@ -350,6 +441,408 @@ final _refreshedFrame = {
 };
 
 void main() {
+  group('Письмо с ИИ', () {
+    final editor = _key('incident_ai_reply_text');
+    final refine = _key('incident_ai_refine_instruction');
+    final mode = _key('incident_ai_google_mode');
+    String body(WidgetTester tester) =>
+        tester.widget<TextField>(editor).controller!.text;
+
+    testWidgets(
+      'AI Mode сохраняется по сотруднику, переключается без потери текста и учитывается при повторе',
+      (tester) async {
+        final api = _LetterApi()..timeout = true;
+        await _open(tester, server: api, width: 320);
+        bool enabled() => tester.widget<SwitchListTile>(mode).value;
+        await _tap(tester, _openLabel);
+        expect(enabled(), isTrue);
+        await _tap(tester, 'Сформировать');
+        final create = api.requests.last;
+        expect(create.data, containsPair('ai_mode', true));
+        await _tap(tester, 'AI Mode');
+        expect(enabled(), isFalse);
+        expect(find.textContaining('Обзор от ИИ'), findsOneWidget);
+        await _tap(tester, 'Сформировать');
+        expect(api.requests.last.data, containsPair('ai_mode', false));
+        expect(
+          api.requests.last.headers[_requestId],
+          isNot(create.headers[_requestId]),
+        );
+        expect(find.text('Google · обычный поиск'), findsOneWidget);
+        expect(find.textContaining('к следующей правке'), findsOneWidget);
+        await tester.enterText(editor, 'Сохраняем письмо');
+        await tester.enterText(refine, 'Сохраняем указания');
+        api.timeout = true;
+        await _tap(tester, 'Доработать');
+        final previous = api.requests.last;
+        expect(previous.data, containsPair('ai_mode', false));
+        await _tap(tester, 'AI Mode');
+        expect(body(tester), 'Сохраняем письмо');
+        expect(
+          tester.widget<TextField>(refine).controller!.text,
+          'Сохраняем указания',
+        );
+        await _tap(tester, 'Доработать');
+        expect(
+          api.requests.last.headers[_requestId],
+          isNot(previous.headers[_requestId]),
+        );
+        expect(api.requests.last.data, containsPair('ai_mode', true));
+        expect(find.text('Google · AI Mode'), findsOneWidget);
+        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Отмена');
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool('google_ai_mode_server_7_1'), isFalse);
+        await _tap(tester, _openLabel);
+        expect(enabled(), isFalse);
+        await _tap(tester, 'Продолжить диалог с ИИ');
+        expect(enabled(), isTrue);
+        await _tap(tester, 'Отмена');
+        api.history.last.remove('ai_mode');
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Продолжить диалог с ИИ');
+        expect(enabled(), isFalse);
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets(
+      'Переключатель виден для Авто с Google среди двух кандидатов и скрыт у остальных сервисов',
+      (tester) async {
+        final api = _LetterApi()
+          ..settings['default_provider'] = 'auto'
+          ..settings['fallback_order'] = ['groq', 'google_chromium'];
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        expect(mode, findsOneWidget);
+        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Groq');
+        expect(mode, findsNothing);
+        await _tap(tester, 'Сформировать');
+        expect(api.requests.last.path, '/incidents/21/ai-draft-reply');
+        expect(api.requests.last.data, isNot(contains('ai_mode')));
+        await _tap(tester, 'Отмена');
+        await _tap(tester, _openLabel);
+        expect(tester.widget<SwitchListTile>(mode).value, isFalse);
+        await _tap(tester, 'Сформировать');
+        expect(api.requests.last.data, containsPair('provider', 'auto'));
+        expect(api.requests.last.data, containsPair('ai_mode', false));
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    test(
+      'Сравнение сохраняет переносы, слова и обе версии большого письма',
+      () {
+        for (final (before, after) in [
+          ('', ''),
+          ('Здравствуйте', ''),
+          ('', 'Здравствуйте'),
+          ('Отправим  Вам\nзавтра. 🌲', 'Отправим Вам\nв понедельник. 🌲'),
+          (
+            'Начало\n${'один ' * 5000}\nКонец',
+            'Начало\n${'два ' * 5000}\nКонец',
+          ),
+          ('Было\n' * 6000, 'Стало\n' * 5000),
+        ]) {
+          final diff = compareLetters(before, after);
+          String without(LetterChange kind) =>
+              diff.where((p) => p.change != kind).map((p) => p.text).join();
+          expect(without(LetterChange.added), before);
+          expect(without(LetterChange.removed), after);
+          if (before.length > 20000) expect(diff.length, lessThanOrEqualTo(4));
+        }
+        expect(compareLetters('В срок до мая', 'В срок до июня'), [
+          (change: LetterChange.same, text: 'В срок до '),
+          (change: LetterChange.removed, text: 'мая'),
+          (change: LetterChange.added, text: 'июня'),
+        ]);
+      },
+    );
+
+    testWidgets('Сравнение сохранённых версий не меняет ручную правку', (
+      tester,
+    ) async {
+      await _open(tester, server: _LetterApi(), width: 320);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(find.textContaining('Сравнить v'), findsNothing);
+      await _tap(tester, 'Короче');
+      await tester.enterText(editor, 'Собственный текст');
+      final diff = _key('incident_ai_letter_diff');
+      expect(diff, findsNothing);
+      await _tap(tester, 'Сравнить v2 с v1');
+      final span = tester.widget<Text>(diff).textSpan! as TextSpan;
+      final parts = span.children!.cast<TextSpan>();
+      expect(parts.map((s) => s.text), ['Письмо ', '№1', '№2']);
+      expect(parts[1].style?.decoration, TextDecoration.lineThrough);
+      expect(parts[2].style?.decoration, TextDecoration.underline);
+      expect(parts[2].style?.color, isNot(parts[1].style?.color));
+      expect(body(tester), 'Собственный текст');
+      await _tap(tester, 'Сравнить v2 с v1');
+      expect(diff, findsNothing);
+      await _tap(tester, _accept);
+      expect(_text(tester), 'Собственный текст');
+    });
+
+    testWidgets('На 320 px правки, откат, продолжение и вставка без отправки', (
+      tester,
+    ) async {
+      final api = _LetterApi()..settings['mask_pii'] = false;
+      await _open(tester, server: api, width: 320);
+      await _tap(tester, _openLabel);
+      await tester.enterText(
+        _key('incident_ai_instruction'),
+        'Ответить по существу',
+      );
+      await _tap(tester, 'Сформировать');
+      expect(api.requests.last.path, _letters);
+      expect(body(tester), 'Письмо №1');
+      expect(
+        find.textContaining('Сервер хранит историю и маскирует'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Комментарий №1'), findsOneWidget);
+      expect(find.text('Короче'), findsOneWidget);
+      expect(find.text(_suggestion), findsOneWidget);
+      expect(find.textContaining('Не вставлять'), findsNothing);
+      expect(_text(tester), isEmpty);
+
+      await tester.enterText(editor, 'Первая ручная правка');
+      await _tap(tester, _suggestion);
+      expect(api.requests.last.path, '$_letter/refine');
+      expect(api.requests.last.data, {
+        'ai_mode': true,
+        'expected_version': 1,
+        'instruction': _suggestion,
+        'current_letter_text': 'Первая ручная правка',
+      });
+      expect(body(tester), 'Письмо №2');
+      expect(find.textContaining('ИИ не отделил письмо'), findsOneWidget);
+      expect(find.textContaining('С учётом ручных правок'), findsOneWidget);
+      await _tap(tester, 'v1');
+      expect(body(tester), 'Первая ручная правка');
+      await _tap(tester, 'Вернуть v1 без ручных правок');
+      expect(body(tester), 'Письмо №1');
+      await tester.enterText(refine, 'Сократи второй абзац');
+      await _tap(tester, 'Доработать');
+      expect(api.requests.last.data, {
+        'ai_mode': true,
+        'expected_version': 2,
+        'instruction': 'Сократи второй абзац',
+        'current_letter_text': 'Письмо №1',
+      });
+      expect(body(tester), 'Письмо №3');
+      expect(find.textContaining('ИИ не отделил письмо'), findsNothing);
+      final requests = api.requests.skip(1).toList();
+      for (final header in [_verificationHeader, _requestId]) {
+        expect(requests.map((r) => r.headers[header]).toSet(), hasLength(3));
+      }
+      for (final r in requests) {
+        expect(Uuid.isValidUUID(fromString: r.headers[_requestId]), isTrue);
+      }
+      await _tap(tester, 'Отмена');
+      expect(api.requests.last.path, '$_letter/close');
+      expect(_text(tester), isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      final keys = prefs.getKeys().where((k) => k.startsWith('ai_letter_'));
+      expect(keys, ['ai_letter_server_7_1_21_gis']);
+      expect(prefs.getString(keys.single), _sessionId);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Продолжить диалог с ИИ');
+      expect(api.requests.last.method, 'GET');
+      expect(api.requests.last.path, _letter);
+      expect(body(tester), 'Письмо №3');
+      await _tap(tester, 'История изменений (3)');
+      expect(find.textContaining('Комментарий №1'), findsOneWidget);
+      expect(find.textContaining('Комментарий №2'), findsOneWidget);
+      await _tap(tester, 'v2');
+      await _tap(tester, 'До правки ИИ');
+      expect(body(tester), 'Первая ручная правка');
+      await _tap(tester, 'Вернуть v2 без ручных правок');
+      expect(body(tester), 'Письмо №2');
+      await tester.enterText(editor, 'Итоговое письмо');
+      await _tap(tester, _accept);
+      expect(api.requests.last.path, '$_letter/close');
+      expect(_text(tester), 'Итоговое письмо');
+      expect(_autoSend(tester), isFalse);
+      for (final r in api.requests) {
+        expect(r.headers['Cache-Control'], 'no-store');
+        expect(r.extra[offlineBypassExtraKey], isTrue);
+        expect(r.extra[offlineNoStoreExtraKey], isTrue);
+        expect(r.extra[offlineSkipFallbackExtraKey], isTrue);
+        expect(r.extra[retrySkipExtraKey], isTrue);
+      }
+    });
+
+    testWidgets('Таймаут сохраняет текст и ключ повтора генерации и правки', (
+      tester,
+    ) async {
+      final api = _LetterApi()..timeout = true;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      final generation = api.requests.last;
+      await _tap(tester, 'Повторить');
+      expect(
+        api.requests.last.headers[_requestId],
+        generation.headers[_requestId],
+      );
+      await tester.enterText(editor, 'Новая версия');
+      api.timeout = true;
+      await _tap(tester, 'Короче');
+      expect(body(tester), 'Новая версия');
+      expect(find.textContaining('Сервис не успел ответить'), findsOneWidget);
+      final previous = api.requests.last;
+      await _tap(tester, 'Повторить');
+      expect(
+        api.requests.last.headers[_requestId],
+        previous.headers[_requestId],
+      );
+      expect(
+        api.requests.last.headers[_verificationHeader],
+        isNot(previous.headers[_verificationHeader]),
+      );
+      expect(api.requests.last.data, previous.data);
+      expect(body(tester), 'Письмо №2');
+      api.timeout = true;
+      await tester.enterText(editor, 'Сохранить даже после обновления');
+      await _tap(tester, 'Мягче');
+      final retry = api.requests.last;
+      await _tap(tester, 'Обновить историю');
+      expect(body(tester), 'Сохранить даже после обновления');
+      await _tap(tester, 'Доработать');
+      expect(api.requests.last.headers[_requestId], retry.headers[_requestId]);
+      expect(body(tester), 'Письмо №3');
+      await _tap(tester, 'Отмена');
+    });
+
+    testWidgets(
+      'Отмена, блокировка повторной отправки и правки во время генерации',
+      (tester) async {
+        final api = _LetterApi();
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        api.wait = Completer<void>();
+        await tester.ensureVisible(find.text('Мягче'));
+        await tester.tap(find.text('Мягче'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        final pending = api.requests.last;
+        expect(pending.path, '$_letter/refine');
+        expect(tester.widget<SwitchListTile>(mode).onChanged, isNull);
+        expect(find.text('ИИ дорабатывает письмо…'), findsOneWidget);
+        expect(
+          tester
+              .widget<ActionChip>(find.widgetWithText(ActionChip, 'Короче'))
+              .onPressed,
+          isNull,
+        );
+        expect(find.text(_accept), findsNothing);
+        await tester.ensureVisible(find.text('Остановить'));
+        await tester.tap(find.text('Остановить'));
+        api.wait!.complete();
+        await _settle(tester);
+        expect(pending.cancelToken?.isCancelled, isTrue);
+        expect(body(tester), 'Письмо №1');
+        expect(find.text('Запрос отменён.'), findsOneWidget);
+        api.wait = Completer<void>();
+        await tester.ensureVisible(find.text('Повторить'));
+        await tester.tap(find.text('Повторить'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(
+          api.requests.last.headers[_requestId],
+          pending.headers[_requestId],
+        );
+        await tester.enterText(editor, 'Правка во время генерации');
+        api.wait!.complete();
+        await _settle(tester);
+        expect(body(tester), 'Правка во время генерации');
+        await _tap(tester, 'v2');
+        expect(body(tester), 'Письмо №2');
+        await _tap(tester, 'v1');
+        expect(body(tester), 'Правка во время генерации');
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets(
+      'Проверка Google при доработке использует идентификатор нового запроса',
+      (tester) async {
+        final api = _LetterApi();
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        api.wait = Completer<void>();
+        await tester.ensureVisible(find.text('Короче'));
+        await tester.tap(find.text('Короче'));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await pumpVerificationUntil(
+          tester,
+          () => find.text('Проверка Google').evaluate().isNotEmpty,
+        );
+        final request = api.requests.firstWhere(
+          (r) => r.path == '$_letter/refine',
+        );
+        expect(api.requests.last.path, _verification);
+        expect(
+          api.requests.last.data,
+          containsPair('request_id', request.headers[_verificationHeader]),
+        );
+        api.wait!.complete();
+        await _settle(tester);
+        expect(body(tester), 'Письмо №2');
+        expect(find.text('Проверка Google'), findsNothing);
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets(
+      'Конфликт версий загружает историю и оставляет ручную правку доступной',
+      (tester) async {
+        final api = _LetterApi();
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        await tester.enterText(editor, 'Моя правка');
+        api.history.add({
+          ...api.history.single,
+          'version': 2,
+          'letter_text': 'Другой ответ',
+        });
+        await _tap(tester, 'Мягче');
+        expect(body(tester), 'Моя правка');
+        expect(find.text('Обновите историю'), findsOneWidget);
+        await _tap(tester, 'Обновить историю');
+        expect(body(tester), 'Другой ответ');
+        await _tap(tester, 'v1');
+        expect(body(tester), 'Моя правка');
+        await _tap(tester, 'Доработать');
+        expect(api.requests.last.data, containsPair('expected_version', 2));
+        expect(body(tester), 'Письмо №3');
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets(
+      'Авто с ответом другого провайдера сохраняет одноразовый сценарий',
+      (tester) async {
+        final api = _LetterApi()
+          ..settings['default_provider'] = 'auto'
+          ..settings['fallback_order'] = ['groq', 'google_chromium']
+          ..fallback = true;
+        await _open(tester, server: api);
+        await _insert(tester);
+        expect(api.requests.last.path, _letters);
+        expect(_text(tester), _draft);
+        expect(api.history, isEmpty);
+      },
+    );
+  });
+
   testWidgets(
     'Перерисовка в одной ревизии сохраняет жест и не разрешает второе нажатие',
     (tester) async {
@@ -484,6 +977,8 @@ void main() {
       expect(api.requests.first.headers, isNot(contains(_verificationHeader)));
       expect(draft.receiveTimeout, const Duration(seconds: 70));
       expect((draft.data as Map)['provider'], 'google_chromium');
+      expect(draft.data, isNot(contains('ai_mode')));
+      expect(_key('incident_ai_google_mode'), findsNothing);
 
       final image = _key('incident_ai_verification_image');
       await tester.pump(const Duration(seconds: 1));

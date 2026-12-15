@@ -98,6 +98,7 @@ class _WhatsappBroadcastScreenState
   final TextEditingController _debtMaxCtrl = TextEditingController();
   Timer? _searchDebounce;
 
+  bool _mobileFiltersExpanded = false;
   bool _onlyWithPhone = true;
   bool _onlyDebtors = false;
   bool _onlyNotSentThisMonth = false;
@@ -912,8 +913,8 @@ class _WhatsappBroadcastScreenState
             final candidates = page.items.where((item) =>
                 (item.rawAccountPhone ?? '').trim().isEmpty &&
                 (item.phoneSource == 'resident' || item.phoneSource == 'dossier')).length;
-            estimate = 'В проверенной выборке из ${page.items.length} ЛС найдено возможных '
-                'привязок: $candidates. Это предварительная оценка.';
+            estimate = 'Проверено ${page.items.length} из ${page.total} ЛС с телефоном. '
+                'Возможных привязок: $candidates. Это предварительная оценка.';
           }
         } on DioException catch (error) {
           if (error.response?.statusCode != 403) rethrow;
@@ -1144,7 +1145,8 @@ class _WhatsappBroadcastScreenState
                 ? 'Снимем отметку с этого ЛС и всех ЛС за пределами страницы. '
                     'Останется ${loaded.length} ЛС. Точное число получателей покажет предпросмотр.'
                 : 'Отметка будет снята с этого ЛС и со всех ЛС за пределами страницы ($unseen). '
-                    'Останется ${loaded.length} из $_eligibleCount.'),
+                    'Останется ${loaded.length} из $_eligibleCount ЛС.'
+                    '${_needsPhonePreview ? " Точное число получателей покажет предпросмотр." : ""}'),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
               FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Оставить ${loaded.length}')),
@@ -1584,40 +1586,14 @@ class _WhatsappBroadcastScreenState
 
               // ── Нативный iOS 26 переключатель вкладок ──
               Padding(
+                key: const ValueKey('wa_tabs'),
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: MediaQuery.sizeOf(context).width < 520
-                    ? Column(
-                        children: [
-                          for (final offset in [0, 2])
-                            Row(
-                              children: [
-                                for (final tab in tabs.entries.skip(offset).take(2))
-                                  Expanded(
-                                    child: Semantics(
-                                      selected: _activeTab == tab.key,
-                                      child: TextButton(
-                                        style: TextButton.styleFrom(
-                                          backgroundColor: _activeTab == tab.key
-                                              ? _kWaGreen.withAlpha(40) : null,
-                                          padding: const EdgeInsets.symmetric(horizontal: 2),
-                                          minimumSize: const Size(0, 38),
-                                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                        ),
-                                        onPressed: () => selectTab(tab.key),
-                                        child: Text(tab.value, textAlign: TextAlign.center,
-                                            style: const TextStyle(fontSize: 13)),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                        ],
-                      )
-                    : IosSegmentedControl<String>(
-                        segments: tabs,
-                        selected: _activeTab,
-                        onChanged: selectTab,
-                      ),
+                child: IosSegmentedControl<String>(
+                  segments: tabs,
+                  selected: _activeTab,
+                  columns: MediaQuery.sizeOf(context).width < 520 ? 2 : null,
+                  onChanged: selectTab,
+                ),
               ),
 
               Expanded(
@@ -1687,6 +1663,33 @@ class _WhatsappBroadcastScreenState
       }
     }
 
+    final stackAction = MediaQuery.sizeOf(context).width < 520;
+    final action = st?.isReady == true
+        ? OutlinedButton(
+            onPressed: _disconnectWhatsapp,
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              foregroundColor: cs.onSurface.withAlpha(190),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+            child: const Text('Отключить'),
+          )
+        : FilledButton.icon(
+            key: const Key('wa_connect_qr_btn'),
+            onPressed: _openQrConnectSheet,
+            icon: const Icon(Icons.qr_code_2_rounded, size: 17),
+            label: Text(st?.hasQr == true ? 'Показать QR' : 'Подключить'),
+            style: FilledButton.styleFrom(
+              backgroundColor: _kWaDarkGreen,
+              foregroundColor: Colors.white,
+              visualDensity: VisualDensity.compact,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          );
     return IosGlassCard(
       key: const Key('wa_session_card'),
       tintColor: accent,
@@ -1709,8 +1712,8 @@ class _WhatsappBroadcastScreenState
                 const SizedBox(height: 1),
                 Text(
                   subtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                  maxLines: stackAction ? null : 2,
+                  overflow: stackAction ? TextOverflow.clip : TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12,
                     color: cs.onSurface.withAlpha(170),
@@ -1759,38 +1762,14 @@ class _WhatsappBroadcastScreenState
                     ),
                   ),
                 ],
+                if (canCreate && stackAction) action,
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          if (canCreate)
-            if (st?.isReady == true)
-              OutlinedButton(
-                onPressed: _disconnectWhatsapp,
-                style: OutlinedButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  foregroundColor: cs.onSurface.withAlpha(190),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Text('Отключить'),
-              )
-            else
-              FilledButton.icon(
-                key: const Key('wa_connect_qr_btn'),
-                onPressed: _openQrConnectSheet,
-                icon: const Icon(Icons.qr_code_2_rounded, size: 17),
-                label: Text(st?.hasQr == true ? 'Показать QR' : 'Подключить'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: _kWaDarkGreen,
-                  foregroundColor: Colors.white,
-                  visualDensity: VisualDensity.compact,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
+          if (canCreate && !stackAction) ...[
+            const SizedBox(width: 8),
+            action,
+          ],
         ],
       ),
     );
@@ -1907,6 +1886,13 @@ class _WhatsappBroadcastScreenState
     final items = page?.items ?? const [];
     final totalWithPhone = page?.withPhoneCount ?? 0;
     final compact = MediaQuery.sizeOf(context).width < 620;
+    final hasSelection = canCreate && !_selectAllFiltered && _selectedAccounts.isNotEmpty;
+    final clearSelection = TextButton(
+      key: const Key('wa_clear_selection_btn'),
+      onPressed: () => setState(() => _selectedAccounts.clear()),
+      style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+      child: const Text('Снять'),
+    );
     final hidden = _hiddenSelection;
     final successClr = _waSuccessColor(context);
     final infoClr = _waInfoColor(context);
@@ -1922,15 +1908,17 @@ class _WhatsappBroadcastScreenState
                 child: _buildSessionBanner(canCreate: canCreate),
               ),
             ),
-          if (compact && canCreate && (page == null || _hasInvalidDebtRange))
-            SliverToBoxAdapter(child: _phoneSyncButton()),
           // ── Блок фильтров (объекты + диапазон долга + телефон + поиск) ──
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: compact
                   ? ExpansionTile(
-                      key: const PageStorageKey('wa_mobile_filters'),
+                      // У полей ввода собственные позиции прокрутки. Ключ
+                      // PageStorage у родителя подменял их смещения флагом bool.
+                      key: const ValueKey('wa_mobile_filters'),
+                      initiallyExpanded: _mobileFiltersExpanded,
+                      onExpansionChanged: (open) => _mobileFiltersExpanded = open,
                       leading: const Icon(Icons.tune_rounded),
                       title: Text(_hasActiveRecipientFilters ? 'Фильтры применены' : 'Поиск и фильтры'),
                       children: [_buildFiltersCard()],
@@ -1939,6 +1927,10 @@ class _WhatsappBroadcastScreenState
             ),
           ),
 
+          // При вводе «до» промежуточное значение может быть меньше «от».
+          // Меняем только содержимое ниже фильтров, чтобы поле не теряло фокус.
+          if (compact && canCreate && (page == null || _hasInvalidDebtRange))
+            SliverToBoxAdapter(child: _phoneSyncButton()),
           // ── Панель выбора + сводка по найденным ──
           if (page != null && !_hasInvalidDebtRange)
             SliverToBoxAdapter(
@@ -2028,17 +2020,7 @@ class _WhatsappBroadcastScreenState
                                 ],
                               ),
                             ),
-                            if (!_selectAllFiltered &&
-                                _selectedAccounts.isNotEmpty)
-                              TextButton(
-                                key: const Key('wa_clear_selection_btn'),
-                                onPressed: () =>
-                                    setState(() => _selectedAccounts.clear()),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                ),
-                                child: const Text('Снять'),
-                              ),
+                            if (!compact && hasSelection) clearSelection,
                             Switch.adaptive(
                               key: const Key('wa_select_all_switch'),
                               value: _selectAllFiltered && _eligibleCount > 0,
@@ -2049,7 +2031,8 @@ class _WhatsappBroadcastScreenState
                             ),
                           ],
                         ),
-                      if (canCreate && !_selectAllFiltered && _selectedAccounts.isNotEmpty)
+                      if (compact && hasSelection) clearSelection,
+                      if (hasSelection)
                         TextButton.icon(
                           key: const Key('wa_review_selected_btn'),
                           onPressed: _recipientsLoading ? null : () => _reviewSelected(),
@@ -2082,6 +2065,7 @@ class _WhatsappBroadcastScreenState
                             IosStatusPill(
                               label:
                                   'Долг: ${formatRub(page.totalDebt)} (${page.debtorsCount})',
+                              maxLines: null,
                               icon: Icons.account_balance_wallet_rounded,
                               color: AppTheme.red(context),
                             ),
@@ -2808,7 +2792,7 @@ class _WhatsappBroadcastScreenState
                                       fontWeight: FontWeight.w700,
                                       fontSize: 14,
                                     ),
-                                    maxLines: 1,
+                                    maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
@@ -3363,28 +3347,36 @@ class _WhatsappBroadcastScreenState
       return const Center(child: CircularProgressIndicator());
     }
     if (_campaignsError != null && _campaigns.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.error_outline_rounded,
-        iconColor: AppTheme.red(context),
-        title: 'Ошибка загрузки',
-        subtitle: _campaignsError!,
-        action: FilledButton.icon(
-          onPressed: _loadCampaigns,
-          icon: const Icon(Icons.refresh_rounded, size: 18),
-          label: const Text('Повторить'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.error_outline_rounded,
+            iconColor: AppTheme.red(context),
+            title: 'Ошибка загрузки',
+            subtitle: _campaignsError!,
+            action: FilledButton.icon(
+              onPressed: _loadCampaigns,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Повторить'),
+            ),
+          ),
         ),
       );
     }
     if (_campaigns.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.mark_chat_read_outlined,
-        iconColor: _kWaDarkGreen,
-        title: 'Рассылок пока нет',
-        subtitle:
-            'Перейдите во вкладку «Получатели», настройте фильтр и запустите первую WhatsApp-рассылку.',
-        action: FilledButton.tonal(
-          onPressed: () => setState(() => _activeTab = 'recipients'),
-          child: const Text('Перейти к получателям'),
+      return Center(
+        child: SingleChildScrollView(
+          child: IosEmptyState(
+            icon: Icons.mark_chat_read_outlined,
+            iconColor: _kWaDarkGreen,
+            title: 'Рассылок пока нет',
+            subtitle:
+                'Перейдите во вкладку «Получатели», настройте фильтр и запустите первую WhatsApp-рассылку.',
+            action: FilledButton.tonal(
+              onPressed: () => setState(() => _activeTab = 'recipients'),
+              child: const Text('Перейти к получателям'),
+            ),
+          ),
         ),
       );
     }
@@ -6829,7 +6821,6 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                 forceGreeting: _useGreeting,
                 expectedGisPolicyVersion: _policy.version,
                 allowGisOwnerMatchWithoutConsent: _gisOverride,
-                sampleLimit: 3,
               );
       if (!mounted || version != _previewVersion || !_sameSession) return;
       // Старый сервер не возвращал ни версию настройки, ни токен.
@@ -7057,13 +7048,13 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             _preview == null
                                 ? widget.expectedRecipientsCount == null
                                     ? 'Число получателей покажет предпросмотр'
-                                    : '${widget.filterDescription} · ${widget.expectedRecipientsCount} Л/С'
-                                : '${widget.filterDescription} · $totalRecipients адр.',
+                                    : '${widget.expectedRecipientsCount} Л/С · ${widget.filterDescription}'
+                                : 'Получателей: $totalRecipients · ${widget.filterDescription}',
                             style: TextStyle(
                               fontSize: 12,
                               color: cs.onSurface.withAlpha(160),
                             ),
-                            maxLines: 1,
+                            maxLines: MediaQuery.sizeOf(context).height < 460 ? 1 : 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ],
@@ -7318,8 +7309,9 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                       minLines: 4,
                       onChanged: (_) => _onTemplateChanged(),
                       decoration: InputDecoration(
-                        labelText:
-                            'Основное сообщение (*жирный*, {Вариант 1|Вариант 2})',
+                        labelText: 'Основное сообщение',
+                        helperText: '*жирный*, {Вариант 1|Вариант 2}',
+                        helperMaxLines: 3,
                         alignLabelWithHint: true,
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(14),
@@ -7470,8 +7462,9 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                 minLines: 3,
                                 onChanged: (_) => _onTemplateChanged(),
                                 decoration: InputDecoration(
-                                  labelText:
-                                      'Шаг 1: приветствие для новых (строго без ссылок)',
+                                  labelText: 'Шаг 1. Приветствие',
+                                  helperText: 'Для новых контактов. Не добавляйте ссылки.',
+                                  helperMaxLines: 3,
                                   alignLabelWithHint: true,
                                   isDense: true,
                                   border: OutlineInputBorder(
@@ -7900,7 +7893,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                         padding: EdgeInsets.all(16),
                         child: Center(child: CircularProgressIndicator()),
                       )
-                    else if (_preview != null && _preview!.samples.isNotEmpty)
+                    else if (_preview != null && _preview!.samples.isNotEmpty) ...[
+                      if (_preview!.samples.length < totalRecipients)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            'Показано ${_preview!.samples.length} из $totalRecipients получателей',
+                            style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(170)),
+                          ),
+                        ),
                       ..._preview!.samples.map((s) {
                         // Старые серверы присылали и исключённые номера.
                         if (s.waUnsubscribed ||
@@ -8000,6 +8001,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                           ),
                         );
                       }),
+                    ],
 
                     if (_error != null) ...[
                       const SizedBox(height: 8),

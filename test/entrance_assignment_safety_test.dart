@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/gis_details_models.dart';
@@ -7,6 +8,8 @@ import 'package:teploservice_flutter/screens/entrance_assignment_screen.dart';
 import 'package:teploservice_flutter/screens/house_structure_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/utils/app_theme.dart';
+
 import 'offline/fake_adapter.dart';
 
 class _Permissions extends PermissionStateNotifier {
@@ -79,6 +82,7 @@ void main() {
           permissionStateProvider.overrideWith(_Permissions.new),
         ],
         child: MaterialApp(
+          theme: AppTheme.lightTheme,
           home: Builder(
             builder: (context) => Scaffold(
               body: TextButton(
@@ -122,6 +126,42 @@ void main() {
     expect(tester.getTopLeft(find.text(address)), initial);
     expect(find.text('Подъезды и лифты'), findsOneWidget);
   });
+
+  for (final width in [320.0, 390.0]) {
+    testWidgets('Адрес и подписи полей при масштабе 125% на $width', (
+      tester,
+    ) async {
+      tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      const fullAddress = '$address, строение 25Б';
+      await start(
+        tester,
+        const HouseStructureScreen(locationId: 42, houseName: fullAddress),
+        width: width,
+      );
+      final label = find.text(fullAddress);
+      final initial = tester.getRect(label);
+      expect(
+        tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+        isFalse,
+      );
+      await tester.tap(find.byTooltip('Добавить'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Квартиры по подъездам').last);
+      await tester.pumpAndSettle();
+      await tap(tester, 'Разбить поровну');
+      expect(tester.getRect(label), initial);
+      for (final text in ['Подъезд', 'с кв.', 'по кв.']) {
+        final fieldLabel = find.text(text).first;
+        expect(
+          tester.renderObject<RenderParagraph>(fieldLabel).didExceedMaxLines,
+          isFalse,
+        );
+        expect(tester.getRect(fieldLabel).top, greaterThan(initial.bottom));
+        expect(tester.getRect(fieldLabel).bottom, lessThan(568));
+      }
+    });
+  }
 
   testWidgets('Неполная строка не игнорируется, предыдущие итоги исчезают', (
     tester,

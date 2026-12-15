@@ -396,8 +396,6 @@ class _WebSocketDiagnosticsSheetState
                     fontWeight: FontWeight.w700,
                     letterSpacing: -0.25,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(width: 6),
@@ -1196,12 +1194,14 @@ class _SectionTitle extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
         children: [
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.2,
+          Flexible(
+            child: Text(
+              title,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -1365,31 +1365,25 @@ class _OnlineUserCard extends StatelessWidget {
                         fontSize: 14.5,
                         fontWeight: FontWeight.w700,
                       ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                     if (subtitleParts.isNotEmpty) ...[
                       const SizedBox(height: 2),
                       Text(
                         subtitleParts.join(' · '),
                         style: TextStyle(fontSize: 12, color: subtleText),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
-                    if (conn.roleLabel.isNotEmpty &&
-                        MediaQuery.sizeOf(context).width < 420) ...[
+                    if (conn.roleLabel.isNotEmpty) ...[
                       const SizedBox(height: 5),
-                      IosStatusPill(label: conn.roleLabel, color: roleColor),
+                      IosStatusPill(
+                        label: conn.roleLabel,
+                        color: roleColor,
+                        maxLines: null,
+                      ),
                     ],
                   ],
                 ),
               ),
-              if (conn.roleLabel.isNotEmpty &&
-                  MediaQuery.sizeOf(context).width >= 420) ...[
-                const SizedBox(width: 8),
-                IosStatusPill(label: conn.roleLabel, color: roleColor),
-              ],
             ],
           ),
           if (conn.devices.isNotEmpty) ...[

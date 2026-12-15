@@ -427,6 +427,7 @@ class IosSearchBar extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode? focusNode;
   final String hintText;
+  final Color? hintColor;
   final double height;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onClear;
@@ -437,6 +438,7 @@ class IosSearchBar extends StatelessWidget {
     required this.controller,
     this.focusNode,
     this.hintText = 'Поиск...',
+    this.hintColor,
     this.height = 44,
     this.onChanged,
     this.onClear,
@@ -472,7 +474,7 @@ class IosSearchBar extends StatelessWidget {
         decoration: InputDecoration(
           filled: false,
           hintText: hintText,
-          hintStyle: TextStyle(color: onSurface.withAlpha(110), fontSize: fontSize),
+          hintStyle: TextStyle(color: hintColor ?? onSurface.withAlpha(110), fontSize: fontSize),
           prefixIcon: Icon(
             Icons.search_rounded,
             color: onSurface.withAlpha(125),
@@ -508,40 +510,137 @@ class IosSearchBar extends StatelessWidget {
 }
 
 /// Нативный iOS Segmented Control (плавная таблетка-переключатель).
-class IosSegmentedControl<T> extends StatelessWidget {
+class IosSegmentedControl<T> extends StatefulWidget {
   final Map<T, String> segments;
   final T selected;
   final ValueChanged<T> onChanged;
+  final int? columns;
 
   const IosSegmentedControl({
     super.key,
     required this.segments,
     required this.selected,
     required this.onChanged,
-  });
+    this.columns,
+  }) : assert(columns == null || columns > 0);
+
+  @override
+  State<IosSegmentedControl<T>> createState() => _IosSegmentedControlState<T>();
+}
+
+class _IosSegmentedControlState<T> extends State<IosSegmentedControl<T>> {
+  final _nodes = <T, FocusNode>{};
+
+  @override
+  void didUpdateWidget(IosSegmentedControl<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _nodes.removeWhere((key, node) {
+      if (widget.segments.containsKey(key)) return false;
+      node.dispose();
+      return true;
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final node in _nodes.values) {
+      node.dispose();
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-
-    final entries = segments.entries.toList();
-    final selectedIndex = entries.indexWhere((e) => e.key == selected);
-    final accent = AppTheme.accent(context);
+    final entries = widget.segments.entries.toList();
+    final selectedIndex = entries.indexWhere((e) => e.key == widget.selected);
+    final columns = widget.columns ?? entries.length;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
 
     void selectStep(int delta) {
       if (entries.isEmpty) return;
-      final base = selectedIndex < 0 ? 0 : selectedIndex;
-      final next = (base + delta).clamp(0, entries.length - 1);
-      if (entries[next].key != selected) {
-        onChanged(entries[next].key);
-      }
+      final next = (selectedIndex < 0 ? 0 : selectedIndex) + delta;
+      if (next < 0 || next >= entries.length) return;
+      final key = entries[next].key;
+      _nodes[key]!.requestFocus();
+      widget.onChanged(key);
+    }
+
+    Widget segment(MapEntry<T, String> entry) {
+      final isSelected = entry.key == widget.selected;
+      final node = _nodes.putIfAbsent(entry.key, FocusNode.new);
+      return Expanded(
+        child: ExcludeFocusTraversal(
+          excluding: selectedIndex >= 0 && !isSelected,
+          child: Semantics(
+            button: true,
+            selected: isSelected,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                color: isSelected
+                    ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(9),
+                border: isSelected && isDark
+                    ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
+                    : null,
+                boxShadow: isSelected && !isDark
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withAlpha(18),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  focusNode: node,
+                  borderRadius: BorderRadius.circular(9),
+                  focusColor: AppTheme.accent(context).withAlpha(isDark ? 65 : 42),
+                  hoverColor: onSurface.withAlpha(14),
+                  onTap: () {
+                    node.requestFocus();
+                    widget.onChanged(entry.key);
+                  },
+                  child: Container(
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        entry.value,
+                        maxLines: 1,
+                        style: TextStyle(
+                          color: isSelected ? onSurface : onSurface.withAlpha(145),
+                          fontSize: 13,
+                          fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
     }
 
     return CallbackShortcuts(
       bindings: {
-        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => selectStep(-1),
-        const SingleActivator(LogicalKeyboardKey.arrowRight): () => selectStep(1),
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () => selectStep(rtl ? 1 : -1),
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () => selectStep(rtl ? -1 : 1),
+        if (columns < entries.length) ...{
+          const SingleActivator(LogicalKeyboardKey.arrowUp): () => selectStep(-columns),
+          const SingleActivator(LogicalKeyboardKey.arrowDown): () => selectStep(columns),
+        },
       },
       child: Container(
         padding: const EdgeInsets.all(3),
@@ -553,63 +652,17 @@ class IosSegmentedControl<T> extends StatelessWidget {
             width: 0.7,
           ),
         ),
-        child: Row(
-          children: entries.map((entry) {
-            final isSelected = entry.key == selected;
-            return Expanded(
-              child: Semantics(
-                button: true,
-                selected: isSelected,
-                label: entry.value,
-                child: Material(
-                  type: MaterialType.transparency,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(9),
-                    focusColor: accent.withAlpha(isDark ? 65 : 42),
-                    hoverColor: onSurface.withAlpha(14),
-                    onTap: () => onChanged(entry.key),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? (isDark ? AppTheme.quaternaryDarkBackground : Colors.white)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(9),
-                        border: isSelected && isDark
-                            ? Border.all(color: Colors.white.withAlpha(24), width: 0.75)
-                            : null,
-                        boxShadow: isSelected && !isDark
-                            ? [
-                                BoxShadow(
-                                  color: Colors.black.withAlpha(18),
-                                  blurRadius: 4,
-                                  offset: const Offset(0, 1),
-                                ),
-                              ]
-                            : null,
-                      ),
-                      alignment: Alignment.center,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          entry.value,
-                          maxLines: 1,
-                          style: TextStyle(
-                            color: isSelected ? onSurface : onSurface.withAlpha(145),
-                            fontSize: 13,
-                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var start = 0; start < entries.length; start += columns)
+              Row(
+                children: [
+                  for (final entry in entries.skip(start).take(columns))
+                    segment(entry),
+                ],
               ),
-            );
-          }).toList(),
+          ],
         ),
       ),
     );
@@ -741,6 +794,7 @@ class IosStatusPill extends StatelessWidget {
   final Color color;
   final IconData? icon;
   final bool showDot;
+  final int? maxLines;
 
   const IosStatusPill({
     super.key,
@@ -748,6 +802,7 @@ class IosStatusPill extends StatelessWidget {
     required this.color,
     this.icon,
     this.showDot = false,
+    this.maxLines = 1,
   });
 
   @override
@@ -777,8 +832,8 @@ class IosStatusPill extends StatelessWidget {
           Flexible(
             child: Text(
               label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+              maxLines: maxLines,
+              overflow: maxLines == null ? TextOverflow.clip : TextOverflow.ellipsis,
               style: TextStyle(
                 color: color,
                 fontSize: 12,
@@ -798,6 +853,7 @@ class IosEmptyState extends StatelessWidget {
   final Color? iconColor;
   final String title;
   final String? subtitle;
+  final Color? subtitleColor;
   final Widget? action;
 
   const IosEmptyState({
@@ -806,6 +862,7 @@ class IosEmptyState extends StatelessWidget {
     this.iconColor,
     required this.title,
     this.subtitle,
+    this.subtitleColor,
     this.action,
   });
 
@@ -845,7 +902,7 @@ class IosEmptyState extends StatelessWidget {
                   subtitle!,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: onSurface.withAlpha(140),
+                    color: subtitleColor ?? onSurface.withAlpha(140),
                     fontSize: 13.5,
                     height: 1.4,
                   ),

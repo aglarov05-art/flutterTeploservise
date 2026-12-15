@@ -160,7 +160,9 @@ async function main() {
       await fill('Название организации', 'PWA Test');
       await fill('Адрес сервера', url);
       await click('Сохранить и подключиться');
-      await click('PWA Test');
+      // Saving selects the server. Its row is now a group with its own actions menu.
+      await page.getByRole('group', { name: /^PWA Test .*Активен$/ }).waitFor();
+      await click(/^Закрыть$/);
       await page.waitForTimeout(580);
       await login(process.env.PWA_LOGIN);
       console.log('Login submitted to the private server');
@@ -225,6 +227,10 @@ async function main() {
         await login(username);
       };
       await checkMap(marker, 1, other);
+      // Switching users cancels the previous operator's offline download.
+      // Verify A's account and document before switching to the empty B tenant.
+      await waitForBootstrap();
+      console.log('PASS: bootstrap delivered the test account and its payment document');
       if (process.env.PWA_TRACE_SYNC) console.log('Switch A to B');
       await switchAccount(process.env.PWA_OTHER_LOGIN);
       await checkMap(other, 2, marker);
@@ -250,10 +256,7 @@ async function main() {
       assert.equal(paths.filter(p => p === '200 /api/v1/auth/login').length, 3);
       assert.deepEqual(paths.filter(p => p.startsWith('401 ')), []);
       console.log('PASS: A → B → A in one window, correct houses, boiler and incident counts');
-      // Accounts are committed before the next section (payment documents).
       // Only the subsequent cold, offline start may open the accounts screen.
-      await waitForBootstrap();
-      console.log('PASS: bootstrap delivered the test account and its payment document');
     } else {
       await page.getByRole('group', { name: /автономно|Нет интернета/ }).first().waitFor();
       assert.equal(paths.length, 0);

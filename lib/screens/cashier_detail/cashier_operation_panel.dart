@@ -1143,6 +1143,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     );
   }
 
+  ButtonStyle _segmentStyle(BuildContext context) => SegmentedButton.styleFrom(
+        selectedBackgroundColor: Theme.of(context).colorScheme.secondary,
+        selectedForegroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+      );
+
   Widget _buildPayForm(
     BuildContext context,
     Color accent,
@@ -1157,14 +1163,16 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SegmentedButton<CashierPaySubMode>(
+          style: _segmentStyle(context),
+          showSelectedIcon: false,
           segments: const [
             ButtonSegment(
               value: CashierPaySubMode.smart,
-              label: Text('Одной суммой', style: TextStyle(fontSize: 12)),
+              label: Text('Одной суммой', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
             ),
             ButtonSegment(
               value: CashierPaySubMode.byService,
-              label: Text('По услуге', style: TextStyle(fontSize: 12)),
+              label: Text('По услуге', textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
             ),
             ButtonSegment(
               value: CashierPaySubMode.manual,
@@ -1247,7 +1255,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
               labelText: 'Сумма оплаты (₽)',
-              hintText: debt > 0 ? debt.toStringAsFixed(2) : '0.00',
+              hintText: formatMoneyNumber(debt > 0 ? debt : 0),
               suffixText: '₽',
               errorText: _amountFieldError,
               isDense: true,
@@ -1432,6 +1440,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         _serviceDropdown(),
         const SizedBox(height: 8),
         SegmentedButton<bool>(
+          style: _segmentStyle(context),
           segments: const [
             ButtonSegment(value: true, label: Text('− Списание', style: TextStyle(fontSize: 12))),
             ButtonSegment(value: false, label: Text('+ Доначисление', style: TextStyle(fontSize: 12))),
@@ -1588,6 +1597,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ),
         SegmentedButton<String>(
           key: const Key('cashier_undo_redo_target_toggle'),
+          style: _segmentStyle(context),
           segments: const [
             ButtonSegment(value: 'undo', label: Text('Предпросмотр Undo', style: TextStyle(fontSize: 11.5))),
             ButtonSegment(value: 'redo', label: Text('Предпросмотр Redo', style: TextStyle(fontSize: 11.5))),

@@ -1776,7 +1776,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _reportLayout(
       heading: _reportHeader(
         'Список неплательщиков',
-        subtitle: '${_formatPeriodString(targetPeriod)} • $totalDebtors ${pluralRu(totalDebtors, 'должник', 'должника', 'должников')}'
+        subtitle: '${_formatPeriodString(targetPeriod)} • ${pluralRu(totalDebtors, 'должник', 'должника', 'должников')}'
             '${isOpenPeriod ? (_debtorsOnlyOverdue ? ' (только просрочка)' : ' (вкл. текущий)') : ''}',
       ),
       paginated: true,
@@ -1844,7 +1844,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
-                                    color: summarySidCount > 0 ? AppTheme.red(context) : theme.colorScheme.onSurfaceVariant,
+                                    color: summarySidCount > 0 ? _reportTextColor(AppTheme.red(context)) : theme.colorScheme.onSurfaceVariant,
                                   ),
                                 ),
                               ],
@@ -2020,8 +2020,6 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                     Text(
                                       '$address • ЛС: $accountNumber',
                                       style: TextStyle(fontSize: 10.5, color: theme.colorScheme.onSurfaceVariant),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                     ),
                                     const SizedBox(height: 5),
                                     Wrap(
@@ -2053,7 +2051,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 children: [
                                   Text(
                                     fmtRub(overdueOnly ? overdue : debt),
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: severityColor),
+                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: _reportTextColor(severityColor)),
                                   ),
                                   if (isOpenPeriod && (debt - overdue).abs() > 0.005)
                                     Text(
@@ -2067,7 +2065,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                   if (paid > 0.005)
                                     Text(
                                       'опл. +${fmtRub(paid)}',
-                                      style: TextStyle(fontSize: 10, color: AppTheme.green(context), fontWeight: FontWeight.w600),
+                                      style: TextStyle(fontSize: 10, color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.w600),
                                     ),
                                 ],
                               ),
@@ -2112,7 +2110,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
 
     return _reportLayout(
       heading: _reportHeader('Сводка по домам',
-          subtitle: '${_activePeriodLabel()} • ${allHouses.length} групп, $totalAccounts Л/С'),
+          subtitle: '${_activePeriodLabel()} • ${pluralRu(allHouses.length, 'группа', 'группы', 'групп')}, $totalAccounts Л/С'),
       summary: [
         // Итоги
         Container(
@@ -2165,6 +2163,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           child: IosSearchBar(
             controller: _houseSummarySearchController,
             hintText: 'Поиск по дому',
+            hintColor: theme.colorScheme.onSurfaceVariant,
             onChanged: (_) => _scheduleSearch('house_summary'),
           ),
         ),
@@ -2262,16 +2261,16 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                               Row(
                                 children: [
                                   Expanded(child: Column(children: [
-                                    Text(fmtRub(charged), style: TextStyle(color: AppTheme.accent(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    const Text('Начислено', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                                    Text(fmtRub(charged), style: TextStyle(color: _reportTextColor(AppTheme.accent(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                    Text('Начислено', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text(fmtRub(paid), style: TextStyle(color: AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    const Text('Поступило', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                                    Text(fmtRub(paid), style: TextStyle(color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                    Text('Поступило', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
                                   ])),
                                   Expanded(child: Column(children: [
-                                    Text(fmtRub(debt), style: TextStyle(color: debt > 0 ? AppTheme.red(context) : AppTheme.green(context), fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                    const Text('Валовой долг', style: TextStyle(fontSize: 10, color: Colors.grey)),
+                                    Text(fmtRub(debt), style: TextStyle(color: _reportTextColor(debt > 0 ? AppTheme.red(context) : AppTheme.green(context)), fontWeight: FontWeight.bold, fontSize: 12.5)),
+                                    Text('Валовой долг', style: TextStyle(fontSize: 10, color: theme.colorScheme.onSurfaceVariant)),
                                   ])),
                                 ],
                               ),
@@ -2293,7 +2292,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                   ),
                                   const SizedBox(width: 8),
                                   Text('${collection.toStringAsFixed(1)}%',
-                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: collectionColor)),
+                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _reportTextColor(collectionColor))),
                                 ],
                               ),
                             ],
@@ -2306,14 +2305,12 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     );
   }
 
+  // Акцентные цвета темы рассчитаны на значки и диаграммы. Для мелкого
+  // текста усиливаем контраст с фоном сводки и тонированных карточек.
   Color _reportTextColor(Color color) {
-    if (Theme.of(context).brightness == Brightness.dark) {
-      if (color == Colors.deepPurple || color == AppTheme.systemPurple) {
-        return Colors.deepPurple.shade100;
-      }
-      if (color == AppTheme.systemIndigo) return Colors.indigo.shade100;
-    }
-    return color;
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    return Color.lerp(color, theme.colorScheme.onSurface, dark ? .40 : .48)!;
   }
 
   Widget _badge(String text, Color color) {
@@ -2393,7 +2390,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _reportLayout(
       heading: _reportHeader(
         'Помесячная динамика',
-        subtitle: '${_activePeriodLabel()} • ${periods.length} '
+        subtitle: '${_activePeriodLabel()} • '
             '${pluralRu(periods.length, 'период', 'периода', 'периодов')}'
             '${closedPeriods.length < periods.length ? ' · закрыто ${closedPeriods.length}' : ''}'
             ' · взвешенная собираемость',
@@ -2492,7 +2489,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 if (isOpenMonth) ...[
                                   _badge('Открыт', AppTheme.orange(context)),
                                 ],
-                                Text('$count Л/С', style: const TextStyle(fontSize: 11, color: Colors.grey)),
+                                Text('$count Л/С', style: TextStyle(fontSize: 11, color: theme.colorScheme.onSurfaceVariant)),
                                 _badge(
                                   'Долг ${debtDelta >= 0 ? "+" : "−"}${fmtRub(debtDelta.abs())}',
                                   deltaGood ? AppTheme.green(context) : AppTheme.red(context),
@@ -2524,7 +2521,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 ),
                                 const SizedBox(width: 8),
                                 SizedBox(width: 106, child: Text(fmtRub(charged), textAlign: TextAlign.right,
-                                    style: TextStyle(fontSize: 10.5, color: AppTheme.accent(context), fontWeight: FontWeight.w600))),
+                                    style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.accent(context)), fontWeight: FontWeight.w600))),
                               ],
                             ),
                             const SizedBox(height: 4),
@@ -2544,14 +2541,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 ),
                                 const SizedBox(width: 8),
                                 SizedBox(width: 106, child: Text(fmtRub(paid), textAlign: TextAlign.right,
-                                    style: TextStyle(fontSize: 10.5, color: AppTheme.green(context), fontWeight: FontWeight.w600))),
+                                    style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.w600))),
                               ],
                             ),
                             if (recalc.abs() > 0.005) ...[
                               const SizedBox(height: 3),
                               Text(
                                 'Перерасчёт: ${recalc >= 0 ? "+" : "−"}${fmtRub(recalc.abs())}',
-                                style: TextStyle(fontSize: 10.5, color: AppTheme.orange(context)),
+                                style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.orange(context))),
                               ),
                             ],
                             const SizedBox(height: 10),
@@ -2615,7 +2612,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                     style: TextStyle(
                                       fontSize: 11,
                                       fontWeight: FontWeight.w700,
-                                      color: grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context),
+                                      color: _reportTextColor(grossDebt > 0 ? AppTheme.red(context) : AppTheme.green(context)),
                                     ),
                                   ),
                                 ),
@@ -2633,7 +2630,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
-                                  color: AppTheme.red(context).withAlpha(210),
+                                  color: _reportTextColor(AppTheme.red(context)),
                                 ),
                               ),
                             ],
@@ -2793,7 +2790,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _reportLayout(
       heading: _reportHeader(
         'Реестр квитанций',
-        subtitle: '${_activePeriodLabel()} • $totalMatched ${pluralRu(totalMatched, 'документ', 'документа', 'документов')}',
+        subtitle: '${_activePeriodLabel()} • ${pluralRu(totalMatched, 'документ', 'документа', 'документов')}',
       ),
       paginated: true,
       filterNote: [
@@ -3074,7 +3071,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _reportLayout(
       heading: _reportHeader(
         'Статистика льгот',
-        subtitle: '${_activePeriodLabel()} • Всего: $totalPeople льготников • Ср. скидка: ${avgDiscount.toStringAsFixed(1)}%'
+        subtitle: '${_activePeriodLabel()} • Всего: ${pluralRu(totalPeople, 'льготник', 'льготника', 'льготников')} • Ср. скидка: ${avgDiscount.toStringAsFixed(1)}%'
             '${totalDiscountRub > 0.005 ? ' • Оценка: ${fmtRub(totalDiscountRub)}/мес' : ''}',
       ),
       summary: [
@@ -3103,12 +3100,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                     padding: const EdgeInsets.all(16),
                     child: IosEmptyState(
                       icon: Icons.card_giftcard_outlined,
-                      title: _scope.locationId == null && _scope.boilerHouseId == null
-                          ? 'Льготники не заведены'
-                          : 'Нет активных льгот',
-                      subtitle: '${_scope.label} · ${_scope.balanceDescription}. '
-                          'Активных льгот по этим условиям нет.',
+                      title: 'Нет активных льгот',
+                      subtitle: '${_scope.label} · ${_scope.balanceDescription}',
+                      subtitleColor: theme.colorScheme.onSurfaceVariant,
                       action: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: Colors.blue.shade800,
+                          foregroundColor: Colors.white,
+                        ),
                         onPressed: () {
                           Navigator.push(
                             context,
@@ -3146,7 +3145,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                                 Expanded(child: Text(catLabel, style: const TextStyle(fontWeight: FontWeight.bold))),
                                 IosStatusPill(
                                   label: '$cnt чел. (${share.toStringAsFixed(0)}%)',
-                                  color: AppTheme.systemPurple,
+                                  color: _reportTextColor(AppTheme.systemPurple),
                                 ),
                               ],
                             ),
@@ -3167,9 +3166,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                               runSpacing: 4,
                               children: [
                                 Text('Средняя скидка: ${avgCat.toStringAsFixed(1)}%',
-                                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                                    style: TextStyle(fontSize: 12, color: theme.colorScheme.onSurfaceVariant)),
                                 Text('≈ ${fmtRub(rub)} / мес.',
-                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppTheme.green(context))),
+                                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _reportTextColor(AppTheme.green(context)))),
                               ],
                             ),
                           ],
@@ -3198,9 +3197,9 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 Text('${(b['discount_percent'] as num?)?.toStringAsFixed(0) ?? 0}%',
-                                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: AppTheme.systemPurple)),
+                                    style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: _reportTextColor(AppTheme.systemPurple))),
                                 Text('≈ ${fmtRub(estRub)}',
-                                    style: TextStyle(fontSize: 10.5, color: AppTheme.green(context), fontWeight: FontWeight.w600)),
+                                    style: TextStyle(fontSize: 10.5, color: _reportTextColor(AppTheme.green(context)), fontWeight: FontWeight.w600)),
                               ],
                             ),
                           ),
@@ -3223,7 +3222,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       children: [
         Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: foreground)),
         const SizedBox(height: 2),
-        Text(label, style: TextStyle(fontSize: 11, color: foreground.withAlpha(225))),
+        Text(label, style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant)),
       ],
     );
   }
@@ -3427,7 +3426,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _paginatedTable(
       ttf: ttf,
       title: title,
-      subtitle: '${_formatPeriodString(targetPeriod)} • $_selectedLocationName • ${debtors.length} должников'
+      subtitle: '${_formatPeriodString(targetPeriod)} • $_selectedLocationName • ${pluralRu(debtors.length, 'должник', 'должника', 'должников')}'
           '${useOverdue ? ' (только просрочка)' : ''}'
           '${filterLabel != null ? ' • Фильтр: $filterLabel' : ''}',
       summaryLines: summaryLines,
@@ -3491,7 +3490,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _paginatedTable(
       ttf: ttf,
       title: title,
-      subtitle: '${_activePeriodLabel()} • $_selectedLocationName • ${houses.length} групп',
+      subtitle: '${_activePeriodLabel()} • $_selectedLocationName • ${pluralRu(houses.length, 'группа', 'группы', 'групп')}',
       headers: ['#', 'Дом', 'Л/С', 'Опл.', 'Охват%', 'Тек.сб%', 'Прит.%', 'Хрон. долг, %', 'Валовой долг', 'Сальдо на конец'],
       columnWidths: {
         0: const pw.FixedColumnWidth(20),
@@ -3683,7 +3682,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     return _paginatedTable(
       ttf: ttf,
       title: title,
-      subtitle: '${_activePeriodLabel()} • $_selectedLocationName • ${docs.length} ${pluralRu(docs.length, 'документ', 'документа', 'документов')}$filterSuffix',
+      subtitle: '${_activePeriodLabel()} • $_selectedLocationName • ${pluralRu(docs.length, 'документ', 'документа', 'документов')}$filterSuffix',
       summaryLines: _rangeMode
           ? ['Итоговое сальдо каждого Л/С взято на начало первой и конец последней квитанции выборки.']
           : null,
