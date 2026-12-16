@@ -25,6 +25,7 @@ import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_kvit_checklist_card.dart';
 import '../widgets/gis_preflight_card.dart';
 import '../widgets/controlled_dialog.dart';
+import '../widgets/gis_appeal_sync.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../widgets/meters/meter_help_sheet.dart';
@@ -322,9 +323,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
         case 'appeals':
           // Период обязателен: оператор выгружает ответы «с какого по
           // какой месяц», как и просит портал.
+          final appealSync = GisAppealSync(ref);
           final range = await pickGisAppealsExportRange(context);
-          if (range == null) {
-            if (mounted) setState(() => _busyKind = null);
+          if (range == null || !appealSync.allowed(PermissionKey.dataExport)) {
             return;
           }
           markedAnswers = range.markSent;
@@ -334,6 +335,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             onlyUnsent: range.onlyUnsent,
             markSent: range.markSent,
           );
+          if (!appealSync.allowed(PermissionKey.dataExport)) return;
+          appealSync.afterExport(result, marked: range.markSent);
           break;
         case 'works':
           result = await service.exportWorks();

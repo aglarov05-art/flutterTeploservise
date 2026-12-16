@@ -78,7 +78,7 @@ void main() {
     gisAppealNumber: 'ГИС-143',
     gisAddress: 'ул. Садовая, 9',
     gisPremisesNumber: '16',
-    gisAppealDate: '2026-12-12',
+    gisAppealDate: DateTime(2026, 12, 12, 9, 15).toUtc().toIso8601String(),
     gisDueDate: '20.12.2026',
     gisText: 'В квартире холодно. Просим проверить систему отопления.',
     gisAnswerText: 'Запланирован выезд бригады.',
@@ -136,7 +136,9 @@ void main() {
         'Карточка инцидента №42',
         'В работе',
         'Высокая',
-        '13.12.2026 10:30',
+        'Регистрация в ГИС 12.12.2026 09:15',
+        'Срок ответа 22.12.2026 09:15',
+        'Срок из файла ГИС 20.12.2026',
         'Проверка отопления',
         'Согласовать время',
         'Ответственный Петров П. С.',
@@ -305,6 +307,9 @@ void main() {
       );
       expect(font.text, contains('Стр. 1 из 1'));
       expect(font.text, contains('Проверка отопления во втором подъезде'));
+      expect(font.text, contains('12.12.2026 09:15'));
+      expect(font.text, contains('Ответ до 22.12.2026 09:15'));
+      expect(font.text, isNot(contains('13.12.2026 10:30')));
       expect(font.text, contains('ул. Садовая, 9'));
       expect(font.text, contains('Без названия'));
       for (final excluded in [
@@ -315,6 +320,27 @@ void main() {
       ]) {
         expect(font.text, isNot(contains(excluded)));
       }
+    },
+  );
+
+  test(
+    'В PDF выгруженный ответ без подтверждения ГИС остаётся просроченным',
+    () async {
+      final uploaded = IncidentResponse(
+        id: 8,
+        gisAppealGuid: 'test',
+        gisAppealDate: DateTime(2026, 12, 4, 14, 30).toUtc().toIso8601String(),
+        gisAnswerAt: '2026-12-07T08:30:00Z',
+        status: IncidentStatus.resolved,
+      );
+      await IncidentPrintPdf.buildPdfBytes(
+        incidents: [uploaded],
+        generatedAt: generatedAt,
+        fontOverride: font,
+      );
+      expect(font.text, contains('Ответ просрочен'));
+      expect(font.text, contains('Проверьте отправку'));
+      expect(font.text, contains('Срок ответа 14.12.2026 14:30'));
     },
   );
 

@@ -60,7 +60,7 @@ final class IncidentFormControllerProvider
 }
 
 String _$incidentFormControllerHash() =>
-    r'19f2cbbf401519aee7350e1decf9a4047c2e2fbe';
+    r'0ae7e785b72e1b45f6ca8e168164e14239e42e22';
 
 final class IncidentFormControllerFamily extends $Family
     with

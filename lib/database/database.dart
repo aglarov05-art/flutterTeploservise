@@ -198,6 +198,7 @@ class Incidents extends Table {
   TextColumn get gisAppealStatus => text().nullable()();
   TextColumn get gisText => text().nullable()();
   TextColumn get gisDueDate => text().nullable()();
+  BoolColumn get gisAnswerNotRequired => boolean().withDefault(const Constant(false))();
   TextColumn get gisCollective => text().nullable()();
   // Ответ оператора
   TextColumn get gisAnswerText => text().nullable()();
@@ -1027,7 +1028,8 @@ class AppDatabase extends _$AppDatabase {
   // 35: суммы допуслуг и версия ПД, индексы для офлайн-запросов и очередей.
   // 36: привязка ЛС и снимок досудебного уведомления в ответе ГИС ЖКХ.
   // 37: редактирование комментариев чата (updated_at) и дефолт gis_answer_mark_done=true.
-  int get schemaVersion => 37;
+  // 38: отметка ГИС «Ответ не требуется». Остальные данные и очереди сохраняются.
+  int get schemaVersion => 38;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

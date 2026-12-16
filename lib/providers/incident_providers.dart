@@ -13,6 +13,7 @@ import '../services/tenant_service.dart';
 
 import '../services/user_service.dart';
 import '../models/user_role.dart';
+import '../utils/gis_appeal_time.dart';
 import '../utils/incident_service_impact.dart';
 
 part 'incident_providers.g.dart';
@@ -24,6 +25,7 @@ enum IncidentTelemetryFilter { all, confirmed, notConfirmed, relapse }
 class IncidentFilterState {
   final IncidentQuickFilter quickFilter;
   final IncidentPeriod period;
+  final bool overdueOnly;
   final String searchQuery;
   final bool? stoppedHotWater;
   final bool? stoppedHeating;
@@ -32,6 +34,7 @@ class IncidentFilterState {
   IncidentFilterState({
     this.quickFilter = IncidentQuickFilter.active,
     this.period = IncidentPeriod.allTime,
+    this.overdueOnly = false,
     this.searchQuery = '',
     this.stoppedHotWater,
     this.stoppedHeating,
@@ -41,6 +44,7 @@ class IncidentFilterState {
   IncidentFilterState copyWith({
     IncidentQuickFilter? quickFilter,
     IncidentPeriod? period,
+    bool? overdueOnly,
     String? searchQuery,
     bool? stoppedHotWater,
     bool? stoppedHeating,
@@ -49,6 +53,7 @@ class IncidentFilterState {
     return IncidentFilterState(
       quickFilter: quickFilter ?? this.quickFilter,
       period: period ?? this.period,
+      overdueOnly: overdueOnly ?? this.overdueOnly,
       searchQuery: searchQuery ?? this.searchQuery,
       stoppedHotWater: stoppedHotWater ?? this.stoppedHotWater,
       stoppedHeating: stoppedHeating ?? this.stoppedHeating,
@@ -65,12 +70,15 @@ class IncidentFilter extends _$IncidentFilter {
     return IncidentFilterState();
   }
 
-  void setQuickFilter(IncidentQuickFilter filter) => state = state.copyWith(quickFilter: filter);
+  void setQuickFilter(IncidentQuickFilter filter) =>
+      state = state.copyWith(quickFilter: filter, overdueOnly: false);
+  void setOverdueOnly(bool value) => state = state.copyWith(overdueOnly: value);
   void setPeriod(IncidentPeriod period) => state = state.copyWith(period: period);
   void updateSearchQuery(String query) => state = state.copyWith(searchQuery: query);
   void setTelemetryFilter(IncidentTelemetryFilter filter) =>
       state = state.copyWith(telemetryFilter: filter);
   void setStoppedHotWater(bool? value) => state = IncidentFilterState(
+        overdueOnly: state.overdueOnly,
         quickFilter: state.quickFilter,
         period: state.period,
         searchQuery: state.searchQuery,
@@ -79,6 +87,7 @@ class IncidentFilter extends _$IncidentFilter {
         telemetryFilter: state.telemetryFilter,
       );
   void setStoppedHeating(bool? value) => state = IncidentFilterState(
+        overdueOnly: state.overdueOnly,
         quickFilter: state.quickFilter,
         period: state.period,
         searchQuery: state.searchQuery,
@@ -273,13 +282,19 @@ IncidentViewModel _createViewModel(
     }
   }
 
-  // 3. Timestamp — используем startedAt для начала, createdAt как fallback
+  // 3. В старом кэше startedAt у обращений равен дате импорта.
   final startRaw = inc.startedAt ?? inc.createdAt;
-  final startDt = startRaw != null && startRaw.isNotEmpty ? DateTime.tryParse(startRaw)?.toLocal() : null;
-  final startStr = startDt != null ? '${startDt.day.toString().padLeft(2, '0')}.${startDt.month.toString().padLeft(2, '0')}.${startDt.year} ${startDt.hour.toString().padLeft(2, '0')}:${startDt.minute.toString().padLeft(2, '0')}' : startRaw ?? '';
+  final startDt = inc.isGisAppeal
+      ? inc.gisRegisteredAt
+      : DateTime.tryParse(startRaw ?? '')?.toLocal();
+  late final startStr = startDt != null ? '${startDt.day.toString().padLeft(2, '0')}.${startDt.month.toString().padLeft(2, '0')}.${startDt.year} ${startDt.hour.toString().padLeft(2, '0')}:${startDt.minute.toString().padLeft(2, '0')}' : startRaw ?? '';
   
   String formattedTimestamp;
-  if (inc.isScheduledLocal) {
+  if (inc.isGisAppeal) {
+    formattedTimestamp = startDt == null
+        ? 'Дата регистрации в ГИС не указана'
+        : 'Регистрация в ГИС · ${gisAppealTime(startDt)}';
+  } else if (inc.isScheduledLocal) {
     // Запланированный инцидент — показываем время старта
     if (inc.finishedAt != null) {
       final endDt = DateTime.tryParse(inc.finishedAt!)?.toLocal();
@@ -510,6 +525,8 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
               false;
           final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
               (inc.description?.toLowerCase().contains(query) ?? false) ||
+              (inc.gisAppealNumber?.toLowerCase().contains(query) ?? false) ||
+              (inc.gisAddress?.toLowerCase().contains(query) ?? false) ||
               (hasRso &&
                   (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false)) ||
               matchesHouses ||
@@ -518,12 +535,13 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
         }
       }
 
+      if (filter.overdueOnly && !inc.isOverdue) return false;
+
       // 2. Quick Filter
       if (filter.quickFilter == IncidentQuickFilter.active) {
-        if (inc.status?.name.toLowerCase().contains('resolved') ?? false) return false;
-        if (inc.status?.name.toLowerCase().contains('closed') ?? false) return false;
+        if (inc.isDoneInJournal) return false;
       } else if (filter.quickFilter == IncidentQuickFilter.completed) {
-        if (inc.status != IncidentStatus.resolved && inc.status != IncidentStatus.closed) return false;
+        if (!inc.isDoneInJournal) return false;
       } else if (filter.quickFilter == IncidentQuickFilter.assignedToMe) {
         if (currentUserId != null && inc.assignedTo != currentUserId) return false;
       }
@@ -531,7 +549,10 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
       // 3. Period (Simplified)
       if (filter.period != IncidentPeriod.allTime) {
         final now = DateTime.now();
-        final incidentDate = inc.createdAt != null && inc.createdAt!.isNotEmpty ? DateTime.tryParse(inc.createdAt!)?.toLocal() : null;
+        final incidentDate = inc.isGisAppeal
+            ? inc.gisRegisteredAt
+            : DateTime.tryParse(inc.createdAt ?? '')?.toLocal();
+        if (inc.isGisAppeal && incidentDate == null) return false;
         if (incidentDate != null) {
           if (filter.period == IncidentPeriod.today) {
             final startOfDay = DateTime(now.year, now.month, now.day);

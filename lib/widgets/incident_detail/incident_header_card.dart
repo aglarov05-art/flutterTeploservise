@@ -5,8 +5,10 @@ import '../../models/incident_models.dart';
 import '../../models/user_role.dart';
 import '../../services/user_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/gis_appeal_time.dart';
 import '../../utils/incident_service_impact.dart';
 import '../base_card.dart';
+import '../gis_appeal_deadline.dart';
 import '../ios_ui.dart';
 import '../user_profile_sheet.dart';
 
@@ -120,16 +122,20 @@ class IncidentHeaderCard extends ConsumerWidget {
     final isClosed = incident.status == IncidentStatus.resolved ||
         incident.status == IncidentStatus.closed;
     final isActive = !isScheduled && !isClosed;
-    final isOverdue = isActive && incident.isOverdue;
+    final toggleLabel = incident.isGisAppeal
+        ? (isActive ? 'Закрыть в Teplo4' : 'Возобновить в Teplo4')
+        : (isActive ? 'Закрыть инцидент' : 'Открыть повторно');
+    final isOverdue = !isScheduled && incident.isOverdue;
+    final gisBadge = gisJournalBadge(context, incident);
 
-    final statusColor = isScheduled ? indigo : (isActive ? red : green);
-    final statusLabel = isScheduled
+    final statusColor = gisBadge?.$2 ?? (isScheduled ? indigo : (isActive ? red : green));
+    final statusLabel = gisBadge?.$1 ?? (isScheduled
         ? 'Запланирован'
         : (incident.status == IncidentStatus.inProgress
             ? 'В работе'
             : (isActive
                 ? 'Активен'
-                : (incident.status == IncidentStatus.closed ? 'Закрыт' : 'Решён')));
+                : (incident.status == IncidentStatus.closed ? 'Закрыт' : 'Решён'))));
 
     // Серьёзность
     final (String, Color)? sevBadge = switch (incidentSeverityCode(incident.severity)) {
@@ -149,15 +155,18 @@ class IncidentHeaderCard extends ConsumerWidget {
     final stopHeating = showRsoDetails && outage.heatingStopped;
 
     // Временная шкала (.toLocal())
-    final createdStr = _formatDate(incident.createdAt);
-    final startedStr = _formatDate(incident.startedAt);
-    final finishedStr = _formatDate(incident.finishedAt);
+    final registered = incident.gisRegisteredAt;
+    final createdStr = incident.isGisAppeal
+        ? (registered == null ? 'Дата не указана' : gisAppealTime(registered))
+        : _formatDate(incident.createdAt);
+    final startedStr = incident.isGisAppeal ? null : _formatDate(incident.startedAt);
+    final finishedStr = incident.isGisAppeal ? null : _formatDate(incident.finishedAt);
     final resolvedStr = _formatDate(incident.resolvedAt);
 
     final timelineItems = <_TimelineEntry>[
       if (createdStr != null)
         _TimelineEntry(
-          label: 'Создан',
+          label: incident.isGisAppeal ? 'Регистрация в ГИС' : 'Создан',
           value: createdStr,
           icon: Icons.add_circle_outline_rounded,
         ),
@@ -170,10 +179,10 @@ class IncidentHeaderCard extends ConsumerWidget {
         ),
       if (isClosed && resolvedStr != null)
         _TimelineEntry(
-          label: 'Решён',
+          label: incident.isGisAppeal ? 'Закрыт в приложении' : 'Решён',
           value: resolvedStr,
           icon: Icons.check_circle_outline_rounded,
-          color: green,
+          color: incident.needsGisReply ? cs.onSurfaceVariant : green,
         )
       else if (finishedStr != null)
         _TimelineEntry(
@@ -225,7 +234,7 @@ class IncidentHeaderCard extends ConsumerWidget {
             width: 4,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: isOverdue ? orange : statusColor,
+                color: isOverdue && !incident.isGisAppeal ? orange : statusColor,
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(AppTheme.cardCornerRadius),
                   bottomLeft: Radius.circular(AppTheme.cardCornerRadius),
@@ -268,13 +277,18 @@ class IncidentHeaderCard extends ConsumerWidget {
                           color: sevBadge.$2,
                           icon: Icons.priority_high_rounded,
                         ),
-                      if (isOverdue)
+                      if (isOverdue && !incident.isGisAppeal)
                         IosStatusPill(
                           label: 'Просрочен',
                           color: orange,
                           icon: Icons.warning_amber_rounded,
                         ),
-                      if (incident.autoResolveOnFinish && !isClosed)
+                      if (incident.isGisAppeal && incident.gisAnswerNotRequired)
+                        IosStatusPill(
+                          label: 'Ответ не требуется',
+                          color: cs.onSurfaceVariant,
+                        ),
+                      if (incident.autoResolveOnFinish && !isClosed && !incident.isGisAppeal)
                         IosStatusPill(
                           label: 'Автозакрытие',
                           color: indigo,
@@ -290,6 +304,10 @@ class IncidentHeaderCard extends ConsumerWidget {
                   ),
                   const SizedBox(height: 12),
 
+                  if (incident.needsGisReply) ...[
+                    GisAppealDeadline(incident: incident),
+                    const SizedBox(height: 12),
+                  ],
                   // ── Заголовок ──
                   SelectableText(
                     incident.title ?? 'Без названия',
@@ -357,28 +375,29 @@ class IncidentHeaderCard extends ConsumerWidget {
                                     color: item.color ?? cs.onSurfaceVariant,
                                   ),
                                   const SizedBox(width: 6),
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        item.label,
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w500,
-                                          color: cs.onSurfaceVariant,
+                                  Flexible(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          item.label,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w500,
+                                            color: cs.onSurfaceVariant,
+                                          ),
                                         ),
-                                      ),
-                                      Text(
-                                        item.value,
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: item.color ?? cs.onSurface,
+                                        Text(
+                                          item.value,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: item.color ?? cs.onSurface,
+                                          ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -583,11 +602,7 @@ class IncidentHeaderCard extends ConsumerWidget {
                                     size: 18,
                                   ),
                             label: Text(
-                              isScheduled
-                                  ? 'Ожидает старта'
-                                  : (isActive
-                                      ? 'Закрыть инцидент'
-                                      : 'Открыть повторно'),
+                              isScheduled ? 'Ожидает старта' : toggleLabel,
                               textAlign: TextAlign.center,
                             ),
                           ),

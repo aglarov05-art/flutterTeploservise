@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dio/dio.dart' show InterceptorsWrapper, Response;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -89,13 +90,26 @@ void main() {
     addTearDown(tester.view.reset);
     read = _Read();
     chat = _Chat(messages);
-    final api = FakeAdapter()
-      ..on(
-        'GET',
-        '/api/v1/incidents/42/attachments',
-        (_) => const FakeReply(200, []),
-      );
-    final dio = fakeDio(api);
+    // В Chrome поток ответа адаптера не завершается внутри pumpAndSettle.
+    // Для чата достаточно готового списка документов соседнего блока.
+    final dio = fakeDio(FakeAdapter());
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          if (request.method == 'GET' &&
+              request.path == '/incidents/42/attachments') {
+            return handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: const [],
+              ),
+            );
+          }
+          handler.next(request);
+        },
+      ),
+    );
     addTearDown(dio.close);
     await tester.pumpWidget(
       ProviderScope(
@@ -130,6 +144,7 @@ void main() {
             42,
           ).overrideWithBuild((_, _) async => []),
           isOfflineProvider.overrideWithValue(false),
+          chatFreshnessProvider(42).overrideWith((_) async => null),
           unreadCountsProvider.overrideWith(() => read),
           incidentChatProvider(42).overrideWith(() => chat),
         ],

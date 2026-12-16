@@ -74,11 +74,16 @@ class IncidentFormController extends _$IncidentFormController {
         stopHotWater: initialIncident.resourceHotWaterStopped == 1,
         stopHeating: initialIncident.resourceHeatingStopped == 1,
         affectedHouseIds: initialIncident.affectedHouseIds?.toSet() ?? {},
-        createdAt: DateTime.tryParse(initialIncident.createdAt ?? '') ?? DateTime.now(),
+        createdAt: initialIncident.gisRegisteredAt ??
+            DateTime.tryParse(initialIncident.createdAt ?? '') ?? DateTime.now(),
         resolvedAt: DateTime.tryParse(initialIncident.resolvedAt ?? ''),
-        startedAt: DateTime.tryParse(initialIncident.startedAt ?? ''),
-        finishedAt: DateTime.tryParse(initialIncident.finishedAt ?? ''),
-        autoResolveOnFinish: initialIncident.autoResolveOnFinish,
+        startedAt: initialIncident.isGisAppeal
+            ? initialIncident.gisRegisteredAt
+            : DateTime.tryParse(initialIncident.startedAt ?? ''),
+        finishedAt: initialIncident.isGisAppeal
+            ? initialIncident.gisReplyDeadline
+            : DateTime.tryParse(initialIncident.finishedAt ?? ''),
+        autoResolveOnFinish: !initialIncident.isGisAppeal && initialIncident.autoResolveOnFinish,
         assignedTo: initialIncident.assignedTo,
         notificationConfig: initialIncident.notificationConfig,
         inactiveBoilers: inactive,
@@ -1362,6 +1367,7 @@ class IncidentFormController extends _$IncidentFormController {
       final hasBoilerHouse = state.boilerHouseId != null;
       if (state.id != null) {
         final orig = initialIncident;
+        final gis = orig?.isGisAppeal == true;
         final segEmpty = !hasBoilerHouse ||
             (state.pipeSegmentId == null &&
                 (state.pipeSegmentLocalUuid == null ||
@@ -1411,11 +1417,11 @@ class IncidentFormController extends _$IncidentFormController {
           affectedHouseDetails: state.affectedHouseIds.map((id) => AffectedHouseCreate(savedLocationId: id)).toList(),
           assignedTo: state.assignedTo,
           notificationConfig: state.notificationConfig,
-          createdAt: state.createdAt.toUtc().toIso8601String(),
+          createdAt: gis ? null : state.createdAt.toUtc().toIso8601String(),
           resolvedAt: state.resolvedAt?.toUtc().toIso8601String(),
-          startedAt: _changedTime(state.startedAt, _savedStart),
-          finishedAt: _changedTime(state.finishedAt, _savedFinish),
-          autoResolveOnFinish: state.autoResolveOnFinish,
+          startedAt: gis ? null : _changedTime(state.startedAt, _savedStart),
+          finishedAt: gis ? null : _changedTime(state.finishedAt, _savedFinish),
+          autoResolveOnFinish: gis ? null : state.autoResolveOnFinish,
           inactiveBoilerNumbers: hasBoilerHouse ? state.inactiveBoilers.toList() : const [],
           supplyFullyStopped: hasBoilerHouse ? state.supplyFullyStopped : false,
           pipeSegmentId: hasBoilerHouse ? state.pipeSegmentId : null,

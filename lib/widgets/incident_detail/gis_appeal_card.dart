@@ -12,6 +12,7 @@ import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/gis_appeal_time.dart';
 import '../incident_ai_reply.dart';
 import '../incident_text_editor.dart';
 import '../ios_ui.dart';
@@ -204,6 +205,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
 
     final serverChanged =
         oldInc.gisAppealStatus != nextInc.gisAppealStatus ||
+        oldInc.gisAppealDate != nextInc.gisAppealDate ||
+        oldInc.gisDueDate != nextInc.gisDueDate ||
+        oldInc.gisAnswerNotRequired != nextInc.gisAnswerNotRequired ||
         oldInc.gisAnswerText != nextInc.gisAnswerText ||
         oldInc.gisAnswerExecutorName != nextInc.gisAnswerExecutorName ||
         oldInc.gisAnswerExecutorGuid != nextInc.gisAnswerExecutorGuid ||
@@ -581,7 +585,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     final theme = Theme.of(context);
     final onSurface = theme.colorScheme.onSurface;
     final inc = _saved;
-    final sent = inc.gisAnswerAt != null && !_dirty;
+    final exported = (inc.gisAnswerAt?.trim().isNotEmpty ?? false) && !_dirty;
     final hasStatus =
         inc.gisAppealStatus != null && inc.gisAppealStatus!.trim().isNotEmpty;
     final metadataRows = _buildMetadataRows(inc);
@@ -612,7 +616,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               ),
             ],
           ),
-          if (hasStatus || sent) ...[
+          if (hasStatus || exported || inc.gisAnswerNotRequired) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 6,
@@ -624,11 +628,19 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                     color: _appealStatusColor(context, inc.gisAppealStatus),
                     showDot: true,
                   ),
-                if (sent)
+                if (inc.gisAnswerNotRequired)
                   IosStatusPill(
-                    label: 'Выгружен ${_date(inc.gisAnswerAt)}',
-                    color: AppTheme.green(context),
-                    icon: Icons.check_circle_rounded,
+                    label: 'Ответ не требуется',
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                if (exported)
+                  IosStatusPill(
+                    label: inc.needsGisReply
+                        ? 'Выгружено ${_date(inc.gisAnswerAt)}. Проверьте отправку'
+                        : 'Выгружено ${_date(inc.gisAnswerAt)}',
+                    maxLines: null,
+                    color: inc.needsGisReply ? AppTheme.orange(context) : AppTheme.green(context),
+                    icon: inc.needsGisReply ? Icons.file_upload_outlined : Icons.check_circle_rounded,
                   ),
               ],
             ),
@@ -677,7 +689,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           // Портал принимает ответ только у обращения в статусе
           // «В работе» или «Исполнено» (INT043021). Предупреждаем
           // здесь, а не после отказа портала.
-          if (!_isAnswerable(inc.gisAppealStatus)) ...[
+          if (inc.needsGisReply && !_isAnswerable(inc.gisAppealStatus)) ...[
             const SizedBox(height: 14),
             IosGlassCard(
               tintColor: AppTheme.orange(context),
@@ -733,7 +745,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final scale = MediaQuery.textScalerOf(context).scale(14.5) / 14.5;
-        if (constraints.maxWidth >= 440 * scale) {
+        // Для длинных подписей оставляем целиком и календарную дату.
+        if (constraints.maxWidth >= 550 * scale) {
           return IosDetailRow(
             icon: icon,
             iconColor: iconColor,
@@ -784,12 +797,31 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         ),
       );
     }
-    if (inc.gisAppealDate != null && inc.gisAppealDate!.isNotEmpty) {
+    final registered = inc.gisRegisteredAt;
+    final deadline = inc.gisReplyDeadline;
+    rows.add(
+      _metadataRow(
+        icon: Icons.event_rounded,
+        label: 'Регистрация в ГИС',
+        value: registered == null ? 'Дата не указана' : gisAppealTime(registered),
+      ),
+    );
+    if (deadline != null) {
       rows.add(
         _metadataRow(
-          icon: Icons.event_rounded,
-          label: 'Дата обращения',
-          value: _date(inc.gisAppealDate),
+          icon: Icons.alarm_rounded,
+          iconColor: inc.isOverdue ? AppTheme.red(context) : AppTheme.accent(context),
+          label: inc.isOverdue ? 'Ответ просрочен' : 'Срок ответа · 10 дней',
+          value: gisAppealTime(deadline),
+        ),
+      );
+    }
+    if (inc.gisDueDate?.trim().isNotEmpty ?? false) {
+      rows.add(
+        _metadataRow(
+          icon: Icons.schedule_rounded,
+          label: 'Срок в файле ГИС',
+          value: inc.gisDueDate!,
         ),
       );
     }
@@ -839,16 +871,6 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           value:
               '${inc.gisAddress}'
               '${(inc.gisPremisesNumber ?? "").isNotEmpty ? ", пом. ${inc.gisPremisesNumber}" : ""}',
-        ),
-      );
-    }
-    if (inc.gisDueDate != null && inc.gisDueDate!.isNotEmpty) {
-      rows.add(
-        _metadataRow(
-          icon: Icons.schedule_rounded,
-          iconColor: AppTheme.orange(context),
-          label: 'Срок исполнения',
-          value: inc.gisDueDate!,
         ),
       );
     }
@@ -1111,8 +1133,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   ),
                 ),
                 subtitle: Text(
-                  'При сохранении непустого ответа инцидент будет решён в приложении. '
-                  'Для закрытия обращения в ГИС ЖКХ нужен импорт ответа на портале.',
+                  _saved.needsGisReply
+                      ? 'После сохранения ответа инцидент закроется в приложении. '
+                          'Срок останется на контроле, пока из ГИС не придёт статус '
+                          '«Исполнено» или «Закрыто».'
+                      : 'После сохранения непустого ответа инцидент закроется в приложении.',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: onSurface.withAlpha(135),

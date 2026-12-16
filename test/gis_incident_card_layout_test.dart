@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -17,6 +18,7 @@ import 'package:teploservice_flutter/screens/incident_list_screen.dart';
 import 'package:teploservice_flutter/screens/incident_detail_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
+import 'package:teploservice_flutter/services/gis_executor_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
@@ -85,7 +87,7 @@ IncidentResponse _incident() => IncidentResponse(
   gisAppealGuid: '15122026-1512-4512-8512-000000000001',
   gisAppealNumber: _number,
   gisAppealStatus: 'В работе',
-  gisAppealDate: '2026-12-15T17:57:00',
+  gisAppealDate: DateTime(2026, 12, 15, 17, 57).toUtc().toIso8601String(),
   gisThemeName: 'Другая тема',
   gisApplicantOrg: 'Учебный заявитель QA1512',
   gisAddress: _address,
@@ -95,6 +97,19 @@ IncidentResponse _incident() => IncidentResponse(
   gisText: _message,
   gisDueDate: _due,
 );
+
+// Тестовый HTTP-адаптер в Chrome завершается через очередь браузера.
+// Даём ей выполняться, пока приложение показывает загрузку вложений.
+Future<void> _settle(WidgetTester tester) async {
+  if (kIsWeb) {
+    for (var frame = 0; frame < 8; frame++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      if (!tester.binding.hasScheduledFrame) break;
+    }
+  }
+  await tester.pumpAndSettle();
+}
 
 void main() {
   late FakeAdapter api;
@@ -106,6 +121,7 @@ void main() {
     bool readOnly = false,
     bool failFirst = false,
     IncidentResponse? record,
+    Stream<IncidentResponse>? updates,
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = size;
@@ -145,6 +161,7 @@ void main() {
       ProviderScope(
         overrides: [
           dioProvider.overrideWithValue(dio),
+          gisExecutorsProvider.overrideWith((_) async => <GisExecutor>[]),
           currentOrganizationProvider.overrideWithBuild((_, _) => 1),
           currentOrganizationFunctionProvider.overrideWithBuild(
             (_, _) => OrganizationFunction.uk,
@@ -154,6 +171,7 @@ void main() {
               isLoaded: true,
               permissions: {
                 PermissionKey.incidentRead: true,
+                PermissionKey.incidentUpdate: !readOnly,
                 PermissionKey.incidentCommentRead: true,
                 PermissionKey.photoCreate: !readOnly,
                 PermissionKey.photoDelete: !readOnly,
@@ -162,7 +180,10 @@ void main() {
           ),
           currentUserIdProvider.overrideWithValue(7),
           usersMapProvider.overrideWithValue(const AsyncData({})),
-          singleIncidentProvider(42).overrideWith((_) => Stream.value(inc)),
+          singleIncidentProvider(42).overrideWith((_) async* {
+            yield inc;
+            if (updates != null) yield* updates;
+          }),
           incidentScheduleManagerProvider.overrideWithValue(_Schedule()),
           allIncidentsProvider.overrideWith((_) => Stream.value([inc])),
           incidentViewModelsProvider.overrideWithValue(AsyncData([vm])),
@@ -185,12 +206,12 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await _settle(tester);
   }
 
   Future<void> show(WidgetTester tester, Finder f) async {
     await Scrollable.ensureVisible(tester.element(f), alignment: 0.5);
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(f.hitTestable(), findsOneWidget);
   }
 
@@ -207,10 +228,11 @@ void main() {
       final marker = find.text('ГИС ЖКХ');
       expect(marker, findsOneWidget);
       fullText(tester, '№ $_number');
-      fullText(tester, 'Срок: $_due');
+      fullText(tester, '25.12.2026 17:57');
+      expect(find.text('Срок: $_due'), findsNothing);
       await show(tester, marker);
       await tester.tap(marker);
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(tester.takeException(), isNull);
       expect(find.byType(IncidentDetailScreen), findsOneWidget);
       expect(find.byType(GisAppealCard), findsOneWidget);
@@ -219,7 +241,7 @@ void main() {
       final jump = find.byKey(const Key('incident_gis_jump'));
       expect(jump.hitTestable(), findsOneWidget);
       await tester.tap(jump);
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(find.text('Обращение ГИС ЖКХ').hitTestable(), findsOneWidget);
 
       const address = '$_address, пом. ТЕСТ-017';
@@ -227,28 +249,37 @@ void main() {
         fullText(tester, text);
         expect(tester.getSize(find.text(text)).width, greaterThan(170));
       }
-      for (final date in ['15.12.2026', _due]) {
+      expect(find.text('Срок в файле ГИС'), findsOneWidget);
+      for (final date in ['15.12.2026 17:57', '25.12.2026 17:57', _due]) {
         final field = find.descendant(
           of: find.byType(GisAppealCard),
           matching: find.text(date),
         );
         await show(tester, field);
         final paragraph = tester.renderObject<RenderParagraph>(field);
-        expect(
-          paragraph.getBoxesForSelection(
-            TextSelection(baseOffset: 0, extentOffset: date.length),
-          ),
-          hasLength(1),
-        );
+        expect(paragraph.didExceedMaxLines, isFalse);
+        // На узком экране время разрешено перенести целиком под датой.
+        for (final part in date.split(' ')) {
+          final start = date.indexOf(part);
+          expect(
+            paragraph.getBoxesForSelection(
+              TextSelection(
+                baseOffset: start,
+                extentOffset: start + part.length,
+              ),
+            ),
+            hasLength(1),
+          );
+        }
       }
       final copy = find.byTooltip('Копировать текст обращения');
       await show(tester, copy);
       await tester.tap(copy);
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(copied, [_message]);
       expect(find.text(_pdf), findsOneWidget);
       await tester.pageBack();
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(find.byType(IncidentListScreen), findsOneWidget);
       expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
     });
@@ -263,16 +294,16 @@ void main() {
         fullText(tester, '1 КБ · 15.12.2026 18:20');
         await show(tester, find.text(_doc));
         await tester.tap(find.text(_doc));
-        await tester.pumpAndSettle();
+        await _settle(tester);
         expect(api.calls, ['GET $_path', 'GET $_path/19/file']);
         expect(find.text('Файл не найден на сервере'), findsOneWidget);
         expect(find.byTooltip('Удалить'), findsNWidgets(2));
         await tester.pump(const Duration(seconds: 5));
-        await tester.pumpAndSettle();
+        await _settle(tester);
         final delete = find.byTooltip('Удалить').last;
         await show(tester, delete);
         await tester.tap(delete);
-        await tester.pumpAndSettle();
+        await _settle(tester);
         expect(find.text('Удалить документ?'), findsOneWidget);
         final confirmText = find.descendant(
           of: find.byType(AlertDialog),
@@ -289,13 +320,104 @@ void main() {
         final cancel = find.text('Отмена');
         await show(tester, cancel);
         await tester.tap(cancel);
-        await tester.pumpAndSettle();
+        await _settle(tester);
         expect(api.calls, ['GET $_path', 'GET $_path/19/file']);
         expect(find.text(_doc), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
   }
+  testWidgets(
+    'Локальное закрытие и выгрузка не прячут просрочку до подтверждения ГИС',
+    (tester) async {
+      final registered = DateTime(2020, 12, 24, 8, 30, 45);
+      await open(
+        tester,
+        const Size(320, 667),
+        record: IncidentResponse(
+          id: 42,
+          title: 'Проверка отопления',
+          createdAt: '2021-01-08T10:10:00',
+          status: IncidentStatus.resolved,
+          gisAppealGuid: 'test',
+          gisAppealDate: registered.toUtc().toIso8601String(),
+          gisAppealStatus: 'В работе',
+          gisAnswerText: 'Черновик',
+          gisAnswerAt: '2021-01-04T11:00:00',
+        ),
+      );
+      final pulse = find.byKey(const Key('gis_reply_overdue_pulse'));
+      expect(find.text('Просрочено: 1'), findsOneWidget);
+      final filter = find.byKey(const Key('incident_overdue_filter'));
+      await tester.tap(filter);
+      await _settle(tester);
+      expect(find.text('Только просроченные · 1'), findsOneWidget);
+      await tester.tap(filter);
+      await _settle(tester);
+      expect(find.text('Просрочено: 1'), findsOneWidget);
+      expect(find.text('Ответ просрочен'), findsOneWidget);
+      expect(find.text('Завершён'), findsNothing);
+      expect(find.text('03.01.2021 08:30:45'), findsOneWidget);
+      expect(find.textContaining('Проверьте отправку'), findsOneWidget);
+      final bounds = tester.getRect(find.byKey(const Key('incident_card_42')));
+      final initial = tester.widget<AnimatedOpacity>(pulse).opacity;
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(tester.widget<AnimatedOpacity>(pulse).opacity, isNot(initial));
+      await tester.pump(const Duration(milliseconds: 140));
+      expect(tester.getRect(find.byKey(const Key('incident_card_42'))), bounds);
+      final marker = find.text('ГИС ЖКХ');
+      await show(tester, marker);
+      await tester.tap(marker);
+      await _settle(tester);
+      expect(pulse, findsOneWidget);
+      expect(find.text('Закрыт'), findsNothing);
+      expect(find.text('Решён'), findsNothing);
+      expect(find.text('Возобновить в Teplo4'), findsOneWidget);
+      expect(find.text('24.12.2020 08:30:45'), findsNWidgets(2));
+      expect(find.text('03.01.2021 08:30:45'), findsNWidgets(2));
+      expect(find.textContaining('08.01.2021'), findsNothing);
+      expect(find.textContaining('Проверьте отправку'), findsNWidgets(2));
+      expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'Повторный импорт обновляет даты и необходимость ответа без переоткрытия',
+    (tester) async {
+      final changes = StreamController<IncidentResponse>();
+      addTearDown(changes.close);
+      await open(tester, const Size(390, 844), updates: changes.stream);
+      await tester.tap(find.text('ГИС ЖКХ'));
+      await _settle(tester);
+      final appeal = find.byType(GisAppealCard);
+      Finder inside(String text) =>
+          find.descendant(of: appeal, matching: find.text(text));
+      expect(inside(_due), findsOneWidget);
+      final record = _incident().toJson();
+      for (final (field, value) in <(String, Object)>[
+        ('gis_due_date', '21.11.2020'),
+        (
+          'gis_appeal_date',
+          DateTime(2020, 11, 6, 12, 49).toUtc().toIso8601String(),
+        ),
+        ('gis_answer_not_required', true),
+      ]) {
+        record[field] = value;
+        changes.add(IncidentResponse.fromJson(record));
+        await _settle(tester);
+        expect(inside('21.11.2020'), findsOneWidget);
+        expect(inside(_due), findsNothing);
+        if (field == 'gis_appeal_date') {
+          expect(inside('16.11.2020 12:49'), findsOneWidget);
+          expect(inside('Ответ просрочен'), findsOneWidget);
+        }
+      }
+      expect(inside('Ответ не требуется'), findsOneWidget);
+      expect(find.text('Ответ просрочен'), findsNothing);
+      expect(find.byKey(const Key('gis_reply_overdue_pulse')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'Обычный инцидент не показывает признак ГИС и переход к обращению',
     (tester) async {
@@ -310,7 +432,7 @@ void main() {
       );
       expect(find.text('ГИС ЖКХ'), findsNothing);
       await tester.tap(find.text('Локальный инцидент'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(find.byType(IncidentDetailScreen), findsOneWidget);
       expect(find.byKey(const Key('incident_gis_jump')), findsNothing);
       expect(find.byType(GisAppealCard), findsNothing);
@@ -330,7 +452,7 @@ void main() {
       final retry = find.text('Повторить');
       await show(tester, retry);
       await tester.tap(retry);
-      await tester.pumpAndSettle();
+      await _settle(tester);
       expect(api.calls, ['GET $_path', 'GET $_path']);
       expect(find.text(_doc), findsOneWidget);
       expect(find.byTooltip('Удалить'), findsNothing);

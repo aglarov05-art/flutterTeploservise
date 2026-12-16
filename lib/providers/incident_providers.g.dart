@@ -41,7 +41,7 @@ final class IncidentFilterProvider
   }
 }
 
-String _$incidentFilterHash() => r'0af2c2db93ecf4a355c66b0efd2ee4dd70826499';
+String _$incidentFilterHash() => r'ee52b9cf58194f0cf2a455fa07ca9b9bd781a49d';
 
 abstract class _$IncidentFilter extends $Notifier<IncidentFilterState> {
   IncidentFilterState build();

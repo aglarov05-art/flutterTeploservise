@@ -755,6 +755,7 @@ class SyncRepository {
         }
 
         final responses = <IncidentResponse>[];
+        var reorder = false;
         for (final row in rows) {
           final inc = row.readTable(_db.incidents);
           final bh = row.readTableOrNull(_db.boilerHouses);
@@ -769,6 +770,33 @@ class SyncRepository {
           );
 
           responses.add(res);
+          if (res.isGisAppeal &&
+              res.gisRegisteredAt?.millisecondsSinceEpoch !=
+                  inc.startedAt?.millisecondsSinceEpoch) {
+            reorder = true;
+          }
+        }
+
+        // До первого обновления старой базы startedAt мог хранить момент
+        // загрузки. Сравниваем с обычными инцидентами по реальному началу.
+        // Для равных дат сохраняем порядок SQL, без даты помещаем в конец.
+        if (reorder) {
+          final order = <int, ({DateTime? time, int index})>{};
+          for (final (index, res) in responses.indexed) {
+            final start = res.isGisAppeal
+                ? res.gisRegisteredAt
+                : rows[index].readTable(_db.incidents).startedAt;
+            order[res.id] = (time: start, index: index);
+          }
+          responses.sort((a, b) {
+            final first = order[a.id]!;
+            final second = order[b.id]!;
+            if ((first.time == null) != (second.time == null)) {
+              return first.time == null ? 1 : -1;
+            }
+            final cmp = second.time?.compareTo(first.time!) ?? 0;
+            return cmp == 0 ? first.index.compareTo(second.index) : cmp;
+          });
         }
         
         stopwatch.stop();
@@ -1046,11 +1074,16 @@ class SyncRepository {
         localPendingAck: const Value(true),
       ));
       if (resume) {
+        // ГИС отсчитывает срок с регистрации, в том числе при возобновлении.
+        final incident = await (_db.select(_db.incidents)
+              ..where((t) => t.backendId.equals(id)))
+            .getSingleOrNull();
+        final gis = incident?.gisAppealGuid?.isNotEmpty ?? false;
         await (_db.update(_db.incidents)..where((t) => t.backendId.equals(id)))
-            .write(const IncidentsCompanion(
-          finishedAt: Value(null),
-          resolvedAt: Value(null),
-          autoResolveOnFinish: Value(false),
+            .write(IncidentsCompanion(
+          finishedAt: gis ? const Value.absent() : const Value(null),
+          resolvedAt: const Value(null),
+          autoResolveOnFinish: const Value(false),
         ));
       }
 
@@ -2626,6 +2659,7 @@ class SyncRepository {
       gisAppealStatus: incident.gisAppealStatus,
       gisText: incident.gisText,
       gisDueDate: incident.gisDueDate,
+      gisAnswerNotRequired: incident.gisAnswerNotRequired,
       gisCollective: incident.gisCollective,
       gisAnswerText: incident.gisAnswerText,
       gisAnswerExecutorGuid: incident.gisAnswerExecutorGuid,
@@ -4269,6 +4303,7 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisAppealStatus: Value(incident.gisAppealStatus),
       gisText: Value(incident.gisText),
       gisDueDate: Value(incident.gisDueDate),
+      gisAnswerNotRequired: Value(incident.gisAnswerNotRequired),
       gisCollective: Value(incident.gisCollective),
       gisAnswerText: Value(incident.gisAnswerText),
       gisAnswerExecutorGuid: Value(incident.gisAnswerExecutorGuid),

@@ -16,6 +16,7 @@ import '../widgets/heating_network/network_map_layers.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_appeal_time.dart';
 import '../utils/incident_types.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/user_service.dart';
@@ -437,6 +438,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     AsyncValue usersAsync,
   ) {
     final compact = MediaQuery.sizeOf(context).width < 440;
+    final gis = widget.initialIncident?.isGisAppeal == true ? widget.initialIncident : null;
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       appBar: AppBar(
@@ -879,133 +881,137 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   error: (err, stack) => Text('Ошибка загрузки пользователей: $err', style: TextStyle(color: AppTheme.red(context))),
                 ),
                 const SizedBox(height: 14),
-                ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
-                  tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  leading: IosSquircleIcon(icon: Icons.calendar_today_rounded, color: AppTheme.accent(context), size: 32),
-                  title: Text('Время создания', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
-                  subtitle: Text(DateFormat('dd.MM.yyyy HH:mm').format(state.createdAt), style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
-                  trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
-                  onTap: () async {
-                    final date = await showDatePicker(
-                      context: context,
-                      initialDate: state.createdAt,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
-                    );
-                    if (date != null && context.mounted) {
-                      final time = await showTimePicker(
-                        context: context,
-                        initialTime: TimeOfDay.fromDateTime(state.createdAt),
-                      );
-                      if (time != null) {
-                        controller.updateCreatedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
-                      }
-                    }
-                  },
-                ),
-                const SizedBox(height: 10),
-                ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
-                  tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  leading: IosSquircleIcon(icon: Icons.play_arrow_rounded, color: AppTheme.orange(context), size: 32),
-                  title: Text('Время начала', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
-                  subtitle: Text(
-                    state.startedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!) : 'Сейчас',
-                    style: TextStyle(
-                      color: state.startedAt != null && state.startedAt!.isAfter(DateTime.now())
-                        ? AppTheme.orange(context)
-                        : Theme.of(context).colorScheme.onSurface,
-                      fontWeight: state.startedAt != null && state.startedAt!.isAfter(DateTime.now())
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    ),
-                  ),
-                  trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
-                  onTap: () async {
-                    final initialDate = state.startedAt ?? DateTime.now();
-                    final date = await showDatePicker(
-                      context: context,
-                      initialDate: initialDate,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
-                    );
-                    if (date != null && context.mounted) {
-                      final time = await showTimePicker(
-                        context: context,
-                        initialTime: TimeOfDay.fromDateTime(initialDate),
-                      );
-                      if (time != null) {
-                        controller.updateStartedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
-                      }
-                    }
-                  },
-                ),
-                const SizedBox(height: 10),
-                ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
-                  tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  leading: const IosSquircleIcon(icon: Icons.timer_off_outlined, color: AppTheme.systemIndigo, size: 32),
-                  title: Text('Время завершения', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
-                  subtitle: Text(
-                    state.finishedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.finishedAt!) : 'Не указано (бессрочный)',
-                    style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500),
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (state.finishedAt != null)
-                        IosCircleIconButton(
-                          icon: Icons.close_rounded,
-                          iconColor: AppTheme.red(context),
-                          size: 28,
-                          iconSize: 16,
-                          tooltip: 'Очистить',
-                          onPressed: () => controller.updateFinishedAt(null),
-                        ),
-                      const SizedBox(width: 4),
-                      Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
-                    ],
-                  ),
-                  onTap: () async {
-                    final initialDate = state.finishedAt ?? state.startedAt?.add(const Duration(hours: 1)) ?? DateTime.now().add(const Duration(hours: 1));
-                    final date = await showDatePicker(
-                      context: context,
-                      initialDate: initialDate,
-                      firstDate: DateTime(2000),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
-                    );
-                    if (date != null && context.mounted) {
-                      final time = await showTimePicker(
-                        context: context,
-                        initialTime: TimeOfDay.fromDateTime(initialDate),
-                      );
-                      if (time != null) {
-                        controller.updateFinishedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
-                      }
-                    }
-                  },
-                ),
-                if (state.finishedAt != null) ...[
-                  const SizedBox(height: 10),
-                  SwitchListTile.adaptive(
+                if (gis != null) ...[
+                  _gisSchedule(context, gis, state),
+                ] else ...[
+                  ListTile(
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
                     tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    title: Text('Авто-завершение по окончании', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14)),
-                    subtitle: Text(
-                      state.autoResolveOnFinish
-                        ? 'Закроется сам ${DateFormat('dd.MM.yyyy в HH:mm').format(state.finishedAt!)}'
-                        : 'Закрыть инцидент придётся вручную',
-                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12),
-                    ),
-                    secondary: IosSquircleIcon(
-                      icon: Icons.check_circle_outline_rounded,
-                      color: state.autoResolveOnFinish ? AppTheme.green(context) : Colors.blueGrey,
-                      size: 32,
-                    ),
-                    value: state.autoResolveOnFinish,
-                    onChanged: (value) => controller.updateAutoResolveOnFinish(value),
+                    leading: IosSquircleIcon(icon: Icons.calendar_today_rounded, color: AppTheme.accent(context), size: 32),
+                    title: Text('Время создания', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    subtitle: Text(DateFormat('dd.MM.yyyy HH:mm').format(state.createdAt), style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500)),
+                    trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
+                    onTap: () async {
+                      final date = await showDatePicker(
+                        context: context,
+                        initialDate: state.createdAt,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (date != null && context.mounted) {
+                        final time = await showTimePicker(
+                          context: context,
+                          initialTime: TimeOfDay.fromDateTime(state.createdAt),
+                        );
+                        if (time != null) {
+                          controller.updateCreatedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                        }
+                      }
+                    },
                   ),
+                  const SizedBox(height: 10),
+                  ListTile(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
+                    tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    leading: IosSquircleIcon(icon: Icons.play_arrow_rounded, color: AppTheme.orange(context), size: 32),
+                    title: Text('Время начала', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    subtitle: Text(
+                      state.startedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.startedAt!) : 'Сейчас',
+                      style: TextStyle(
+                        color: state.startedAt != null && state.startedAt!.isAfter(DateTime.now())
+                          ? AppTheme.orange(context)
+                          : Theme.of(context).colorScheme.onSurface,
+                        fontWeight: state.startedAt != null && state.startedAt!.isAfter(DateTime.now())
+                          ? FontWeight.w700
+                          : FontWeight.w500,
+                      ),
+                    ),
+                    trailing: Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
+                    onTap: () async {
+                      final initialDate = state.startedAt ?? DateTime.now();
+                      final date = await showDatePicker(
+                        context: context,
+                        initialDate: initialDate,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (date != null && context.mounted) {
+                        final time = await showTimePicker(
+                          context: context,
+                          initialTime: TimeOfDay.fromDateTime(initialDate),
+                        );
+                        if (time != null) {
+                          controller.updateStartedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                        }
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  ListTile(
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
+                    tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    leading: const IosSquircleIcon(icon: Icons.timer_off_outlined, color: AppTheme.systemIndigo, size: 32),
+                    title: Text('Время завершения', style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(160), fontSize: 12)),
+                    subtitle: Text(
+                      state.finishedAt != null ? DateFormat('dd.MM.yyyy HH:mm').format(state.finishedAt!) : 'Не указано (бессрочный)',
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontWeight: FontWeight.w500),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (state.finishedAt != null)
+                          IosCircleIconButton(
+                            icon: Icons.close_rounded,
+                            iconColor: AppTheme.red(context),
+                            size: 28,
+                            iconSize: 16,
+                            tooltip: 'Очистить',
+                            onPressed: () => controller.updateFinishedAt(null),
+                          ),
+                        const SizedBox(width: 4),
+                        Icon(Icons.chevron_right_rounded, color: Theme.of(context).colorScheme.onSurface.withAlpha(90), size: 20),
+                      ],
+                    ),
+                    onTap: () async {
+                      final initialDate = state.finishedAt ?? state.startedAt?.add(const Duration(hours: 1)) ?? DateTime.now().add(const Duration(hours: 1));
+                      final date = await showDatePicker(
+                        context: context,
+                        initialDate: initialDate,
+                        firstDate: DateTime(2000),
+                        lastDate: DateTime.now().add(const Duration(days: 365)),
+                      );
+                      if (date != null && context.mounted) {
+                        final time = await showTimePicker(
+                          context: context,
+                          initialTime: TimeOfDay.fromDateTime(initialDate),
+                        );
+                        if (time != null) {
+                          controller.updateFinishedAt(DateTime(date.year, date.month, date.day, time.hour, time.minute));
+                        }
+                      }
+                    },
+                  ),
+                  if (state.finishedAt != null) ...[
+                    const SizedBox(height: 10),
+                    SwitchListTile.adaptive(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),
+                      tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+                      title: Text('Авто-завершение по окончании', style: TextStyle(color: Theme.of(context).colorScheme.onSurface, fontSize: 14)),
+                      subtitle: Text(
+                        state.autoResolveOnFinish
+                          ? 'Закроется сам ${DateFormat('dd.MM.yyyy в HH:mm').format(state.finishedAt!)}'
+                          : 'Закрыть инцидент придётся вручную',
+                        style: TextStyle(color: Theme.of(context).colorScheme.onSurface.withAlpha(140), fontSize: 12),
+                      ),
+                      secondary: IosSquircleIcon(
+                        icon: Icons.check_circle_outline_rounded,
+                        color: state.autoResolveOnFinish ? AppTheme.green(context) : Colors.blueGrey,
+                        size: 32,
+                      ),
+                      value: state.autoResolveOnFinish,
+                      onChanged: (value) => controller.updateAutoResolveOnFinish(value),
+                    ),
+                  ],
                 ],
                 if (state.status == IncidentStatus.resolved || state.status == IncidentStatus.closed) ...[
                   const SizedBox(height: 10),
@@ -1560,6 +1566,42 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
         ],
         Divider(color: AppTheme.glassBorder(context)),
       ],
+    );
+  }
+
+  Widget _gisSchedule(BuildContext context, IncidentResponse incident, IncidentFormState state) {
+    final theme = Theme.of(context);
+    final registered = state.startedAt;
+    final deadline = state.finishedAt;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
+        color: theme.colorScheme.surfaceContainerHighest,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Регистрация в ГИС ЖКХ', style: theme.textTheme.labelMedium),
+          Text(
+            registered == null ? 'Дата не указана в файле' : gisAppealTime(registered),
+            style: theme.textTheme.titleMedium,
+          ),
+          const Divider(height: 22),
+          if (incident.gisAnswerNotRequired)
+            const Text('По отметке ГИС ответ не требуется')
+          else ...[
+            Text('Срок ответа · 10 дней с регистрации', style: theme.textTheme.labelMedium),
+            Text(
+              deadline == null ? 'Срок не рассчитан' : gisAppealTime(deadline),
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: incident.isOverdue ? AppTheme.red(context) : null,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

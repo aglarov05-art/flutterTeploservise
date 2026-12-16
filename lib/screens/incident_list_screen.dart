@@ -19,6 +19,7 @@ import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/offline_write.dart';
 import '../widgets/gis_appeals_actions.dart';
+import '../widgets/gis_appeal_deadline.dart';
 import '../widgets/incident_card.dart';
 import '../widgets/incident_card_settings_sheet.dart';
 import '../widgets/incident_filter_sheet.dart';
@@ -168,6 +169,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         .length;
 
     final activeFiltersCount = (filterState.period != IncidentPeriod.allTime ? 1 : 0) +
+        (filterState.overdueOnly ? 1 : 0) +
         (hasRso && filterState.stoppedHotWater == true ? 1 : 0) +
         (hasRso && filterState.stoppedHeating == true ? 1 : 0) +
         (hasRso && filterState.telemetryFilter != IncidentTelemetryFilter.all ? 1 : 0);
@@ -179,7 +181,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     int myDoneCount = 0;
     int completedCount = 0;
     for (final inc in allRaw) {
-      final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
+      final isDone = inc.isDoneInJournal;
       if (isDone) {
         completedCount++;
       } else if (inc.isScheduledLocal) {
@@ -368,8 +370,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           final searchWidget = IosSearchBar(
             controller: _searchController,
             hintText: createBySearch && width < 400
-                ? 'Тип, дом, описание'
-                : 'Поиск по типу, дому, описанию...',
+                ? 'Тип, адрес, № ГИС'
+                : 'Тип, адрес, описание или номер ГИС',
             height: isDesktopRow ? 42 : 40,
             onChanged: (value) {
               setState(() {});
@@ -504,11 +506,26 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           color: cs.onSurface.withAlpha(155),
           icon: Icons.history_rounded,
         ),
-      if (overdueCount > 0)
-        IosStatusPill(
-          label: 'Просрочено: $overdueCount',
-          color: AppTheme.orange(context),
-          icon: Icons.schedule_rounded,
+      if (overdueCount > 0 || filterState.overdueOnly)
+        Semantics(
+          button: true,
+          selected: filterState.overdueOnly,
+          child: Tooltip(
+            message: filterState.overdueOnly ? 'Снять фильтр просрочки' : 'Показать только просроченные',
+            child: InkWell(
+              key: const Key('incident_overdue_filter'),
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => notifier.setOverdueOnly(!filterState.overdueOnly),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: IosStatusPill(
+                  label: filterState.overdueOnly ? 'Только просроченные · $overdueCount' : 'Просрочено: $overdueCount',
+                  color: AppTheme.red(context),
+                  icon: filterState.overdueOnly ? Icons.close_rounded : Icons.filter_alt_outlined,
+                ),
+              ),
+            ),
+          ),
         ),
       if (unreadIncidents > 0)
         IosStatusPill(
@@ -619,6 +636,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
           onPressed: () {
             _searchController.clear();
             notifier.updateSearchQuery('');
+            notifier.setOverdueOnly(false);
             notifier.setPeriod(IncidentPeriod.allTime);
             notifier.setStoppedHotWater(null);
             notifier.setStoppedHeating(null);
@@ -727,6 +745,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     if (viewModels.isEmpty) {
       final filterState = ref.read(incidentFilterProvider);
       final hasAnyFilter = filterState.quickFilter != IncidentQuickFilter.all ||
+          filterState.overdueOnly ||
           filterState.searchQuery.trim().isNotEmpty ||
           filterState.period != IncidentPeriod.allTime ||
           filterState.stoppedHotWater == true ||
@@ -773,15 +792,24 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
     final unreadCounts = ref.watch(unreadCountsProvider);
 
-    // Сортируем: непрочитанные активные чаты наверх (stable sort)
-    final sorted = List<IncidentViewModel>.from(viewModels);
-    sorted.sort((a, b) {
-      final aDone = a.raw.status == IncidentStatus.resolved || a.raw.status == IncidentStatus.closed;
-      final bDone = b.raw.status == IncidentStatus.resolved || b.raw.status == IncidentStatus.closed;
-      final aUnread = (!aDone && (unreadCounts[a.raw.id] ?? 0) > 0) ? 0 : 1;
-      final bUnread = (!bDone && (unreadCounts[b.raw.id] ?? 0) > 0) ? 0 : 1;
-      return aUnread.compareTo(bUnread);
-    });
+    // В каждой группе сохраняем хронологию журнала. Срочные обращения
+    // остаются наверху даже после прочтения чата или локального закрытия.
+    final sorted = <IncidentViewModel>[];
+    final unread = <IncidentViewModel>[];
+    final other = <IncidentViewModel>[];
+    for (final vm in viewModels) {
+      final incident = vm.raw;
+      if (incident.isGisAppeal && incident.isOverdue) {
+        sorted.add(vm);
+      } else if (!incident.isDoneInJournal && (unreadCounts[incident.id] ?? 0) > 0) {
+        unread.add(vm);
+      } else {
+        other.add(vm);
+      }
+    }
+    sorted
+      ..addAll(unread)
+      ..addAll(other);
 
     final columns = width >= 1540 ? 3 : (width >= 980 ? 2 : 1);
 
@@ -852,7 +880,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 label: 'Завершить',
                 icon: Icons.check_circle_outline_rounded,
                 color: AppTheme.green(context),
-                onPressed: (_) => _completeIncident(inc.id, boilerHouseId: resolvedBhId),
+                onPressed: (_) => _completeIncident(inc, boilerHouseId: resolvedBhId),
               ),
           ],
           if (canDelete)
@@ -913,7 +941,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             case 'edit':
               _editIncident(inc);
             case 'complete':
-              _completeIncident(inc.id, boilerHouseId: resolvedBhId);
+              _completeIncident(inc, boilerHouseId: resolvedBhId);
             case 'resume':
               _resumeIncident(inc.id, boilerHouseId: resolvedBhId);
             case 'delete':
@@ -960,7 +988,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   color: AppTheme.green(ctx),
                   size: 28,
                 ),
-                title: const Text('Завершить'),
+                title: Text(inc.isGisAppeal ? 'Закрыть в Teplo4' : 'Завершить'),
               ),
             ),
           if (canUpdate && isDone)
@@ -974,7 +1002,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   color: AppTheme.orange(ctx),
                   size: 28,
                 ),
-                title: const Text('Возобновить'),
+                title: Text(inc.isGisAppeal ? 'Возобновить в Teplo4' : 'Возобновить'),
               ),
             ),
           if (canDelete) ...[
@@ -997,13 +1025,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       );
     }
 
+    // Меню выше меняет локальный статус. Индикаторы учитывают ответ в ГИС.
+    final doneInJournal = inc.isDoneInJournal;
+    final overdue = inc.isOverdue;
+    final scheduled = inc.isScheduledLocal;
+    final gisBadge = gisJournalBadge(context, inc);
     return IncidentCard(
       key: ValueKey('incident_card_${inc.id}'),
       margin: margin,
       trailingMenu: popupMenu,
-      isGisAppeal: inc.isGisAppeal,
-      gisAppealNumber: inc.gisAppealNumber,
-      gisDueDate: inc.gisDueDate,
+      gisAppeal: inc.isGisAppeal ? inc : null,
       fieldVisibility: ref.read(incidentCardSettingsProvider),
       title: inc.title ?? 'Инцидент №${inc.id}',
       location: hasRso
@@ -1018,19 +1049,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               ? ''
               : 'Управляющая компания'),
       timestamp: vm.formattedTimestamp,
-      statusText: inc.isScheduledLocal
+      statusText: gisBadge?.$1 ?? (scheduled
           ? 'Запланирован'
-          : inc.isOverdue
+          : overdue
               ? 'Просрочен'
-              : isDone
+              : doneInJournal
                   ? 'Завершён'
-                  : 'Активен',
-      isStatusActive: !inc.isScheduledLocal && !inc.isOverdue && !isDone,
-      statusColor: inc.isScheduledLocal
-          ? Colors.blueGrey
-          : inc.isOverdue
-              ? AppTheme.orange(context)
-              : null,
+                  : 'Активен'),
+      isStatusActive: !scheduled && !overdue && !doneInJournal,
+      statusColor: gisBadge?.$2 ??
+          (scheduled ? Colors.blueGrey : overdue ? AppTheme.orange(context) : null),
       colorStatus: vm.resolvedColorStatus,
       assigneeName: vm.assigneeName,
       affectedPopulationCount: vm.totalResidents,
@@ -1043,7 +1071,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       totalBoilersCount: vm.totalBoilersCount,
       supplyFullyStopped: vm.supplyFullyStopped,
       isUnsynced: inc.localPendingAck == true,
-      isOverdue: inc.isOverdue,
+      isOverdue: overdue,
       boilerHouseDetail: vm.boilerHouseDetail,
       affectedHousesText: vm.affectedHousesText,
       description: vm.descriptionText,
@@ -1052,7 +1080,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       lastChatMessageTime: vm.lastChatMessageTime,
       telemetryVerdict: vm.telemetryVerification?.verdict,
       telemetryRecoveryStatus: vm.telemetryVerification?.recoveryStatus,
-      unreadChatCount: isDone ? 0 : (unreadCounts[inc.id] ?? 0),
+      unreadChatCount: doneInJournal ? 0 : (unreadCounts[inc.id] ?? 0),
       incidentId: inc.id,
       onTap: () {
         Navigator.push(
@@ -1100,7 +1128,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     );
   }
 
-  Future<void> _completeIncident(int id, {int? boilerHouseId}) async {
+  Future<void> _completeIncident(IncidentResponse incident, {int? boilerHouseId}) async {
+    final id = incident.id;
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1142,10 +1171,11 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
       }
       if (mounted) {
+        final message = incident.needsGisReply
+            ? 'Закрыто в Teplo4. Срок ответа остаётся на контроле до подтверждения ГИС ЖКХ.'
+            : 'Инцидент завершён.';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(outcome == WriteOutcome.queued
-              ? 'Инцидент завершен. $offlineSavedMessage'
-              : 'Инцидент завершен'),
+          content: Text(outcome == WriteOutcome.queued ? '$message $offlineSavedMessage' : message),
           backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
         ));
       }
@@ -1278,15 +1308,18 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       context,
       initialBoilerHouseId: _scopeBoilerHouseId,
       onCompleted: () {
-        if (mounted) _refresh();
+        if (mounted && ref.read(currentOrganizationFunctionProvider).hasRso) {
+          _refreshTelemetryCaches(_scopeBoilerHouseId);
+        }
       },
     );
   }
 
   Future<void> _exportGisAppeals() async {
     if (_isGisExporting) return;
+    final session = TenantService.sessionGeneration;
     final range = await pickGisAppealsExportRange(context);
-    if (range == null || !mounted) return;
+    if (range == null || !mounted || session != TenantService.sessionGeneration) return;
     setState(() => _isGisExporting = true);
     try {
       await runGisAppealsExport(context, ref, preselectedRange: range);

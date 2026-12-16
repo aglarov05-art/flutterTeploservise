@@ -8,6 +8,7 @@ import 'package:pdf/widgets.dart' as pw;
 import '../models/equipment_models.dart';
 import '../models/heating_network_models.dart' show TemporaryRepairType;
 import '../models/incident_models.dart';
+import '../utils/gis_appeal_time.dart';
 import '../utils/incident_service_impact.dart';
 
 /// По умолчанию каждая карточка начинается с новой страницы.
@@ -74,13 +75,12 @@ abstract final class IncidentPrintPdf {
             for (final i in incidents)
               _journalRow(
                 '№${i.id}',
-                _brief(
-                  _date(i.createdAt) ??
-                      _date(i.startedAt) ??
-                      _date(i.gisAppealDate) ??
-                      '-',
-                  20,
-                ),
+                i.isGisAppeal
+                    ? _registration(i)
+                    : _brief(
+                        _date(i.createdAt) ?? _date(i.startedAt) ?? '-',
+                        20,
+                      ),
                 _brief(
                   _value(i.title) ??
                       _value(i.gisThemeName) ??
@@ -90,6 +90,7 @@ abstract final class IncidentPrintPdf {
                 ),
                 _status(i, generated),
                 _brief(_user(i.assignedTo, userNames) ?? 'Не назначен', 50),
+                replyDeadline: i.gisReplyDeadline,
                 address: _journalAddress(
                   i,
                   houseNames,
@@ -133,10 +134,21 @@ abstract final class IncidentPrintPdf {
                 4 => 'Низкая',
                 _ => _value(incident.severity) ?? 'Не указана',
               },
-              'Создан': _date(incident.createdAt),
-              'Начало': _date(incident.startedAt),
-              'Плановое окончание': _date(incident.finishedAt),
-              'Завершён': _date(incident.resolvedAt),
+              if (incident.isGisAppeal) ...{
+                'Регистрация в ГИС': _registration(incident),
+                'Срок ответа': incident.gisAnswerNotRequired
+                    ? 'Ответ не требуется'
+                    : switch (incident.gisReplyDeadline) {
+                        final deadline? => gisAppealTime(deadline),
+                        null => 'Нет даты регистрации',
+                      },
+                'Закрыт в приложении': _date(incident.resolvedAt),
+              } else ...{
+                'Создан': _date(incident.createdAt),
+                'Начало': _date(incident.startedAt),
+                'Плановое окончание': _date(incident.finishedAt),
+                'Завершён': _date(incident.resolvedAt),
+              },
               'Обновлён': _date(incident.updatedAt),
               'Автор': _user(incident.reportedBy, userNames),
               'Ответственный':
@@ -206,6 +218,7 @@ abstract final class IncidentPrintPdf {
     String status,
     String assignee, {
     String? address,
+    DateTime? replyDeadline,
     bool header = false,
   }) {
     final style = header
@@ -241,6 +254,13 @@ abstract final class IncidentPrintPdf {
                   pw.SizedBox(height: 2),
                   pw.Text(address, style: _note),
                 ],
+                if (replyDeadline != null) ...[
+                  pw.SizedBox(height: 2),
+                  pw.Text(
+                    'Ответ до ${gisAppealTime(replyDeadline)}',
+                    style: _note,
+                  ),
+                ],
               ],
             ),
           ),
@@ -254,6 +274,12 @@ abstract final class IncidentPrintPdf {
 
   static final _timestamp = DateFormat('dd.MM.yyyy HH:mm');
   static final _day = DateFormat('dd.MM.yyyy');
+
+  static String _registration(IncidentResponse i) =>
+      switch (i.gisRegisteredAt) {
+        final date? => gisAppealTime(date),
+        null => 'Нет даты',
+      };
 
   static String? _value(String? raw) {
     final text = raw?.trim();
@@ -272,6 +298,18 @@ abstract final class IncidentPrintPdf {
       id == null ? null : _value(names[id]) ?? 'Сотрудник №$id';
 
   static String _status(IncidentResponse i, DateTime now) {
+    if (i.isGisAppeal) {
+      if (i.gisAnswerNotRequired) return 'Ответ не требуется';
+      if (i.isDoneInJournal) return 'Завершено в ГИС';
+      final exported = _value(i.gisAnswerAt) != null;
+      if (i.gisReplyOverdueAt(now)) {
+        return exported
+            ? 'Ответ просрочен. Проверьте отправку'
+            : 'Ответ просрочен';
+      }
+      if (exported) return 'Проверьте отправку в ГИС';
+      return 'В работе';
+    }
     if (i.status == IncidentStatus.resolved) return 'Решён';
     if (i.status == IncidentStatus.closed) return 'Закрыт';
     if (DateTime.tryParse(i.startedAt ?? '')?.isAfter(now) ?? false) {
@@ -409,9 +447,8 @@ abstract final class IncidentPrintPdf {
     yield* _heading('Обращение ГИС ЖКХ');
     yield* _fields({
       'Номер': i.gisAppealNumber,
-      'Дата обращения': _date(i.gisAppealDate),
       'Статус обращения': i.gisAppealStatus,
-      'Срок исполнения': _date(i.gisDueDate),
+      'Срок из файла ГИС': _date(i.gisDueDate),
       'Тема': _join([i.gisThemeName, i.gisThemeCode]),
       'Заявитель': i.gisApplicantName,
       'Контакты': _join([i.gisApplicantPhone, i.gisApplicantEmail]),

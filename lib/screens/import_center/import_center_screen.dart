@@ -28,6 +28,7 @@ import '../../utils/upload_file.dart';
 import '../../widgets/copyable_reasons.dart';
 import '../../widgets/debt_backfill_dialog.dart';
 import '../../widgets/field_update_policy_card.dart';
+import '../../widgets/gis_appeal_sync.dart';
 import '../../widgets/import_preview_manager.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_gis_exchange_sheet.dart';
@@ -945,6 +946,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     }
     final criticalDiagnostics = criticalByCode.values.toList();
 
+    final appealSync = _isAppealsImport ? GisAppealSync(ref) : null;
     // Подтверждение перед реальной записью при overwrite / автосоздании домов / replace / критич. XLS.
     if (!dryRun && !reconcileOnly && !skipConfirm) {
       final confirmed = await _confirmApplyIfNeeded(
@@ -952,6 +954,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         criticalDiagnostics: criticalDiagnostics,
       );
       if (!mounted || !confirmed) return null;
+    }
+    if (appealSync != null && !appealSync.allowed(PermissionKey.dataImport)) {
+      return null;
     }
 
     setState(() {
@@ -968,6 +973,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         isReconcileOnly: reconcileOnly,
       );
       if (!mounted) return result;
+      if (appealSync != null && !appealSync.allowed(PermissionKey.dataImport)) {
+        return null;
+      }
       if (result.raw[offlineQueuedExtraKey] == true) {
         _showQueuedCheck();
         return null;
@@ -983,6 +991,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       });
 
       if (!dryRun && !reconcileOnly) {
+        if (appealSync != null) {
+          appealSync.afterImport(result);
+          return result;
+        }
         _loadOverview();
         final scopes = _scenario == ImportScenario.legacyMigration
             ? const <String>[]

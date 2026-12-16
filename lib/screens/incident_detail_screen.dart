@@ -12,6 +12,7 @@ import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
 import '../services/heating_network_service.dart';
+import '../services/incident_schedule_manager.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -22,6 +23,7 @@ import '../widgets/boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import '../widgets/boiler_house/digital_twin/twin_appeals_tab.dart';
 import '../widgets/boiler_house/digital_twin/twin_shell_sections.dart';
 import '../widgets/equipment/incident_equipment_defects_card.dart';
+import '../widgets/gis_appeal_deadline.dart';
 import '../widgets/incident_detail/affected_houses_card.dart';
 import '../widgets/incident_detail/boiler_house_info_card.dart';
 import '../widgets/incident_detail/gis_appeal_card.dart';
@@ -466,6 +468,8 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   }
 
   (String, Color) _statusBadgeFor(BuildContext context, IncidentResponse incident) {
+    final gisBadge = gisJournalBadge(context, incident);
+    if (gisBadge != null) return gisBadge;
     if (incident.isScheduledLocal) {
       return ('Запланирован', AppTheme.systemIndigo);
     }
@@ -692,6 +696,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     final incidentAsync = ref.watch(singleIncidentProvider(widget.incidentId));
     final currentIncident = incidentAsync.asData?.value;
     if (currentIncident != null) {
+      final deadline = currentIncident.gisReplyDeadline;
+      if (currentIncident.needsGisReply && deadline != null) {
+        ref.watch(gisDeadlinePassedProvider(deadline));
+      }
       _hadIncident = true;
     } else if (_hadIncident && incidentAsync.hasValue && !_closedOnDelete) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

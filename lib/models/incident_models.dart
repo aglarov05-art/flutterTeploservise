@@ -247,6 +247,7 @@ class IncidentResponse {
   final String? gisAppealStatus;
   final String? gisText;
   final String? gisDueDate;
+  final bool gisAnswerNotRequired;
   final String? gisCollective;
   final String? gisAnswerText;
   final String? gisAnswerExecutorGuid;
@@ -307,6 +308,51 @@ class IncidentResponse {
   bool get isGisAppeal =>
       gisAppealGuid != null && gisAppealGuid!.isNotEmpty;
 
+  /// ГИС передаёт серверное время с часовым поясом. Старые снимки без
+  /// смещения содержат московское время, включая дату без часов (00:00 МСК).
+  /// Время импорта не подменяет отсутствующую дату регистрации.
+  DateTime? get gisRegisteredAt => _gisRegisteredAt;
+  late final DateTime? _gisRegisteredAt =
+      isGisAppeal ? _parseGisRegistration(gisAppealDate) : null;
+
+  static DateTime? _parseGisRegistration(String? raw) {
+    final text = raw?.trim();
+    if (text == null || text.isEmpty) return null;
+    final parsed = DateTime.tryParse(text);
+    if (parsed == null) return null;
+    if (parsed.isUtc) return parsed.toLocal();
+    final local = text.length == 10 ? '${text}T00:00:00' : text;
+    return DateTime.tryParse('$local+03:00')?.toLocal();
+  }
+
+  /// Ровно 240 часов с регистрации. Отдельная колонка AD в файле ГИС
+  /// содержит справочную дату портала и не меняет этот срок.
+  DateTime? get gisReplyDeadline => gisAnswerNotRequired
+      ? null
+      : gisRegisteredAt?.add(const Duration(days: 10));
+
+  bool get _gisConfirmed {
+    final value = gisAppealStatus?.trim().toLowerCase().replaceAll('ё', 'е');
+    return value == 'исполнено' || value == 'закрыто';
+  }
+
+  /// Сохранение черновика может локально закрыть инцидент. Даже отметка
+  /// выгрузки XLSX ещё не подтверждает, что портал принял ответ.
+  bool get needsGisReply =>
+      isGisAppeal && !gisAnswerNotRequired && !_gisConfirmed;
+
+  bool get isDoneInJournal {
+    if (isGisAppeal && _gisConfirmed) return true;
+    if (needsGisReply) return false;
+    return status == IncidentStatus.resolved || status == IncidentStatus.closed;
+  }
+
+  bool gisReplyOverdueAt(DateTime now) {
+    if (!needsGisReply) return false;
+    final deadline = gisReplyDeadline;
+    return deadline != null && !now.isBefore(deadline);
+  }
+
   /// ФИО заявителя или название организации (у обращений от ЮЛ ФИО пустое).
   String? get gisApplicantName {
     final fio = [gisApplicantLastName, gisApplicantFirstName,
@@ -361,6 +407,7 @@ class IncidentResponse {
     this.gisAppealStatus,
     this.gisText,
     this.gisDueDate,
+    this.gisAnswerNotRequired = false,
     this.gisCollective,
     this.gisAnswerText,
     this.gisAnswerExecutorGuid,
@@ -404,6 +451,7 @@ class IncidentResponse {
   /// НЕ используем серверный isScheduled — он не обновляется при наступлении startedAt.
   /// Аналогично iOS-версии: проверяем только по локальному времени.
   bool get isScheduledLocal {
+    if (isGisAppeal) return false;
     if (status == IncidentStatus.resolved || status == IncidentStatus.closed) return false;
     if (startedAt == null) return false;
     final parsed = DateTime.tryParse(startedAt!);
@@ -411,8 +459,9 @@ class IncidentResponse {
     return parsed.toLocal().isAfter(DateTime.now());
   }
 
-  /// Проверяет, просрочен ли инцидент (finishedAt прошла, но статус не closed/resolved)
+  /// Для ГИС срок ответа не зависит от локального завершения инцидента.
   bool get isOverdue {
+    if (isGisAppeal) return gisReplyOverdueAt(DateTime.now());
     if (finishedAt == null) return false;
     if (status == IncidentStatus.resolved || status == IncidentStatus.closed) return false;
     final parsed = DateTime.tryParse(finishedAt!);

@@ -7,12 +7,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/import_policy_models.dart';
+import '../models/permission_key.dart';
 import '../screens/gis_screen.dart';
 import '../screens/import_center/import_center_screen.dart';
 import '../services/file_export_helper.dart';
 import '../services/gis_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
+import 'gis_appeal_sync.dart';
 import 'ios_ui.dart';
 
 /// Период выгрузки ответов на обращения ГИС ЖКХ: «с какого по какой день».
@@ -382,6 +385,7 @@ Future<void> pickAndOpenGisAppealsImport(
   int? initialBoilerHouseId,
   VoidCallback? onCompleted,
 }) async {
+  final session = TenantService.sessionGeneration;
   try {
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
@@ -389,7 +393,12 @@ Future<void> pickAndOpenGisAppealsImport(
       dialogTitle: 'Выберите выгрузку обращений ГИС ЖКХ (.xlsx, .xlsm или .zip)',
       withData: kIsWeb,
     );
-    if (picked == null || picked.files.isEmpty || !context.mounted) return;
+    if (picked == null ||
+        picked.files.isEmpty ||
+        !context.mounted ||
+        session != TenantService.sessionGeneration) {
+      return;
+    }
     final upload = UploadFile.fromPlatformFile(picked.files.single);
     if (upload == null || !context.mounted) return;
 
@@ -405,7 +414,9 @@ Future<void> pickAndOpenGisAppealsImport(
         ),
       ),
     );
-    onCompleted?.call();
+    if (context.mounted && session == TenantService.sessionGeneration) {
+      onCompleted?.call();
+    }
   } catch (e) {
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -432,8 +443,13 @@ Future<void> runGisAppealsExport(
   String title = 'Обращения и ответы',
   GisAppealsExportRange? preselectedRange,
 }) async {
+  final appealSync = GisAppealSync(ref);
   final range = preselectedRange ?? await pickGisAppealsExportRange(context);
-  if (range == null || !context.mounted) return;
+  if (range == null ||
+      !context.mounted ||
+      !appealSync.allowed(PermissionKey.dataExport)) {
+    return;
+  }
 
   try {
     final result = await ref.read(gisServiceProvider).exportAnswers(
@@ -442,6 +458,8 @@ Future<void> runGisAppealsExport(
           onlyUnsent: range.onlyUnsent,
           markSent: range.markSent,
         );
+    if (!appealSync.allowed(PermissionKey.dataExport)) return;
+    appealSync.afterExport(result, marked: range.markSent);
     final mime = result.fileName.toLowerCase().endsWith('.zip')
         ? 'application/zip'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

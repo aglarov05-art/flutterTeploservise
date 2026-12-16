@@ -317,7 +317,13 @@ class _IncidentAttachmentsCardState
       );
       if (mounted) _toast('Скачано: $name', AppTheme.green(context));
     } catch (e) {
-      if (mounted) _toast('Не удалось скачать документ: $e', AppTheme.red(context));
+      if (mounted && incidentId == widget.incidentId) {
+        final missing = e is DioException && e.response?.statusCode == 404;
+        _toast(
+          missing ? 'Файл не найден на сервере' : 'Не удалось скачать документ: $e',
+          AppTheme.red(context),
+        );
+      }
     } finally {
       if (mounted) setState(() => _openingId = null);
     }

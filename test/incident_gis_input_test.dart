@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -124,6 +125,15 @@ void main() {
           (req) => FakeReply(200, {'id': 7, ...(req.data as Map)}),
         );
         await tester.tap(save);
+        if (kIsWeb) {
+          // Dio завершает чтение ответа в очереди браузера, которую
+          // pumpAndSettle на виртуальных часах сам не обрабатывает.
+          for (var frame = 0; frame < 8; frame++) {
+            await tester.pump(const Duration(milliseconds: 100));
+            if (find.byType(AlertDialog).evaluate().isEmpty) break;
+            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          }
+        }
         await tester.pumpAndSettle();
         expect(adapter.calls, ['$method $path', '$method $path']);
         expect(adapter.requests.last.data['full_name'], 'Петров');

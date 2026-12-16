@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
+import '../models/incident_models.dart';
 import '../utils/app_theme.dart';
+import 'gis_appeal_deadline.dart';
 import 'ios_ui.dart';
 
 class IncidentCard extends StatefulWidget {
   final String title;
-  final bool isGisAppeal;
-  final String? gisAppealNumber;
-  final String? gisDueDate;
+  final IncidentResponse? gisAppeal;
   final String location;
   final String timestamp;
   final String statusText;
@@ -51,9 +51,7 @@ class IncidentCard extends StatefulWidget {
   const IncidentCard({
     super.key,
     required this.title,
-    this.isGisAppeal = false,
-    this.gisAppealNumber,
-    this.gisDueDate,
+    this.gisAppeal,
     required this.location,
     required this.timestamp,
     required this.statusText,
@@ -93,6 +91,9 @@ class IncidentCard extends StatefulWidget {
 }
 
 class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMixin {
+  bool _motionAllowed = false;
+  bool get _animateCard => _motionAllowed && widget.gisAppeal == null;
+
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
 
@@ -155,12 +156,18 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       TweenSequenceItem(tween: Tween(begin: -1.5, end: 0), weight: 4),
       TweenSequenceItem(tween: ConstantTween<double>(0.0), weight: 76),
     ]).animate(CurvedAnimation(parent: _unreadShakeController, curve: Curves.linear));
+  }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _motionAllowed = !MediaQuery.disableAnimationsOf(context) &&
+        !MediaQuery.accessibleNavigationOf(context);
     _syncAnimations();
   }
 
   void _syncAnimations({bool bumpUnreadShake = false}) {
-    if (widget.isOverdue) {
+    if (_animateCard && widget.isOverdue) {
       if (!_pulseController.isAnimating) {
         _pulseController.repeat(reverse: true);
       }
@@ -178,7 +185,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
       }
     }
 
-    if (widget.unreadChatCount > 0) {
+    if (_animateCard && widget.unreadChatCount > 0) {
       if (!_unreadPulseController.isAnimating) {
         _unreadPulseController.repeat(reverse: true);
       }
@@ -225,10 +232,10 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     final accent = _resolvedAccentColor(context);
     final rawLocation = widget.boilerHouseDetail ?? widget.location;
     final cleanLoc = _cleanLocation(rawLocation);
-    final number = widget.gisAppealNumber?.trim() ?? '';
-    final due = widget.gisDueDate?.trim() ?? '';
+    final appeal = widget.gisAppeal;
+    final number = appeal?.gisAppealNumber?.trim() ?? '';
     final suffix = ' ($number)';
-    final title = widget.isGisAppeal && number.isNotEmpty &&
+    final title = appeal != null && number.isNotEmpty &&
             widget.title.endsWith(suffix) && widget.title.length > suffix.length
         ? widget.title.substring(0, widget.title.length - suffix.length)
         : widget.title;
@@ -292,7 +299,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                         ),
                                       ),
                                     ),
-                                  if (widget.isOverdue) _buildOverdueBadge(context),
+                                  if (widget.isOverdue && appeal == null) _buildOverdueBadge(context),
                                   if (_shows('telemetryVerification'))
                                     ..._buildTelemetryBadges(context),
                                   if (widget.isUnsynced)
@@ -316,7 +323,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                           ],
                         ),
 
-                        if (widget.isGisAppeal) ...[
+                        if (appeal != null) ...[
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 8,
@@ -328,20 +335,18 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                 color: AppTheme.systemTeal,
                                 icon: Icons.account_balance_rounded,
                               ),
-                              if (due.isNotEmpty)
-                                Text('Срок: $due', style: const TextStyle(fontSize: 13)),
+                              if (appeal.gisAnswerNotRequired)
+                                const Text('Ответ не требуется', style: TextStyle(fontSize: 13)),
+                              if (number.isNotEmpty)
+                                Text(
+                                  '№ $number',
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                             ],
                           ),
-                          if (number.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text(
-                              '№ $number',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
                         ],
 
                         // ── Дата (если включена) ──
@@ -363,8 +368,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                     fontSize: 12,
                                     fontWeight: FontWeight.w500,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
+                                  maxLines: appeal == null ? 1 : null,
+                                  overflow: appeal == null ? TextOverflow.ellipsis : TextOverflow.clip,
                                 ),
                               ),
                             ],
@@ -386,6 +391,11 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
+
+                        if (appeal != null && appeal.needsGisReply) ...[
+                          const SizedBox(height: 8),
+                          GisAppealDeadline(incident: appeal),
+                        ],
 
                         // ── Локация и затронутые дома ──
                         if (_shows('location') && cleanLoc.isNotEmpty) ...[
@@ -460,7 +470,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
 
     final hasUnread = widget.unreadChatCount > 0;
 
-    if (widget.isOverdue || hasUnread) {
+    if (_animateCard && (widget.isOverdue || hasUnread)) {
       // Если есть непрочитанные сообщения в чате — карточка целиком подёргивается
       // и мигает синим акцентным свечением/рамкой до момента входа в карточку.
       final useUnreadHighlight = hasUnread;

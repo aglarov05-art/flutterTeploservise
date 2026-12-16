@@ -116,17 +116,23 @@ class _Fixture {
   final bus = RealtimeEventBus();
   final result = <bool?>[];
   late final ProviderContainer container;
-  _Fixture({String? severity = '1', String? startedAt, String? finishedAt})
-    : original = IncidentResponse(
-        id: 45,
-        status: IncidentStatus.open,
-        title: 'Порыв',
-        updatedAt: '2026-12-15T12:00:00Z',
-        description: 'Учебное описание',
-        severity: severity,
-        startedAt: startedAt,
-        finishedAt: finishedAt,
-      );
+  _Fixture({
+    String? severity = '1',
+    String? startedAt,
+    String? finishedAt,
+    String? registration,
+  }) : original = IncidentResponse(
+         id: 45,
+         status: IncidentStatus.open,
+         title: 'Порыв',
+         updatedAt: '2026-12-15T12:00:00Z',
+         description: 'Учебное описание',
+         severity: severity,
+         startedAt: startedAt,
+         finishedAt: finishedAt,
+         gisAppealGuid: registration == null ? null : 'test-45',
+         gisAppealDate: registration,
+       );
   final IncidentResponse original;
 
   IncidentResponse get updated => IncidentResponse(
@@ -231,6 +237,41 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('ГИС на 320 px показывает срок и не пересылает расписание', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(320, 568);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    f = _Fixture(
+      registration: '2026-12-01T10:27:19Z',
+      startedAt: '2026-12-15T08:03:00Z',
+    );
+    await f.open(t);
+    final provider = incidentFormControllerProvider(f.original);
+    final state = f.container.read(provider);
+    expect(state.createdAt.toUtc(), DateTime.utc(2026, 12, 1, 10, 27, 19));
+    expect(state.startedAt, state.createdAt);
+    expect(state.finishedAt?.toUtc(), DateTime.utc(2026, 12, 11, 10, 27, 19));
+    expect(find.text('Регистрация в ГИС ЖКХ'), findsOneWidget);
+    expect(find.text('Срок ответа · 10 дней с регистрации'), findsOneWidget);
+    expect(find.text('Авто-завершение по окончании'), findsNothing);
+    expect(find.text('Время начала'), findsNothing);
+    expect(find.text('Время завершения'), findsNothing);
+    await f.save(t);
+    final json = f.service.edits.single.$2.toJson();
+    for (final name in [
+      'created_at',
+      'started_at',
+      'finished_at',
+      'auto_resolve_on_finish',
+    ]) {
+      expect(json.containsKey(name), isFalse, reason: name);
+    }
+    f.service.done.complete(f.updated);
+    await f.closed(t);
+  });
 
   for (final create in [true, false]) {
     testWidgets(

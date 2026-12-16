@@ -5,12 +5,33 @@ import '../models/incident_models.dart';
 import '../providers/incident_providers.dart';
 import '../repositories/sync_repository.dart';
 
+// Срабатывание в текущую миллисекунду до точной границы не должно
+// оставлять прежний статус. В браузере длительность setTimeout ограничена.
+Duration _gisWait(DateTime deadline, DateTime now) {
+  final delay = deadline.difference(now) + const Duration(milliseconds: 1);
+  const maxWait = Duration(days: 10);
+  return delay > maxWait ? maxWait : delay;
+}
+
+/// Открытая карточка может быть запущена напрямую, без журнала. По достижении
+/// срока меняется только индикация, без чтения БД и без запроса к серверу.
+final gisDeadlinePassedProvider =
+    Provider.autoDispose.family<bool, DateTime>((ref, deadline) {
+  final now = DateTime.now();
+  if (!now.isBefore(deadline)) return true;
+  final timer = Timer(_gisWait(deadline, now), ref.invalidateSelf);
+  ref.onDispose(timer.cancel);
+  return false;
+});
+
 /// Менеджер расписания инцидентов — автоматически обновляет UI
 /// в момент наступления startedAt (запланированный → активный)
 /// и finishedAt (активный → завершённый/просроченный).
 class IncidentScheduleManager {
   Timer? _startTimer;
   Timer? _finishTimer;
+  Timer? _gisTimer;
+  DateTime? _nextGisDeadline;
   DateTime? _nextStartDate;
   DateTime? _nextFinishDate;
   final Ref _ref;
@@ -27,10 +48,37 @@ class IncidentScheduleManager {
     _lastIncidents = incidents;
     _updateStartSchedule(incidents);
     _updateFinishSchedule(incidents);
+    _updateGisSchedule();
     // КРИТИЧНО: Всегда проверяем просроченные инциденты при каждом обновлении,
     // а не только когда таймер срабатывает. Это гарантирует авто-закрытие
     // даже если приложение было свёрнуто или менеджер пересоздан.
     _refreshOverdueIfNeeded(incidents);
+  }
+
+  /// Единый таймер журнала. Просрочка ГИС не закрывает инцидент и не
+  /// требует обновлять строки в Drift для всех открытых инцидентов.
+  void _updateGisSchedule() {
+    final now = DateTime.now();
+    DateTime? next;
+    for (final incident in _lastIncidents) {
+      if (!incident.needsGisReply) continue;
+      final deadline = incident.gisReplyDeadline;
+      if (deadline != null &&
+          deadline.isAfter(now) &&
+          (next == null || deadline.isBefore(next))) {
+        next = deadline;
+      }
+    }
+
+    if (next == _nextGisDeadline) return;
+    _gisTimer?.cancel();
+    _nextGisDeadline = next;
+    if (next == null) return;
+    _gisTimer = Timer(_gisWait(next, now), () {
+      _nextGisDeadline = null;
+      _ref.invalidate(filteredIncidentsProvider);
+      _updateGisSchedule();
+    });
   }
 
   /// Находит ближайший startedAt в будущем и ставит таймер
@@ -39,7 +87,7 @@ class IncidentScheduleManager {
     DateTime? nextStart;
 
     for (final inc in incidents) {
-      if (inc.startedAt == null) continue;
+      if (inc.isGisAppeal || inc.startedAt == null) continue;
       if (inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed) continue;
       final parsed = DateTime.tryParse(inc.startedAt!);
       if (parsed == null) continue;
@@ -83,7 +131,7 @@ class IncidentScheduleManager {
     DateTime? nextFinish;
 
     for (final inc in incidents) {
-      if (inc.finishedAt == null) continue;
+      if (inc.isGisAppeal || inc.finishedAt == null) continue;
       if (inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed) continue;
       if (inc.isScheduledLocal) continue; // Ещё не стартовал
       final parsed = DateTime.tryParse(inc.finishedAt!);
@@ -136,11 +184,11 @@ class IncidentScheduleManager {
   /// WebSocket/синхронизацию.
   void _refreshOverdueIfNeeded(List<IncidentResponse> incidents) {
     final needsRefresh = incidents.any((inc) =>
-        inc.isOverdue && inc.autoResolveOnFinish && !_autoResolvedIds.contains(inc.id));
+        !inc.isGisAppeal && inc.isOverdue && inc.autoResolveOnFinish && !_autoResolvedIds.contains(inc.id));
     if (!needsRefresh) return;
 
     for (final inc in incidents) {
-      if (inc.isOverdue && inc.autoResolveOnFinish) {
+      if (!inc.isGisAppeal && inc.isOverdue && inc.autoResolveOnFinish) {
         _autoResolvedIds.add(inc.id);
         debugPrint('⏳ [ScheduleManager] Инцидент ${inc.id} просрочен — '
             'ждём авто-завершения на сервере');
@@ -164,6 +212,7 @@ class IncidentScheduleManager {
   void dispose() {
     _cancelStartTimer();
     _cancelFinishTimer();
+    _gisTimer?.cancel();
   }
 
   /// Трогает записи в БД чтобы Drift стрим re-emit и карта перерисовала пины.
@@ -172,6 +221,7 @@ class IncidentScheduleManager {
     try {
       final syncRepo = _ref.read(syncRepositoryProvider);
       for (final inc in _lastIncidents) {
+        if (inc.isGisAppeal) continue;
         if (inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed) continue;
         syncRepo.touchIncidentForRefresh(inc.id);
       }
@@ -191,7 +241,7 @@ final incidentScheduleManagerProvider = Provider<IncidentScheduleManager>((ref) 
     next.whenData((incidents) {
       manager.updateSchedule(incidents);
     });
-  });
+  }, fireImmediately: true);
 
   ref.onDispose(() => manager.dispose());
   return manager;
