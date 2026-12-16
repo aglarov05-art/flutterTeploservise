@@ -278,20 +278,38 @@ void main() {
       }
     }
   });
-  testWidgets('Долговой ПД содержит четыре внутренних листа и запись пени', (t) async {
+  testWidgets('Долговой ПД без сети показывает старую пеню, но добавлять можно только долг и реквизиты', (t) async {
     await start(t, const PdExtraScreen(documentId: 8, documentTitle: 'ЛС-7', pdType: 'Долговой'));
     for (final name in [
       'Неустойки и судебные расходы',
-      'Нарушение срока оплаты',
       'Задолженность по периодам (ДПД)',
-      'Составляющие стоимости электроэнергии',
       'Платёжные реквизиты',
     ]) {
-      expect(find.textContaining(name), findsWidgets);
+      expect(find.text(name), findsOneWidget);
     }
-    expect(find.text('Добавить'), findsNWidgets(4));
+    expect(find.text('Составляющие стоимости электроэнергии'), findsNothing);
+    expect(find.textContaining('Эти записи несовместимы с ПД'), findsOneWidget);
+    await tap(t, find.textContaining('Нарушение срока оплаты'));
+    expect(find.text('Сохранить'), findsNothing);
+    expect(find.text('Добавить'), findsNWidgets(2));
     await tap(t, find.text('Добавить').first);
-    expect(find.text('Сохранить'), findsWidgets);
+    expect(find.text('Период задолженности *'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
+  });
+  testWidgets('Текущий ПД с разрешённым электроснабжением без сети открывает лист электроэнергии', (t) async {
+    await start(t, const PdExtraScreen(
+      documentId: 8,
+      documentTitle: 'ЛС-7',
+      pdType: 'Текущий',
+      initialDocument: {'gis_energy_allowed': true},
+    ));
+    expect(find.text('Задолженность по периодам (ДПД)'), findsNothing);
+    expect(find.text('Составляющие стоимости электроэнергии'), findsOneWidget);
+    expect(find.textContaining('Эти записи несовместимы с ПД'), findsNothing);
+    expect(find.text('Добавить'), findsNWidgets(3));
+    await tap(t, find.text('Добавить').at(1));
+    expect(find.text('Наименование составляющей *'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
   });
   testWidgets('Оценка долга не оставляет кнопку применения доступной без проверки сервера', (t) async {
     await start(t, DebtBackfillDialog(anchorPeriod: DateTime(2026, 10), locationId: 1));

@@ -7,5 +7,5 @@ Future<bool> canInstall() async => false;
 Future<void> installUpdate(
   InstallerDownload file,
   CancelToken token,
-  void Function(double) progress,
+  InstallerProgress progress,
 ) => throw UnsupportedError('Недоступно в браузере');

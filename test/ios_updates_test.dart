@@ -161,7 +161,8 @@ void main() {
   ) async {
     final f = _Fixture();
     await f.show(tester);
-    expect(find.text('Обновить до 5.1.6'), findsOneWidget);
+    expect(find.text('Обновить сейчас'), findsOneWidget);
+    expect(find.textContaining('Доступна версия 5.1.6'), findsOneWidget);
     expect(f.launched, isEmpty);
     await f.tap(tester);
     expect(f.requests, hasLength(2));

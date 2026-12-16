@@ -12,6 +12,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../providers/cached_tile_provider.dart';
+import '../providers/app_update_provider.dart';
 import 'incident_detail_screen.dart';
 import 'boiler_digital_twin_screen.dart';
 import 'incident_form_screen.dart';
@@ -4418,7 +4419,12 @@ class _MapScreenState extends ConsumerState<MapScreen>
             Positioned(
               top: MediaQuery.of(context).padding.top + 12,
               right: 12,
-              child: _buildFloatingMenu(),
+              child: Consumer(
+                builder: (_, menuRef, _) => _buildFloatingMenu(
+                  menuRef.watch(appUpdateVersionProvider),
+                  menuRef.watch(permissionStateProvider),
+                ),
+              ),
             ),
 
           if (mapData.isLoading)
@@ -4776,9 +4782,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  Widget _buildFloatingMenu() {
-    final perms = ref.watch(permissionStateProvider);
-
+  Widget _buildFloatingMenu(String? updateVersion, PermissionSnapshot perms) {
     final entries = <MapMenuEntry>[
       MapMenuEntry(
         icon: Icons.person_rounded,
@@ -4868,6 +4872,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       MapMenuEntry(
         icon: Icons.settings_rounded,
         label: 'Настройки',
+        updateVersion: updateVersion,
         accentColor: const Color(0xFF8E8E93),
         sectionBreakBefore: true,
         onTap: () {

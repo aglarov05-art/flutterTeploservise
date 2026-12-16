@@ -12,6 +12,7 @@ import '../models/organization_models.dart';
 import '../models/location_models.dart';
 import '../models/user_role.dart';
 import '../models/permission_key.dart';
+import '../providers/app_update_provider.dart';
 import '../providers/auth_providers.dart';
 import '../providers/map_providers.dart';
 import '../providers/user_presence_provider.dart';
@@ -43,6 +44,7 @@ import '../widgets/create_user_sheet.dart';
 import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/incident_ai_controls.dart';
 import '../widgets/native_update_panel.dart';
+import '../widgets/web_update_panel.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
@@ -754,6 +756,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   /// текущих прав пользователя, темы и статуса очереди синхронизации.
   List<SettingsCategory> _buildCatalog(BuildContext hostContext, WidgetRef r) {
     final organizationName = r.watch(currentUserProvider).asData?.value.organizationName;
+    final updateVersion = r.watch(appUpdateVersionProvider);
     final perms = r.watch(permissionStateProvider);
     final summary = r.watch(syncQueueSummaryProvider);
     final counts = summary.counts;
@@ -1902,16 +1905,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (kIsWeb)
         _webDownloads(hostContext, r),
 
-      if (NativeUpdatePanel.enabled(r))
+      if (kIsWeb || NativeUpdatePanel.enabled(r))
         SettingsCategory(
           id: 'app_updates',
-          title: 'Обновление приложения',
+          title: kIsWeb ? 'Обновление сайта' : 'Обновление приложения',
           icon: Icons.system_update_alt_rounded,
           color: Colors.blue,
-          groupIndex: 2,
-          shortSummary: 'Проверить и установить новую версию',
-          trailingLabel: 'v${AppLegalConfig.appVersion}',
-          introDescription: 'Обновления Pulse для этого устройства',
+          // При наличии обновления вынести строку выше рабочих разделов.
+          groupIndex: updateVersion == null ? 2 : -1,
+          shortSummary: updateVersion != null
+              ? 'Доступно обновление $updateVersion'
+              : 'Проверить и установить новую версию',
+          trailingLabel: updateVersion == null ? 'v${AppLegalConfig.appVersion}' : null,
+          badgeCount: updateVersion == null ? 0 : 1,
+          badgeIsError: updateVersion != null,
+          introDescription: kIsWeb
+              ? 'Обновление Pulse в этом браузере'
+              : 'Обновления Pulse для этого устройства',
           subgroups: [
             SettingsSubgroup(entries: [
               SettingsEntry(
@@ -1920,8 +1930,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 subtitle: 'Проверить версию и установить обновление',
                 icon: Icons.system_update_alt_rounded,
                 iconColor: Colors.blue,
-                keywords: const ['версия', 'установка', 'обновления', 'android', 'windows', 'ios', 'iphone'],
-                customBuilder: (_) => const NativeUpdatePanel(),
+                keywords: kIsWeb
+                    ? const ['версия', 'сайт', 'обновления', 'браузер']
+                    : const ['версия', 'установка', 'обновления', 'android', 'windows', 'ios', 'iphone'],
+                customBuilder: (_) => kIsWeb
+                    ? const WebUpdatePanel()
+                    : const NativeUpdatePanel(),
               ),
             ]),
           ],
@@ -2034,7 +2048,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // Ссылка принадлежит тому же снимку, что и видимый номер версии.
     VoidCallback? download(Uri? uri) =>
         uri == null ? null : () => _downloadApp(hostContext, uri);
+    final versions = [
+      if (windows.version != null) 'Windows ${windows.version}',
+      if (android.version != null) 'Android ${android.version}',
+    ];
     return settingsDownloadsCategory(
+      summary: versions.isEmpty ? null : versions.join(' · '),
       windowsStatus: windows.label,
       androidStatus: android.label,
       onWindows: download(windows.uri),
@@ -2509,8 +2528,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   icon: cat.icon,
                   iconColor: cat.color,
                   secondaryIconColor: cat.secondaryColor,
-                  title: cat.title,
-                  subtitle: cat.shortSummary,
+                  title: cat.id == 'app_updates' && cat.badgeCount > 0
+                      ? cat.shortSummary : cat.title,
+                  subtitle: cat.id == 'app_updates' && cat.badgeCount > 0
+                      ? cat.title : cat.shortSummary,
                   trailingText: cat.trailingLabel,
                   badgeCount: cat.badgeCount,
                   badgeIsError: cat.badgeIsError,

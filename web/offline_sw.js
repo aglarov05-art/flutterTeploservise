@@ -90,6 +90,9 @@ self.addEventListener('fetch', event => {
   }
   if (!req.url.startsWith(scope)) return;
   const path = req.url.slice(scope.length).split('?')[0];
+  // The installed shell contains its *own* version.json. Explicit update
+  // checks must reach the server, including when a newer worker is waiting.
+  if (path === 'version.json' && requestUrl.searchParams.has('check')) return;
   // Other applications, public pages and private responses share the host.
   // Their navigations must never resolve to the management app's cached HTML.
   if (/^(api|uploads|tiles|ws|health|download|private_docs|ollama|aglarov|org|_public_org|jkh|privacy|support|terms)(\/|$)/.test(path)) return;

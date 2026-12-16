@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'utils/app_theme.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
+import 'providers/app_update_provider.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
 import 'screens/login_screen.dart';
@@ -339,6 +340,9 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Проверяем публичную версию сразу, не ждём открытия настроек. Подписка
+    // переживает смену экранов без повторных запросов и перестройки MaterialApp.
+    ref.listenManual(appUpdateVersionProvider, (_, _) {});
     // До подтверждения авторизации фоновые сетевые процессы закрыты.
     ref.read(backgroundProcessGateProvider).transitionTo(
       BackgroundProcessMode.login,

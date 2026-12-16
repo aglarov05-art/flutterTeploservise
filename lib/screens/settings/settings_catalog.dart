@@ -120,6 +120,7 @@ class SettingsCategory {
 SettingsCategory settingsDownloadsCategory({
   required VoidCallback? onWindows,
   required VoidCallback? onAndroid,
+  String? summary,
   String windowsStatus = 'Версия неизвестна',
   String androidStatus = 'Версия неизвестна',
   VoidCallback? onRetry,
@@ -128,7 +129,7 @@ SettingsCategory settingsDownloadsCategory({
   return SettingsCategory(
     id: 'downloads',
     title: 'Скачать приложение',
-    shortSummary: 'Последние версии для ваших устройств',
+    shortSummary: summary ?? 'Последние версии для ваших устройств',
     introDescription: 'Выберите установочный файл для вашего устройства.',
     icon: Icons.download_rounded,
     color: Colors.blue,

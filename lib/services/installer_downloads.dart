@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState, WidgetsBinding;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'installer_http_web.dart' if (dart.library.io) 'installer_http_io.dart';
@@ -15,6 +16,10 @@ Uri get _downloads {
 }
 
 typedef InstallerArtifact = ({int size, String sha256});
+
+enum InstallerStep { download, verify, handoff }
+
+typedef InstallerProgress = void Function(InstallerStep step, double? fraction);
 
 class InstallerDownloads {
   const InstallerDownloads({
@@ -123,6 +128,33 @@ final installerMetadataClientProvider = Provider.autoDispose<Dio>((ref) {
   return client;
 });
 
+/// Одна проверка на канал независимо от числа подписчиков. При реальном
+/// сворачивании останавливаем опрос, а при возврате не ждём очередной минуты.
+/// Потеря фокуса окна или диалог разрешений — не сворачивание приложения.
+void scheduleVersionCheck(Ref ref) {
+  bool hidden(AppLifecycleState? state) =>
+      state == AppLifecycleState.paused || state == AppLifecycleState.hidden;
+  var suspended = hidden(WidgetsBinding.instance.lifecycleState);
+  final refresh = suspended
+      ? null
+      : Timer(const Duration(minutes: 1), ref.invalidateSelf);
+  final lifecycle = AppLifecycleListener(
+    onStateChange: (state) {
+      if (hidden(state)) {
+        suspended = true;
+        refresh?.cancel();
+      } else if (state == AppLifecycleState.resumed && suspended) {
+        suspended = false;
+        ref.invalidateSelf();
+      }
+    },
+  );
+  ref.onDispose(() {
+    refresh?.cancel();
+    lifecycle.dispose();
+  });
+}
+
 final installerDownloadsProvider =
     FutureProvider.autoDispose<InstallerDownloads>((ref) async {
       if (!kIsWeb &&
@@ -131,8 +163,7 @@ final installerDownloadsProvider =
         return const InstallerDownloads(windows: null, android: null);
       }
       final client = ref.watch(installerMetadataClientProvider);
-      final refresh = Timer(const Duration(minutes: 1), ref.invalidateSelf);
-      ref.onDispose(refresh.cancel);
+      scheduleVersionCheck(ref);
       final response = await client.getUri<Map<String, dynamic>>(
         _downloads.resolve('latest'),
       );

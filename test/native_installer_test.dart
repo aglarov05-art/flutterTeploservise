@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -76,12 +77,14 @@ void main() {
     late CancelToken token;
     late Dio dio;
     late List<String> launches;
+    late List<(InstallerStep, double?)> stages;
     setUp(() async {
       dir = await Directory.systemTemp.createTemp('pulse-install-test-');
       token = CancelToken();
       assets = _Assets();
       dio = Dio()..httpClientAdapter = assets;
       launches = [];
+      stages = [];
     });
     tearDown(() async {
       dio.close(force: true);
@@ -93,12 +96,13 @@ void main() {
       }
       await dir.delete(recursive: true);
     });
-    Future<void> run({bool windows = false, bool cancel = false}) =>
+    Future<void> run({bool windows = false, InstallerStep? cancelAt}) =>
         downloadVerifiedInstaller(
           windows ? versions.windows : versions.android,
           token,
-          (_) {
-            if (cancel) token.cancel();
+          (step, fraction) {
+            stages.add((step, fraction));
+            if (cancelAt == step) token.cancel();
           },
           windows: windows,
           directory: dir,
@@ -124,6 +128,15 @@ void main() {
         );
         expect(assets.requests, hasLength(2));
         expect(launches, [version]);
+        expect(
+          stages,
+          containsAllInOrder([
+            (InstallerStep.download, 1.0),
+            (InstallerStep.verify, 0.0),
+            (InstallerStep.verify, 1.0),
+            (InstallerStep.handoff, null),
+          ]),
+        );
       });
     }
     for (final bytes in [
@@ -135,6 +148,7 @@ void main() {
         assets.bytes = bytes;
         await expectLater(run(), throwsFormatException);
         expect(launches, isEmpty);
+        expect(stages.map((e) => e.$1), isNot(contains(InstallerStep.handoff)));
       });
     }
     for (final address in [
@@ -148,10 +162,12 @@ void main() {
         expect(launches, isEmpty);
       });
     }
-    test('Отмена загрузки не открывает установщик', () async {
-      await expectLater(run(cancel: true), throwsA(isA<DioException>()));
-      expect(launches, isEmpty);
-    });
+    for (final step in [InstallerStep.download, InstallerStep.verify]) {
+      test('Отмена на этапе $step не открывает установщик', () async {
+        await expectLater(run(cancelAt: step), throwsA(isA<DioException>()));
+        expect(launches, isEmpty);
+      });
+    }
   });
   testWidgets(
     'Проверка доступной версии и повторная проверка',
@@ -176,7 +192,7 @@ void main() {
               progress,
             ) async {
               expect(file.version, '1999.0.0');
-              progress(0.5);
+              progress(InstallerStep.download, 0.5);
               await token.whenCancel;
             }),
           ],
@@ -184,16 +200,60 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Обновить'), findsNothing);
+      expect(find.text('Обновить сейчас'), findsNothing);
       await tester.tap(find.text('Проверить обновления'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Обновить'));
+      await tester.tap(find.text('Обновить сейчас'));
       await tester.pumpAndSettle();
       expect(find.text('Загружено 50 %'), findsOneWidget);
       await tester.tap(find.text('Отмена'));
       await tester.pumpAndSettle();
-      expect(find.text('Обновить'), findsOneWidget);
+      expect(find.text('Обновить сейчас'), findsOneWidget);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
+  testWidgets(
+    'Прогресс проверки и запуск установщика Windows на низком экране',
+    (tester) async {
+      tester.view.physicalSize = const Size(568, 300);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      late InstallerProgress report;
+      final launched = Completer<void>();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            installerSupportedProvider.overrideWith((_) async => true),
+            installerDownloadsProvider.overrideWith(
+              (_) async => InstallerDownloads(
+                android: null,
+                windows: '1999.0.0',
+                windowsArtifact: metadata,
+              ),
+            ),
+            installActionProvider.overrideWithValue((_, _, progress) async {
+              report = progress;
+              progress(InstallerStep.verify, 0.25);
+              await launched.future;
+            }),
+          ],
+          child: const MaterialApp(home: Scaffold(body: NativeUpdatePanel())),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Обновить сейчас'));
+      await tester.pumpAndSettle();
+      expect(find.text('Проверяем файл 25 %'), findsOneWidget);
+      expect(find.text('Отмена'), findsOneWidget);
+      report(InstallerStep.handoff, null);
+      await tester.pump();
+      expect(find.text('Запускаем установщик Windows…'), findsOneWidget);
+      expect(find.text('Отмена'), findsNothing);
+      launched.complete();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Установщик запущен.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
 }

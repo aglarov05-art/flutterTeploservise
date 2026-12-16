@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
+import '../providers/app_update_provider.dart';
 import '../providers/incident_providers.dart';
 import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../providers/resident_registration_providers.dart';
@@ -61,6 +62,22 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
         : 0;
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
+    final updateVersion = ref.watch(appUpdateVersionProvider);
+    Widget settingsIcon(IconData icon) => Semantics(
+      hint: updateVersion != null ? 'Доступно обновление $updateVersion' : null,
+      child: Badge(
+        isLabelVisible: pendingRegistrations > 0,
+        backgroundColor: red,
+        label: Text('$pendingRegistrations'),
+        child: Badge(
+          isLabelVisible: updateVersion != null,
+          alignment: pendingRegistrations > 0 ? Alignment.topLeft : Alignment.topRight,
+          backgroundColor: red,
+          smallSize: 9,
+          child: Icon(icon),
+        ),
+      ),
+    );
 
     return Scaffold(
       body: IndexedStack(
@@ -99,18 +116,8 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
               label: 'Журнал',
             ),
             NavigationDestination(
-              icon: Badge(
-                isLabelVisible: pendingRegistrations > 0,
-                backgroundColor: red,
-                label: Text('$pendingRegistrations'),
-                child: const Icon(Icons.settings_outlined),
-              ),
-              selectedIcon: Badge(
-                isLabelVisible: pendingRegistrations > 0,
-                backgroundColor: red,
-                label: Text('$pendingRegistrations'),
-                child: const Icon(Icons.settings_rounded),
-              ),
+              icon: settingsIcon(Icons.settings_outlined),
+              selectedIcon: settingsIcon(Icons.settings_rounded),
               label: 'Настройки',
             ),
           ],

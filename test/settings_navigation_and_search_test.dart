@@ -1,6 +1,6 @@
 import 'dart:ui' show Tristate;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
+import 'package:teploservice_flutter/providers/app_update_provider.dart';
 import 'package:teploservice_flutter/providers/pending_count_provider.dart';
 import 'package:teploservice_flutter/providers/theme_provider.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
@@ -18,6 +19,8 @@ import 'package:teploservice_flutter/services/installer_downloads.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/utils/app_legal_config.dart';
+import 'package:teploservice_flutter/widgets/web_update_panel.dart';
 
 class _FixedPermissionNotifier extends PermissionStateNotifier {
   final PermissionSnapshot _snapshot;
@@ -183,6 +186,8 @@ void main() {
       PendingCounts counts = const PendingCounts(),
       String? standaloneCategoryId,
       Future<InstallerDownloads> Function()? downloads,
+      String webVersion = AppLegalConfig.appVersion,
+      Future<bool> Function(Uri)? openWebUpdate,
     }) {
       return ProviderScope(
         overrides: [
@@ -193,6 +198,10 @@ void main() {
           outboxActiveItemsProvider.overrideWith((_) => Stream.value(const [])),
           pendingCountsProvider.overrideWith((ref) => Stream.value(counts)),
           themeControllerProvider.overrideWith(_FixedThemeController.new),
+          installerSupportedProvider.overrideWith((_) async => true),
+          webVersionProvider.overrideWith((_) async => webVersion),
+          if (openWebUpdate != null)
+            openWebUpdateProvider.overrideWithValue(openWebUpdate),
           installerDownloadsProvider.overrideWith((_) async =>
               downloads == null ? const InstallerDownloads(windows: null, android: null) : await downloads()),
         ],
@@ -207,7 +216,75 @@ void main() {
       );
     }
 
+    if (!kIsWeb) {
+      testWidgets(
+        'В начале настроек видны новая версия, красный индикатор и переход к установке',
+        (tester) async {
+          final desktop = defaultTargetPlatform == TargetPlatform.windows;
+          tester.view.physicalSize = desktop ? const Size(1140, 760) : const Size(320, 740);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          final artifact = (size: 1024, sha256: 'a' * 64);
+          await tester.pumpWidget(buildSettingsApp(
+            downloads: () async => InstallerDownloads(
+              windows: '1999.0.0',
+              android: '1998.3.4',
+              windowsArtifact: artifact,
+              androidArtifact: artifact,
+            ),
+          ));
+          await tester.pumpAndSettle();
+          final version = desktop ? '1999.0.0' : '1998.3.4';
+          final title = find.text('Доступно обновление $version');
+          expect(title.hitTestable(), findsOneWidget);
+          final tile = tester.widget<SettingsNavTile>(find.ancestor(
+            of: title, matching: find.byType(SettingsNavTile),
+          ));
+          expect(tile.badgeCount, 1);
+          expect(tile.badgeIsError, isTrue);
+          expect(tile.trailingText, isNull);
+          await tester.tap(title);
+          await tester.pumpAndSettle();
+          expect(find.text('Обновить сейчас'), findsOneWidget);
+          expect(find.textContaining('Доступна версия $version'), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+        variant: TargetPlatformVariant(<TargetPlatform>{
+          TargetPlatform.android, TargetPlatform.windows,
+        }),
+      );
+    }
+
     if (kIsWeb) {
+      testWidgets('Переход к обновлению сайта только после подтверждения', (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final opened = <Uri>[];
+        await tester.pumpWidget(buildSettingsApp(
+          webVersion: '1999.0.0',
+          openWebUpdate: (uri) async {
+            opened.add(uri);
+            return true;
+          },
+        ));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Доступно обновление 1999.0.0'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Обновить сейчас'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Сохраните изменения'), findsOneWidget);
+        await tester.tap(find.text('Отмена'));
+        await tester.pumpAndSettle();
+        expect(opened, isEmpty);
+        await tester.tap(find.text('Обновить сейчас'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Продолжить'));
+        await tester.pumpAndSettle();
+        expect(opened, [Uri.base.resolve('/update.html')]);
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('Загрузки показывают версии и повторяют запрос при ошибке', (tester) async {
         var attempts = 0;
         await tester.pumpWidget(buildSettingsApp(

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -142,8 +140,7 @@ final iosUpdateChannelProvider = FutureProvider<IosUpdateChannel?>(
 final iosReleaseProvider = FutureProvider.autoDispose<IosRelease?>((ref) {
   final channel = ref.watch(iosUpdateChannelProvider).value;
   if (channel == null) return null;
-  final timer = Timer(const Duration(minutes: 1), ref.invalidateSelf);
-  ref.onDispose(timer.cancel);
+  scheduleVersionCheck(ref);
   return channel.latest(ref.watch(installerMetadataClientProvider));
 }, retry: (_, _) => null);
 

@@ -60,6 +60,10 @@ function dispatch(url, options, hasFont = true) {
   return response;
 }
 
+test('explicit web version checks bypass the installed shell', () => {
+  assert.equal(dispatch(scope + 'version.json?check=1700000000000'), undefined);
+});
+
 test('offline Noto Sans survives engine revisions and cache parameters', async () => {
   for (const name of ['v37/old.woff2', 'v38/new.woff2?rev=42', 'v99/other.woff2']) {
     assert.equal(await dispatch(family + name), 'bundled');

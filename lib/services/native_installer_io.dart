@@ -46,7 +46,7 @@ Future<void> _launch(File installer, String version) async {
 Future<void> installUpdate(
   InstallerDownload file,
   CancelToken token,
-  void Function(double) progress,
+  InstallerProgress progress,
 ) async {
   if (!await canInstall()) throw PlatformException(code: 'store_install');
   final client = Dio(
@@ -81,7 +81,7 @@ void _checkCancel(CancelToken token) {
 Future<void> downloadVerifiedInstaller(
   InstallerDownload file,
   CancelToken token,
-  void Function(double) progress, {
+  InstallerProgress progress, {
   required bool windows,
   required Directory directory,
   required Dio client,
@@ -176,19 +176,32 @@ Future<void> downloadVerifiedInstaller(
         await sink.writeFrom(bytes);
         if (received * 100 ~/ size != percent) {
           percent = received * 100 ~/ size;
-          progress(received / size);
+          progress(InstallerStep.download, received / size);
         }
       }
     } finally {
       await sink.close();
     }
     _checkCancel(token);
-    if (received != size ||
-        (await sha256.bind(installer.openRead()).single).toString() !=
-            file.sha256) {
+    if (received != size) throw const FormatException('Размер не совпадает');
+    progress(InstallerStep.verify, 0);
+    var checked = 0;
+    var checkedPercent = 0;
+    final stream = installer.openRead().map((chunk) {
+      _checkCancel(token);
+      checked += chunk.length;
+      if (checked > size) throw const FormatException('Размер не совпадает');
+      if (checked * 100 ~/ size != checkedPercent) {
+        checkedPercent = checked * 100 ~/ size;
+        progress(InstallerStep.verify, checked / size);
+      }
+      return chunk;
+    });
+    if ((await sha256.bind(stream).single).toString() != file.sha256) {
       throw const FormatException('Контрольная сумма не совпадает');
     }
     _checkCancel(token);
+    progress(InstallerStep.handoff, null);
     await launch(installer, version);
     handedOff = true;
   } finally {

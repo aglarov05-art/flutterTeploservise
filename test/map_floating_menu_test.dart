@@ -14,6 +14,7 @@ void main() {
   }
 
   List<MapMenuEntry> sampleEntries({
+    String? updateVersion,
     VoidCallback? onProfile,
     VoidCallback? onPaymentDocs,
     VoidCallback? onIncidentReports,
@@ -62,11 +63,49 @@ void main() {
       MapMenuEntry(
         icon: Icons.settings_rounded,
         label: 'Настройки',
+        updateVersion: updateVersion,
         accentColor: const Color(0xFF8E8E93),
         sectionBreakBefore: true,
         onTap: onSettings ?? () {},
       ),
     ];
+  }
+
+  for (final size in [const Size(320, 568), const Size(1200, 800)]) {
+    testWidgets('Индикатор обновления ведёт к настройкам $size', (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      bool open = false;
+      int settingsTaps = 0;
+      await tester.pumpWidget(wrapApp(
+        StatefulBuilder(builder: (context, setState) => Align(
+          alignment: Alignment.topRight,
+          child: MapFloatingMenu(
+            isOpen: open,
+            onToggle: () => setState(() => open = !open),
+            onClose: () => setState(() => open = false),
+            entries: sampleEntries(
+              updateVersion: '5.1.6',
+              onSettings: () => settingsTaps++,
+            ),
+          ),
+        )),
+      ));
+      final trigger = find.bySemanticsLabel('Открыть меню');
+      expect(tester.getSemantics(trigger).getSemanticsData().hint,
+          contains('доступно обновление 5.1.6'));
+      final badge = find.byKey(const Key('map_update_badge'));
+      expect(badge, findsOneWidget);
+      await tester.tapAt(tester.getCenter(badge));
+      await tester.pumpAndSettle();
+      expect(badge, findsNothing);
+      expect(find.byKey(const Key('map_settings_update_badge')), findsOneWidget);
+      await tester.tap(find.text('Обновление 5.1.6'));
+      await tester.pumpAndSettle();
+      expect(settingsTaps, 1);
+      expect(badge, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   testWidgets('У доступной кнопки меню одно действие, которое открывает и закрывает панель', (tester) async {

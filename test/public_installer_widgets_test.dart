@@ -223,7 +223,7 @@ void main() {
             find.textContaining('Доступна версия $version'),
             findsOneWidget,
           );
-          expect(find.text('Обновить'), findsOneWidget);
+          expect(find.text('Обновить сейчас'), findsOneWidget);
           expect(tester.takeException(), isNull);
         }
 

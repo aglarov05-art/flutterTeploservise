@@ -15,6 +15,7 @@ import 'ios_ui.dart';
 class MapMenuEntry {
   final IconData icon;
   final String label;
+  final String? updateVersion;
   final Color accentColor;
   final VoidCallback? onTap;
   final bool showChevron;
@@ -24,6 +25,7 @@ class MapMenuEntry {
   const MapMenuEntry({
     required this.icon,
     required this.label,
+    this.updateVersion,
     required this.accentColor,
     this.onTap,
     this.showChevron = true,
@@ -150,6 +152,7 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
 
   Widget _buildTriggerButton(bool isDark) {
     final activeBlue = AppTheme.accent(context);
+    final updateVersion = widget.entries.map((e) => e.updateVersion).nonNulls.firstOrNull;
     final iconColor = widget.isOpen
         ? Colors.white
         : Theme.of(context).colorScheme.onSurface;
@@ -165,26 +168,53 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
       button: true,
       onTap: toggle,
       label: widget.isOpen ? 'Закрыть меню' : 'Открыть меню',
-      child: IosMapLiquidGlass(
-        borderRadius: BorderRadius.circular(22),
-        solidColor: widget.isOpen ? activeBlue : null,
-        inkWellKey: const ValueKey('map_floating_menu_button'),
-        onTap: toggle,
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            transitionBuilder: (child, animation) => RotationTransition(
-              turns: Tween(begin: 0.75, end: 1.0).animate(animation),
-              child: FadeTransition(opacity: animation, child: child),
+      hint: !widget.isOpen && updateVersion != null
+          ? 'В настройках доступно обновление $updateVersion'
+          : null,
+      child: Stack(
+        children: [
+          _menuButton(activeBlue, iconColor, toggle),
+          if (!widget.isOpen && updateVersion != null)
+            Positioned(
+              top: 2,
+              right: 2,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  key: const Key('map_update_badge'),
+                  decoration: BoxDecoration(
+                    color: AppTheme.red(context),
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Theme.of(context).colorScheme.surface, width: 1.5),
+                  ),
+                  child: const SizedBox.square(dimension: 12),
+                ),
+              ),
             ),
-            child: Icon(
-              widget.isOpen ? Icons.close_rounded : Icons.menu_rounded,
-              key: ValueKey(widget.isOpen),
-              color: iconColor,
-              size: 21,
-            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _menuButton(Color activeBlue, Color iconColor, VoidCallback toggle) {
+    return IosMapLiquidGlass(
+      borderRadius: BorderRadius.circular(22),
+      solidColor: widget.isOpen ? activeBlue : null,
+      inkWellKey: const ValueKey('map_floating_menu_button'),
+      onTap: toggle,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          transitionBuilder: (child, animation) => RotationTransition(
+            turns: Tween(begin: 0.75, end: 1.0).animate(animation),
+            child: FadeTransition(opacity: animation, child: child),
+          ),
+          child: Icon(
+            widget.isOpen ? Icons.close_rounded : Icons.menu_rounded,
+            key: ValueKey(widget.isOpen),
+            color: iconColor,
+            size: 21,
           ),
         ),
       ),
@@ -322,18 +352,38 @@ class _MapFloatingMenuState extends State<MapFloatingMenu>
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(
-                        entry.label,
-                        style: TextStyle(
-                          color: onSurface,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          letterSpacing: -0.15,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            entry.label,
+                            style: TextStyle(
+                              color: onSurface,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: -0.15,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (entry.updateVersion case final version?)
+                            Text(
+                              'Обновление $version',
+                              style: TextStyle(
+                                color: onSurface,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                        ],
                       ),
                     ),
+                    if (entry.updateVersion != null)
+                      Badge(
+                        key: const Key('map_settings_update_badge'),
+                        backgroundColor: AppTheme.red(context),
+                        smallSize: 9,
+                      ),
                     if (entry.hasChildren) ...[
                       const SizedBox(width: 4),
                       AnimatedRotation(

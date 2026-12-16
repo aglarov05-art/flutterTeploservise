@@ -13,7 +13,8 @@ class IosUpdatePanel extends ConsumerStatefulWidget {
 }
 
 class _IosUpdatePanelState extends ConsumerState<IosUpdatePanel> {
-  bool _busy = false;
+  String? _phase;
+  bool get _busy => _phase != null;
   String? _attempted;
   String? _message;
 
@@ -32,7 +33,7 @@ class _IosUpdatePanelState extends ConsumerState<IosUpdatePanel> {
   }) async {
     if (_busy) return;
     setState(() {
-      _busy = true;
+      _phase = 'Проверяем сборку…';
       _message = null;
     });
     try {
@@ -48,7 +49,12 @@ class _IosUpdatePanelState extends ConsumerState<IosUpdatePanel> {
             'Сборка изменилась. Проверьте новую версию и нажмите ещё раз.';
         return;
       }
-      _attempted = current.revision;
+      setState(() {
+        _attempted = current.revision;
+        _phase = browser
+            ? 'Открываем страницу установки…'
+            : 'Передаём обновление в iOS…';
+      });
       if (!browser && await _open(channel.installer(current))) {
         _message =
             'Подтвердите установку в iOS. Ход загрузки виден на экране «Домой».';
@@ -59,7 +65,7 @@ class _IosUpdatePanelState extends ConsumerState<IosUpdatePanel> {
       _message =
           'Не удалось проверить обновление. Проверьте подключение к интернету.';
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _phase = null);
     }
   }
 
@@ -112,21 +118,27 @@ class _IosUpdatePanelState extends ConsumerState<IosUpdatePanel> {
           if (ready) ...[
             const SizedBox(height: 4),
             Text(
-              _message ?? 'После нажатия подтвердите установку в окне iOS.',
+              _phase ??
+                  _message ??
+                  'После нажатия подтвердите установку в окне iOS.',
               style: Theme.of(context).textTheme.bodySmall,
             ),
             const SizedBox(height: 12),
+            if (_busy) ...[
+              LinearProgressIndicator(semanticsLabel: _phase),
+              const SizedBox(height: 12),
+            ],
             FilledButton.icon(
               key: const Key('install_pulse_update'),
               icon: const Icon(Icons.system_update_alt),
               label: Text(
                 _busy
-                    ? 'Проверяем…'
+                    ? 'Подождите…'
                     : renewal
                     ? 'Обновить подпись Pulse'
                     : sameVersion
                     ? 'Обновить до сборки ${release.info.build}'
-                    : 'Обновить до ${release.info.version}',
+                    : 'Обновить сейчас',
               ),
               onPressed: _busy || result.isLoading
                   ? null

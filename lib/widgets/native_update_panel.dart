@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../providers/app_update_provider.dart';
 import '../services/installer_downloads.dart';
 import '../services/ios_updates.dart';
 import '../services/native_installer_stub.dart'
@@ -12,24 +13,9 @@ import '../utils/app_legal_config.dart';
 import '../utils/platform_info.dart';
 import 'ios_update_panel.dart';
 
-bool isNewerVersion(String available, String installed) {
-  final candidate = available.split('.');
-  final current = installed.split('.');
-  if (candidate.length != 3 || current.length != 3) return false;
-  var order = 0;
-  for (var i = 0; i < 3; i++) {
-    final a = int.tryParse(candidate[i]);
-    final b = int.tryParse(current[i]);
-    if (a == null || b == null || a < 0 || b < 0) return false;
-    if (order == 0) order = a.compareTo(b);
-  }
-  return order > 0;
-}
+export '../providers/app_update_provider.dart'
+    show installerSupportedProvider, isNewerVersion;
 
-final installerSupportedProvider = FutureProvider.autoDispose<bool>(
-  (_) => native.canInstall(),
-  retry: (_, _) => null,
-);
 final installActionProvider = Provider((_) => native.installUpdate);
 
 class NativeUpdatePanel extends ConsumerWidget {
@@ -57,7 +43,12 @@ class NativeUpdatePanel extends ConsumerWidget {
     final version = file.version;
     const installed = AppLegalConfig.appVersion;
     final newer = version != null && isNewerVersion(version, installed);
-    final ready = newer && file.size != null && file.sha256 != null;
+    final ready =
+        !support.hasError &&
+        !releases.hasError &&
+        newer &&
+        file.size != null &&
+        file.sha256 != null;
     if (onlyWhenAvailable && !ready) return const SizedBox.shrink();
 
     final String status;
@@ -101,7 +92,7 @@ class NativeUpdatePanel extends ConsumerWidget {
             FilledButton.icon(
               key: const Key('install_pulse_update'),
               icon: const Icon(Icons.system_update_alt),
-              label: const Text('Обновить'),
+              label: const Text('Обновить сейчас'),
               onPressed: () async {
                 final outcome = await showDialog<String>(
                   context: context,
@@ -143,6 +134,7 @@ class _InstallDialog extends ConsumerStatefulWidget {
 
 class _InstallDialogState extends ConsumerState<_InstallDialog> {
   final _cancel = CancelToken();
+  InstallerStep? _step;
   double? _progress;
 
   @override
@@ -160,12 +152,19 @@ class _InstallDialogState extends ConsumerState<_InstallDialog> {
   Future<void> _run() async {
     String? message;
     try {
-      await ref.read(installActionProvider)(widget.file, _cancel, (fraction) {
-        if (mounted) setState(() => _progress = fraction);
+      await ref.read(installActionProvider)(widget.file, _cancel, (
+        step,
+        fraction,
+      ) {
+        if (!mounted || _cancel.isCancelled) return;
+        setState(() {
+          _step = step;
+          _progress = fraction;
+        });
       });
-      if (AppPlatform.isWindows) {
-        message = 'Установщик запущен. Дождитесь перезапуска Pulse.';
-      }
+      message = AppPlatform.isWindows
+          ? 'Установщик запущен. Дождитесь перезапуска Pulse.'
+          : 'Подтвердите установку обновления в окне Android.';
     } on FormatException {
       message = 'Проверка файла не пройдена. Установка отменена.';
     } on PlatformException catch (error) {
@@ -187,28 +186,33 @@ class _InstallDialogState extends ConsumerState<_InstallDialog> {
   @override
   Widget build(BuildContext context) {
     final value = _progress;
-    final complete = value == 1;
+    final handingOff = _step == InstallerStep.handoff;
+    final percent = value == null ? '' : ' ${(value * 100).floor()} %';
+    final status = switch (_step) {
+      null => 'Подключаемся…',
+      InstallerStep.download => 'Загружено$percent',
+      InstallerStep.verify => 'Проверяем файл$percent',
+      InstallerStep.handoff =>
+        AppPlatform.isWindows
+            ? 'Запускаем установщик Windows…'
+            : 'Открываем установщик Android…',
+    };
     return PopScope(
-      canPop: !complete,
+      canPop: !handingOff,
       child: AlertDialog(
+        scrollable: true,
         title: Text('Обновление Pulse ${widget.file.version}'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              complete
-                  ? 'Проверяем файл и запускаем установку…'
-                  : value == null
-                  ? 'Подключаемся…'
-                  : 'Загружено ${(value * 100).floor()} %',
-            ),
+            Text(status),
             const SizedBox(height: 16),
-            LinearProgressIndicator(value: complete ? null : value),
+            LinearProgressIndicator(value: value, semanticsLabel: status),
           ],
         ),
         actions: [
-          if (!complete)
+          if (!handingOff)
             TextButton(
               onPressed: () {
                 _cancel.cancel();
