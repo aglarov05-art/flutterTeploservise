@@ -529,31 +529,15 @@ class _ReceiptReconcileScreenState
         formatPeriodRu(from ?? to),
     ];
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        title: const Text('Откатить сверку чека (Undo)?'),
-        content: Text([
-          'Сверка #${item.id} (${item.fileOriginalName})',
-          if (details.isNotEmpty) details.join(' · '),
-          'Платёжные документы и кассовые операции будут восстановлены.',
-        ].join('\n\n')),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            key: const Key('reconcile_history_undo_confirm_btn'),
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Откатить'),
-          ),
-        ],
-      ),
+    final reason = await confirmReceiptUndo(
+      context,
+      confirmKey: const Key('reconcile_history_undo_confirm_btn'),
+      description: [
+        'Сверка №${item.id} (${item.fileOriginalName})',
+        if (details.isNotEmpty) details.join(' · '),
+      ].join('\n\n'),
     );
-    if (confirmed != true || !mounted || _undoingIds.contains(item.id)) return;
+    if (reason == null || !mounted || _undoingIds.contains(item.id)) return;
 
     final matches = [..._historyItems, ..._batchItems].where((row) => row.id == item.id);
     final canUndo = ref.read(permissionStateProvider).hasPermission(PermissionKey.receiptReconcileUndo);
@@ -572,6 +556,7 @@ class _ReceiptReconcileScreenState
     try {
       final resp = await service.undoItem(
         item.id,
+        reason: reason,
         ifUnmodifiedSince: item.updatedAt,
       );
       if (!mounted) return;
@@ -582,7 +567,7 @@ class _ReceiptReconcileScreenState
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Сверка #${item.id} откачена.'),
+          content: Text('Сверка #${item.id} отменена.'),
           backgroundColor: AppTheme.orange(context),
         ),
       );

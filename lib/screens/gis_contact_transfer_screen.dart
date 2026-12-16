@@ -85,6 +85,7 @@ class _GisContactTransferScreenState
   final _number = NumberFormat.decimalPattern('ru');
   late _Mode _mode;
   bool _authorized = false;
+  bool _includeAccounts = false;
   bool _autoConfirm = false;
   String? _busy;
   String? _error;
@@ -108,6 +109,7 @@ class _GisContactTransferScreenState
 
   void _reset() {
     _authorized = false;
+    _includeAccounts = false;
     _autoConfirm = false;
     _saved = null;
     _error = null;
@@ -185,7 +187,10 @@ class _GisContactTransferScreenState
     });
     try {
       if (download) {
-        final data = await service.export(cancel);
+        final data = await service.export(
+          cancel,
+          includeAccounts: _includeAccounts,
+        );
         if (cancel.isCancelled) return;
         final name =
             'gis_contacts_${org}_${DateFormat('yyyyMMdd_HHmmss').format(DateTime.now())}.${data.extension}';
@@ -193,7 +198,8 @@ class _GisContactTransferScreenState
         if (saved && !cancel.isCancelled) {
           _saved =
               '${kIsWeb ? 'Загрузка началась' : 'Файл сохранён'}'
-              '${data.count == null ? '' : ' · строк ${_number.format(data.count)}'}';
+              '${data.count == null ? '' : ' · всего строк ${_number.format(data.count)}'}'
+              '${data.accountRows == null ? '' : ' · добавлено из лицевых счетов ${_number.format(data.accountRows)}'}';
           _authorized = false;
         }
       } else {
@@ -358,15 +364,39 @@ class _GisContactTransferScreenState
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            download ? 'Телефоны и ФИО заявителей' : 'Проверка адресов',
+            download ? 'Какие телефоны выгрузить' : 'Проверка адресов',
             style: theme.textTheme.titleMedium,
           ),
           const SizedBox(height: 8),
           Text(
-            download
-                ? 'В CSV v2 рядом с телефоном указано ФИО заявителя, если оно есть в обращении. В файле также есть адрес, код ФИАС, квартира и дата обращения. CSV в UTF-8 можно открыть в Excel. Большие выгрузки сохраняются в ZIP.'
-                : 'Выберите CSV или ZIP до 60 МБ с этого сервера. Можно отобрать строки, сохранив значения и подписи. Сначала покажем совпадения.',
+            !download
+                ? 'Выберите CSV или ZIP до 60 МБ с этого сервера. Можно отобрать строки, сохранив значения и подписи. Сначала покажем совпадения.'
+                : _includeAccounts
+                ? 'В CSV v3 войдут телефоны из обращений ГИС ЖКХ и лицевых счетов. В столбце «Источник» указано, откуда взят номер.'
+                : 'Только телефоны из обращений ГИС ЖКХ. В CSV v2 рядом с телефоном указано ФИО заявителя, если оно есть в обращении.',
           ),
+          if (download) ...[
+            SwitchListTile(
+              key: const ValueKey('gis_contacts_include_accounts'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Добавить телефоны лицевых счетов'),
+              value: _includeAccounts,
+              onChanged: enabled
+                  ? (on) => setState(() {
+                      _reset();
+                      _includeAccounts = on;
+                    })
+                  : null,
+            ),
+            Text(
+              'Добавим основные и дополнительные номера действующих счетов за жилые помещения. Повторы в одной квартире и ФИО владельцев не переносим. Получателю нужно проверить эти номера вручную.',
+              style: theme.textTheme.bodySmall,
+            ),
+            const Divider(height: 24),
+            const Text(
+              'В файле есть адрес, код ФИАС и квартира. Для обращений указываем дату, если она известна. Большие файлы сохраняются в ZIP.',
+            ),
+          ],
           const SizedBox(height: 10),
           Text(
             download
@@ -529,7 +559,9 @@ class _GisContactTransferScreenState
                           ].join(' · '),
                         ),
                         Text(
-                          sample.applicantFio.isEmpty
+                          sample.fromAccount
+                              ? 'Телефон из лицевого счёта'
+                              : sample.applicantFio.isEmpty
                               ? 'ФИО заявителя не указано'
                               : sample.applicantCount > 1
                               ? 'Заявители — ${sample.applicantFio}'

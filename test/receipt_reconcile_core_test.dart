@@ -431,6 +431,7 @@ class _FakeReceiptReconcileService extends ReceiptReconcileService {
   Future<ReceiptUndoResponse> undoItem(
     int itemId, {
     String? ifUnmodifiedSince,
+    String? reason,
   }) async {
     lastUndoIfUnmodifiedSince = ifUnmodifiedSince;
     if (throwConflictOnUndo) {

@@ -286,6 +286,9 @@ class _IncidentAiReplySheetState
   bool _loadingPreferences = false;
   bool _defaultAiMode = true;
   bool _aiMode = true;
+  bool _pulse = false;
+  IncidentAiEngine get _draftEngine =>
+      _pulse ? IncidentAiEngine.browser : _engine;
   String? _recentId;
   int? _version;
   bool _restoring = false;
@@ -444,6 +447,7 @@ class _IncidentAiReplySheetState
   @override
   void onAccessLost() {
     _recording = false;
+    _pulse = false;
     _recentId = null;
     _instruction.clear();
     _setDraft();
@@ -463,6 +467,7 @@ class _IncidentAiReplySheetState
     _version = letter?.history.last.version;
     _attempt = null;
     if (letter != null) {
+      _pulse = whatsapp && letter.pulseAssistant;
       _engine = settings!.allowUserOverride
           ? letter.provider
           : settings!.defaultProvider;
@@ -475,6 +480,12 @@ class _IncidentAiReplySheetState
       _reply.value =
           _edits[_version] ?? TextEditingValue(text: letter.history.last.text);
     } else {
+      // Читать сохранённую историю можно и после отключения Google.
+      // Новый черновик должен учитывать текущие настройки организации.
+      if (_pulse && settings?.canUsePulse != true) {
+        _pulse = false;
+        if (settings case final config?) _engine = config.defaultProvider;
+      }
       _aiMode = _defaultAiMode;
       _reply.text = draft == null || draft.hasVariants ? '' : draft.text;
     }
@@ -656,7 +667,10 @@ class _IncidentAiReplySheetState
 
   Future<void> _generate() async {
     final config = settings!;
-    if (_locked || _loadingPreferences || !config.available(_engine)) return;
+    if (_locked || _loadingPreferences || !config.available(_draftEngine)) {
+      return;
+    }
+    if (_pulse && (!whatsapp || !config.canUsePulse)) return;
     if (_instruction.text.runes.length > 1000) {
       setState(() => error = 'Сократите указания до 1000 символов.');
       return;
@@ -664,8 +678,8 @@ class _IncidentAiReplySheetState
     FocusScope.of(context).unfocus();
     _reason = null;
     final source = widget.source;
-    final provider = config.allowUserOverride ? _engine : null;
-    final verify = config.usesBrowser(_engine) ? _showVerification : null;
+    final provider = config.allowUserOverride ? _draftEngine : null;
+    final verify = config.usesBrowser(_draftEngine) ? _showVerification : null;
     _restoring = false;
     final letterRequestId = config.letterSessions && verify != null
         ? _requestId((
@@ -673,7 +687,8 @@ class _IncidentAiReplySheetState
             _tone,
             _instruction.text.trim(),
             _draft != null,
-            _aiMode,
+            _pulse || _aiMode,
+            _pulse,
           ))
         : null;
     await request<IncidentAiDraft>(
@@ -682,7 +697,8 @@ class _IncidentAiReplySheetState
               conversationId: source.conversationId,
               messageId: source.messageId,
               letterRequestId: letterRequestId,
-              aiMode: _aiMode,
+              aiMode: _pulse || _aiMode,
+              pulseAssistant: _pulse,
               provider: provider,
               extraInstruction: _instruction.text,
               forceRegenerate: _draft != null,
@@ -735,6 +751,10 @@ class _IncidentAiReplySheetState
     final theme = Theme.of(context);
     final draft = _draft;
     final pendingLetter = busy && (_restoring || _attempt != null);
+    final waitingForGoogle =
+        busy &&
+        !_restoring &&
+        (_attempt != null || settings?.usesBrowser(_engine) == true);
     final dictating = _dictationText != null && !busy;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -796,11 +816,13 @@ class _IncidentAiReplySheetState
                               TextButton(
                                 onPressed: _stop,
                                 child: const Text('Остановить'),
-                              )
-                            else
+                              ),
+                            if (waitingForGoogle || !pendingLetter)
                               TextButton(
                                 onPressed: _close,
-                                child: const Text('Отмена'),
+                                child: Text(
+                                  waitingForGoogle ? 'Выйти' : 'Отмена',
+                                ),
                               ),
                             if (busy && settings != null)
                               const SizedBox.square(
@@ -814,7 +836,7 @@ class _IncidentAiReplySheetState
                                 !_loadingPreferences) ...[
                               if (draft == null)
                                 FilledButton(
-                                  onPressed: settings!.available(_engine)
+                                  onPressed: settings!.available(_draftEngine)
                                       ? _generate
                                       : null,
                                   child: Text(
@@ -969,7 +991,10 @@ class _IncidentAiReplySheetState
           ],
         ),
       const Divider(height: 24),
-      _modeSwitch(),
+      if (letter.pulseAssistant)
+        const Text('Pulse AI · правки в режиме ИИ Google')
+      else
+        _modeSwitch(),
       IncidentAiLetterDialog(
         letter: letter,
         selected: selected,
@@ -1009,7 +1034,8 @@ class _IncidentAiReplySheetState
     final note =
         _reason ?? (config.available(_engine) ? null : config.reason(_engine));
     final active = config.autoCandidates;
-    final googleLetter = config.letterSessions && config.usesBrowser(_engine);
+    final googleLetter =
+        config.letterSessions && config.usesBrowser(_draftEngine);
     final maskPii =
         whatsapp ||
         config.maskPii ||
@@ -1056,42 +1082,64 @@ class _IncidentAiReplySheetState
         ),
         const SizedBox(height: 12),
       ],
-      Text('Сервис ИИ', style: theme.textTheme.titleSmall),
-      IncidentAiEnginePicker(
-        settings: config,
-        value: _engine,
-        locked: !config.allowUserOverride,
-        onUnavailable: (reason) => setState(() => _reason = reason),
-        onSelected: _locked
-            ? null
-            : (engine) => setState(() {
-                _reason = null;
-                if (_engine == engine) return;
-                _engine = engine;
-                _setDraft();
-              }),
-      ),
-      if (!config.allowUserOverride)
-        Text(
-          'Сервис выбран администратором.',
-          style: theme.textTheme.bodySmall,
+      if (whatsapp && config.canUsePulse && _draft == null)
+        SwitchListTile.adaptive(
+          key: const ValueKey('wa_pulse_assistant'),
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Pulse AI по переписке'),
+          subtitle: const Text(
+            'В режиме ИИ Google сначала составит промпт, затем подготовит ответ. '
+            'В оба запроса войдут указания, вопрос и до шести предыдущих сообщений после маскировки. '
+            'Маскировка может пропустить личные данные. Проверьте переписку и указания до передачи.',
+          ),
+          value: _pulse,
+          onChanged: _locked
+              ? null
+              : (value) => setState(() {
+                  _pulse = value;
+                  _reason = null;
+                  error = null;
+                  _attempt = null;
+                }),
         ),
-      if (note != null)
-        Text(note, style: TextStyle(color: AppTheme.orange(context)))
-      else if (_engine == IncidentAiEngine.auto)
-        Text(
-          active.length == 1
-              ? 'Доступен только ${config.engineTitle(active.first)}'
-              : 'Сначала ${config.engineTitle(active.first)}, при сбое — ${config.engineTitle(active.last)}',
-          style: theme.textTheme.bodySmall,
-        )
-      else if (config.modelFor(_engine) case final model?)
-        Text(model, style: theme.textTheme.bodySmall),
-      if (googleLetter) _modeSwitch(),
-      if ((_engine == IncidentAiEngine.groq && note == null) ||
-          (_engine == IncidentAiEngine.auto &&
-              active.contains(IncidentAiEngine.groq)))
-        Text(incidentAiGroqNotice, style: theme.textTheme.bodySmall),
+      if (!_pulse) ...[
+        Text('Сервис ИИ', style: theme.textTheme.titleSmall),
+        IncidentAiEnginePicker(
+          settings: config,
+          value: _engine,
+          locked: !config.allowUserOverride,
+          onUnavailable: (reason) => setState(() => _reason = reason),
+          onSelected: _locked
+              ? null
+              : (engine) => setState(() {
+                  _reason = null;
+                  if (_engine == engine) return;
+                  _engine = engine;
+                  _setDraft();
+                }),
+        ),
+        if (!config.allowUserOverride)
+          Text(
+            'Сервис выбран администратором.',
+            style: theme.textTheme.bodySmall,
+          ),
+        if (note != null)
+          Text(note, style: TextStyle(color: AppTheme.orange(context)))
+        else if (_engine == IncidentAiEngine.auto)
+          Text(
+            active.length == 1
+                ? 'Доступен только ${config.engineTitle(active.first)}'
+                : 'Сначала ${config.engineTitle(active.first)}, при сбое — ${config.engineTitle(active.last)}',
+            style: theme.textTheme.bodySmall,
+          )
+        else if (config.modelFor(_engine) case final model?)
+          Text(model, style: theme.textTheme.bodySmall),
+        if (googleLetter) _modeSwitch(),
+        if ((_engine == IncidentAiEngine.groq && note == null) ||
+            (_engine == IncidentAiEngine.auto &&
+                active.contains(IncidentAiEngine.groq)))
+          Text(incidentAiGroqNotice, style: theme.textTheme.bodySmall),
+      ],
       if (!whatsapp) ...[
         const SizedBox(height: 10),
         Text('Стиль', style: theme.textTheme.titleSmall),
@@ -1126,7 +1174,7 @@ class _IncidentAiReplySheetState
             color: maskPii ? null : AppTheme.orange(context),
           ),
         ),
-      if (_engine == IncidentAiEngine.browser ||
+      if (_draftEngine == IncidentAiEngine.browser ||
           (_engine == IncidentAiEngine.auto &&
               config.fallbackOrder.contains(IncidentAiEngine.browser)))
         Text(
@@ -1137,7 +1185,7 @@ class _IncidentAiReplySheetState
             color: maskPii ? null : AppTheme.orange(context),
           ),
         ),
-      if (config.usesBrowser(_engine))
+      if (config.usesBrowser(_draftEngine))
         Text(
           'Проверку Google с флажком или картинками можно пройти в этом окне.',
           style: theme.textTheme.bodySmall,
@@ -1146,6 +1194,8 @@ class _IncidentAiReplySheetState
         Text(
           _restoring
               ? 'Загружаем историю…'
+              : _pulse
+              ? 'Pulse AI разбирает переписку и готовит ответ…'
               : 'ИИ готовит ${whatsapp ? "ответ" : "письмо"}…',
         ),
       if (busy) const LinearProgressIndicator(),

@@ -191,9 +191,11 @@ class CashierService {
   Future<Map<String, dynamic>> undo(
     int docId, {
     String? ifUnmodifiedSince,
+    String? reason,
   }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/undo',
+      data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
       options: Options(
         headers: _mutationHeaders(
           idempotencyKey: _uuid.v4(),
@@ -207,9 +209,11 @@ class CashierService {
   Future<Map<String, dynamic>> redo(
     int docId, {
     String? ifUnmodifiedSince,
+    String? reason,
   }) async {
     final resp = await _dio.post(
       '/payment-documents/$docId/redo',
+      data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
       options: Options(
         headers: _mutationHeaders(
           idempotencyKey: _uuid.v4(),

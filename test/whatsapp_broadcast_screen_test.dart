@@ -3,15 +3,19 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/models/whatsapp_broadcast_models.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/whatsapp_broadcast_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/whatsapp_groups_widgets.dart';
 
 class _StubAdapter implements HttpClientAdapter {
   final List<RequestOptions> requests = [];
@@ -56,7 +60,26 @@ class _AllowAllPermissionNotifier extends PermissionStateNotifier {
   }
 }
 
+// In Chrome, Dio requests to the in-memory adapter can span browser event
+// turns. Let callbacks run before checking for another scheduled frame.
+// Keep the original Flutter clock, pumpAndSettle timeout and assertions.
+class _WebApiTestBinding extends AutomatedTestWidgetsFlutterBinding {
+  @override
+  Future<void> pump([
+    Duration? duration,
+    EnginePhase phase = EnginePhase.sendSemanticsUpdate,
+  ]) async {
+    await super.pump(duration, phase);
+    if (duration == null) return;
+    for (var turn = 0; turn < 3; turn++) {
+      await runAsync(() => Future<void>.delayed(Duration.zero));
+      await super.pump(Duration.zero, phase);
+    }
+  }
+}
+
 void main() {
+  if (kIsWeb) _WebApiTestBinding();
   testWidgets(
     'WhatsappBroadcastScreen: фильтры долга (5000..10000, от 10000), выборочная/массовая отправка, правка телефона и QR',
     (tester) async {
@@ -1489,6 +1512,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('wa_bot_toggle_card')), findsOneWidget);
+      expect(find.byKey(const Key('wa_pulse_dm_switch')), findsNothing);
       expect(find.byKey(const Key('wa_dialog_501')), findsOneWidget);
       expect(find.byKey(const Key('wa_quick_apply_owner_501')), findsOneWidget);
 
@@ -1496,6 +1520,9 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_bot_enabled_switch')));
       await tester.pumpAndSettle();
       expect(botEnabled, isFalse);
+      expect(adapter.requests.singleWhere((r) =>
+          r.method == 'PATCH' && r.path.endsWith('/bot/settings')).data,
+          {'bot_enabled': false});
 
       // 3. Открываем чат диалога, отправляем ручной ответ и подставляем номер собственника в Л/С
       await tester.tap(find.byKey(const Key('wa_dialog_501')));
@@ -1519,6 +1546,99 @@ void main() {
       expect(ownerApplied, isTrue);
     },
   );
+
+  for (final offline in [false, true]) {
+    testWidgets('WhatsApp Pulse AI — личные автоответы, офлайн $offline', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final writes = <RequestOptions>[];
+      var enabled = false;
+      var statusText = 'Готов к новым обращениям';
+      Map<String, dynamic> summary() => {
+        'updated_at': '2026-12-10T12:05:0${writes.length}Z',
+        'bot_enabled': true,
+        'pulse_dm_enabled': enabled,
+        'pulse_dm_automatic': false,
+        'pulse_dm_status_text': enabled ? statusText : 'Автоответы отключены',
+      };
+      final adapter = _StubAdapter((options) {
+        if (options.path.endsWith('/bot/settings')) {
+          if (options.method == 'PATCH') {
+            writes.add(options);
+            enabled = options.data['pulse_dm_enabled'] == true;
+          }
+          return summary();
+        }
+        if (options.path.endsWith('/dialogs')) {
+          return {'items': [], 'summary': summary()};
+        }
+        if (options.path.endsWith('/session/status')) return {'status': 'ready'};
+        if (options.path.endsWith('/')) return const [];
+        return {'items': []};
+      });
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          isOfflineProvider.overrideWithValue(offline),
+        ],
+        child: const MaterialApp(home: WhatsappBroadcastScreen()),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Диалоги'));
+      await tester.pumpAndSettle();
+      final toggle = find.byKey(const Key('wa_pulse_dm_switch'));
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(find.text('Автоответы отключены'), findsOneWidget);
+      expect(find.textContaining('Автоматически не включится'), findsOneWidget);
+      expect(writes, isEmpty);
+      if (offline) {
+        expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+        return;
+      }
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('для всей организации'), findsOneWidget);
+      expect(find.textContaining('Только на новые сообщения'), findsOneWidget);
+      expect(find.textContaining('два запроса в Google через Chromium'), findsOneWidget);
+      expect(find.textContaining('Маскировка может пропустить'), findsOneWidget);
+      expect(find.textContaining('суммы, номера счетов или личные данные'), findsOneWidget);
+      expect(find.textContaining('без проверки оператором'), findsOneWidget);
+      expect(find.textContaining('При сбое ответит встроенный бот'), findsOneWidget);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(writes, isEmpty);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('wa_pulse_dm_confirm')));
+      await tester.pumpAndSettle();
+      expect(writes.single.path, '/whatsapp/bot/settings');
+      expect(writes.single.data, {'pulse_dm_enabled': true});
+      expect(writes.single.headers['If-Unmodified-Since'], '2026-12-10T12:05:00Z');
+      expect(writes.single.headers['Idempotency-Key'], isNotEmpty);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(find.text('Pulse AI в личных чатах'), findsOneWidget);
+      expect(find.textContaining('включены по умолчанию'), findsOneWidget);
+      expect(find.text('Готов к новым обращениям'), findsOneWidget);
+      statusText = 'Браузер недоступен. Отвечает встроенный бот.';
+      await tester.tap(find.text('Диалоги'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      expect(find.text(statusText), findsOneWidget);
+      expect(find.text('Готов к новым обращениям'), findsNothing);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(writes, hasLength(2));
+      expect(writes.last.data, {'pulse_dm_enabled': false});
+      expect(writes.last.headers['If-Unmodified-Since'], '2026-12-10T12:05:01Z');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'WhatsApp показывает согласованный номер ГИС как дополнительный и не подставляет его в основной',
@@ -1928,6 +2048,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
 
       bool monitoringEnabled = false;
+      bool pulseHourlyEnabled = false;
       String rulesText = 'Уважаемые участники! Только вопросы ЖКХ.';
       bool synced = false;
       Map<String, dynamic>? lastPatchedGroup;
@@ -1938,6 +2059,27 @@ void main() {
             'subject': 'Чат дома ул. Ленина 15',
             'participants_count': 84,
             'monitoring_enabled': monitoringEnabled,
+            'pulse_hourly_enabled': pulseHourlyEnabled,
+            'pulse_hourly_status': !monitoringEnabled
+                ? 'monitoring_off'
+                : pulseHourlyEnabled ? 'collecting' : 'off',
+            'pulse_hourly_pending_count': pulseHourlyEnabled ? 2 : 0,
+            if (pulseHourlyEnabled) 'pulse_hourly_next_at': '2026-12-10T12:05:00Z',
+            if (pulseHourlyEnabled) 'pulse_recent_decisions': [
+              for (final (minute, outcome, reason) in [
+                (1, 'replied', 'Устаревшее решение'),
+                (3, 'skipped', 'Оператор уже ответил'),
+                (2, 'pending', 'Вопрос в очереди'),
+                (4, 'failed', 'Служба недоступна'),
+                (5, 'replied', 'Отправлена справка'),
+                (6, 'replied', 'Прямой ответ на упоминание'),
+              ])
+                {
+                  'at': '2026-12-10T12:0$minute:00Z',
+                  'outcome': outcome,
+                  'reason': reason,
+                },
+            ],
             'auto_create_incidents': true,
             'spam_moderation_enabled': true,
             'group_rules_text': rulesText,
@@ -2041,6 +2183,21 @@ void main() {
                 'incident_id': 42,
                 'delivery_status': 'sent',
               },
+              for (final (id, classification) in [
+                (103, 'pulse_pending'),
+                (104, 'pulse_included'),
+                (105, 'pulse_skipped'),
+                (106, 'pulse_hourly'),
+              ])
+                {
+                  'id': id,
+                  'group_chat_id': 10,
+                  'direction': id == 106 ? 'out' : 'in',
+                  'sender_type': id == 106 ? 'bot' : 'resident',
+                  'text': 'Сообщение $id',
+                  'classification': classification,
+                  'created_at': '2026-12-10T12:05:00Z',
+                },
             ],
           };
         }
@@ -2049,6 +2206,9 @@ void main() {
           lastPatchedGroup = body;
           if (body.containsKey('monitoring_enabled')) {
             monitoringEnabled = body['monitoring_enabled'] == true;
+          }
+          if (body.containsKey('pulse_hourly_enabled')) {
+            pulseHourlyEnabled = body['pulse_hourly_enabled'] == true;
           }
           if (body.containsKey('group_rules_text')) {
             rulesText = (body['group_rules_text'] ?? '').toString();
@@ -2099,6 +2259,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('wa_group_row_10')), findsOneWidget);
       expect(find.text('Чат дома ул. Ленина 15'), findsOneWidget);
+      expect(find.text('Pulse AI · Мониторинг выключен'), findsOneWidget);
+      expect(find.textContaining('Настройте каждую группу отдельно'), findsOneWidget);
+      final pulseSwitch = find.byKey(const Key('wa_group_pulse_switch_10'));
+      expect(tester.widget<SwitchListTile>(pulseSwitch).onChanged, isNull);
 
       // 3. Включаем тумблер мониторинга 24/7
       await tester.ensureVisible(find.byKey(const Key('wa_group_monitor_switch_10')));
@@ -2106,12 +2270,38 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_group_monitor_switch_10')));
       await tester.pumpAndSettle();
       expect(monitoringEnabled, isTrue);
+      expect(lastPatchedGroup, isNot(contains('pulse_hourly_enabled')));
+      expect(find.text('Pulse AI · Выключен'), findsOneWidget);
 
       // 4. Открываем «Настройки» группы, обновляем текст правил и сохраняем
       await tester.ensureVisible(find.byKey(const Key('wa_group_settings_btn_10')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_group_settings_btn_10')));
       await tester.pumpAndSettle();
+      expect(find.descendant(
+        of: find.byType(WhatsappGroupSettingsSheet),
+        matching: find.text('Pulse AI · Выключен'),
+      ), findsOneWidget);
+      expect(find.textContaining('сразу ответит встроенный бот'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_group_sheet_pulse_switch')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Группа «Чат дома ул. Ленина 15»'), findsOneWidget);
+      expect(find.textContaining('Google получает сообщения с условными номерами'), findsWidgets);
+      expect(find.textContaining('без имён и телефонов'), findsOneWidget);
+      expect(find.textContaining('Маскировка может пропустить'), findsOneWidget);
+      expect(find.textContaining('заменяет номера на @упоминания в WhatsApp'), findsOneWidget);
+      expect(find.textContaining('могут увидеть телефоны друг друга'), findsOneWidget);
+      expect(find.textContaining('неподтверждённым адресатом'), findsOneWidget);
+      expect(find.textContaining('пропускаются'), findsOneWidget);
+      expect(find.textContaining('автоматически публикует один общий ответ'), findsOneWidget);
+      expect(find.textContaining('Нужно разрешение на передачу переписки'), findsOneWidget);
+      expect(find.textContaining('Модерация, инциденты и срочные'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('wa_group_pulse_confirm')));
+      await tester.pumpAndSettle();
+      expect(pulseHourlyEnabled, isFalse);
+      expect(find.textContaining('напишите «Пульс, …»'), findsOneWidget);
+      expect(find.textContaining('На прямые вопросы бот отвечает сразу'), findsOneWidget);
+      expect(find.textContaining('один ответ с @упоминаниями'), findsOneWidget);
       await tester.ensureVisible(find.byKey(const Key('wa_group_sheet_rules_input')));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -2123,16 +2313,285 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_group_save_settings_btn')));
       await tester.pumpAndSettle();
       expect(lastPatchedGroup?['group_rules_text'], 'В чате строго без продаж и спама.');
+      expect(lastPatchedGroup?['pulse_hourly_enabled'], isTrue);
+      expect(find.text('Pulse AI · Работает · сбор сообщений за час'), findsOneWidget);
+      expect(find.text('Последние решения бота'), findsOneWidget);
+      expect(find.textContaining('Устаревшее решение'), findsNothing);
+      expect(find.textContaining('Ответил — Прямой ответ на упоминание'), findsOneWidget);
+      expect(find.textContaining('Пропустил — Оператор уже ответил'), findsOneWidget);
+      expect(find.textContaining('В работе — Вопрос в очереди'), findsOneWidget);
+      expect(find.textContaining('Ошибка — Служба недоступна'), findsOneWidget);
+      expect(find.text('Ожидают обработки: 2'), findsOneWidget);
+      expect(find.textContaining('Следующая проверка:'), findsOneWidget);
+      expect(lastPatchedGroup!.keys.where((k) => k.startsWith('pulse_')),
+          ['pulse_hourly_enabled']);
 
       // 5. Открываем «Журнал 24/7» и проверяем отображение созданного инцидента #42 и ленты
       await tester.ensureVisible(find.byKey(const Key('wa_group_log_btn_10')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_group_log_btn_10')));
       await tester.pumpAndSettle();
+      expect(find.descendant(
+        of: find.byType(WhatsappGroupActivitySheet),
+        matching: find.text('Ожидают обработки: 2'),
+      ), findsOneWidget);
       expect(find.text('Инцидент #42'), findsWidgets);
       expect(find.text('Нет отопления во 2 подъезде!'), findsOneWidget);
+      await tester.drag(find.text('Нет отопления во 2 подъезде!'), const Offset(0, -340));
+      await tester.pumpAndSettle();
+      expect(find.text('Ожидает ответа за час'), findsOneWidget);
+      expect(find.text('Учтено в ответе за час'), findsOneWidget);
+      expect(find.text('Пропущено Pulse AI'), findsOneWidget);
+      expect(find.text('Pulse AI за час'), findsOneWidget);
+
+      // 6. Быстрое отключение мониторинга сбрасывает согласие для этой группы.
+      await tester.tap(find.byIcon(Icons.close_rounded).hitTestable().last);
+      await tester.pumpAndSettle();
+      final monitor = find.byKey(const Key('wa_group_monitor_switch_10'));
+      await tester.ensureVisible(monitor);
+      await tester.pumpAndSettle();
+      await tester.tap(monitor);
+      await tester.pumpAndSettle();
+      expect(lastPatchedGroup?['monitoring_enabled'], isFalse);
+      expect(lastPatchedGroup?['pulse_hourly_enabled'], isFalse);
+      await tester.tap(monitor);
+      await tester.pumpAndSettle();
+      expect(monitoringEnabled, isTrue);
+      expect(pulseHourlyEnabled, isFalse);
+      expect(lastPatchedGroup, isNot(contains('pulse_hourly_enabled')));
+
+      // Управление с карточки меняет только Pulse AI конкретной группы.
+      await tester.ensureVisible(pulseSwitch);
+      await tester.pumpAndSettle();
+      await tester.tap(pulseSwitch);
+      await tester.pumpAndSettle();
+      expect(pulseHourlyEnabled, isFalse);
+      await tester.tap(find.byKey(const Key('wa_group_pulse_confirm')));
+      await tester.pumpAndSettle();
+      expect(lastPatchedGroup, {'pulse_hourly_enabled': true});
+      expect(monitoringEnabled, isTrue);
     },
   );
+
+  testWidgets('WhatsApp Pulse AI — причины паузы и этапы почасового ответа', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    for (final (code, label) in [
+      ('worker_off', 'Служба ответов остановлена'),
+      ('dry_run', 'Тестовый режим без отправки'),
+      ('bot_paused', 'Бот на паузе'),
+      ('no_access', 'Нет прав'),
+      ('browser_off', 'Chromium недоступен'),
+      ('due', 'Час завершён, ожидается обработка'),
+      ('processing', 'Подготовка ответа'),
+      ('queued', 'Ответ в очереди на отправку'),
+      ('sending', 'Отправка ответа'),
+      ('failed', 'Последняя ошибка'),
+      ('sent', 'Ответ отправлен в группу'),
+      ('empty', 'Работает · за час нет новых вопросов'),
+      ('future_code', 'Статус неизвестен'),
+    ]) {
+      final group = WhatsappGroupChatItem.fromJson({
+        'id': 42,
+        'monitoring_enabled': true,
+        'pulse_hourly_enabled': true,
+        'pulse_hourly_status': code,
+        'pulse_hourly_status_text': 'Пояснение сервера для этой группы',
+        'pulse_hourly_error': 'Пояснение сервера для этой группы',
+        'pulse_hourly_next_at': 'invalid',
+        'pulse_hourly_last_at': DateTime(2026, 12, 31, 23, 55).toUtc().toIso8601String(),
+      });
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: WhatsappGroupPulseStatus(group: group)),
+      ));
+      expect(find.text('Pulse AI · $label'), findsOneWidget);
+      expect(find.text('Пояснение сервера для этой группы'), findsOneWidget);
+      expect(find.text('Последний ответ подготовлен 31.12 23:55'), findsOneWidget);
+      expect(find.textContaining('Следующая проверка:'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('WhatsApp Pulse AI — журнал и @номера на экране 320 px', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const group = {'id': 42, 'subject': 'Длинное название тестовой группы дома'};
+    const resident = '@12025550101 — Вопрос от участника';
+    const reply = '@12025550101 — Где именно возникла проблема?\n'
+        '@12025550102 — Уточните, когда это произошло.';
+    var status = 'queued';
+    final adapter = _StubAdapter((options) => {
+      'group': group,
+      'messages': [
+        {
+          'id': 1,
+          'group_chat_id': 42,
+          'direction': 'in',
+          'sender_type': 'resident',
+          'sender_name': 'Участник с длинным именем для проверки переноса',
+          'text': resident,
+          'classification': 'pulse_included',
+          'created_at': '2026-12-10T12:05:00Z',
+        },
+        {
+          'id': 2,
+          'group_chat_id': 42,
+          'direction': 'out',
+          'sender_type': 'bot',
+          'text': reply,
+          'classification': 'pulse_hourly',
+          'delivery_status': status,
+          'created_at': '2026-12-10T13:00:00Z',
+          if (status == 'failed') 'error_message': 'Проверьте адресатов',
+          if (status == 'superseded') 'error_message': 'Бот поставлен на паузу',
+        },
+      ],
+    });
+    final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+      ..httpClientAdapter = adapter;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [dioProvider.overrideWithValue(dio)],
+        child: MaterialApp(
+          home: Scaffold(
+            body: WhatsappGroupActivitySheet(
+              group: WhatsappGroupChatItem.fromJson(group),
+              canSend: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.text(resident)).textSpan, isNull);
+    final text = tester.widget<Text>(find.text(reply)).textSpan! as TextSpan;
+    final mentions = text.children!.whereType<TextSpan>().where(
+      (span) => span.style?.fontWeight == FontWeight.w700,
+    );
+    expect(mentions.map((span) => span.text), ['@12025550101', '@12025550102']);
+    for (final (value, label) in [
+      ('queued', 'В очереди на отправку'),
+      ('sending', 'Отправляется…'),
+      ('sent', 'Отправлено в группу'),
+      ('failed', 'Не отправлено: Проверьте адресатов'),
+      ('superseded', 'Отправка отменена'),
+      ('unknown', 'Отправка не подтверждена'),
+    ]) {
+      if (value != status) {
+        status = value;
+        await tester.tap(find.byTooltip('Обновить'));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(label), findsOneWidget);
+      if (status == 'superseded') {
+        expect(find.text('Бот поставлен на паузу'), findsOneWidget);
+      }
+      if (status != 'sent') expect(find.text('Отправлено в группу'), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    expect(adapter.requests, hasLength(6));
+    for (final request in adapter.requests) {
+      expect(request.method, 'GET');
+      expect(request.path, '/whatsapp/groups/42/messages');
+    }
+  });
+
+  for (final (label, enabled, automatic) in [
+    ('старый сервер', null, false),
+    ('отмена согласия', false, false),
+    ('сброс при остановке мониторинга', true, false),
+    ('автоматический режим сохраняется при включении мониторинга', false, true),
+  ]) {
+    testWidgets('WhatsApp Pulse AI — $label', (tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final json = {
+        'id': 42,
+        'subject': 'Чат дома 42',
+        'monitoring_enabled': !automatic,
+        'pulse_hourly_enabled': ?enabled,
+        if (automatic) 'pulse_hourly_automatic': true,
+        if (enabled == true) 'pulse_hourly_error': 'Ответ не подготовлен',
+        'updated_at': '2026-12-10T12:05:00Z',
+      };
+      final adapter = _StubAdapter((options) => json);
+      final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'))
+        ..httpClientAdapter = adapter;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            permissionStateProvider.overrideWith(_AllowAllPermissionNotifier.new),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: WhatsappGroupSettingsSheet(
+                group: WhatsappGroupChatItem.fromJson(json),
+                locations: const [],
+                defaultRulesText: '',
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final pulse = find.byKey(const Key('wa_group_sheet_pulse_switch'));
+      final monitor = find.byKey(const Key('wa_group_sheet_monitoring_switch'));
+      if (enabled == null) {
+        expect(pulse, findsNothing);
+      } else if (automatic) {
+        expect(tester.widget<SwitchListTile>(pulse).onChanged, isNull);
+        await tester.tap(monitor);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('когда бот работает и доступен Chromium'), findsOneWidget);
+        expect(find.byKey(const Key('wa_group_monitor_only')), findsOneWidget);
+        await tester.tap(find.byKey(const Key('wa_group_pulse_confirm')));
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(pulse).value, isFalse);
+      } else {
+        expect(tester.widget<SwitchListTile>(pulse).value, enabled);
+        if (enabled) {
+          expect(find.text('Ответ не подготовлен'), findsOneWidget);
+          await tester.tap(monitor);
+          await tester.pumpAndSettle();
+          expect(tester.widget<SwitchListTile>(pulse).onChanged, isNull);
+          expect(tester.widget<SwitchListTile>(pulse).value, isFalse);
+          await tester.tap(monitor);
+        } else {
+          await tester.tap(pulse);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Отмена'));
+        }
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(pulse).value, isFalse);
+      }
+      expect(adapter.requests, isEmpty);
+      final save = find.byKey(const Key('wa_group_save_settings_btn'));
+      await tester.ensureVisible(save);
+      await tester.pumpAndSettle();
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      final request = adapter.requests.single;
+      expect(request.method, 'PATCH');
+      expect(request.path, '/whatsapp/groups/42');
+      expect(request.headers['If-Unmodified-Since'], json['updated_at']);
+      final data = request.data as Map;
+      expect(data['monitoring_enabled'], isTrue);
+      expect(data.containsKey('pulse_hourly_error'), isFalse);
+      expect(data.containsKey('pulse_hourly_automatic'), isFalse);
+      if (enabled == true) {
+        expect(data['pulse_hourly_enabled'], isFalse);
+      } else {
+        expect(data.containsKey('pulse_hourly_enabled'), isFalse);
+      }
+    });
+  }
 
   testWidgets(
     'WhatsappGroup UI: предупреждение announceOnly, дубликаты домов, ошибка доставки в журнале и кнопка повтора при waiting_replies',

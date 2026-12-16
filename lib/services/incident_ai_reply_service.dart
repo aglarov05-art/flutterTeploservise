@@ -4,9 +4,10 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/incident_ai_reply.dart';
 import 'base_api_service.dart';
@@ -33,12 +34,20 @@ class IncidentAiReplyService {
   const IncidentAiReplyService(this._dio);
   final Dio _dio;
 
-  Options _options({String? verificationId, String? requestId}) => Options(
-    receiveTimeout: Duration(seconds: requestId == null ? 70 : 78),
+  Options _options({
+    String? verificationId,
+    String? requestId,
+    bool manualWait = false,
+  }) => Options(
+    // В веб-адаптере Dio общий лимит XHR равен connectTimeout + receiveTimeout.
+    // На остальных платформах сохраняем лимит установки соединения.
+    connectTimeout: manualWait && kIsWeb ? Duration.zero : null,
+    receiveTimeout: manualWait ? Duration.zero : const Duration(seconds: 70),
     // Оставляем запрос в HTTP. Данные черновика не должны попадать
     // в журнал команд WebSocket и в локальный кэш приложения.
     headers: {
       'Cache-Control': 'no-store',
+      if (manualWait) 'X-AI-Wait': 'manual',
       'X-AI-Verification': ?verificationId,
       'X-AI-Request-ID': ?requestId,
     },
@@ -198,6 +207,7 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
+    if (letter.pulseAssistant && !aiMode) throw const FormatException();
     final draft = await _generate(
       target,
       endpoint: 'ai-letter/sessions/${letter.id}/refine',
@@ -212,6 +222,7 @@ class IncidentAiReplyService {
       onVerification: onVerification,
     );
     if (draft.letter?.id != letter.id ||
+        draft.letter!.pulseAssistant != letter.pulseAssistant ||
         draft.letter!.history.length <= letter.history.length) {
       throw const FormatException();
     }
@@ -253,10 +264,17 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     String? letterRequestId,
     bool aiMode = true,
+    bool pulseAssistant = false,
     void Function(IncidentAiVerificationFrame?)? onVerification,
-  }) {
+  }) async {
+    if (pulseAssistant &&
+        (letterRequestId == null ||
+            !aiMode ||
+            (provider != null && provider != IncidentAiEngine.browser))) {
+      throw const FormatException();
+    }
     // Текст сообщения и контекст диалога сервер находит по идентификаторам.
-    return _generate(
+    final draft = await _generate(
       AiReplyTarget.whatsapp(conversationId),
       endpoint: letterRequestId == null
           ? 'ai-draft-reply'
@@ -264,6 +282,7 @@ class IncidentAiReplyService {
       requestId: letterRequestId,
       data: {
         if (letterRequestId != null) 'ai_mode': aiMode,
+        if (pulseAssistant) 'pulse_assistant': true,
         'message_id': messageId,
         'provider': provider?.id,
         'extra_instruction': extraInstruction.trim(),
@@ -272,6 +291,31 @@ class IncidentAiReplyService {
       onVerification: onVerification,
       cancelToken: cancelToken,
     );
+    if (pulseAssistant && draft.letter?.pulseAssistant != true) {
+      throw const FormatException();
+    }
+    return draft;
+  }
+
+  Future<AiAnalyticsCatalog> analyticsCatalog(CancelToken token) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/ai-reports/catalog',
+      options: _options(),
+      cancelToken: token,
+    );
+    return AiAnalyticsCatalog.fromJson(response.data!);
+  }
+
+  Future<Map<String, dynamic>> analyticsFilters(
+    AnalysisType type,
+    CancelToken token,
+  ) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/ai-reports/${type.kind}/filters',
+      options: _options(),
+      cancelToken: token,
+    );
+    return response.data!;
   }
 
   Future<AiReportPreview> previewReport(
@@ -303,13 +347,20 @@ class IncidentAiReplyService {
     required String kind,
     required String snapshot,
     required AiReportStyle style,
+    bool forceRegenerate = false,
+    String? followUp,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
     final result = await _postAi(
       '/ai-reports/$kind',
       endpoint: 'generate',
-      data: {'snapshot': snapshot, 'style': style.name},
+      data: {
+        'snapshot': snapshot,
+        'style': style.name,
+        'follow_up': ?followUp,
+        if (forceRegenerate) 'force_regenerate': true,
+      },
       cancelToken: cancelToken,
       onVerification: onVerification,
     );
@@ -346,17 +397,41 @@ class IncidentAiReplyService {
     final verification = onVerification == null
         ? null
         : _GoogleVerification(this, path, cancelToken, onVerification);
+    // В «Авто» и при запрете смены провайдера Google определяется по
+    // поддержке проверки, даже если в запросе нет явного google_chromium.
+    final manualWait =
+        verification != null ||
+        requestId != null ||
+        data['provider'] == IncidentAiEngine.browser.id;
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '$path/$endpoint',
         data: data,
         options: _options(
+          manualWait: manualWait,
           verificationId: verification?.id,
           requestId: requestId,
         ),
         cancelToken: cancelToken,
       );
-      return response.data!;
+      // После первых пробелов в потоке HTTP-статус уже нельзя изменить.
+      // Восстанавливаем ошибку для обычной обработки прав и конфликтов.
+      final result = response.data!;
+      final status = result['ai_error_status'];
+      if (manualWait &&
+          response.statusCode == 200 &&
+          status is int &&
+          status >= 400 &&
+          status < 600) {
+        response.statusCode = status;
+        response.statusMessage = null;
+        throw DioException.badResponse(
+          statusCode: status,
+          requestOptions: response.requestOptions,
+          response: response,
+        );
+      }
+      return result;
     } finally {
       verification?.stop();
     }

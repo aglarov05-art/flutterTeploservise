@@ -482,7 +482,9 @@ void main() {
     await _tap(tester, find.text('Отмена'));
     expect(f.writes, isEmpty);
     await _tap(tester, _key('reconcile_history_undo_88'));
+    await tester.enterText(_key('reconcile_undo_reason'), '  Ошибка в периоде  ');
     await _tap(tester, _key('reconcile_history_undo_confirm_btn'));
+    expect(f.writes.single.data, {'reason': 'Ошибка в периоде'});
     expect(f.writes.single.path, '/receipt-reconcile/items/88/undo');
     expect(
       f.writes.single.headers['If-Unmodified-Since'],

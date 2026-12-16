@@ -53,7 +53,7 @@ Future<Uint8List> buildAiReportPdf(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  'Pulse  /  ИИ-отчёт  /  ${report.style.label}',
+                  'Pulse  /  ${preview.assistant?.format.label ?? 'ИИ-отчёт'}  /  ${report.style.label}',
                   style: pw.TextStyle(font: bold, color: blue),
                 ),
                 pw.Text('Данные на ${preview.preparedLabel}', style: meta),
@@ -90,6 +90,14 @@ Future<Uint8List> buildAiReportPdf(
           style: const pw.TextStyle(fontSize: 11, color: gray),
         ),
         pw.SizedBox(height: 14),
+        if (preview.assistant case AssistantTask(
+          format: AssistantFormat.answer,
+          :final question,
+        ))
+          pw.Paragraph(
+            text: question,
+            style: pw.TextStyle(font: bold, fontSize: 11),
+          ),
         for (final warning in report.warnings)
           pw.Paragraph(
             text: warning,
@@ -100,7 +108,9 @@ Future<Uint8List> buildAiReportPdf(
             ),
           ),
         pw.Text(
-          report.displayText(preview),
+          report
+              .displayText(preview)
+              .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]'), ''),
           overflow: pw.TextOverflow.span,
           style: const pw.TextStyle(fontSize: 11.5, lineSpacing: 4, color: ink),
         ),

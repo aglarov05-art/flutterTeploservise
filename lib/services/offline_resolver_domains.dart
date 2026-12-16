@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart' show Variable;
 import '../database/database.dart' show OfflineOutboxDb;
 import '../models/action_log_models.dart';
+import '../models/finance_action.dart';
 import '../models/cashier_detail_models.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/money_format.dart' show formatPeriodRu;
@@ -175,6 +176,23 @@ abstract final class OfflineResolverDomains {
     ]) {
       final value = q[key];
       if (value == null || value == '' || value == 'all') continue;
+      if (path == '/action-logs') {
+        final history = q['history_only'] == 'true';
+        if (key == 'entity_type') {
+          final types = value.split(',').map((t) => t.trim()).toSet();
+          if (types.contains(row[key])) continue;
+          if (history && types.length == 1 && types.contains('cashier_operation') &&
+              !q.containsKey('entity_id') && row[key] == 'payment_document' &&
+              cashActions.contains(row['action_type'])) {
+            continue;
+          }
+          return false;
+        }
+        if (history && key == 'action_type') {
+          final data = row['changes'];
+          if (financeAction('${row['entity_type']}', '${row[key]}', data is Map ? data : null) == value) continue;
+        }
+      }
       if (path == '/residents' && key == 'status') continue;
       if (path == '/meters' && key == 'account_id') {
         if (!_matchesAccount(row, value)) return false;

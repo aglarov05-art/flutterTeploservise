@@ -208,9 +208,11 @@ class ReceiptReconcileService {
   Future<ReceiptUndoResponse> undoItem(
     int itemId, {
     String? ifUnmodifiedSince,
+    String? reason,
   }) async {
     final resp = await _dio.post(
       '/receipt-reconcile/items/$itemId/undo',
+      data: reason == null || reason.trim().isEmpty ? null : {'reason': reason.trim()},
       options: _concurrencyOptions(
         ifUnmodifiedSince,
         receiveTimeout: const Duration(seconds: 90),

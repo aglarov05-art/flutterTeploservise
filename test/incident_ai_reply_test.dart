@@ -112,6 +112,7 @@ class _Api implements HttpClientAdapter {
 
   Map<String, dynamic> settings = {..._settings};
   Completer<void>? wait;
+  Stream<Uint8List>? draftStream;
   Map<String, Object>? verification = fakeGoogleFrame;
   Completer<void>? waitVerification;
   bool timeoutVerification = false;
@@ -176,6 +177,15 @@ class _Api implements HttpClientAdapter {
     if (options.method != 'POST' ||
         options.path != '/incidents/21/ai-draft-reply') {
       return json({'detail': 'Неожиданный запрос'}, 400);
+    }
+    if (draftStream case final stream?) {
+      return ResponseBody(
+        stream,
+        200,
+        headers: {
+          Headers.contentTypeHeader: ['application/json'],
+        },
+      );
     }
     if (wait != null) {
       cancel?.then((_) => cancelled = true);
@@ -329,8 +339,13 @@ Future<_Api> _open(
 }) async {
   SharedPreferences.setMockInitialValues({});
   final api = server ?? _Api();
-  final dio = Dio(BaseOptions(baseUrl: 'https://example.invalid/api/v1'))
-    ..httpClientAdapter = api;
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: 'https://example.invalid/api/v1',
+      connectTimeout: const Duration(seconds: 12),
+      receiveTimeout: const Duration(seconds: 30),
+    ),
+  )..httpClientAdapter = api;
   addTearDown(() => dio.close(force: true));
   tester.view.physicalSize = Size(width, 760);
   tester.view.devicePixelRatio = 1;
@@ -928,12 +943,15 @@ void main() {
         await _tap(tester, 'Сформировать');
         expect(api.requests.last.path, '/incidents/21/ai-draft-reply');
         expect(api.requests.last.data, isNot(contains('ai_mode')));
+        expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
         await _tap(tester, 'Отмена');
         await _tap(tester, _openLabel);
         expect(tester.widget<SwitchListTile>(mode).value, isFalse);
         await _tap(tester, 'Сформировать');
         expect(api.requests.last.data, containsPair('provider', 'auto'));
         expect(api.requests.last.data, containsPair('ai_mode', false));
+        expect(api.requests.last.headers['X-AI-Wait'], 'manual');
+        expect(api.requests.last.receiveTimeout, Duration.zero);
         await _tap(tester, 'Отмена');
       },
     );
@@ -1047,9 +1065,13 @@ void main() {
       }
       for (final r in requests) {
         expect(Uuid.isValidUUID(fromString: r.headers[_requestId]), isTrue);
+        expect(r.headers['X-AI-Wait'], 'manual');
+        expect(r.receiveTimeout, Duration.zero);
       }
       await _tap(tester, 'Отмена');
       expect(api.requests.last.path, '$_letter/close');
+      expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
+      expect(api.requests.last.receiveTimeout, const Duration(seconds: 8));
       expect(_text(tester), isEmpty);
       final prefs = await SharedPreferences.getInstance();
       final keys = prefs.getKeys().where((k) => k.startsWith('ai_letter_'));
@@ -1059,6 +1081,7 @@ void main() {
       await _tap(tester, 'Продолжить диалог с ИИ');
       expect(api.requests.last.method, 'GET');
       expect(api.requests.last.path, _letter);
+      expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
       expect(body(tester), 'Письмо №3');
       await _tap(tester, 'История изменений (3)');
       expect(find.textContaining('Комментарий №1'), findsOneWidget);
@@ -1147,6 +1170,7 @@ void main() {
           isNull,
         );
         expect(find.text(_accept), findsNothing);
+        expect(find.text('Выйти'), findsOneWidget);
         await tester.ensureVisible(find.text('Остановить'));
         await tester.tap(find.text('Остановить'));
         api.wait!.complete();
@@ -1382,7 +1406,13 @@ void main() {
       final id = draft.headers[_verificationHeader];
       expect(id, matches(RegExp(r'^[a-f0-9]{32}$')));
       expect(api.requests.first.headers, isNot(contains(_verificationHeader)));
-      expect(draft.receiveTimeout, const Duration(seconds: 70));
+      expect(api.requests.first.headers, isNot(contains('X-AI-Wait')));
+      expect(draft.headers['X-AI-Wait'], 'manual');
+      expect(draft.receiveTimeout, Duration.zero);
+      expect(
+        draft.connectTimeout,
+        kIsWeb ? Duration.zero : const Duration(seconds: 12),
+      );
       expect((draft.data as Map)['provider'], 'google_chromium');
       expect(draft.data, isNot(contains('ai_mode')));
       expect(_key('incident_ai_google_mode'), findsNothing);
@@ -1420,6 +1450,7 @@ void main() {
       for (final call in api.requests.skip(2)) {
         expect(call.path, _verification);
         expect(call.receiveTimeout, const Duration(seconds: 4));
+        expect(call.headers, isNot(contains('X-AI-Wait')));
         expect(call.headers['Cache-Control'], 'no-store');
         expect(call.extra[offlineNoStoreExtraKey], isTrue);
         expect(call.extra[offlineBypassExtraKey], isTrue);
@@ -1465,7 +1496,47 @@ void main() {
     },
   );
 
-  testWidgets('Отмена закрывает проверку Google и прерывает оба запроса', (
+  for (final cancel in [false, true]) {
+    testWidgets(
+      cancel
+          ? 'После начала потока Google кнопка «Выйти» закрывает соединение'
+          : 'Черновик Google приходит через несколько минут после начала потока',
+      (tester) async {
+        final stream = StreamController<Uint8List>();
+        final api = _Api.google()
+          ..verification = null
+          ..draftStream = stream.stream;
+        await _open(tester, server: api, text: _initialText);
+        await _startPending(tester, api);
+        final request = api.requests.last;
+        stream.add(utf8.encode('\n'));
+        await tester.pump(const Duration(minutes: 3));
+        expect(stream.hasListener, isTrue);
+        expect(request.cancelToken!.isCancelled, isFalse);
+        if (cancel) {
+          await tester.ensureVisible(find.text('Выйти'));
+          await tester.tap(find.text('Выйти'));
+          await _settle(tester);
+          expect(request.cancelToken!.isCancelled, isTrue);
+          expect(stream.hasListener, isFalse);
+          expect(find.byType(BottomSheet), findsNothing);
+          expect(_text(tester), _initialText);
+        } else {
+          stream.add(
+            utf8.encode(
+              ' {"draft_text":"$_draft","provider_used":"google_chromium"}',
+            ),
+          );
+          unawaited(stream.close());
+          await _settle(tester);
+          expect(find.text(_draft), findsOneWidget);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('«Выйти» закрывает проверку Google и прерывает оба запроса', (
     tester,
   ) async {
     final api = _Api.google()
@@ -1477,6 +1548,7 @@ void main() {
     final draft = api.requests.last;
     expect((draft.data as Map)['provider'], isNull);
     expect(draft.headers[_verificationHeader], isNotNull);
+    expect(draft.headers['X-AI-Wait'], 'manual');
     await tester.pump(const Duration(seconds: 1));
     await pumpVerificationUntil(
       tester,
@@ -1487,7 +1559,7 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     expect(api.requests, hasLength(4));
     final status = api.requests.last;
-    await tester.tap(find.text('Отмена'));
+    await tester.tap(find.text('Выйти'));
     await _settle(tester);
     expect(draft.cancelToken?.isCancelled, isTrue);
     expect(status.cancelToken?.isCancelled, isTrue);
@@ -1575,6 +1647,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       expect(api.requests, hasLength(2));
       expect(api.requests.last.headers, isNot(contains(_verificationHeader)));
+      expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
       api.wait!.complete();
       await _settle(tester);
       expect(find.text(_draft), findsOneWidget);
@@ -1680,6 +1753,7 @@ void main() {
       expect(api.requests.map((r) => r.method), ['GET', 'POST', 'POST']);
       for (final request in api.requests) {
         expect(request.receiveTimeout, const Duration(seconds: 70));
+        expect(request.headers, isNot(contains('X-AI-Wait')));
         expect(request.headers['Cache-Control'], 'no-store');
         expect(request.extra[offlineNoStoreExtraKey], isTrue);
         expect(request.extra[offlineBypassExtraKey], isTrue);

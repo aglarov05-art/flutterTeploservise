@@ -30,7 +30,7 @@ abstract interface class IncidentDictation {
 // работы приложения, даже если изменились экран или контейнер Riverpod.
 final IncidentDictation _dictation = kIsWeb
     ? createBrowserDictation()
-    : _PhoneDictation();
+    : _DeviceDictation();
 final incidentDictationProvider = Provider<IncidentDictation>(
   (ref) => _dictation,
 );
@@ -48,11 +48,11 @@ class _Recording {
   Timer? deadline;
 }
 
-class _PhoneDictation implements IncidentDictation {
+class _DeviceDictation implements IncidentDictation {
   static const _unavailable =
       'Распознавание речи недоступно. Введите текст вручную.';
   static const _permission =
-      'Разрешите доступ к микрофону и распознаванию речи в настройках телефона.';
+      'Разрешите доступ к микрофону и распознаванию речи в настройках устройства.';
   static const _busy = 'Микрофон занят. Повторите попытку.';
   final _speech = SpeechToText();
   final _level = ValueNotifier<double>(0);
@@ -78,7 +78,9 @@ class _PhoneDictation implements IncidentDictation {
     required VoidCallback onDone,
     required ValueChanged<String> onError,
   }) async {
-    if (!AppPlatform.isMobile) return onError(_unavailable);
+    if (!AppPlatform.isMobile && !AppPlatform.isMacOS && !AppPlatform.isWindows) {
+      return onError(_unavailable);
+    }
     if (_current != null) return onError(_busy);
     final recording = _current = _Recording(onText, onDone, onError);
     return _enqueue(() => _start(recording.id));
@@ -148,7 +150,7 @@ class _PhoneDictation implements IncidentDictation {
     }
     // iOS вычисляет 20 log10(RMS) по PCM, Android отдаёт onRmsChanged
     // распознавателя. Шкалы подобраны для индикации обычной речи.
-    final normalized = AppPlatform.isIOS ? (value + 60) / 50 : value / 12;
+    final normalized = AppPlatform.isIOS || AppPlatform.isMacOS ? (value + 60) / 50 : value / 12;
     _level.value = normalized.isFinite ? normalized.clamp(0.0, 1.0) : 0;
   };
 
@@ -179,7 +181,7 @@ class _PhoneDictation implements IncidentDictation {
       'error_language_not_supported' ||
       'error_language_unavailable' ||
       'error_assets_not_installed' =>
-        'На телефоне недоступно распознавание русской речи.',
+        'На устройстве недоступно распознавание русской речи.',
       'error_network' || 'error_network_timeout' =>
         'Для распознавания речи проверьте подключение к интернету.',
       _ => _unavailable,

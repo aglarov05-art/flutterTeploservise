@@ -63,8 +63,13 @@ class _Api implements HttpClientAdapter {
   List<String>? variants;
   bool verifyGoogle = false;
   bool letterSessions = false;
+  bool pulseAssistant = false;
+  bool pulseSession = false;
+  bool browserEnabled = true;
+  int? refusedStatus;
   final history = <Map<String, dynamic>>[];
   bool conflict = false;
+  bool lateConflict = false;
   Completer<void>? wait;
   bool cancelled = false;
 
@@ -104,11 +109,12 @@ class _Api implements HttpClientAdapter {
           'mask_pii': false,
           'allow_user_override': allowOverride,
           if (letterSessions) 'ai_letter_sessions': true,
+          if (pulseAssistant) 'pulse_assistant': true,
           'providers': [
             {'id': 'groq', 'label': 'Groq', 'available': true},
             {'id': 'gigachat', 'label': 'GigaChat', 'available': true},
             if (verifyGoogle || letterSessions)
-              {'id': 'google_chromium', 'available': true},
+              {'id': 'google_chromium', 'available': browserEnabled},
           ],
         });
       case ('POST', _verify):
@@ -120,6 +126,19 @@ class _Api implements HttpClientAdapter {
       case ('POST', '$_session/refine'):
         if (options.method == 'POST') {
           final data = options.data as Map;
+          if (refusedStatus case final status?) {
+            return json({'detail': 'Доступ отозван'}, status);
+          }
+          if (options.path == _sessions) {
+            pulseSession = data['pulse_assistant'] == true;
+          }
+          if (lateConflict) {
+            return json({
+              'ai_error_status': 409,
+              'code': 'whatsapp_message_changed',
+              'detail': 'Новый вопрос',
+            });
+          }
           if (conflict) {
             return json({'detail': 'Новый вопрос'}, 409)
               ..headers['x-ai-error'] = ['whatsapp_message_changed'];
@@ -145,6 +164,7 @@ class _Api implements HttpClientAdapter {
         }
         return json({
           'session_id': _sessionId,
+          if (pulseSession) 'pulse_assistant': true,
           'provider': 'google_chromium',
           'provider_used': 'google_chromium',
           'tone': 'short_resident',
@@ -266,6 +286,166 @@ void _expectNoStore(Iterable<RequestOptions> requests) {
 }
 
 void main() {
+  testWidgets('Pulse AI в чате обновляет текст и этап до отправки', (tester) async {
+    final api = _Api();
+    final message = {
+      'id': 42,
+      'direction': 'out',
+      'sender_type': 'bot',
+      'intent': 'pulse_pending',
+      'delivery_status': 'queued',
+      'text': 'Локальный запасной вариант',
+      'created_at': '2026-12-10T12:05:00Z',
+    };
+    api.messages
+      ..clear()
+      ..add(message);
+    await _open(tester, api);
+    final copy = find.byKey(const Key('wa_msg_copy_btn_42'));
+    Finder body(String value) => find.byWidgetPredicate(
+      (w) => w is SelectableText && w.data == value,
+    );
+    Future<void> refresh(String intent, String text, {String status = 'queued'}) async {
+      message['intent'] = intent;
+      message['text'] = text;
+      message['delivery_status'] = status;
+      await tester.pump(const Duration(seconds: 5));
+      await _settle(tester);
+    }
+
+    expect(find.textContaining('В очереди на подготовку'), findsOneWidget);
+    expect(body('Локальный запасной вариант'), findsNothing);
+    expect(copy, findsNothing);
+    await refresh('pulse_generating', 'Локальный запасной вариант');
+    expect(find.textContaining('Ответ готовится'), findsOneWidget);
+    expect(body('Локальный запасной вариант'), findsNothing);
+    expect(copy, findsNothing);
+    await refresh('pulse_reply', 'Первый вариант ответа');
+    expect(find.text('Pulse AI'), findsOneWidget);
+    expect(body('Первый вариант ответа'), findsOneWidget);
+    expect(copy, findsOneWidget);
+    await refresh('pulse_reply', 'Уточнённый текст');
+    expect(body('Уточнённый текст'), findsOneWidget);
+    await refresh('pulse_reply', 'Уточнённый текст', status: 'sent');
+    expect(find.byTooltip('Отправлено'), findsOneWidget);
+    expect(find.text('Pulse AI'), findsOneWidget);
+    await refresh('local_help', 'Справочный ответ', status: 'sent');
+    expect(find.text('Бот · справка'), findsOneWidget);
+    await refresh('local_clarify', 'Вопрос бота', status: 'sent');
+    expect(find.text('Бот · уточнение'), findsOneWidget);
+    expect(api.sent, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Pulse AI по переписке создаёт только черновик в режиме ИИ Google',
+    (tester) async {
+      final api = _Api()
+        ..letterSessions = true
+        ..pulseAssistant = true;
+      await _open(tester, api);
+      await _tap(tester, _button);
+      await _tap(tester, 'Pulse AI по переписке');
+      expect(api.sessionCalls, isEmpty);
+      expect(
+        find.textContaining('Проверьте переписку и указания'),
+        findsOneWidget,
+      );
+      expect(find.text('Сервис ИИ'), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('wa_dialog_ai_instruction')),
+        'Не повторяй прошлый ответ',
+      );
+      await _settle(tester);
+      await _tap(tester, 'Сформировать');
+      final request = api.sessionCalls.single;
+      expect(request.path, _sessions);
+      expect(request.headers['X-AI-Wait'], 'manual');
+      expect(request.data, {
+        'message_id': 9,
+        'provider': 'google_chromium',
+        'ai_mode': true,
+        'pulse_assistant': true,
+        'extra_instruction': 'Не повторяй прошлый ответ',
+        'force_regenerate': false,
+      });
+      expect(find.text('Ответ №1'), findsOneWidget);
+      expect(find.text('AI Mode'), findsNothing);
+      expect(find.text('Pulse AI · правки в режиме ИИ Google'), findsOneWidget);
+      expect(_text(tester), isEmpty);
+      await _tap(tester, _accept);
+      expect(_text(tester), 'Ответ №1');
+      expect(api.sent, isEmpty);
+      _expectNoStore(api.sessionCalls);
+    },
+  );
+
+  testWidgets('Pulse AI недоступен при запрете смены GigaChat', (tester) async {
+    final api = _Api()
+      ..allowOverride = false
+      ..letterSessions = true
+      ..pulseAssistant = true;
+    await _open(tester, api);
+    await _tap(tester, _button);
+    expect(find.text('Pulse AI по переписке'), findsNothing);
+    await _tap(tester, 'Сформировать');
+    expect(api.sessionCalls, isEmpty);
+    expect(api.aiCalls.last.data['provider'], isNull);
+  });
+
+  for (final blocked in ['policy', 'offline']) {
+    testWidgets(
+      'История Pulse не мешает создать новый черновик без Google ($blocked)',
+      (tester) async {
+        final api = _Api()
+          ..letterSessions = true
+          ..pulseAssistant = true;
+        await _open(tester, api);
+        await _tap(tester, _button);
+        await _tap(tester, 'Pulse AI по переписке');
+        await _tap(tester, 'Сформировать');
+        await _tap(tester, 'Отмена');
+        api.allowOverride = blocked != 'policy';
+        api.browserEnabled = blocked != 'offline';
+        await _tap(tester, _button);
+        await _tap(tester, 'Продолжить диалог с ИИ');
+        expect(find.text('Ответ №1'), findsOneWidget);
+        await _tap(tester, 'Новый черновик');
+        expect(find.text('Pulse AI по переписке'), findsNothing);
+        expect(find.text('Сервис ИИ'), findsOneWidget);
+        await _tap(tester, 'Сформировать');
+        expect(api.aiCalls.last.path, _generate);
+        expect(
+          api.aiCalls.last.data['provider'],
+          api.allowOverride ? 'gigachat' : null,
+        );
+        expect(api.aiCalls.last.data.containsKey('pulse_assistant'), isFalse);
+        expect(find.text(_answer), findsOneWidget);
+        expect(api.sent, isEmpty);
+      },
+    );
+  }
+
+  for (final code in [401, 403]) {
+    testWidgets('Отказ в доступе при правке Pulse скрывает ответ ($code)', (
+      tester,
+    ) async {
+      final api = _Api()
+        ..letterSessions = true
+        ..pulseAssistant = true;
+      await _open(tester, api);
+      await _tap(tester, _button);
+      await _tap(tester, 'Pulse AI по переписке');
+      await _tap(tester, 'Сформировать');
+      api.refusedStatus = code;
+      await _tap(tester, 'Короче');
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.byKey(_draftField), findsNothing);
+      expect(find.text(_accept), findsNothing);
+      expect(api.sent, isEmpty);
+    });
+  }
+
   group('Диктовка в WhatsApp', () {
     const instruction = 'wa_dialog_ai_instruction';
     const refine = 'incident_ai_refine_instruction';
@@ -484,6 +664,10 @@ void main() {
         'current_letter_text': 'Ответ №2',
       });
       expect(find.text('Ответ №3'), findsOneWidget);
+      for (final request in api.sessionCalls) {
+        expect(request.headers['X-AI-Wait'], 'manual');
+        expect(request.receiveTimeout, Duration.zero);
+      }
       for (final header in ['X-AI-Request-ID', 'X-AI-Verification']) {
         final ids = api.sessionCalls.map((r) => r.headers[header]).toSet();
         expect(ids, hasLength(3));
@@ -582,6 +766,19 @@ void main() {
   );
 
   testWidgets(
+    'Поздняя ошибка Google о смене вопроса WhatsApp закрывает редактор',
+    (tester) async {
+      final api = await _openGoogle(tester, existing: 'Текст оператора');
+      api.lateConflict = true;
+      await _tap(tester, 'Короче');
+      expect(find.textContaining('Диалог изменился'), findsOneWidget);
+      expect(find.byKey(_draftField), findsNothing);
+      expect(_text(tester), 'Текст оператора');
+      expect(api.sent, isEmpty);
+    },
+  );
+
+  testWidgets(
     'WhatsApp считает лимит в символах и оставляет длинный ответ для правки',
     (tester) async {
       final api = await _openGoogle(tester, existing: 'Было');
@@ -638,6 +835,8 @@ void main() {
       );
       await _tap(tester, 'Сформировать');
       expect(api.aiCalls.last.path, _generate);
+      expect(api.aiCalls.last.headers, isNot(contains('X-AI-Wait')));
+      expect(api.aiCalls.last.receiveTimeout, const Duration(seconds: 70));
       expect(api.aiCalls.last.data, {
         'message_id': 9,
         'provider': 'groq',
@@ -774,6 +973,8 @@ void main() {
       await tester.tap(generate);
       await tester.pump(const Duration(milliseconds: 200));
       expect(api.aiCalls.last.path, _generate);
+      expect(api.aiCalls.last.headers['X-AI-Wait'], 'manual');
+      expect(api.aiCalls.last.receiveTimeout, Duration.zero);
       final id = api.aiCalls.last.headers['X-AI-Verification'];
       expect(id, matches(RegExp(r'^[0-9a-f]{32}$')));
       final image = find.byKey(const Key('incident_ai_verification_image'));

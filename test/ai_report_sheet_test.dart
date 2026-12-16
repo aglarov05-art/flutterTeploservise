@@ -52,6 +52,7 @@ class _Api {
   Map<String, dynamic> preview = {..._preview};
   String text = _text;
   int? error;
+  bool streaming = false;
   Completer<void>? wait;
   final requests = <RequestOptions>[];
   Iterable<RequestOptions> get generations =>
@@ -67,6 +68,16 @@ class _Api {
     } else {
       await wait?.future;
       if (error != null) {
+        if (streaming) {
+          handler.resolve(
+            Response(
+              requestOptions: o,
+              statusCode: 200,
+              data: {'ai_error_status': error, 'detail': 'Данные устарели.'},
+            ),
+          );
+          return;
+        }
         handler.reject(
           DioException(
             requestOptions: o,
@@ -348,6 +359,8 @@ void main() {
       final api = _Api();
       await _open(tester, api);
       expect(api.requests.single.path, '/ai-reports/debt/preview');
+      expect(api.requests.single.headers, isNot(contains('X-AI-Wait')));
+      expect(api.requests.single.receiveTimeout, const Duration(seconds: 70));
       expect(api.generations, isEmpty);
       expect(find.textContaining('31.03.2026 · 01:52 МСК'), findsOneWidget);
       await _tap(tester, 'Все показатели (4)');
@@ -358,6 +371,8 @@ void main() {
       expect(generated.path, '/ai-reports/debt/generate');
       expect(generated.data, {'snapshot': 'opaque', 'style': 'brief'});
       expect(generated.headers['X-AI-Verification'], hasLength(32));
+      expect(generated.headers['X-AI-Wait'], 'manual');
+      expect(generated.receiveTimeout, Duration.zero);
       for (final req in api.requests) {
         expect(req.headers['Cache-Control'], 'no-store');
         expect(req.extra[offlineBypassExtraKey], isTrue);
@@ -389,19 +404,28 @@ void main() {
     },
   );
 
-  testWidgets('Устаревший снимок требует новой проверки', (tester) async {
-    final api = _Api()..error = 409;
-    await _open(tester, api);
-    await _tap(tester, 'Сформировать отчёт');
-    expect(find.text('Данные устарели.'), findsOneWidget);
-    expect(find.text('Сформировать отчёт'), findsNothing);
-    api.preview['snapshot'] = 'updated';
-    api.error = null;
-    await _tap(tester, 'Обновить показатели');
-    expect(api.generations, hasLength(1));
-    await _tap(tester, 'Сформировать отчёт');
-    expect(api.generations.last.data['snapshot'], 'updated');
-  });
+  for (final streaming in [false, true]) {
+    testWidgets(
+      streaming
+          ? 'Устаревший снимок требует новой проверки после начала потока'
+          : 'Устаревший снимок требует новой проверки',
+      (tester) async {
+        final api = _Api()
+          ..error = 409
+          ..streaming = streaming;
+        await _open(tester, api);
+        await _tap(tester, 'Сформировать отчёт');
+        expect(find.text('Данные устарели.'), findsOneWidget);
+        expect(find.text('Сформировать отчёт'), findsNothing);
+        api.preview['snapshot'] = 'updated';
+        api.error = null;
+        await _tap(tester, 'Обновить показатели');
+        expect(api.generations, hasLength(1));
+        await _tap(tester, 'Сформировать отчёт');
+        expect(api.generations.last.data['snapshot'], 'updated');
+      },
+    );
+  }
 
   testWidgets(
     'Проверка Google привязана к запросу, отмена не показывает поздний результат',
@@ -418,6 +442,7 @@ void main() {
             .isNotEmpty,
       );
       expect(api.requests.last.path, '/ai-reports/debt/ai-verification');
+      expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
       expect(
         api.requests.last.data['request_id'],
         api.generations.single.headers['X-AI-Verification'],
@@ -430,6 +455,26 @@ void main() {
       expect(find.text('Сформировать отчёт'), findsOneWidget);
     },
   );
+
+  testWidgets('«Выйти» прерывает генерацию и закрывает окно отчёта', (
+    tester,
+  ) async {
+    final api = _Api()..wait = Completer<void>();
+    await _open(tester, api);
+    await _tap(tester, 'Сформировать отчёт', settle: false);
+    await tester.pump(const Duration(milliseconds: 200));
+    final generation = api.generations.single;
+    expect(generation.cancelToken!.isCancelled, isFalse);
+    await tester.tap(find.text('Выйти'));
+    await tester.pumpAndSettle();
+    expect(generation.cancelToken!.isCancelled, isTrue);
+    expect(find.byType(BottomSheet), findsNothing);
+    api.wait!.complete();
+    await tester.pump(const Duration(seconds: 2));
+    expect(api.requests, hasLength(2));
+    expect(find.text(_text), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Смена организации очищает отчёт', (tester) async {
     final api = _Api();

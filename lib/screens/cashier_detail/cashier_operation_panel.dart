@@ -99,6 +99,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   final TextEditingController _recalcAmountCtrl = TextEditingController();
   final TextEditingController _chargeAmountCtrl = TextEditingController();
   final TextEditingController _correctValueCtrl = TextEditingController();
+  final _reversalReasonCtrl = TextEditingController();
   final TextEditingController _noteCtrl = TextEditingController();
   final Map<String, TextEditingController> _manualCtrls = {};
 
@@ -151,6 +152,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       _chargeAmountCtrl.clear();
       _recalcAmountCtrl.clear();
       _noteCtrl.clear();
+      _reversalReasonCtrl.clear();
       _syncManualControllers();
       for (final controller in _manualCtrls.values) {
         controller.clear();
@@ -228,6 +230,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     _chargeAmountCtrl.dispose();
     _correctValueCtrl.dispose();
     _noteCtrl.dispose();
+    _reversalReasonCtrl.dispose();
     for (final c in _manualCtrls.values) {
       c.dispose();
     }
@@ -771,17 +774,19 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       } else if (_mode == CashierPanelMode.undoRedo) {
         final action = overrideUndoRedo ??
             (widget.details.undoAvailable ? 'undo' : 'redo');
+        final reason = _reversalReasonCtrl.text.trim();
         if (action == 'undo') {
-          await svc.undo(docId, ifUnmodifiedSince: ifUnmodifiedSince);
+          await svc.undo(docId, ifUnmodifiedSince: ifUnmodifiedSince, reason: reason);
           successMsg = 'Последняя операция отменена';
         } else {
-          await svc.redo(docId, ifUnmodifiedSince: ifUnmodifiedSince);
+          await svc.redo(docId, ifUnmodifiedSince: ifUnmodifiedSince, reason: reason);
           successMsg = 'Отменённая операция восстановлена';
         }
       }
 
       if (!mounted) return;
       _noteCtrl.clear();
+      _reversalReasonCtrl.clear();
       setState(() {
         _resetPaymentOptions();
         _preview = null;
@@ -1016,6 +1021,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                       : (_) {
                           setState(() {
                             if (_mode != m) _resetPaymentOptions();
+                            if (_mode != m) _reversalReasonCtrl.clear();
                             _mode = m;
                             _validationError = null;
                             _amountFieldError = null;
@@ -1633,6 +1639,20 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             ),
           ),
         const SizedBox(height: 10),
+        TextField(
+          key: const Key('cashier_reversal_reason'),
+          controller: _reversalReasonCtrl,
+          enabled: !_busy && (canUndo || canRedo),
+          maxLength: 500,
+          minLines: 1,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Причина отмены или восстановления',
+            hintText: 'Необязательно',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 8),
         Row(
           children: [
             Expanded(

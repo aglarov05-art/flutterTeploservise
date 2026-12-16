@@ -152,6 +152,7 @@ class _WhatsappBroadcastScreenState
   Timer? _dialogsSearchDebounce;
   Timer? _dialogsPollTimer;
   bool _togglingBot = false;
+  bool _togglingPulseDm = false;
   bool _togglingGisDirect = false;
 
   final _sessionGeneration = TenantService.sessionGeneration;
@@ -297,13 +298,17 @@ class _WhatsappBroadcastScreenState
   }
 
   int _versionBotSummarySilent = 0;
+  // Both GETs carry the DM setting. SQLite can give successive writes the same updated_at.
+  int _pulseDmRevision = 0;
+
   Future<void> _loadBotSummarySilent() async {
     final version = ++_versionBotSummarySilent;
+    final pulseRevision = _pulseDmRevision;
     try {
       final sum = await ref
           .read(whatsappBroadcastServiceProvider)
           .getBotSettings(residentsOnly: _onlyResidents);
-      if (!mounted || version != _versionBotSummarySilent) return;
+      if (!mounted || version != _versionBotSummarySilent || pulseRevision != _pulseDmRevision) return;
       setState(() => _acceptBotSummary(sum));
     } catch (_) {
       // Не блокируем основной экран при отсутствии данных бота
@@ -313,6 +318,7 @@ class _WhatsappBroadcastScreenState
   int _versionDialogs = 0;
   Future<void> _loadDialogs({bool silent = false}) async {
     final version = ++_versionDialogs;
+    final pulseRevision = _pulseDmRevision;
     if (!silent) {
       setState(() {
         _dialogsLoading = true;
@@ -330,7 +336,7 @@ class _WhatsappBroadcastScreenState
       if (!mounted || version != _versionDialogs) return;
       setState(() {
         _dialogsPage = page;
-        _acceptBotSummary(page.summary);
+        if (pulseRevision == _pulseDmRevision) _acceptBotSummary(page.summary);
         _dialogsLoading = false;
       });
     } catch (e) {
@@ -382,6 +388,9 @@ class _WhatsappBroadcastScreenState
         _acceptBotSummary(sum);
         _togglingBot = false;
       });
+      if (_groupsPage?.items.any((g) => g.pulseHourlyStatus != null) == true) {
+        unawaited(_loadGroupsSilent());
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -401,6 +410,87 @@ class _WhatsappBroadcastScreenState
           backgroundColor: AppTheme.red(context),
         ),
       );
+    }
+  }
+
+  Future<void> _togglePulseDm(bool enabled) async {
+    bool canEdit() {
+      final rights = ref.read(permissionStateProvider);
+      return _sessionGeneration == TenantService.sessionGeneration &&
+          rights.hasPermission(PermissionKey.announcementRead) &&
+          rights.hasPermission(PermissionKey.announcementCreate) &&
+          !ref.read(isOfflineProvider) &&
+          !_togglingBot && !_togglingPulseDm;
+    }
+
+    final before = _botSummary;
+    if (!canEdit() || before.pulseDmEnabled == null ||
+        (!before.pulseDmWaiting && before.pulseDmEnabled == enabled)) {
+      return;
+    }
+    if (enabled) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const Text('Включить автоответы для всей организации?'),
+          content: const Text(
+            'Pulse AI отвечает на свободные вопросы в активных личных чатах. '
+            'Только на новые сообщения после включения.\n\n'
+            'Сервер делает два запроса в Google через Chromium. Для контекста '
+            'используются последние реплики, тема обращения и справочные данные УК. '
+            'Маскировка может пропустить личные данные в тексте.\n\n'
+            'ИИ не должен раскрывать в ответе суммы, номера счетов или личные данные. '
+            'Ответ уйдёт автоматически без проверки оператором. ИИ может ошибаться. '
+            'При сбое ответит встроенный бот. Ручные черновики работают отдельно.\n\n'
+            'Нужно разрешение на передачу переписки в Google и автоматическую отправку.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              key: const Key('wa_pulse_dm_confirm'),
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Разрешение получено, включить'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true || !canEdit()) return;
+      if (_botSummary.updatedAt != before.updatedAt ||
+          _botSummary.pulseDmAutomatic != before.pulseDmAutomatic ||
+          _botSummary.pulseDmEnabled != before.pulseDmEnabled) {
+        _toast('Настройки изменились. Проверьте их ещё раз.', AppTheme.orange(context));
+        return;
+      }
+    }
+    setState(() => _togglingPulseDm = true);
+    try {
+      final result = await ref.read(whatsappBroadcastServiceProvider).updateBotSettings(
+        pulseDmEnabled: enabled,
+        ifUnmodifiedSince: before.updatedAt,
+        residentsOnly: _onlyResidents,
+      );
+      if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
+      setState(() {
+        _pulseDmRevision++;
+        _acceptBotSummary(result);
+      });
+      if (_botSummary.pulseDmEnabled != enabled || _botSummary.pulseDmAutomatic == true) {
+        _toast('Сервер не подтвердил изменение автоответов.', AppTheme.orange(context));
+        unawaited(_loadBotSummarySilent());
+      }
+    } catch (e) {
+      if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
+      unawaited(_loadBotSummarySilent());
+      _toast(
+        _formatWaNetworkError(e, prefix: 'Не удалось изменить автоответы Pulse AI'),
+        AppTheme.red(context),
+      );
+    } finally {
+      if (mounted) setState(() => _togglingPulseDm = false);
     }
   }
 
@@ -3997,18 +4087,43 @@ class _WhatsappBroadcastScreenState
     }
   }
 
-  Future<void> _toggleGroupMonitoring(
-    WhatsappGroupChatItem g,
-    bool nextVal,
-  ) async {
-    if (_togglingGroupIds.contains(g.id)) return;
+  Future<void> _changeGroupSwitch(
+    WhatsappGroupChatItem g, {
+    bool? monitoring,
+    bool? pulse,
+  }) async {
+    final startingPulse = monitoring == true && g.pulseHourlyAutomatic != null &&
+        (g.pulseHourlyAutomatic == true || g.pulseHourlyEnabled == true);
+    if (pulse == true || startingPulse) {
+      final choice = await confirmWhatsappGroupPulse(
+        context,
+        g.subject,
+        startingMonitoring: startingPulse,
+      );
+      if (!mounted || choice == null) return;
+      if (!choice) pulse = false;
+    }
+    if (_togglingGroupIds.contains(g.id) ||
+        _sessionGeneration != TenantService.sessionGeneration) {
+      return;
+    }
     setState(() => _togglingGroupIds.add(g.id));
     try {
       final updated = await ref
           .read(whatsappBroadcastServiceProvider)
-          .updateGroupSettings(g.id, monitoringEnabled: nextVal, ifUnmodifiedSince: g.updatedAt);
+          .updateGroupSettings(
+            g.id,
+            monitoringEnabled: monitoring,
+            pulseHourlyEnabled: monitoring == false && g.pulseHourlyAutomatic == null
+                ? g.pulseHourlyChange(false)
+                : pulse,
+            ifUnmodifiedSince: g.updatedAt,
+          );
       if (!mounted) return;
       setState(() {
+        // A group list requested before this PATCH may still be in flight.
+        _versionGroupsSilent++;
+        _groupsLoading = false;
         _togglingGroupIds.remove(g.id);
         final cur = _groupsPage;
         if (cur != null) {
@@ -4048,6 +4163,7 @@ class _WhatsappBroadcastScreenState
   }
 
   Future<void> _openGroupSettingsSheet(WhatsappGroupChatItem g) async {
+    if (_sessionGeneration != TenantService.sessionGeneration) return;
     final updated = await showModalBottomSheet<WhatsappGroupChatItem>(
       context: context,
       isScrollControlled: true,
@@ -4088,6 +4204,12 @@ class _WhatsappBroadcastScreenState
     final infoClr = _waInfoColor(context);
     final page = _groupsPage;
     final allItems = page?.items ?? const <WhatsappGroupChatItem>[];
+    final hasPulse = allItems.any((g) => g.pulseHourlyEnabled != null);
+    final defaultHint = allItems.any((g) => g.pulseHourlyAutomatic != null)
+        ? 'При мониторинге Pulse AI включён по умолчанию, если бот работает и доступен Chromium. '
+        : '';
+    final canTogglePulse = canCreate && hasPulse && !ref.watch(isOfflineProvider);
+    final pulseCount = allItems.where((g) => g.monitoringEnabled && g.pulseHourlyEnabled == true).length;
     final qLower = _groupsSearchQuery.trim().toLowerCase();
     final items = qLower.isEmpty
         ? allItems
@@ -4137,12 +4259,12 @@ class _WhatsappBroadcastScreenState
                     children: [
                       Row(
                         children: [
-                          const Flexible(
+                          Flexible(
                             child: Text(
-                              'Групповые чаты WhatsApp (24/7)',
-                              maxLines: 1,
+                              hasPulse ? 'Pulse AI в группах' : 'Групповые чаты WhatsApp (24/7)',
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 14,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -4164,8 +4286,13 @@ class _WhatsappBroadcastScreenState
                       const SizedBox(height: 2),
                       Text(
                         _groupsExpanded
-                            ? 'Бот читает выбранные группы 24/7, уточняет жалобы ЖКХ, создаёт инциденты с датой и выдержками и напоминает правила при спаме.'
-                            : 'Нажмите, чтобы развернуть список групп и настройки мониторинга 24/7',
+                            ? hasPulse
+                                ? '$defaultHint'
+                                    'На @упоминание или прямой вопрос бот отвечает сразу. Для остальных вопросов Pulse AI готовит общий ответ раз в час. Настройте каждую группу отдельно.'
+                                : 'Бот читает выбранные группы 24/7, уточняет жалобы ЖКХ, создаёт инциденты с датой и выдержками и напоминает правила при спаме.'
+                            : hasPulse
+                                ? 'Выбрано для $pulseCount из ${allItems.length}. Откройте настройки и последние решения бота.'
+                                : 'Нажмите, чтобы развернуть список групп и настройки мониторинга 24/7',
                         style: TextStyle(
                           fontSize: 11.5,
                           color: cs.onSurface.withAlpha(155),
@@ -4349,7 +4476,7 @@ class _WhatsappBroadcastScreenState
                                         'Участников: ${g.participantsCount}',
                                         if (g.savedLocationName != null)
                                           'Дом: ${g.savedLocationName}',
-                                        if (g.monitoringEnabled) '24/7 активен',
+                                        g.monitoringEnabled ? 'Мониторинг 24/7' : 'Мониторинг выключен',
                                       ].join(' · '),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
@@ -4368,10 +4495,39 @@ class _WhatsappBroadcastScreenState
                                   activeTrackColor: _kWaGreen,
                                   onChanged: _togglingGroupIds.contains(g.id)
                                       ? null
-                                      : (v) => _toggleGroupMonitoring(g, v),
+                                      : (v) => _changeGroupSwitch(g, monitoring: v),
                                 ),
                             ],
                           ),
+                          if (g.pulseHourlyEnabled != null) ...[
+                            const Divider(height: 8),
+                            SwitchListTile.adaptive(
+                              key: Key('wa_group_pulse_switch_${g.id}'),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              activeTrackColor: _kWaGreen,
+                              title: const Text(
+                                'Pulse AI в группах',
+                                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                              ),
+                              subtitle: !g.monitoringEnabled
+                                  ? const Text('Сначала включите мониторинг 24/7')
+                                  : null,
+                              value: g.monitoringEnabled && g.pulseHourlyEnabled == true,
+                              onChanged: canTogglePulse && g.monitoringEnabled &&
+                                      !_togglingGroupIds.contains(g.id)
+                                  ? (v) => _changeGroupSwitch(g, pulse: v)
+                                  : null,
+                            ),
+                          ],
+                          WhatsappGroupPulseStatus(group: g),
+                          if (g.monitoringEnabled && g.pulseHourlyWaiting && canCreate)
+                            TextButton(
+                              onPressed: canTogglePulse && !_togglingGroupIds.contains(g.id)
+                                  ? () => _changeGroupSwitch(g, pulse: false)
+                                  : null,
+                              child: const Text('Отключить автозапуск Pulse AI'),
+                            ),
                           const SizedBox(height: 6),
                           Wrap(
                             spacing: 6,
@@ -4447,6 +4603,8 @@ class _WhatsappBroadcastScreenState
                               ),
                             ],
                           ),
+                          if (g.pulseRecentDecisions case final decisions?)
+                            WhatsappGroupDecisions(decisions: decisions),
                         ],
                       ),
                     ),
@@ -4483,6 +4641,23 @@ class _WhatsappBroadcastScreenState
         return b.id.compareTo(a.id);
       });
     final sum = _botSummary;
+    final canToggleDm = canCreate && _canReadRecipients && sum.pulseDmEnabled != null &&
+        !_togglingBot && !_togglingPulseDm && !ref.watch(isOfflineProvider);
+    final dmHint = sum.pulseDmAutomatic == false && sum.pulseDmEnabled == false
+        ? 'Выключено вручную. Автоматически не включится.'
+        : 'Автоответы включены по умолчанию, если бот работает и доступен Chromium.';
+    final dmReason = sum.pulseDmStatusText ?? '';
+    final dmStatus = switch (sum) {
+      WhatsappBotSummary(pulseDmWaiting: true, botEnabled: false) => 'Авто · бот на паузе',
+      WhatsappBotSummary(pulseDmWaiting: true) when dmReason.contains('Chromium') =>
+        'Авто · ожидает Chromium',
+      WhatsappBotSummary(pulseDmWaiting: true) =>
+        dmReason.isEmpty ? 'Авто · ожидает запуска' : 'Авто · $dmReason',
+      _ when dmReason.isNotEmpty => dmReason,
+      WhatsappBotSummary(pulseDmEnabled: true, botEnabled: false) =>
+        'Бот на паузе. Автоответы не отправляются.',
+      _ => sum.pulseDmEnabled == true ? 'Включено для всей организации' : 'Выключено',
+    };
 
     return RefreshIndicator(
       onRefresh: () => _loadDialogs(),
@@ -4542,10 +4717,35 @@ class _WhatsappBroadcastScreenState
                         key: const Key('wa_bot_enabled_switch'),
                         value: sum.botEnabled,
                         activeTrackColor: _kWaGreen,
-                        onChanged: _togglingBot ? null : _toggleBotEnabled,
+                        onChanged: _togglingBot || _togglingPulseDm ? null : _toggleBotEnabled,
                       ),
                   ],
                 ),
+                if (sum.pulseDmEnabled != null && _canReadRecipients) ...[
+                  const Divider(height: 16),
+                  SwitchListTile.adaptive(
+                    key: const Key('wa_pulse_dm_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    activeTrackColor: _kWaGreen,
+                    title: const Text(
+                      'Pulse AI в личных чатах',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5),
+                    ),
+                    subtitle: Text(dmStatus, style: const TextStyle(fontSize: 11.5)),
+                    value: sum.pulseDmEnabled!,
+                    onChanged: canToggleDm ? _togglePulseDm : null,
+                  ),
+                  if (sum.pulseDmWaiting && canCreate)
+                    TextButton(
+                      onPressed: canToggleDm ? () => _togglePulseDm(false) : null,
+                      child: const Text('Отключить автозапуск Pulse AI'),
+                    ),
+                  Text(
+                    '$dmHint В режиме Pulse AI свободные вопросы обрабатываются через Google. '
+                    'Ручные черновики работают отдельно.',
+                    style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 6,
@@ -4577,7 +4777,7 @@ class _WhatsappBroadcastScreenState
           const SizedBox(height: 10),
 
           // ── Групповые чаты WhatsApp (мониторинг 24/7, авто-инциденты ЖКХ и антиспам) ──
-          _buildGroupsCard(canCreate: canCreate),
+          _buildGroupsCard(canCreate: canCreate && _canReadRecipients),
           const SizedBox(height: 10),
 
           // ── Поиск и фильтры диалогов ──

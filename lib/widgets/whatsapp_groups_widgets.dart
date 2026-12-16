@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 
+import '../models/permission_key.dart';
 import '../models/whatsapp_broadcast_models.dart';
+import '../services/permission_service.dart';
+import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -9,6 +13,188 @@ import 'ios_ui.dart';
 
 const Color _kGroupWaGreen = Color(0xFF25D366);
 const Color _kGroupWaDarkGreen = Color(0xFF128C7E);
+final _groupPulseTime = DateFormat('dd.MM HH:mm');
+
+/// Null cancels the change. False explicitly saves monitoring without Pulse.
+Future<bool?> confirmWhatsappGroupPulse(
+  BuildContext context,
+  String subject, {
+  bool startingMonitoring = false,
+}) {
+  final notice = startingMonitoring
+      ? 'Pulse AI начнёт отвечать автоматически, когда бот работает и доступен Chromium. '
+          'Выбор «Только мониторинг» отключит ответы через Google даже после '
+          'восстановления браузера.\n\n'
+      : '';
+  return showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      scrollable: true,
+      title: Text(startingMonitoring
+          ? 'Включить мониторинг и Pulse AI?'
+          : 'Включить Pulse AI для группы?'),
+      content: Text(
+        'Группа «$subject». $notice'
+        'На @упоминание бота или прямой вопрос бот отвечает '
+        'сразу. Для остальных вопросов бот автоматически публикует один общий '
+        'ответ раз в час.\n\n'
+        'Google получает сообщения с условными номерами, без имён и телефонов. '
+        'Маскировка может пропустить личные данные. Сервер заменяет номера на '
+        '@упоминания в WhatsApp. Участники группы могут увидеть телефоны друг '
+        'друга. Строки с неподтверждённым адресатом или небезопасным ответом '
+        'пропускаются.\n\n'
+        'Публикация автоматическая, без проверки сотрудником. ИИ может ошибаться. '
+        'Модерация, инциденты и срочные обращения идут отдельно.\n\n'
+        'Нужно разрешение на передачу переписки в Google и автопубликацию.',
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Отмена'),
+        ),
+        if (startingMonitoring)
+          TextButton(
+            key: const Key('wa_group_monitor_only'),
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Только мониторинг'),
+          ),
+        FilledButton(
+          key: const Key('wa_group_pulse_confirm'),
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Разрешение получено'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// One server snapshot for the group row, saved settings and activity log.
+class WhatsappGroupPulseStatus extends StatelessWidget {
+  final WhatsappGroupChatItem group;
+
+  const WhatsappGroupPulseStatus({super.key, required this.group});
+
+  @override
+  Widget build(BuildContext context) {
+    final g = group;
+    if (g.pulseHourlyEnabled == null && g.pulseHourlyStatus == null) {
+      return const SizedBox.shrink();
+    }
+    final cs = Theme.of(context).colorScheme;
+    final error = g.pulseHourlyError ?? '';
+    final explanation = g.pulseHourlyStatusText ?? '';
+    final status = g.pulseHourlyStatus ?? switch (g) {
+      WhatsappGroupChatItem(monitoringEnabled: false) => 'monitoring_off',
+      WhatsappGroupChatItem(pulseHourlyEnabled: true) =>
+        error.isEmpty ? 'enabled' : 'failed',
+      WhatsappGroupChatItem(pulseHourlyAutomatic: true) => 'browser_off',
+      _ => 'off',
+    };
+    final disabled = status == 'off' || status == 'monitoring_off';
+    final label = switch (status) {
+      'monitoring_off' => 'Мониторинг выключен',
+      'off' => 'Выключен',
+      'worker_off' => 'Служба ответов остановлена',
+      'dry_run' => 'Тестовый режим без отправки',
+      'bot_paused' => 'Бот на паузе',
+      'no_access' => 'Нет прав',
+      'browser_off' when g.pulseHourlyWaiting => 'ожидает Chromium',
+      'browser_off' => 'Chromium недоступен',
+      'collecting' => 'Работает · сбор сообщений за час',
+      'due' => 'Час завершён, ожидается обработка',
+      'processing' => 'Подготовка ответа',
+      'queued' => 'Ответ в очереди на отправку',
+      'sending' => 'Отправка ответа',
+      'failed' => 'Последняя ошибка',
+      'sent' => 'Ответ отправлен в группу',
+      'empty' => 'Работает · за час нет новых вопросов',
+      'enabled' => 'Включён',
+      _ => 'Статус неизвестен',
+    };
+    final color = switch (status) {
+      'worker_off' || 'no_access' || 'browser_off' || 'failed' => cs.error,
+      'dry_run' || 'bot_paused' => AppTheme.orange(context),
+      'sent' => AppTheme.green(context),
+      _ => disabled ? cs.onSurfaceVariant : cs.primary,
+    };
+    final next = g.pulseHourlyNextAt?.toLocal();
+    final last = g.pulseHourlyLastAt?.toLocal();
+    final count = g.pulseHourlyPendingCount;
+    final details = [
+      if (g.pulseHourlyAutomatic == true)
+        'Автоматический режим. Нужны мониторинг, работающий бот и доступный Chromium.'
+      else if (g.pulseHourlyAutomatic == false && g.pulseHourlyEnabled == false)
+        'Выключено вручную. Автоматически не включится.',
+      if (explanation.isNotEmpty) explanation,
+      if (!disabled && error.isNotEmpty && !explanation.contains(error)) error,
+      if (!disabled && count != null && count >= 0) 'Ожидают обработки: $count',
+      if (!disabled && next != null)
+        '${status == 'due' || status == 'processing' ? 'Граница часа' : 'Следующая проверка'}: ${_groupPulseTime.format(next)}',
+      if (last != null) 'Последний ответ подготовлен ${_groupPulseTime.format(last)}',
+    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            g.pulseHourlyWaiting ? 'Авто · $label' : 'Pulse AI · $label',
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12, color: color),
+          ),
+          for (final detail in details)
+            Text(detail, style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+}
+
+class WhatsappGroupDecisions extends StatelessWidget {
+  final List<WhatsappGroupDecision> decisions;
+
+  const WhatsappGroupDecisions({super.key, required this.decisions});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 16),
+        Text(
+          decisions.isEmpty ? 'Решений бота пока нет' : 'Последние решения бота',
+          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+        ),
+        for (final decision in decisions) ...[
+          const SizedBox(height: 5),
+          _entry(context, decision, cs),
+        ],
+      ],
+    );
+  }
+
+  Widget _entry(BuildContext context, WhatsappGroupDecision decision, ColorScheme cs) {
+    final (label, color) = switch (decision.outcome) {
+      'replied' => ('Ответил', AppTheme.green(context)),
+      'skipped' => ('Пропустил', AppTheme.orange(context)),
+      'pending' => ('В работе', cs.primary),
+      'failed' => ('Ошибка', cs.error),
+      _ => ('Статус неизвестен', cs.onSurfaceVariant),
+    };
+    final at = decision.at?.toLocal();
+    return Text.rich(
+      TextSpan(children: [
+        if (at != null) TextSpan(text: '${_groupPulseTime.format(at)}  '),
+        TextSpan(
+          text: label,
+          style: TextStyle(fontWeight: FontWeight.w700, color: color),
+        ),
+        if (decision.reason.isNotEmpty) TextSpan(text: ' — ${decision.reason}'),
+      ]),
+      style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+    );
+  }
+}
 
 /// Шторка детальных настроек группового чата WhatsApp (24/7 мониторинг,
 /// автосоздание инцидентов ЖКХ, привязка к дому и правила антиспама).
@@ -31,7 +217,12 @@ class WhatsappGroupSettingsSheet extends ConsumerStatefulWidget {
 
 class _WhatsappGroupSettingsSheetState
     extends ConsumerState<WhatsappGroupSettingsSheet> {
+  final _sessionGeneration = TenantService.sessionGeneration;
   late bool _monitoringEnabled;
+  bool? _pulseChoice;
+  bool get _pulseHourlyEnabled =>
+      _monitoringEnabled && (_pulseChoice ?? widget.group.pulseHourlyEnabled ?? false);
+  bool get _pulseAutomatic => _pulseChoice == null && widget.group.pulseHourlyAutomatic == true;
   late bool _autoCreateIncidents;
   late bool _spamModerationEnabled;
   int? _savedLocationId;
@@ -70,8 +261,49 @@ class _WhatsappGroupSettingsSheetState
     super.dispose();
   }
 
+  Future<void> _changeMonitoring(bool enabled) async {
+    if (_saving) return;
+    final g = widget.group;
+    if (enabled && g.pulseHourlyAutomatic != null &&
+        (_pulseChoice ?? (g.pulseHourlyAutomatic == true || g.pulseHourlyEnabled == true))) {
+      final choice = await confirmWhatsappGroupPulse(
+        context,
+        g.subject,
+        startingMonitoring: true,
+      );
+      if (!mounted || choice == null) return;
+      if (!choice) _pulseChoice = false;
+    }
+    setState(() {
+      _monitoringEnabled = enabled;
+      if (!enabled) {
+        if (g.pulseHourlyAutomatic == null) {
+          _pulseChoice = false;
+        } else if (_pulseChoice == true) {
+          _pulseChoice = null;
+        }
+      }
+    });
+  }
+
+  Future<void> _changePulseHourly(bool enabled) async {
+    if (_saving || !_monitoringEnabled) return;
+    if (enabled) {
+      final confirmed = await confirmWhatsappGroupPulse(context, widget.group.subject);
+      if (!mounted || confirmed != true || !_monitoringEnabled) return;
+    }
+    setState(() => _pulseChoice = enabled);
+  }
+
   Future<void> _save() async {
     if (_saving) return;
+    final rights = ref.read(permissionStateProvider);
+    if (_sessionGeneration != TenantService.sessionGeneration ||
+        !rights.hasPermission(PermissionKey.announcementRead) ||
+        !rights.hasPermission(PermissionKey.announcementCreate)) {
+      setState(() => _error = 'Доступ изменился. Откройте настройки заново.');
+      return;
+    }
     final cooldown = int.tryParse(_cooldownCtrl.text.trim()) ?? 10;
     final timeout = int.tryParse(_timeoutCtrl.text.trim()) ?? 15;
     setState(() {
@@ -85,6 +317,7 @@ class _WhatsappGroupSettingsSheetState
             widget.group.id,
             ifUnmodifiedSince: widget.group.updatedAt,
             monitoringEnabled: _monitoringEnabled,
+            pulseHourlyEnabled: widget.group.pulseHourlyChange(_pulseChoice),
             autoCreateIncidents: _autoCreateIncidents,
             spamModerationEnabled: _spamModerationEnabled,
             groupRulesText: _rulesCtrl.text.trim(),
@@ -277,14 +510,62 @@ class _WhatsappGroupSettingsSheetState
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              subtitle: const Text(
-                                'Бот круглосуточно читает сообщения в этой группе',
-                                style: TextStyle(fontSize: 11.5),
+                              subtitle: Text(
+                                widget.group.pulseHourlyEnabled == null
+                                    ? 'Бот круглосуточно читает сообщения в этой группе'
+                                    : 'Нужен для ответов бота, обработки жалоб и антиспама.',
+                                style: const TextStyle(fontSize: 11.5),
                               ),
                               value: _monitoringEnabled,
-                              onChanged: (v) =>
-                                  setState(() => _monitoringEnabled = v),
+                              onChanged: _saving ? null : _changeMonitoring,
                             ),
+                            if (widget.group.pulseHourlyEnabled != null) ...[
+                              const Divider(height: 1),
+                              SwitchListTile.adaptive(
+                                key: const Key('wa_group_sheet_pulse_switch'),
+                                contentPadding: EdgeInsets.zero,
+                                activeTrackColor: _kGroupWaGreen,
+                                title: const Text(
+                                  'Pulse AI в группах',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  !_monitoringEnabled
+                                      ? 'Сначала включите мониторинг группы 24/7.'
+                                      : _pulseAutomatic
+                                          ? 'Автоматически при работающем боте и доступном Chromium.'
+                                          : 'Настройка действует только для этой группы.',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
+                                value: _pulseHourlyEnabled,
+                                onChanged: _monitoringEnabled && !_saving
+                                    ? _changePulseHourly
+                                    : null,
+                              ),
+                              if (_monitoringEnabled && _pulseAutomatic && !_pulseHourlyEnabled)
+                                TextButton(
+                                  onPressed: _saving ? null : () => _changePulseHourly(false),
+                                  child: const Text('Отключить автозапуск Pulse AI'),
+                                )
+                              else if (_monitoringEnabled && widget.group.pulseHourlyStatus != null)
+                                Text(
+                                  _pulseHourlyEnabled
+                                      ? 'Упомяните бота через @ или напишите «Пульс, …». На прямые вопросы бот отвечает сразу. Для остальных раз в час публикует один ответ с @упоминаниями.'
+                                      : 'Если бот включён, на @упоминание или прямой вопрос сразу ответит встроенный бот. Для общего ответа раз в час включите Pulse AI.',
+                                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                                ),
+                              if (_monitoringEnabled == widget.group.monitoringEnabled &&
+                                  widget.group.pulseHourlyChange(_pulseChoice) == null)
+                                WhatsappGroupPulseStatus(group: widget.group)
+                              else
+                                const Text(
+                                  'Изменения вступят в силу после сохранения.',
+                                  style: TextStyle(fontSize: 11.5),
+                                ),
+                            ],
                             const Divider(height: 1),
                             SwitchListTile.adaptive(
                               key: const Key('wa_group_sheet_incidents_switch'),
@@ -601,6 +882,14 @@ class _WhatsappGroupActivitySheetState
       'incident_created' => ('Инцидент создан', AppTheme.green(context)),
       'spam' => ('Спам / реклама', Colors.purple),
       'rules_warning' => ('Правила группы', AppTheme.orange(context)),
+      'pulse_pending' => ('Ожидает ответа за час', AppTheme.orange(context)),
+      'pulse_included' => ('Учтено в ответе за час', _kGroupWaDarkGreen),
+      'pulse_skipped' => ('Пропущено Pulse AI', AppTheme.orange(context)),
+      'pulse_hourly' => ('Pulse AI за час', _kGroupWaDarkGreen),
+      'pulse_direct' => ('Прямой вопрос в работе', AppTheme.orange(context)),
+      'pulse_direct_done' => ('Прямой вопрос обработан', _kGroupWaDarkGreen),
+      'pulse_direct_reply' => ('Прямой ответ Pulse AI', _kGroupWaDarkGreen),
+      'pulse_direct_local' => ('Ответ встроенного бота', _kGroupWaDarkGreen),
       'info_who_are_you' => ('О боте / УК', _kGroupWaDarkGreen),
       'info_office_contacts' => ('Контакты УК', _kGroupWaDarkGreen),
       'info_payment' => ('Оплата / реквизиты', _kGroupWaDarkGreen),
@@ -693,6 +982,11 @@ class _WhatsappGroupActivitySheetState
                         : ListView(
                             padding: const EdgeInsets.all(14),
                             children: [
+                              WhatsappGroupPulseStatus(
+                                group: act?.group.pulseHourlyStatus != null
+                                    ? act!.group
+                                    : widget.group,
+                              ),
                               if (sessions.isNotEmpty) ...[
                                 Text(
                                   'Обращения ЖКХ и инциденты (${sessions.length})',
@@ -879,13 +1173,46 @@ class _WhatsappGroupActivitySheetState
     return '${two(dt.hour)}:${two(dt.minute)} · ${two(dt.day)}.${two(dt.month)}';
   }
 
+  // The server already resolved the recipients. Preserve the exact reply and
+  // only emphasize its line prefixes, never infer mentions from resident text.
+  static final _mention = RegExp(r'^@[1-9][0-9]{9,14}(?= — )', multiLine: true);
+
+  Text _pulseReply(String text, Color color) {
+    final spans = <TextSpan>[];
+    var offset = 0;
+    for (final match in _mention.allMatches(text)) {
+      if (offset < match.start) {
+        spans.add(TextSpan(text: text.substring(offset, match.start)));
+      }
+      spans.add(TextSpan(
+        text: match.group(0),
+        style: TextStyle(color: color, fontWeight: FontWeight.w700),
+      ));
+      offset = match.end;
+    }
+    spans.add(TextSpan(text: text.substring(offset)));
+    return Text.rich(
+      TextSpan(children: spans),
+      style: const TextStyle(fontSize: 12.5),
+    );
+  }
+
   Widget _buildMessageBubble(BuildContext context, WhatsappGroupMessageItem m) {
     final cs = Theme.of(context).colorScheme;
     final (badgeLabel, badgeColor) =
         _classificationBadge(context, m.classification);
     final isFailed = m.isOutgoing && m.deliveryStatus == 'failed';
-    final isPendingSend = m.isOutgoing &&
-        (m.deliveryStatus == 'queued' || m.deliveryStatus == 'sending');
+    final pulseReply = m.isOutgoing && m.isBot &&
+        const {'pulse_hourly', 'pulse_direct_reply', 'pulse_direct_local'}.contains(m.classification);
+    final delivery = switch (m.deliveryStatus) {
+      'queued' => 'В очереди на отправку',
+      'sending' => 'Отправляется…',
+      'sent' when pulseReply => 'Отправлено в группу',
+      'superseded' => 'Отправка отменена',
+      _ when pulseReply => 'Отправка не подтверждена',
+      _ => null,
+    };
+    final cancelled = m.deliveryStatus == 'superseded';
     final timeStr = _formatMsgTime(m.createdAt);
     final author = m.isBot
         ? 'Бот УК'
@@ -917,24 +1244,25 @@ class _WhatsappGroupActivitySheetState
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 6,
+            runSpacing: 4,
             children: [
-              Expanded(
-                child: Text(
-                  author.isNotEmpty ? author : 'Участник',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: isFailed
-                        ? AppTheme.red(context)
-                        : (m.isOutgoing ? _kGroupWaDarkGreen : cs.onSurface),
-                  ),
+              Text(
+                author.isNotEmpty ? author : 'Участник',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: isFailed
+                      ? AppTheme.red(context)
+                      : (m.isOutgoing ? _kGroupWaDarkGreen : cs.onSurface),
                 ),
               ),
-              if (timeStr.isNotEmpty) ...[
-                const SizedBox(width: 6),
+              if (timeStr.isNotEmpty)
                 Text(
                   timeStr,
                   style: TextStyle(
@@ -942,8 +1270,6 @@ class _WhatsappGroupActivitySheetState
                     color: cs.onSurface.withAlpha(135),
                   ),
                 ),
-              ],
-              const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -964,17 +1290,22 @@ class _WhatsappGroupActivitySheetState
             ],
           ),
           const SizedBox(height: 4),
-          Text(m.text, style: const TextStyle(fontSize: 12.5)),
-          if (isPendingSend) ...[
+          if (pulseReply)
+            _pulseReply(m.text, cs.primary)
+          else
+            Text(m.text, style: const TextStyle(fontSize: 12.5)),
+          if (m.isOutgoing && !isFailed && delivery != null) ...[
             const SizedBox(height: 4),
             Text(
-              m.deliveryStatus == 'sending' ? 'Отправляется...' : 'В очереди...',
+              delivery,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
-                color: cs.onSurface.withAlpha(140),
+                color: cancelled ? AppTheme.orange(context) : cs.onSurfaceVariant,
               ),
             ),
+            if (cancelled && m.errorMessage?.trim().isNotEmpty == true)
+              Text(m.errorMessage!, style: const TextStyle(fontSize: 11)),
           ],
           if (isFailed) ...[
             const SizedBox(height: 6),

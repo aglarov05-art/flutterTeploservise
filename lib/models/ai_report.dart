@@ -1,11 +1,48 @@
 import '../utils/safe_filename.dart';
 import 'ai_report_labels.dart';
 
+enum AssistantFormat {
+  answer('Ответ'),
+  report('Отчёт'),
+  memo('Служебная записка'),
+  letter('Официальное письмо'),
+  act('Акт'),
+  certificate('Справка');
+
+  const AssistantFormat(this.label);
+  final String label;
+}
+
+class AssistantTask {
+  const AssistantTask(this.question, this.format) : cacheable = false;
+
+  AssistantTask.fromJson(Map json)
+    : question = json['question'] as String,
+      cacheable = json['cacheable'] == true,
+      format = AssistantFormat.values.byName(json['format'] as String) {
+    if (question.runes.length > limit ||
+        (format == AssistantFormat.answer && question.trim().isEmpty)) {
+      throw const FormatException();
+    }
+  }
+
+  static const limit = 500;
+  final String question;
+  final AssistantFormat format;
+  final bool cacheable;
+
+  Map<String, String> toJson() => {'question': question, 'format': format.name};
+}
+
 /// A read-only server snapshot. Only its encrypted token is sent back to
 /// generate the text, even if the user spends several minutes checking figures.
 class AiReportPreview {
   AiReportPreview.fromJson(Map<String, dynamic> json)
     : title = json['title'] as String,
+      topics = List<String>.unmodifiable(json['topics'] as List? ?? const []),
+      assistant = json['assistant'] == null
+          ? null
+          : AssistantTask.fromJson(json['assistant'] as Map),
       period = json['period'] as String,
       metrics = Map<String, String>.unmodifiable(json['metrics'] as Map),
       localLabels = Map<String, String>.unmodifiable(
@@ -25,6 +62,8 @@ class AiReportPreview {
   }
 
   final String title;
+  final List<String> topics;
+  final AssistantTask? assistant;
   final String period;
   final Map<String, String> metrics;
 
@@ -84,6 +123,11 @@ enum AiReportStyle {
 class AiReportResult {
   AiReportResult.fromJson(Map<String, dynamic> json)
     : text = json['text'] as String,
+      continuation = json['continuation'] as String?,
+      question = json['question'] as String?,
+      format = json['format'] == null
+          ? null
+          : AssistantFormat.values.byName(json['format'] as String),
       style = AiReportStyle.values.byName(json['style'] as String),
       warnings = List<String>.unmodifiable(json['warnings'] as List) {
     if (text.trim().isEmpty || json['provider'] != 'google_chromium') {
@@ -93,13 +137,18 @@ class AiReportResult {
 
   /// Ответ сервиса до подстановки адресов.
   final String text;
+  final String? continuation;
+  final String? question;
+  final AssistantFormat? format;
   final AiReportStyle style;
   final List<String> warnings;
 
   String displayText(AiReportPreview preview) =>
       restoreReportLabels(text, preview.localLabels);
 
-  String pdfFileName(AiReportPreview preview) {
+  String pdfFileName(AiReportPreview preview) => fileName(preview, 'pdf');
+
+  String fileName(AiReportPreview preview, String extension) {
     // Фактический интервал из снимка учитывает незавершённую смену и
     // неполный месяц. Сокращаем только подписи, оставляя обе границы.
     final interval = preview.period
@@ -110,7 +159,7 @@ class AiReportResult {
         .replaceAll(' на конец периода', '')
         .replaceAll('месяцев с данными ', 'данные за ');
     return safeFileName(
-      '${preview.displayTitle} — $interval — ${style.label}.pdf',
+      '${preview.displayTitle} — $interval — ${format?.label ?? preview.assistant?.format.label ?? style.label}.$extension',
     );
   }
 
@@ -118,6 +167,8 @@ class AiReportResult {
     preview.displayTitle,
     preview.period,
     ?scope,
+    if ((format ?? preview.assistant?.format) == AssistantFormat.answer)
+      question ?? preview.assistant!.question,
     '',
     displayText(preview),
     if (warnings.isNotEmpty) ...['', ...warnings],

@@ -570,6 +570,7 @@ class WhatsappBroadcastService {
 
   Future<WhatsappBotSummary> updateBotSettings({
     bool? botEnabled,
+    bool? pulseDmEnabled,
     int? expectedGisPolicyVersion,
     bool? allowGisOwnerMatchWithoutConsent,
     bool residentsOnly = false,
@@ -582,6 +583,7 @@ class WhatsappBroadcastService {
       },
       data: {
         'bot_enabled': ?botEnabled,
+        'pulse_dm_enabled': ?pulseDmEnabled,
         'expected_gis_policy_version': ?expectedGisPolicyVersion,
         'allow_gis_owner_match_without_consent':
             ?allowGisOwnerMatchWithoutConsent,
@@ -699,6 +701,7 @@ class WhatsappBroadcastService {
   Future<WhatsappGroupChatItem> updateGroupSettings(
     int groupId, {
     bool? monitoringEnabled,
+    bool? pulseHourlyEnabled,
     bool? autoCreateIncidents,
     bool? spamModerationEnabled,
     String? groupRulesText,
@@ -711,6 +714,7 @@ class WhatsappBroadcastService {
   }) async {
     final data = <String, dynamic>{
       'monitoring_enabled': ?monitoringEnabled,
+      'pulse_hourly_enabled': ?pulseHourlyEnabled,
       'auto_create_incidents': ?autoCreateIncidents,
       'spam_moderation_enabled': ?spamModerationEnabled,
       if (updateGroupRulesText) 'group_rules_text': groupRulesText,

@@ -7,7 +7,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/incident_dictation.dart';
 import '../utils/platform_info.dart';
 
-bool get showIncidentDictation => AppPlatform.isMobile || AppPlatform.isWeb;
+bool get showIncidentDictation =>
+    AppPlatform.isMobile || AppPlatform.isWeb || AppPlatform.isMacOS || AppPlatform.isWindows;
 
 enum _Phase { starting, listening, finishing, editing }
 
@@ -23,6 +24,9 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
     required this.onCancel,
     required this.onSubmit,
   }) : fieldId = 'incident_ai_dictation_text',
+       label = null,
+       hint = null,
+       maxLength = null,
        controller = null,
        enabled = true,
        onRecording = null,
@@ -34,6 +38,9 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
     required TextEditingController this.controller,
     required this.enabled,
     required ValueChanged<bool> this.onRecording,
+    this.label,
+    this.hint,
+    this.maxLength,
     this.refining = false,
     this.onChanged,
   }) : initialText = '',
@@ -43,6 +50,9 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
        onSubmit = null;
 
   final String fieldId;
+  final String? label;
+  final String? hint;
+  final int? maxLength;
   final TextEditingController? controller;
   final bool enabled;
   final ValueChanged<bool>? onRecording;
@@ -55,7 +65,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
   final ValueChanged<String>? onSubmit;
 
   bool get inline => controller != null;
-  int get limit => inline || refining ? 1000 : 4000;
+  int get limit => maxLength ?? (inline || refining ? 1000 : 4000);
 
   @override
   ConsumerState<IncidentAiDictation> createState() =>
@@ -354,18 +364,21 @@ class _IncidentAiDictationState extends ConsumerState<IncidentAiDictation> {
           textCapitalization: TextCapitalization.sentences,
           decoration: InputDecoration(
             border: const OutlineInputBorder(),
-            labelText: panel
-                ? null
-                : widget.refining
-                ? 'Что изменить в ответе?'
-                : 'Что учесть в ответе?',
+            labelText:
+                widget.label ??
+                (panel
+                    ? null
+                    : widget.refining
+                    ? 'Что изменить в ответе?'
+                    : 'Что учесть в ответе?'),
             hintText: _active
                 ? 'Здесь появятся ваши слова'
-                : panel
-                ? 'Можно ввести текст вручную'
-                : widget.refining
-                ? null
-                : 'Необязательно',
+                : widget.hint ??
+                      (panel
+                          ? 'Можно ввести текст вручную'
+                          : widget.refining
+                          ? null
+                          : 'Необязательно'),
             helperText: widget.inline && showIncidentDictation && !_active
                 ? 'Нажмите или зажмите микрофон'
                 : null,
@@ -404,7 +417,7 @@ class _IncidentAiDictationState extends ConsumerState<IncidentAiDictation> {
             ),
           const SizedBox(height: 6),
           Text(
-            'Речь распознаёт служба ${AppPlatform.isWeb ? 'браузера' : 'телефона'}, в том числе через интернет. '
+            'Речь распознаёт служба ${AppPlatform.isWeb ? 'браузера' : 'устройства'}, в том числе через интернет. '
             'Не диктуйте личные данные. Сервер сохраняет историю и маскирует данные перед передачей текста в Google.',
             style: theme.textTheme.bodySmall,
           ),

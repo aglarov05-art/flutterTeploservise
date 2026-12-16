@@ -18,8 +18,14 @@ class JournalField {
 }
 
 class JournalEvent {
-  JournalEvent(this.log, this.users) {
-    final values = log.changes ?? const {};
+  JournalEvent(
+    this.log,
+    this.users, {
+    Map<String, dynamic>? fields,
+    this.labelFor,
+    this.valueFor,
+  }) {
+    final values = fields ?? log.changes ?? const {};
     for (final entry in values.entries) {
       final key = entry.key;
       final raw = entry.value;
@@ -41,6 +47,8 @@ class JournalEvent {
     }
   }
 
+  final String? Function(String key)? labelFor;
+  final String? Function(String key, dynamic value)? valueFor;
   final ActionLogEntry log;
   final Map<int, String> users;
   final differences = <JournalField>[];
@@ -179,10 +187,12 @@ class JournalEvent {
       const {'boiler_house', 'saved_location'}.contains(log.entityType);
 
   String _label(String key) =>
-      log.fieldLabels[key] ?? _labels[key] ?? key.replaceAll('_', ' ');
+      labelFor?.call(key) ?? log.fieldLabels[key] ?? _labels[key] ?? key.replaceAll('_', ' ');
 
   String _format(String key, dynamic value) {
     if (value == null || value == '') return 'Пусто';
+    final custom = valueFor?.call(key, value);
+    if (custom != null) return custom;
     if (value is bool) return value ? 'Да' : 'Нет';
     if (value is List) {
       if (value.isEmpty) return 'Нет';

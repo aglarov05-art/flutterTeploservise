@@ -38,7 +38,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Камера используется для фотофиксации аварий и инцидентов ЖКХ (например, порыв трубы, протечка или показания счётчика) и прикрепления снимков к заявкам и чату.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Микрофон нужен, чтобы диктовать набросок ответа на обращение жильца и правки к письму.</string>
+	<string>Микрофон нужен для голосовых вопросов Pulse AI и диктовки ответов жильцам.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Распознавание речи превращает ваши слова в текст для подготовки и доработки ответа жильцу. Аудио может обрабатываться сервисом Apple.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

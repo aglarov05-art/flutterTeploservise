@@ -24,12 +24,18 @@ extension GisContactPermissions on PermissionSnapshot {
       canExportGisContacts || canImportGisContacts;
 }
 
-typedef GisContactExport = ({Uint8List bytes, String extension, int? count});
+typedef GisContactExport = ({
+  Uint8List bytes,
+  String extension,
+  int? count,
+  int? accountRows,
+});
 typedef GisContactSample = ({
   String address,
   String apartment,
   String account,
   String maskedPhone,
+  bool fromAccount,
   String applicantFio,
   int applicantCount,
   bool nameOnly,
@@ -93,6 +99,7 @@ class GisContactReport {
             apartment: row['apartment'].toString(),
             account: row['account_number'].toString(),
             maskedPhone: row['phone'].toString(),
+            fromAccount: row['from_account'] == true,
             applicantFio: row['applicant_fio']?.toString().trim() ?? '',
             applicantCount: row['applicant_count'] as int? ?? 0,
             nameOnly: row['name_only'] == true,
@@ -123,12 +130,18 @@ class GisContactTransferService {
     },
   );
 
-  Future<GisContactExport> export(CancelToken cancel) async {
+  Future<GisContactExport> export(
+    CancelToken cancel, {
+    bool includeAccounts = false,
+  }) async {
     final Response<List<int>> response;
     try {
       response = await _dio.post<List<int>>(
         '$_path/export',
-        queryParameters: const {'authorized': true},
+        queryParameters: {
+          'authorized': true,
+          if (includeAccounts) 'include_accounts': true,
+        },
         options: _options(ResponseType.bytes),
         cancelToken: cancel,
       );
@@ -159,10 +172,29 @@ class GisContactTransferService {
     if (!isZip && !(data[0] == 0xef && data[1] == 0xbb && data[2] == 0xbf)) {
       throw const FormatException();
     }
+    final count = int.tryParse(
+      response.headers.value('X-Export-Exported') ?? '',
+    );
+    int? accountRows;
+    if (includeAccounts) {
+      // Старый сервер игнорирует include_accounts и возвращает только обращения.
+      final raw = response.headers.value('X-Export-Account-Rows');
+      if (raw == null) {
+        throw 'Сервер не подтвердил выгрузку телефонов лицевых счетов. Обновите сервер и повторите выгрузку.';
+      }
+      accountRows = int.tryParse(raw);
+      if (accountRows == null ||
+          accountRows < 0 ||
+          count == null ||
+          accountRows > count) {
+        throw const FormatException();
+      }
+    }
     return (
       bytes: data is Uint8List ? data : Uint8List.fromList(data),
       extension: isZip ? 'zip' : 'csv',
-      count: int.tryParse(response.headers.value('X-Export-Exported') ?? ''),
+      count: count,
+      accountRows: accountRows,
     );
   }
 

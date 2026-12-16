@@ -18,6 +18,7 @@ import '../utils/network_errors.dart';
 import '../utils/money_format.dart' show pluralRu;
 import '../utils/realtime_screen_mixin.dart';
 import 'benefits_screen.dart';
+import 'ai_analytics_screen.dart';
 import 'cashier_detail/cashier_detail_screen.dart';
 import 'reports/payments_register_screen.dart';
 import 'reports/report_sections/aging_bucket_payments_sheet.dart';
@@ -332,6 +333,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               _aiDebtButton(),
               const SizedBox(width: 8),
             ],
+            IosCircleIconButton(
+              icon: Icons.auto_awesome_rounded,
+              tooltip: 'ИИ-аналитика',
+              onPressed: () => Navigator.push(context, MaterialPageRoute<void>(
+                builder: (_) => const AiAnalyticsScreen(),
+              )),
+            ),
+            const SizedBox(width: 8),
             IosCircleIconButton(
               icon: Icons.help_outline_rounded,
               tooltip: 'Как читать отчёты',

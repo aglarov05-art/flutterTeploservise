@@ -79,6 +79,7 @@ const _phone = {
 };
 const _candidate = {..._phone, 'relation_type': 'gis_candidate'};
 const _matchedPhone = {..._phone, 'relation_type': 'gis_owner_match'};
+const _includeAccountsTitle = 'Добавить телефоны лицевых счетов';
 const _autoConfirmTitle = 'Автоподтверждение по адресу и ФИО';
 const _matchedTitle = 'ГИС ЖКХ · подтверждено по адресу и ФИО';
 
@@ -89,6 +90,7 @@ ResponseBody _report({
   int? names,
   String? applicant,
   int? applicantCount,
+  bool fromAccount = false,
   bool includeToken = true,
   bool autoConfirm = false,
   bool nameMatched = false,
@@ -128,7 +130,8 @@ ResponseBody _report({
           'apartment': '2',
           'account_number': '009',
           'phone': '***12',
-          'date': '2026-12-13',
+          'date': fromAccount ? '' : '2026-12-13',
+          if (fromAccount) 'from_account': true,
           'applicant_fio': ?applicant,
           'applicant_count': ?applicantCount,
           if (names != null) 'name_only': false,
@@ -352,21 +355,124 @@ void main() {
         find.textContaining('В CSV v2 рядом с телефоном указано ФИО заявителя'),
         findsOneWidget,
       );
+      expect(
+        find.textContaining('Только телефоны из обращений'),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value,
+        isFalse,
+      );
       await _tap(tester, find.text('Скачать файл'));
       expect(api.requests, isEmpty);
       await _tap(tester, find.byType(Checkbox));
       await _tap(tester, find.text('Скачать файл'));
       final request = api.requests.single;
       expect(request.path, '/gis/appeals/contacts/export');
-      expect(request.queryParameters['authorized'], true);
+      expect(request.queryParameters, {'authorized': true});
       expect(request.method, 'POST');
       expect(request.extra[offlineNoStoreExtraKey], isTrue);
       expect(received?.bytes, bytes);
       expect(received?.count, 354);
+      expect(received?.accountRows, isNull);
       expect(fileName, endsWith('.$extension'));
       expect(find.textContaining('Файл сохранён'), findsOneWidget);
     });
+
+    testWidgets(
+      'Выгрузка с лицевыми счетами в $extension требует нового подтверждения',
+      (tester) async {
+        final bytes = extension == 'csv'
+            ? utf8.encode('\ufeffТелефон;Источник\r\n79990000000;ЛС\r\n')
+            : [80, 75, 3, 4];
+        final added = extension == 'csv' ? 21 : 0;
+        final total = 3 + added;
+        final api = _Api(
+          (_) => ResponseBody.fromBytes(
+            bytes,
+            200,
+            headers: {
+              'x-export-exported': [total.toString()],
+              'x-export-account-rows': [added.toString()],
+            },
+          ),
+        );
+        GisContactExport? received;
+        await _open(
+          tester,
+          api,
+          saveFile: (file, name) async {
+            received = file;
+            return true;
+          },
+        );
+        await _tap(tester, find.byType(Checkbox));
+        await _tap(tester, find.text(_includeAccountsTitle));
+        expect(find.textContaining('В CSV v3'), findsOneWidget);
+        expect(find.textContaining('«Источник»'), findsOneWidget);
+        expect(
+          find.textContaining('проверить эти номера вручную'),
+          findsOneWidget,
+        );
+        expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+        await _tap(tester, find.text('Скачать файл'));
+        expect(api.requests, isEmpty);
+        await _tap(tester, find.byType(Checkbox));
+        await _tap(tester, find.text('Скачать файл'));
+        final request = api.requests.single;
+        expect(request.path, '/gis/appeals/contacts/export');
+        expect(request.method, 'POST');
+        expect(request.queryParameters, {
+          'authorized': true,
+          'include_accounts': true,
+        });
+        expect(request.extra[offlineNoStoreExtraKey], isTrue);
+        expect(received?.bytes, bytes);
+        expect(received?.extension, extension);
+        expect(received?.count, total);
+        expect(received?.accountRows, added);
+        expect(find.textContaining('всего строк $total'), findsOneWidget);
+        expect(
+          find.textContaining('добавлено из лицевых счетов $added'),
+          findsOneWidget,
+        );
+        await _tap(tester, find.text(_includeAccountsTitle));
+        expect(find.textContaining('Файл сохранён'), findsNothing);
+      },
+    );
   }
+
+  testWidgets('Старый сервер вернул только обращения — файл не сохраняется', (
+    tester,
+  ) async {
+    final api = _Api(
+      (_) => ResponseBody.fromBytes(
+        utf8.encode('\ufeffТелефон;ФИО заявителя\r\n'),
+        200,
+        headers: {
+          'x-export-exported': ['3'],
+        },
+      ),
+    );
+    var saves = 0;
+    await _open(
+      tester,
+      api,
+      saveFile: (_, _) async {
+        saves++;
+        return true;
+      },
+    );
+    await _tap(tester, find.text(_includeAccountsTitle));
+    await _tap(tester, find.byType(Checkbox));
+    await _tap(tester, find.text('Скачать файл'));
+    expect(api.requests.single.queryParameters['include_accounts'], true);
+    expect(saves, 0);
+    expect(find.textContaining('Обновите сервер'), findsOneWidget);
+    await _tap(tester, find.text(_includeAccountsTitle));
+    expect(find.textContaining('Обновите сервер'), findsNothing);
+    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+  });
 
   testWidgets(
     'Нет телефонов для экспорта — видна причина из JSON вместо сохранения файла',
@@ -380,6 +486,16 @@ void main() {
       expect(find.text('Нет подходящих обращений'), findsOneWidget);
     },
   );
+
+  testWidgets('В примере для телефона из лицевого счёта виден источник', (
+    tester,
+  ) async {
+    final api = _Api((_) => _report(fromAccount: true));
+    await _open(tester, api);
+    await _preview(tester);
+    expect(find.text('Телефон из лицевого счёта'), findsOneWidget);
+    expect(find.text('ФИО заявителя не указано'), findsNothing);
+  });
 
   testWidgets(
     'Проверка предшествует записи, подтверждение отправляет тот же файл и токен',

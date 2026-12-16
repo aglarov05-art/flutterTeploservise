@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/offline_identity.dart';
 import '../models/action_log_models.dart';
 import '../models/permission_key.dart';
+import '../models/finance_action.dart';
+import '../utils/finance_audit.dart';
+import '../widgets/finance_audit_card.dart';
 import '../services/permission_service.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
@@ -14,6 +17,7 @@ import '../services/tenant_service.dart';
 import '../utils/action_log_format.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/journal_field_row.dart';
 import 'operation_jobs_screen.dart';
 
 class ActionLogListScreen extends ConsumerStatefulWidget {
@@ -838,7 +842,18 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                   child: Center(child: CircularProgressIndicator()),
                 );
               }
-              return _buildLogTile(JournalEvent(logs[index], directory));
+              final log = logs[index];
+              if (financeEntities.contains(log.entityType) && log.changes?.isNotEmpty == true) {
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: FinanceAuditCard(
+                    audit: FinanceAudit(log, directory),
+                    showSeconds: true,
+                    onRoute: (route) => _details = route,
+                  ),
+                );
+              }
+              return _buildLogTile(JournalEvent(log, directory));
             },
           ),
         ),
@@ -970,7 +985,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                         IosGroupedSection(
                           header: 'Изменения',
                           dividerIndent: 16,
-                          children: [for (final field in event.differences) _JournalFieldRow(field)],
+                          children: [for (final field in event.differences) JournalFieldRow(field)],
                         ),
                       ] else if (extra != null || log.actionType == 'update') ...[
                         const SizedBox(height: 14),
@@ -985,7 +1000,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                             _ => 'Данные записи',
                           },
                           dividerIndent: 16,
-                          children: [for (final field in event.context) _JournalFieldRow(field)],
+                          children: [for (final field in event.context) JournalFieldRow(field)],
                         ),
                       ],
                     ],
@@ -997,42 +1012,6 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         );
       },
     ).whenComplete(() => _details = null);
-  }
-}
-
-class _JournalFieldRow extends StatelessWidget {
-  const _JournalFieldRow(this.field);
-
-  final JournalField field;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = Theme.of(context).colorScheme.onSurface;
-    Widget value(String prefix, String text, Color labelColor) => Padding(
-      padding: const EdgeInsets.only(top: 5),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (prefix.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: Text(prefix, style: TextStyle(fontSize: 14, color: labelColor)),
-            ),
-          Expanded(child: Text(text, style: TextStyle(fontSize: 14, color: color))),
-        ],
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(field.label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-          if (field.before != null) value('Было', field.before!, color.withAlpha(165)),
-          value(field.before == null ? '' : 'Стало', field.value, AppTheme.accent(context)),
-        ],
-      ),
-    );
   }
 }
 

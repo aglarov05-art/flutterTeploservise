@@ -73,6 +73,7 @@ import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
 import 'billing_screen.dart';
 import 'reports_screen.dart';
+import 'ai_analytics_screen.dart';
 import 'reports/payments_register_screen.dart';
 import 'benefits_screen.dart';
 import 'meters/meters_screen.dart';
@@ -790,6 +791,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final isAdmin = perms.isAdmin;
     final orgFunction = r.watch(currentOrganizationFunctionProvider);
     final hasRso = orgFunction.hasRso;
+    final canAnalyze = canOpenAiAnalytics(perms, hasUk: orgFunction.hasUk, hasRso: hasRso);
     final canChangeOrgFunction = isAdmin || isSuperadmin;
 
     final categories = <SettingsCategory>[
@@ -1198,19 +1200,41 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
 
-      if (perms.hasReportAccess)
+      if (perms.hasReportAccess || canAnalyze)
         SettingsCategory(
           id: 'analytics',
-          title: 'Отчёты и аналитика',
-          shortSummary: 'Ведомости, реестры, конструктор отчётов',
+          title: perms.hasReportAccess ? 'Отчёты и аналитика' : 'ИИ-аналитика',
+          shortSummary: perms.hasReportAccess ? 'ИИ-аналитика, реестры, конструктор отчётов' : 'Сводки по доступным направлениям',
           introDescription:
-              'Готовые финансовые реестры, старение долгов, честная собираемость '
-              'и гибкий конструктор отчётов с экспортом в PDF и CSV.',
+              'Выбирайте доступные отчёты и период, проверяйте показатели и сохраняйте сводки в PDF.',
           icon: Icons.assessment_rounded,
           color: const Color(0xFF0A84FF),
           secondaryColor: const Color(0xFF0055CC),
           groupIndex: 0,
           subgroups: [
+            if (canAnalyze)
+              SettingsSubgroup(
+                title: 'Аналитика',
+                entries: [
+                  SettingsEntry(
+                    id: 'ai_analytics',
+                    title: 'ИИ-аналитика',
+                    subtitle: 'Сводки по направлениям с выводами и рекомендациями',
+                    icon: Icons.auto_awesome_rounded,
+                    iconColor: AppTheme.systemIndigo,
+                    keywords: const [
+                      'ии', 'google', 'аналитика', 'сводка руководителя', 'начисления',
+                      'жалобы', 'поверки', 'эффективность', 'рейтинг домов', 'план работ',
+                      'pulse ai', 'помощник', 'голос', 'прогноз', 'служебная записка',
+                    ],
+                    onTap: () => _pushScreen(
+                      hostContext,
+                      const OfflineGuard(feature: 'ИИ-аналитика', child: AiAnalyticsScreen()),
+                    ),
+                  ),
+                ],
+              ),
+            if (perms.hasReportAccess)
             SettingsSubgroup(
               title: 'Финансовые отчёты',
               footer: 'Доступен экспорт готовых отчётов в PDF, Excel и CSV.',
@@ -1248,6 +1272,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ],
             ),
+            if (perms.hasReportAccess)
             SettingsSubgroup(
               title: 'Реестры и отчёты',
               entries: [
@@ -1592,11 +1617,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     SettingsEntry(
                       id: 'whatsapp_broadcast',
                       title: 'WhatsApp-рассылка',
-                      subtitle: 'Массовая и выборочная отправка по номеру телефона и диапазону долга',
+                      subtitle: 'Рассылки и автоответы Pulse AI в личных чатах и группах на вкладке «Диалоги»',
                       icon: Icons.chat_rounded,
                       iconColor: const Color(0xFF25D366),
                       keywords: const [
                         'whatsapp', 'ватсап', 'вацап', 'рассылка', 'сообщения', 'долги', 'телефон', 'объявления',
+                        'pulse ai', 'пульс', 'бот', 'автоответы', 'группы', 'личные чаты', 'диалоги',
                       ],
                       onTap: () => _pushScreen(hostContext, const WhatsappBroadcastScreen()),
                     ),

@@ -15,6 +15,56 @@ import 'ios_ui.dart';
 import 'private_document_viewer.dart';
 import 'receipt_file_drop_zone.dart';
 
+/// null — диалог закрыли, пустая строка — подтверждение без причины.
+Future<String?> confirmReceiptUndo(
+  BuildContext context, {
+  required Key confirmKey,
+  required String description,
+}) {
+  var reason = '';
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      scrollable: true,
+      title: const Text('Отменить сверку чека?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(description),
+          const SizedBox(height: 12),
+          const Text('Платёжные документы и кассовые операции вернутся к состоянию до сверки.'),
+          const SizedBox(height: 16),
+          TextField(
+            key: const Key('reconcile_undo_reason'),
+            maxLength: 500,
+            maxLines: 3,
+            minLines: 1,
+            decoration: const InputDecoration(
+              labelText: 'Причина отмены',
+              hintText: 'Необязательно',
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (value) => reason = value.trim(),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: confirmKey,
+          style: FilledButton.styleFrom(backgroundColor: AppTheme.red(ctx)),
+          onPressed: () => Navigator.of(ctx).pop(reason),
+          child: const Text('Откатить'),
+        ),
+      ],
+    ),
+  );
+}
+
 /// Выбранный файл скана чека в памяти (строго `Uint8List`, 100% Web-safe).
 class PickedReceiptFile {
   final Uint8List bytes;
@@ -628,31 +678,12 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
     final item = _currentItem;
     if (item == null || _isBusy || !_canWrite || !item.canUndo) return;
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Откатить сверку чека (Undo)?'),
-        content: Text(
-          'Платёжные документы и кассовые операции по чеку #${item.id} будут '
-          'побитово восстановлены к состоянию до применения сверки.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            key: const Key('receipt_reconcile_undo_confirm_btn'),
-            style: FilledButton.styleFrom(
-              backgroundColor: AppTheme.red(ctx),
-            ),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Откатить'),
-          ),
-        ],
-      ),
+    final reason = await confirmReceiptUndo(
+      context,
+      confirmKey: const Key('receipt_reconcile_undo_confirm_btn'),
+      description: 'Сверка №${item.id} (${item.fileOriginalName})',
     );
-    if (confirmed != true || !mounted || !_canWrite || !identical(item, _currentItem)) return;
+    if (reason == null || !mounted || !_canWrite || !identical(item, _currentItem)) return;
 
     setState(() {
       _undoing = true;
@@ -664,6 +695,7 @@ class _ReceiptReconcileSheetState extends ConsumerState<ReceiptReconcileSheet> {
       final service = ref.read(receiptReconcileServiceProvider);
       final resp = await service.undoItem(
         item.id,
+        reason: reason,
         ifUnmodifiedSince: item.updatedAt,
       );
       if (!mounted) return;

@@ -63,6 +63,7 @@ class IncidentAiSettings {
     required this.providers,
     this.letterSessions = false,
     this.directorNotes = false,
+    this.pulseAssistant = false,
   });
 
   static const geminiModels = [
@@ -85,6 +86,7 @@ class IncidentAiSettings {
   final bool canConfigure;
   final bool letterSessions;
   final bool directorNotes;
+  final bool pulseAssistant;
   final Map<IncidentAiEngine, IncidentAiAvailability> providers;
 
   factory IncidentAiSettings.fromJson(Map<String, dynamic> json) {
@@ -117,6 +119,7 @@ class IncidentAiSettings {
       canConfigure: json['can_configure'] == true,
       letterSessions: json['ai_letter_sessions'] == true,
       directorNotes: json['ai_director_notes'] == true,
+      pulseAssistant: json['pulse_assistant'] == true,
       providers: providers,
     );
   }
@@ -136,10 +139,12 @@ class IncidentAiSettings {
       (engine == IncidentAiEngine.auto &&
           autoCandidates.contains(IncidentAiEngine.browser));
 
-  // Набросок должен остаться в диалоге Google даже при сбое провайдера.
-  bool get canDraftFromNotes =>
+  // Эти режимы работают только с Google, без резервного провайдера.
+  bool get canDraftFromNotes => directorNotes && _canSelectGoogle;
+  bool get canUsePulse => pulseAssistant && _canSelectGoogle;
+
+  bool get _canSelectGoogle =>
       letterSessions &&
-      directorNotes &&
       available(IncidentAiEngine.browser) &&
       (allowUserOverride ||
           defaultProvider == IncidentAiEngine.browser ||
@@ -215,6 +220,7 @@ class IncidentAiLetterVersion {
 class IncidentAiLetter {
   final String id;
   final bool? aiMode;
+  final bool pulseAssistant;
   final List<IncidentAiLetterVersion> history;
   final IncidentAiEngine provider;
   final IncidentAiTone tone;
@@ -222,6 +228,7 @@ class IncidentAiLetter {
   IncidentAiLetter.fromJson(Map<String, dynamic> json)
     : id = json['session_id'] as String,
       aiMode = json['ai_mode'] as bool?,
+      pulseAssistant = json['pulse_assistant'] == true,
       history = (json['history'] as List)
           .cast<Map>()
           .map(IncidentAiLetterVersion.fromJson)
@@ -232,6 +239,9 @@ class IncidentAiLetter {
           ? IncidentAiTone.shortResident
           : IncidentAiTone.official {
     if (!Uuid.isValidUUID(fromString: id) ||
+        (pulseAssistant &&
+            (aiMode != true ||
+                json['provider_used'] != IncidentAiEngine.browser.id)) ||
         history.isEmpty ||
         history.indexed.any((item) => item.$2.version != item.$1 + 1) ||
         history.last.version != json['version'] ||

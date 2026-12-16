@@ -104,8 +104,9 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
 
   String _dialogSignature(WhatsappDialogItem? d) {
     if (d == null) return '';
+    // Pulse replaces the queued fallback in place without changing its id.
     final msgSig = d.messages
-        .map((m) => '${m.id}:${m.deliveryStatus}:${m.errorMessage ?? ''}')
+        .map((m) => '${m.id}:${m.deliveryStatus}:${m.intent}:${m.text.hashCode}:${m.errorMessage ?? ''}')
         .join(',');
     return '${d.state}|${d.botPaused}|${d.needsOperator}|${d.ownerPhoneApplied}|${d.extractedOwnerPhone ?? ''}|$msgSig';
   }
@@ -1023,8 +1024,14 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
   ) {
     final cs = Theme.of(context).colorScheme;
     final incoming = m.isIncoming;
+    final preparing = !incoming && m.senderType == 'bot' &&
+        m.deliveryStatus == 'queued' &&
+        (m.intent == 'pulse_pending' || m.intent == 'pulse_generating');
     final roleLabel = switch (m.senderType) {
       'resident' => 'Жилец',
+      'bot' when preparing || m.intent == 'pulse_reply' => 'Pulse AI',
+      'bot' when m.intent == 'local_help' => 'Бот · справка',
+      'bot' when m.intent == 'local_clarify' => 'Бот · уточнение',
       'bot' => 'Бот',
       'campaign' => 'Рассылка',
       'operator' => 'Оператор',
@@ -1046,6 +1053,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
         : switch (m.deliveryStatus) {
             'sent' => Icons.done_all_rounded,
             'failed' => Icons.error_outline_rounded,
+            'superseded' => Icons.cancel_outlined,
             _ => Icons.schedule_rounded,
           };
 
@@ -1072,18 +1080,20 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(
-                    roleLabel,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: incoming
-                          ? cs.onSurface.withAlpha(155)
-                          : (m.senderType == 'operator'
-                              ? AppTheme.accent(context)
-                              : (isDark
-                                  ? const Color(0xFF4ADE80)
-                                  : _kDialogWaDarkGreen)),
+                  Flexible(
+                    child: Text(
+                      roleLabel,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: incoming
+                            ? cs.onSurface.withAlpha(155)
+                            : (m.senderType == 'operator'
+                                ? AppTheme.accent(context)
+                                : (isDark
+                                    ? const Color(0xFF4ADE80)
+                                    : _kDialogWaDarkGreen)),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1100,6 +1110,8 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                       message: switch (m.deliveryStatus) {
                         'sent' => 'Отправлено',
                         'failed' => 'Ошибка отправки',
+                        'superseded' => 'Отправка отменена',
+                        'queued' when preparing => 'Ещё не отправлено',
                         'sending' => 'Отправляется...',
                         _ => 'В очереди на отправку',
                       },
@@ -1112,7 +1124,7 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                       ),
                     ),
                   ],
-                  if (m.text.trim().isNotEmpty) ...[
+                  if (!preparing && m.text.trim().isNotEmpty) ...[
                     const SizedBox(width: 6),
                     Tooltip(
                       message: 'Копировать сообщение',
@@ -1134,10 +1146,18 @@ class _WhatsappDialogChatSheetState extends ConsumerState<WhatsappDialogChatShee
                 ],
               ),
               const SizedBox(height: 3),
-              SelectableText(
-                m.text,
-                style: const TextStyle(fontSize: 13, height: 1.35),
-              ),
+              if (preparing)
+                Text(
+                  m.intent == 'pulse_generating'
+                      ? 'Ответ готовится. Текст ещё может измениться.'
+                      : 'В очереди на подготовку. Ответ ещё не отправлен.',
+                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                )
+              else
+                SelectableText(
+                  m.text,
+                  style: const TextStyle(fontSize: 13, height: 1.35),
+                ),
               if (m.errorMessage != null && m.errorMessage!.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(

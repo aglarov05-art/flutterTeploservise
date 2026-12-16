@@ -1076,6 +1076,9 @@ class WhatsappBotSummary {
   final String? updatedAt;
   final int? gisPolicyVersion;
   final bool botEnabled;
+  final bool? pulseDmEnabled;
+  final bool? pulseDmAutomatic;
+  final String? pulseDmStatusText;
   final bool allowGisOwnerMatchWithoutConsent;
   final int totalDialogs;
   final int activeDialogsCount;
@@ -1093,6 +1096,9 @@ class WhatsappBotSummary {
   const WhatsappBotSummary({
     this.updatedAt,
     this.botEnabled = true,
+    this.pulseDmEnabled,
+    this.pulseDmAutomatic,
+    this.pulseDmStatusText,
     this.gisPolicyVersion,
     this.allowGisOwnerMatchWithoutConsent = false,
     this.totalDialogs = 0,
@@ -1114,10 +1120,19 @@ class WhatsappBotSummary {
           ? needsOperatorCount
           : ownerPhonesPendingCount;
 
+  bool get pulseDmWaiting => pulseDmAutomatic == true && pulseDmEnabled == false;
+
   factory WhatsappBotSummary.fromJson(Map<String, dynamic> j) =>
       WhatsappBotSummary(
         updatedAt: j['updated_at']?.toString(),
         botEnabled: j['bot_enabled'] != false,
+        pulseDmEnabled: j['pulse_dm_enabled'] is bool
+            ? j['pulse_dm_enabled'] as bool
+            : null,
+        pulseDmAutomatic: j['pulse_dm_automatic'] is bool
+            ? j['pulse_dm_automatic'] as bool
+            : null,
+        pulseDmStatusText: j['pulse_dm_status_text']?.toString().trim(),
         gisPolicyVersion: int.tryParse('${j['gis_policy_version']}'),
         allowGisOwnerMatchWithoutConsent:
             j['allow_gis_owner_match_without_consent'] == true,
@@ -1328,6 +1343,29 @@ class WhatsappDialogsPage {
   }
 }
 
+class WhatsappGroupDecision {
+  final DateTime? at;
+  final String outcome;
+  final String reason;
+
+  const WhatsappGroupDecision(this.at, this.outcome, this.reason);
+
+  static List<WhatsappGroupDecision>? recent(dynamic raw) {
+    if (raw is! List) return null;
+    final items = [
+      for (final item in raw.whereType<Map>())
+        WhatsappGroupDecision(
+          DateTime.tryParse('${item['at']}'),
+          item['outcome']?.toString() ?? '',
+          item['reason']?.toString().trim() ?? '',
+        ),
+    ];
+    items.sort((a, b) => (b.at?.millisecondsSinceEpoch ?? 0)
+        .compareTo(a.at?.millisecondsSinceEpoch ?? 0));
+    return items.take(5).toList(growable: false);
+  }
+}
+
 class WhatsappGroupChatItem {
   final String? updatedAt;
   final int id;
@@ -1337,6 +1375,16 @@ class WhatsappGroupChatItem {
   final int participantsCount;
   final bool announceOnly;
   final bool monitoringEnabled;
+  /// Старые серверы не сообщают о поддержке часовых ответов.
+  final bool? pulseHourlyEnabled;
+  final bool? pulseHourlyAutomatic;
+  final String? pulseHourlyError;
+  final String? pulseHourlyStatus;
+  final String? pulseHourlyStatusText;
+  final DateTime? pulseHourlyNextAt;
+  final DateTime? pulseHourlyLastAt;
+  final int? pulseHourlyPendingCount;
+  final List<WhatsappGroupDecision>? pulseRecentDecisions;
   final bool autoCreateIncidents;
   final bool spamModerationEnabled;
   final String groupRulesText;
@@ -1362,6 +1410,15 @@ class WhatsappGroupChatItem {
     this.participantsCount = 0,
     this.announceOnly = false,
     this.monitoringEnabled = false,
+    this.pulseHourlyEnabled,
+    this.pulseHourlyAutomatic,
+    this.pulseHourlyError,
+    this.pulseHourlyStatus,
+    this.pulseHourlyStatusText,
+    this.pulseHourlyNextAt,
+    this.pulseHourlyLastAt,
+    this.pulseHourlyPendingCount,
+    this.pulseRecentDecisions,
     this.autoCreateIncidents = true,
     this.spamModerationEnabled = true,
     this.groupRulesText = '',
@@ -1379,6 +1436,16 @@ class WhatsappGroupChatItem {
     this.lastSpamWarningAt,
   });
 
+  bool get pulseHourlyWaiting =>
+      pulseHourlyAutomatic == true && pulseHourlyEnabled == false;
+
+  // No explicit choice means that monitoring changes leave automatic mode intact.
+  // When waiting, both true and false are meaningful manual overrides.
+  bool? pulseHourlyChange(bool? choice) {
+    if (choice == null || pulseHourlyEnabled == null) return null;
+    return pulseHourlyAutomatic == true || pulseHourlyEnabled != choice ? choice : null;
+  }
+
   factory WhatsappGroupChatItem.fromJson(Map<String, dynamic> j) =>
       WhatsappGroupChatItem(
         updatedAt: j['updated_at']?.toString(),
@@ -1389,6 +1456,21 @@ class WhatsappGroupChatItem {
         participantsCount: _toInt(j['participants_count']),
         announceOnly: j['announce_only'] == true,
         monitoringEnabled: j['monitoring_enabled'] == true,
+        pulseHourlyEnabled: j['pulse_hourly_enabled'] is bool
+            ? j['pulse_hourly_enabled'] as bool
+            : null,
+        pulseHourlyAutomatic: j['pulse_hourly_automatic'] is bool
+            ? j['pulse_hourly_automatic'] as bool
+            : null,
+        pulseHourlyError: j['pulse_hourly_error']?.toString().trim(),
+        pulseHourlyStatus: j['pulse_hourly_status']?.toString().trim(),
+        pulseHourlyStatusText: j['pulse_hourly_status_text']?.toString().trim(),
+        pulseHourlyNextAt: DateTime.tryParse('${j['pulse_hourly_next_at']}'),
+        pulseHourlyLastAt: DateTime.tryParse('${j['pulse_hourly_last_at']}'),
+        pulseHourlyPendingCount: j['pulse_hourly_pending_count'] == null
+            ? null
+            : _toInt(j['pulse_hourly_pending_count']),
+        pulseRecentDecisions: WhatsappGroupDecision.recent(j['pulse_recent_decisions']),
         autoCreateIncidents: j['auto_create_incidents'] != false,
         spamModerationEnabled: j['spam_moderation_enabled'] != false,
         groupRulesText: (j['group_rules_text'] ?? '').toString(),
