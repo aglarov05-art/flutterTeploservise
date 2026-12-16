@@ -649,6 +649,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
 
     if (param.values.isNotEmpty) {
       return SelectWithCustomInput(
+        allowCustom: false,
         label: _fieldLabel(param),
         value: value,
         values: param.values,
@@ -661,6 +662,7 @@ class _GisParamsScreenState extends ConsumerState<GisParamsScreen>
 
     if (param.valueType == 'bool') {
       return SelectWithCustomInput(
+        allowCustom: false,
         label: _fieldLabel(param),
         value: value,
         values: const ['Да', 'Нет'],

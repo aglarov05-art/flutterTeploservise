@@ -382,6 +382,7 @@ void main() {
         scrollable: find.byType(Scrollable).first,
       );
       await tester.ensureVisible(tepTab);
+      await tester.pumpAndSettle();
       await tester.tap(tepTab);
       await tester.pumpAndSettle();
 
@@ -394,6 +395,7 @@ void main() {
       // Переходим на вкладку «Нагрузки»
       final loadsTab = find.text('Нагрузки');
       await tester.ensureVisible(loadsTab);
+      await tester.pumpAndSettle();
       await tester.tap(loadsTab);
       await tester.pumpAndSettle();
 

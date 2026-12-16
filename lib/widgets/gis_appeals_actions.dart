@@ -417,6 +417,14 @@ Future<void> pickAndOpenGisAppealsImport(
   }
 }
 
+const gisAnswersArchiveHint =
+    'Загрузите ZIP целиком. Файл 0.xlsx и вложения должны остаться в одном архиве.';
+
+String gisAnswersCancelled(bool markSent) => markSent
+    ? 'Сохранение отменено. Ответы уже отмечены как выгруженные. '
+        'Для повтора отключите «Только не выгруженные ранее».'
+    : 'Сохранение отменено.';
+
 /// Выгрузить ответы на обращения в шаблон ГИС ЖКХ напрямую из «Журнала инцидентов».
 Future<void> runGisAppealsExport(
   BuildContext context,
@@ -438,33 +446,28 @@ Future<void> runGisAppealsExport(
         ? 'application/zip'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-    await FileExportHelper.exportBytes(
+    final saved = await FileExportHelper.exportBytes(
       bytes: result.bytes,
       fileName: result.fileName,
       mimeType: mime,
       subject: title,
     );
     if (!context.mounted) return;
-
-    if (!result.hasStats) {
+    if (FileExportHelper.exportCancelled(saved)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const Text(
-            'Файл готов. Загрузите его в личном кабинете ГИС ЖКХ.',
-          ),
-          backgroundColor: AppTheme.green(context),
-        ),
+        SnackBar(content: Text(gisAnswersCancelled(range.markSent))),
       );
       return;
     }
 
     if (!result.hasIssues) {
+      final total = result.hasStats ? 'Выгружено записей ${result.exported}. ' : '';
+      final next = result.isArchive
+          ? gisAnswersArchiveHint
+          : 'Загрузите файл в личном кабинете ГИС ЖКХ.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            'Файл готов: ${result.exported} записей. '
-            'Загрузите его в личном кабинете ГИС ЖКХ.',
-          ),
+          content: Text('$total$next'),
           backgroundColor: AppTheme.green(context),
         ),
       );
@@ -515,7 +518,9 @@ Future<void> runGisAppealsExport(
                           runSpacing: 8,
                           children: [
                             IosStatusPill(
-                              label: 'Выгружено: ${result.exported}',
+                              label: result.exportCountKnown
+                                  ? 'Выгружено: ${result.exported}'
+                                  : 'Количество неизвестно',
                               color: green,
                               icon: Icons.check_circle_rounded,
                             ),
@@ -527,6 +532,13 @@ Future<void> runGisAppealsExport(
                               ),
                           ],
                         ),
+                        if (result.exportNotice != null) ...[
+                          const SizedBox(height: 12),
+                          Text(result.exportNotice!),
+                        ] else if (result.isArchive) ...[
+                          const SizedBox(height: 12),
+                          const Text(gisAnswersArchiveHint),
+                        ],
                         if (result.notInWork > 0) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(
@@ -544,7 +556,7 @@ Future<void> runGisAppealsExport(
                             ),
                           ),
                         ],
-                        if (result.warnings.isNotEmpty) ...[
+                        if (result.warnings.isNotEmpty || result.warningsHidden > 0) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(
                             padding: const EdgeInsets.all(12),
@@ -564,7 +576,7 @@ Future<void> runGisAppealsExport(
                                   ),
                                 if (result.warningsHidden > 0)
                                   Text(
-                                    'и ещё ${result.warningsHidden} — полный список в журнале сервера',
+                                    'Ещё предупреждений за пределами сводки — ${result.warningsHidden}',
                                     style: const TextStyle(
                                       fontSize: 11.5,
                                       fontStyle: FontStyle.italic,

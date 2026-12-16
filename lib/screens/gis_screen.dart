@@ -44,6 +44,10 @@ import 'org_requisites_screen.dart';
 /// (включая `.zip`-архивы напрямую с портала без предварительной распаковки).
 const List<String> gisImportAllowedExtensions = ['xlsx', 'xlsm', 'zip'];
 
+String gisArchiveHint(String kind) => kind == 'appeals'
+    ? gisAnswersArchiveHint
+    : 'Распакуйте ZIP и загрузите каждый файл в ГИС ЖКХ.';
+
 final gisTemplatesProvider = FutureProvider.autoDispose<List<GisTemplateInfo>>((ref) async {
   ref.watch(offlineIdentityProvider);
   ref.watch(currentOrganizationProvider);
@@ -274,6 +278,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     try {
       final service = ref.read(gisServiceProvider);
       final GisExportResult result;
+      var markedAnswers = false;
       switch (kind) {
         case 'mkd':
           result = await service.exportHouses();
@@ -322,6 +327,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             if (mounted) setState(() => _busyKind = null);
             return;
           }
+          markedAnswers = range.markSent;
           result = await service.exportAnswers(
             from: range.from,
             to: range.to,
@@ -342,13 +348,18 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           return;
       }
 
-      await FileExportHelper.exportBytes(
+      final saved = await FileExportHelper.exportBytes(
         bytes: result.bytes,
         fileName: result.fileName,
         mimeType: _mimeFor(result.fileName),
         subject: title,
       );
-      if (mounted) await _showExportResult(title, result);
+      if (!mounted) return;
+      if (FileExportHelper.exportCancelled(saved)) {
+        _toast(gisAnswersCancelled(markedAnswers));
+        return;
+      }
+      await _showExportResult(kind, title, result);
     } catch (e) {
       if (mounted && e is DioException && e.response?.statusCode == 422) {
         _refreshPreflight();
@@ -365,8 +376,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   /// неработающая выгрузка. На деле запись без ключевого идентификатора
   /// (ФИАС у дома, идентификатор ЖКУ у лицевого счёта) портал не примет,
   /// и её нужно сначала дозаполнить.
-  Future<void> _showExportResult(String title, GisExportResult r) async {
-    const archiveHint = 'Распакуйте ZIP и загрузите каждый файл в ГИС ЖКХ.';
+  Future<void> _showExportResult(String kind, String title, GisExportResult r) async {
+    final archiveHint = gisArchiveHint(kind);
     if (!r.hasIssues) {
       final total = r.hasStats ? 'Записей в выгрузке ${r.exported}. ' : '';
       final next = r.isArchive
@@ -402,8 +413,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (r.isArchive) ...[
-                          const Text(archiveHint),
+                        if (r.exportNotice != null) ...[
+                          Text(r.exportNotice!),
+                          const SizedBox(height: 10),
+                        ] else if (r.isArchive) ...[
+                          Text(archiveHint),
                           const SizedBox(height: 10),
                         ],
                         if (r.notInWork > 0) ...[
@@ -430,7 +444,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                 children: [
                                   const Text('Выгружено записей',
                                       style: TextStyle(fontSize: 13.5)),
-                                  Text('${r.exported}',
+                                  Text(r.exportCountKnown ? '${r.exported}' : '—',
                                       style: const TextStyle(
                                           fontWeight: FontWeight.w700, fontSize: 15)),
                                 ],
@@ -476,7 +490,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                 color: cs.onSurface.withAlpha(170)),
                           ),
                         ],
-                        if (r.warnings.isNotEmpty) ...[
+                        if (r.warnings.isNotEmpty || r.warningsHidden > 0) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(
                             padding: const EdgeInsets.all(12),
@@ -491,7 +505,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                     )),
                                 if (r.warningsHidden > 0)
                                   Text(
-                                    'и ещё ${r.warningsHidden} — полный список в журнале сервера',
+                                    'Ещё предупреждений за пределами сводки — ${r.warningsHidden}',
                                     style: TextStyle(
                                       fontSize: 11.5,
                                       fontStyle: FontStyle.italic,
@@ -564,13 +578,15 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     setState(() => _busyKind = 'blank_$kind');
     try {
       final result = await ref.read(gisServiceProvider).downloadBlank(kind);
-      await FileExportHelper.exportBytes(
+      final saved = await FileExportHelper.exportBytes(
         bytes: result.bytes,
         fileName: result.fileName,
         mimeType: _mimeFor(result.fileName),
         subject: title,
       );
-      _toast('Пустой шаблон сохранён');
+      if (!FileExportHelper.exportCancelled(saved)) {
+        _toast('Пустой шаблон готов');
+      }
     } catch (e) {
       _toast(_errorText(e), isError: true);
     } finally {
@@ -590,13 +606,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       case 'ls':
         return 'Выгружает лицевые счета жильцов и привязывает их к помещениям.';
       case 'pd':
-        return 'Ежемесячные квитанции (начисления) по всем активным лицевым счетам.';
+        return 'Начисления за выбранный период. Проверьте состав ЛС и статус ПД на портале после обработки.';
       case 'payments':
         return 'Размещает в ГИС ЖКХ оплаты, принятые вами (касса и ведомости), чтобы портал создал извещения и присвоил каждому платежу 32-значный номер.';
       case 'kvit':
         return 'Связывает (сквитирует) размещённые оплаты с начислениями в платёжных документах.';
       case 'appeals':
-        return 'Загрузка обращений граждан с портала (.xlsx или .zip без распаковки) и выгрузка готовых ответов обратно.';
+        return 'Загрузите входящие обращения (.xlsx или .zip без распаковки) и выгрузите ответы. Создавать и перенаправлять обращения можно в личном кабинете ГИС ЖКХ.';
       default:
         return null;
     }
@@ -629,7 +645,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       case 'ls':
         return 'На сайте ГИС ЖКХ: «Объекты управления» → «Лицевые счета» → кнопка «Загрузить данные».';
       case 'pd':
-        return 'На сайте ГИС ЖКХ: «Оплата ЖКУ» → «Платежные документы» → кнопка «Загрузить данные».';
+        return '«Оплата ЖКУ» → «Платежные документы» → «Загрузить данные». Для ПД в статусе «Проект» проверьте суммы и нажмите «Разместить информацию о начислениях».';
       case 'payments':
         return 'На сайте ГИС ЖКХ: «Оплата ЖКУ» → «Реестр извещений о принятии к исполнению распоряжений» (или «Информации о внесении платы») → кнопка «Загрузить информацию».';
       case 'kvit':
@@ -722,7 +738,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                 const Text(
                                   'Пошаговая инструкция (my.dom.gosuslugi.ru):\n'
                                   '1. Выгрузить ПД и загрузить их на портал («2. Начисления (ПД)» → «Выгрузить» → на сайте «Оплата ЖКУ» → «Платежные документы» → «Загрузить данные»).\n'
-                                  '2. Загрузить результат («…_Результат.xlsx» или выгрузку ПД) обратно в приложение, чтобы у документов появились идентификаторы ПД.\n'
+                                  '2. Проверить ПД. Для проектов нажать «Разместить информацию о начислениях». После размещения загрузить свежую выгрузку ПД с портала в приложение.\n'
                                   '3. Выгрузить из портала «Извещения о принятии к исполнению распоряжений» (если оплаты были в кассе — сначала разместите «Информацию о внесении платы» и дождитесь статуса «Обработан», затем «Выгрузить информацию» → «без оферты»).\n'
                                   '4. Выгрузить квитирование, приложив эти извещения ниже, и загрузить файл на портал («Оплата ЖКУ» → «Квитирование» → «Загрузить данные»).',
                                   style: TextStyle(fontSize: 12.2, height: 1.38),
@@ -1542,7 +1558,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                         style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
                             color: cs.onSurface)),
                     const SizedBox(height: 2),
-                    Text('Экспорт перечня работ по всем домам',
+                    Text('Для каждого дома сохраняется период из шаблона портала',
                         style: TextStyle(fontSize: 12,
                             color: cs.onSurface.withAlpha(150))),
                   ],
@@ -2175,7 +2191,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                             fontWeight: FontWeight.w600,
                             color: cs.onSurface)),
                     const SizedBox(height: 2),
-                    Text('Экспорт отчёта о работах по домам',
+                    Text('Укажите месяц из ГИС ЖКХ. В файл войдут только сохранённые фактические данные.',
                         style: TextStyle(
                             fontSize: 12,
                             color: cs.onSurface.withAlpha(150))),
@@ -2231,10 +2247,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             loader: () => service.reportTemplatesStatus(),
             emptyLabel: 'Шаблоны актов выполненных работ пока не загружены',
             builder: (ctx, templates) {
-              final bound =
-                  templates.where((t) => t['location_id'] != null).toList();
-              final unbound =
-                  templates.where((t) => t['location_id'] == null).toList();
+              final bound = templates.where(_reportBound).toList();
+              final unbound = templates.where((t) => !_reportBound(t)).toList();
               return Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Column(
@@ -2262,6 +2276,12 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                                   style: const TextStyle(fontSize: 12),
                                 ),
                               ),
+                              if (canImport && t['period_from_template'] != true)
+                                IconButton(
+                                  tooltip: 'Изменить отчётный период',
+                                  icon: const Icon(Icons.edit_calendar_outlined, size: 18),
+                                  onPressed: _busy ? null : () => _bindReportTemplate(t),
+                                ),
                               InkWell(
                                 onTap: _busy
                                     ? null
@@ -2284,18 +2304,19 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  '${t['file']} — не привязан',
+                                  t['location_id'] == null
+                                      ? '${t['file']} — не привязан'
+                                      : '${t['house_name']} · ${t['file']} — выберите период',
                                   style: TextStyle(
                                       fontSize: 12, color: AppTheme.orange(ctx)),
                                 ),
                               ),
                               TextButton(
-                                onPressed: _busy
+                                onPressed: _busy || !canImport
                                     ? null
-                                    : () => _bindReportTemplate(
-                                        t['reporting_period_guid'] ?? '', t['file'] ?? ''),
-                                child: const Text('Привязать',
-                                    style: TextStyle(fontSize: 11)),
+                                    : () => _bindReportTemplate(t),
+                                child: Text(t['location_id'] == null ? 'Привязать' : 'Период',
+                                    style: const TextStyle(fontSize: 11)),
                               ),
                               InkWell(
                                 onTap: _busy
@@ -2318,16 +2339,44 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     );
   }
 
-  Future<void> _bindReportTemplate(String reportingPeriodGuid, String fileName) async {
-    final house = await _pickReportTemplateHouse(fileName);
-    if (house == null || !mounted) return;
+  bool _reportBound(Map<String, dynamic> template) =>
+      template['location_id'] != null &&
+      (template['year'] as int? ?? 0) >= 2000 &&
+      (template['month'] as int? ?? 0) >= 1 &&
+      (template['month'] as int? ?? 0) <= 12;
+
+  Future<Map<String, dynamic>?> _chooseReportBinding(Map<String, dynamic> t) async {
+    final house = t['location_id'] == null
+        ? await _pickReportTemplateHouse(t['file'] ?? '')
+        : {'id': t['location_id'], 'name': t['house_name']};
+    if (house == null || !mounted) return null;
+    final year = t['year'] as int? ?? 0;
+    final month = t['month'] as int? ?? 0;
+    final known = year >= 2000 && month >= 1 && month <= 12;
+    final period = t['period_from_template'] == true && known
+        ? DateTime(year, month)
+        : await showMonthYearPickerDialog(
+            context: context,
+            title: 'Выберите месяц, указанный на портале для отчёта по дому «${house['name']}»',
+            initialDate: known ? DateTime(year, month) : DateTime.now(),
+            firstYear: 2000,
+          );
+    if (period == null || !mounted) return null;
+    final result = await ref.read(gisServiceProvider).bindReportTemplate(
+      t['reporting_period_guid'] as String,
+      house['id'] as int,
+      period: period,
+    );
+    return {...t, ...result};
+  }
+
+  Future<void> _bindReportTemplate(Map<String, dynamic> template) async {
     setState(() => _busyKind = 'upload_report_templates');
     try {
-      final service = ref.read(gisServiceProvider);
-      await service.bindReportTemplate(reportingPeriodGuid, house['id'] as int);
-      if (!mounted) return;
-      _toast('Привязано к ${house['name']}');
-      setState(() {});
+      final result = await _chooseReportBinding(template);
+      if (!mounted || result == null) return;
+      _toast('${result['house_name']} · ${result['period_label']}');
+      setState(() => _templatesRefreshToken++);
     } catch (e) {
       _toast(_errorText(e), isError: true);
     } finally {
@@ -2383,8 +2432,8 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final errors = (data['errors'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
           .toList();
-      final matched = parsed.where((p) => p['location_id'] != null).toList();
-      final notFound = parsed.where((p) => p['location_id'] == null).toList();
+      final matched = parsed.where(_reportBound).toList();
+      final notFound = parsed.where((p) => !_reportBound(p)).toList();
 
       if (!mounted) return;
       await showDialog(
@@ -2430,7 +2479,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                       if (notFound.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         const Text(
-                          'Дом не определён — укажите вручную:',
+                          'Проверьте дом и выберите месяц, за который скачали форму на портале.',
                           style: TextStyle(fontWeight: FontWeight.w600),
                         ),
                         for (final nf in List.of(notFound))
@@ -2440,27 +2489,17 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                             title: Text('${nf['file']}',
                                 style: const TextStyle(fontSize: 13)),
                             subtitle: Text(
-                                'Период: ${nf['period_label'] ?? '—'}',
+                                nf['location_id'] == null ? 'Укажите дом' : '${nf['house_name']} · укажите период',
                                 style: const TextStyle(fontSize: 11)),
                             trailing: TextButton(
-                              child: const Text('Привязать'),
+                              child: Text(nf['location_id'] == null ? 'Привязать' : 'Период'),
                               onPressed: () async {
-                                final house = await _pickReportTemplateHouse(
-                                    '${nf['file']}');
-                                if (house == null || !ctx.mounted) return;
                                 try {
-                                  final guid = '${nf['reporting_period_guid'] ?? ''}';
-                                  final r = await service.bindReportTemplate(
-                                      guid, house['id'] as int);
-                                  if (!ctx.mounted) return;
+                                  final r = await _chooseReportBinding(nf);
+                                  if (!ctx.mounted || r == null) return;
                                   setLocal(() {
                                     notFound.remove(nf);
-                                    matched.add({
-                                      ...nf,
-                                      'location_id': house['id'],
-                                      'house_name':
-                                          r['house_name'] ?? house['name'],
-                                    });
+                                    matched.add(r);
                                   });
                                 } catch (e) {
                                   _toast(_errorText(e), isError: true);
@@ -2582,7 +2621,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final notFound = (data['not_found'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
           .toList();
-      final noGuid = (data['no_guid'] as List?)?.length ?? 0;
+      final errors = (data['no_guid'] as List? ?? const []).cast<Map>();
       final matched = (data['matched'] as List? ?? const [])
           .map((e) => (e as Map).cast<String, dynamic>())
           .toList();
@@ -2604,7 +2643,9 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                     children: [
                       Text('Привязано к домам: $boundNow из $total'
                           '${saved != boundNow ? '' : ''}'),
-                      if (noGuid > 0) Text('Без houseGuid: $noGuid'),
+                      for (final e in errors)
+                        Text('${e['file']} — ${e['error']}',
+                            style: TextStyle(color: AppTheme.red(ctx))),
                       if (matched.isNotEmpty) ...[
                         const SizedBox(height: 10),
                         const Text('Привязаны:',
@@ -3431,13 +3472,18 @@ class _GisScreenState extends ConsumerState<GisScreen> {
             steps: const [
               (
                 badge: 'ОК.',
-                title: '«ОК.» / «ОК. Осуществлено предварительное квитирование» — УСПЕШНО',
-                detail: 'Платёж успешно привязан к платёжному документу на сайте ГИС ЖКХ, получил номер квитанции и статус квитирования «1» (проверить можно в выгрузке ПД с сайта на листе «Квитанции об оплате»).',
+                title: '«ОК.» — проверьте результат',
+                detail: 'Сверьте платёж, сумму и остаток в выгрузке ПД на листе «Квитанции об оплате».',
+              ),
+              (
+                badge: 'Предварительно',
+                title: 'Предварительное квитирование требует распределения',
+                detail: 'Номер квитанции и статус «1» ещё не подтверждают распределение. Проверьте услугу и сумму в столбцах I и K. Если они пусты, уточните суммы по услугам ПД и завершите квитирование.',
               ),
               (
                 badge: 'SRV012032',
-                title: '«По платежному документу отсутствует сумма остатка к оплате» — УЖЕ СКВИТИРОВАНО',
-                detail: 'Это НЕ ошибка: платёжный документ за этот месяц УЖЕ на 100% оплачен и автоматически сквитирован порталом в момент загрузки «Информации о внесении платы» (остаток к оплате по ПД на сайте = 0,00 ₽). Если вы выполнили шаг 2 (загрузили выгрузки ПД с сайта), приложение автоматически пропускает закрытые ПД и направляет остаток платежа на открытые ПД.',
+                title: 'По документу нет остатка к оплате',
+                detail: 'Проверьте по номеру платежа, зачтён ли именно он. Загрузите свежую выгрузку ПД и сверьте нераспределённый остаток перед повторной отправкой.',
               ),
               (
                 badge: 'SRV012008',
@@ -3488,7 +3534,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
               (
                 badge: 'Шаг 3',
                 title: 'Напишите ответы в приложении и нажмите «Выгрузить»',
-                detail: 'Готовый файл ответов загрузите на сайте ГИС ЖКХ в разделе «Обращения» → «Реестр обращений».',
+                detail: 'Загрузите ответы в «Реестре обращений». $gisAnswersArchiveHint',
               ),
             ],
           ),
@@ -3972,7 +4018,10 @@ class _TemplateCard extends StatelessWidget {
             children: [
               FilledButton.icon(
                 onPressed:
-                    (busy || !canExport || !info.available) ? null : onExport,
+                    (busy || !canExport || !info.available ||
+                            (info.kind == 'kvit' && !canImport))
+                        ? null
+                        : onExport,
                 icon: exporting
                     ? const SizedBox(
                         width: 14,
@@ -4011,7 +4060,11 @@ class _TemplateCard extends StatelessWidget {
             Text(
               !canExport && !canImport
                   ? 'Нет прав на обмен данными'
-                  : (!canExport ? 'Нет права на выгрузку' : 'Нет права на загрузку'),
+                  : (!canExport
+                      ? 'Нет права на выгрузку'
+                      : info.kind == 'kvit'
+                          ? 'Для квитирования требуется право на загрузку извещений'
+                          : 'Нет права на загрузку'),
               style:
                   TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
             ),

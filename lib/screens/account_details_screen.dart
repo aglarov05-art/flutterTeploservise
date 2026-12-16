@@ -11,6 +11,7 @@ import '../services/legal_case_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
@@ -51,17 +52,25 @@ class AccountDetailsScreen extends ConsumerStatefulWidget {
 /// Типы оснований — строго из выпадающего списка шаблона ЛС.
 const _basisTypes = <String>[
   'Договор ресурсоснабжения (ЛС РСО или ЛС РЦ)',
-  'Договор социального найма жилого помещения (ЛС ОГВ/ОМС)',
-  'Договор на оказание услуг по обращению с ТКО (ЛС ТКО)',
+  'Договор социального найма жилого помещения (ЛС ОГВ/ОМС или ЛС РЦ)',
+  'Договор по обращению с ТКО (ЛС ТКО или ЛС РЦ)',
 ];
 
-/// Тип договора соцнайма — лист «Тип_ДСОЦ» шаблона. Значения приходят
-/// в портал кодами, поэтому рядом показываем расшифровку.
+/// В API хранятся коды из A. В форме и XLSX используются подписи из B.
 const _socialTypes = <String, String>{
-  'DWELLING_APARTMENT': 'Жилое помещение (квартира)',
-  'SOCIAL_FUND': 'Фонд социального использования',
-  'STATE_MUNICIPAL_FUND': 'Государственный/муниципальный фонд',
+  'DWELLING_APARTMENT': 'Договор социального найма жилого помещения',
+  'SOCIAL_FUND': 'Договор найма жилого помещения жилищного фонда социального использования',
+  'STATE_MUNICIPAL_FUND': 'Договор найма жилого помещения государственного или муниципального жилищного фонда',
 };
+
+String? _editableBasis(String? raw) {
+  if (raw == null) return _basisTypes.first;
+  final name = raw.toLowerCase();
+  if (name.contains('ресурсоснабжения')) return _basisTypes[0];
+  if (name.contains('социального найма')) return _basisTypes[1];
+  if (name.contains('тко') || name.contains('твердыми коммунальными')) return _basisTypes[2];
+  return null;
+}
 
 class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
     with RealtimeScreenMixin<AccountDetailsScreen> {
@@ -593,6 +602,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
           '',
     );
     var confirmed = item?.confirmed ?? true;
+    String? egrpError;
 
     final saved = await showControlledDialog<bool>(
       controllers: [number, area, cadastral, egrpConditional, egrpRegNumber, egrpRegDate],
@@ -651,7 +661,9 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                 const SizedBox(height: 8),
                 TextField(
                   controller: egrpRegDate,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
+                    errorText: egrpError,
+                    errorMaxLines: 3,
                     labelText: 'Дата гос. регистрации права',
                     hintText: 'ГГГГ-ММ-ДД',
                   ),
@@ -664,7 +676,14 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                 onPressed: () => Navigator.of(ctx).pop(false),
                 child: const Text('Отмена')),
             FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: () {
+                  final error = gisEgrpError(egrpConditional.text, egrpRegNumber.text, egrpRegDate.text);
+                  if (error != null) {
+                    setDialog(() => egrpError = error);
+                    return;
+                  }
+                  Navigator.of(ctx).pop(true);
+                },
                 child: const Text('Сохранить')),
           ],
         ),
@@ -689,7 +708,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
       gisEgrpRegistrationNumber: egrpRegNumber.text.trim().isEmpty
           ? null
           : egrpRegNumber.text.trim(),
-      gisEgrpRegistrationDate: DateTime.tryParse(egrpRegDate.text.trim()),
+      gisEgrpRegistrationDate: parseGisDate(egrpRegDate.text.trim()),
     );
     try {
       final service = ref.read(gisDetailsServiceProvider);
@@ -719,9 +738,15 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
   // ─────────────────────────── основания ───────────────────────────
 
   Future<void> _editBasis([AccountBasis? item]) async {
-    var basisType = item?.basisType ?? _basisTypes.first;
-    var socialType = item?.socialType;
-    var supplyNotPublic = item?.supplyNotPublic;
+    final initial = _editableBasis(item?.basisType);
+    if (initial == null) {
+      _toast('Основание из реестра ГИС ЖКХ определяется автоматически и не входит в шаблон импорта.');
+      return;
+    }
+    var basisType = initial;
+    String? socialType = _socialTypes.containsKey(item?.socialType) ? item?.socialType : null;
+    var supplyNotPublic = item?.supplyNotPublic ?? false;
+    String? error;
     final identifier =
         TextEditingController(text: item?.basisIdentifier ?? '');
     final number = TextEditingController(
@@ -749,6 +774,8 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (error != null)
+                    Text(error!, style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
                   DropdownButtonFormField<String>(
                     initialValue: basisType,
                     isExpanded: true,
@@ -761,7 +788,16 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                           child: Text(t, style: const TextStyle(fontSize: 13)),
                         ),
                     ],
-                    onChanged: (v) => setDialog(() => basisType = v!),
+                    onChanged: (v) => setDialog(() {
+                      if (v == null || v == basisType) return;
+                      basisType = v;
+                      identifier.clear();
+                      number.clear();
+                      socialType = null;
+                      supplyNotPublic = false;
+                      signed = effective = null;
+                      error = null;
+                    }),
                   ),
                   const SizedBox(height: 8),
                   TextField(
@@ -799,7 +835,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                       subtitle: const Text(
                           'заключён на бумаге или в электронной форме',
                           style: TextStyle(fontSize: 11)),
-                      value: supplyNotPublic ?? false,
+                      value: supplyNotPublic,
                       onChanged: (v) => setDialog(() => supplyNotPublic = v),
                     ),
                   ],
@@ -851,7 +887,23 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                   onPressed: () => Navigator.of(ctx).pop(false),
                   child: const Text('Отмена')),
               FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop(true),
+                  onPressed: () {
+                    final hasId = identifier.text.trim().isNotEmpty;
+                    final hasNumber = number.text.trim().isNotEmpty;
+                    String? issue;
+                    if (!hasId && isSocial && (socialType == null || !hasNumber || signed == null)) {
+                      issue = 'Укажите тип, номер и дату соцнайма либо идентификатор';
+                    } else if (!hasId && isSupply && supplyNotPublic && (!hasNumber || signed == null)) {
+                      issue = 'Укажите номер и дату непубличного договора либо идентификатор';
+                    } else if (!hasId && isWaste && (!hasNumber || signed == null || effective == null)) {
+                      issue = 'Укажите номер и обе даты договора ТКО либо идентификатор';
+                    }
+                    if (issue != null) {
+                      setDialog(() => error = issue);
+                      return;
+                    }
+                    Navigator.of(ctx).pop(true);
+                  },
                   child: const Text('Сохранить')),
             ],
           );

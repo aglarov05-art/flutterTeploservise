@@ -552,6 +552,23 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
 
   Future<void> _exportGisPaymentDocs() async {
     if (_isGisExporting) return;
+    final filters = _buildQueryParams()
+      ..remove('account_id')
+      ..remove('period_date')
+      ..remove('sort_by')
+      ..remove('sort_order');
+    final selection = [
+      if (widget.accountId != null) 'ЛС ${widget.accountNumber ?? widget.accountId}',
+      ?_selectedLocationName,
+      if (widget.accountId == null && _selectedLocationName == null)
+        'Все дома с котельной на балансе',
+      if (filters.containsKey('search')) 'Поиск «${filters['search']}»',
+      if (_hasDebt) 'Должники',
+      if (_hasOverpayment) 'С переплатой',
+      if (_hasCourtDecision) 'С судебным решением',
+      if (_minDebt != null) 'Долг от $_minDebt ₽',
+      if (_maxDebt != null) 'Долг до $_maxDebt ₽',
+    ].join(' · ');
     final options = await pickGisPaymentDocsExportOptions(
       context,
       initialPeriod: _parsePeriodDate(_selectedPeriod),
@@ -564,6 +581,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         context,
         ref,
         preselectedOptions: options,
+        pdFilters: filters,
+        selection: selection,
         accountIds: widget.accountId != null ? [widget.accountId!] : null,
       );
     } finally {

@@ -5,12 +5,12 @@
 // плановые цены/объёмы (предзаполнены) + фактические (вводит пользователь).
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_work_values.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
@@ -69,12 +69,13 @@ class _ReportItem {
         'fact_total_cost': factTotalCost,
       };
 
-  bool get hasData =>
-      (planPrice != null && planPrice!.isNotEmpty) ||
-      (factPrice != null && factPrice!.isNotEmpty) ||
-      (factVolume != null && factVolume!.isNotEmpty) ||
-      (factQuantity != null && factQuantity!.isNotEmpty) ||
-      (factTotalCost != null && factTotalCost!.isNotEmpty);
+  bool get hasData => gisWorkReady(
+        price: factPrice,
+        volume: factVolume,
+        quantity: factQuantity,
+        total: factTotalCost,
+        report: true,
+      );
 
   bool get hasFactConflict =>
       factTotalCost != null &&
@@ -121,6 +122,7 @@ class _HouseWorkReportsScreenState
     extends ConsumerState<HouseWorkReportsScreen>
     with RealtimeScreenMixin<HouseWorkReportsScreen> {
   List<_ReportItem> _items = [];
+  Map<String, dynamic>? _templatePlan;
   List<_CatalogNode> _catalogRoots = [];
   Map<String, _CatalogNode> _catalogFlat = {};
   bool _loading = true;
@@ -243,7 +245,10 @@ class _HouseWorkReportsScreenState
       final catalogItems =
           (catalogData['items'] as List).cast<Map<String, dynamic>>();
 
-      _buildTree(catalogItems);
+      _templatePlan = (reportData['template_plan'] as Map?)?.cast<String, dynamic>();
+      _buildTree(_templatePlan == null
+          ? catalogItems
+          : catalogItems.where((row) => _templatePlan!.containsKey(row['u'])).toList());
 
       if (_dirty) {
         final version = reportData['updated_at']?.toString();
@@ -321,7 +326,12 @@ class _HouseWorkReportsScreenState
       if (selected.contains(uuid)) {
         _items.removeWhere((w) => w.workUuid == uuid);
       } else {
-        _items.add(_ReportItem(workUuid: uuid, code: code, title: title));
+        _items.add(_ReportItem.fromJson({
+          'work_uuid': uuid,
+          'code': code,
+          'title': title,
+          ...?(_templatePlan?[uuid] as Map?)?.cast<String, dynamic>(),
+        }));
       }
       _dirty = true;
     });
@@ -329,6 +339,20 @@ class _HouseWorkReportsScreenState
 
   Future<void> _save() async {
     if (_conflictCtrl.hasWarning) return;
+    for (final item in _items) {
+      if (_templatePlan != null && !_templatePlan!.containsKey(item.workUuid)) {
+        _toast('Работы ${item.code} нет в плане ГИС ЖКХ за выбранный период',
+            AppTheme.red(context));
+        return;
+      }
+      if (!item.hasData) {
+        _toast(
+          'Работа ${item.code} — укажите цену, объём и количество либо итоговую стоимость. Все значения должны быть больше нуля.',
+          AppTheme.red(context),
+        );
+        return;
+      }
+    }
     ++_request;
     setState(() => _saving = true);
     try {
@@ -406,7 +430,8 @@ class _HouseWorkReportsScreenState
     }
   }
 
-  void _changeMonth(int delta) {
+  Future<void> _changeMonth(int delta) async {
+    if (_saving || _autoFilling || !await _confirmLeave() || !mounted) return;
     int newMonth = _month + delta;
     int newYear = _year;
     if (newMonth < 1) {
@@ -429,7 +454,8 @@ class _HouseWorkReportsScreenState
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final filledCount = _items.where((w) => w.hasData).length;
+    final filledCount = _items.where((w) =>
+        w.hasData && (_templatePlan == null || _templatePlan!.containsKey(w.workUuid))).length;
 
     return PopScope(
       canPop: !_dirty,
@@ -529,10 +555,10 @@ class _HouseWorkReportsScreenState
                 ),
               ),
               child: SafeArea(
-                child: IosAdaptiveBody(
-                  maxWidth: 1040,
-                  addDesktopPadding: false,
-                  child: Padding(
+                child: Center(
+                  heightFactor: 1,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 1040),
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                     child: Row(
                       children: [
@@ -673,7 +699,8 @@ class _HouseWorkReportsScreenState
         monthShortNames: _monthShortNames,
       ),
     );
-    if (result != null) {
+    if (result != null && mounted && !_saving && !_autoFilling &&
+        await _confirmLeave() && mounted) {
       setState(() {
         _year = result['year']!;
         _month = result['month']!;
@@ -750,9 +777,10 @@ class _HouseWorkReportsScreenState
     final cs = Theme.of(context).colorScheme;
     final orange = AppTheme.orange(context);
     final item = _items[index];
+    final inPlan = _templatePlan == null || _templatePlan!.containsKey(item.workUuid);
 
     return KeyedSubtree(
-      key: ValueKey('${item.workUuid}_${_year}_$_month'),
+      key: ObjectKey(item),
       child: IosGlassCard(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -765,11 +793,11 @@ class _HouseWorkReportsScreenState
                 Padding(
                   padding: const EdgeInsets.only(top: 1),
                   child: Icon(
-                    item.hasData
+                    inPlan && item.hasData
                         ? Icons.check_circle_rounded
                         : Icons.radio_button_unchecked_rounded,
                     size: 21,
-                    color: item.hasData
+                    color: inPlan && item.hasData
                         ? AppTheme.green(context)
                         : cs.onSurface.withAlpha(80),
                   ),
@@ -883,13 +911,13 @@ class _HouseWorkReportsScreenState
               builder: (context, constraints) {
                 final wide = constraints.maxWidth >= 620;
                 final factFields = [
-                  _factField('Факт. цена', item.factPrice, (v) {
+                  _factField('Факт. цена', item.factPrice, GisWorkNumber.price, (v) {
                     setState(() {
                       item.factPrice = v;
                       _dirty = true;
                     });
                   }),
-                  _factField('Объём факт', item.factVolume, (v) {
+                  _factField('Объём факт', item.factVolume, GisWorkNumber.volume, (v) {
                     setState(() {
                       item.factVolume = v;
                       _dirty = true;
@@ -898,15 +926,15 @@ class _HouseWorkReportsScreenState
                   _factField(
                     'Кол-во факт',
                     item.factQuantity,
+                    GisWorkNumber.factQuantity,
                     (v) {
                       setState(() {
                         item.factQuantity = v;
                         _dirty = true;
                       });
                     },
-                    isInteger: true,
                   ),
-                  _factField('Итого факт.', item.factTotalCost, (v) {
+                  _factField('Итого факт.', item.factTotalCost, GisWorkNumber.total, (v) {
                     setState(() {
                       item.factTotalCost = v;
                       _dirty = true;
@@ -944,7 +972,17 @@ class _HouseWorkReportsScreenState
                 );
               },
             ),
-            // Hint при конфликте «Итого факт.» с ценой/объёмом
+            if (!inPlan)
+              Text('Этой работы нет в плане ГИС ЖКХ за выбранный период.',
+                  style: TextStyle(fontSize: 12, color: orange)),
+            if (!item.hasData && !item.hasFactConflict)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  'Укажите цену, объём и количество либо итоговую стоимость. Все значения должны быть больше нуля.',
+                  style: TextStyle(fontSize: 12, color: orange),
+                ),
+              ),
             if (item.hasFactConflict) ...[
               const SizedBox(height: 10),
               IosGlassCard(
@@ -1007,19 +1045,14 @@ class _HouseWorkReportsScreenState
   Widget _factField(
     String label,
     String? value,
-    void Function(String) onChanged, {
-    bool isInteger = false,
-  }) {
+    GisWorkNumber number,
+    void Function(String) onChanged,
+  ) {
     return TextFormField(
       initialValue: value ?? '',
       onChanged: onChanged,
-      keyboardType: TextInputType.numberWithOptions(decimal: !isInteger),
-      inputFormatters: isInteger
-          ? [
-              FilteringTextInputFormatter.digitsOnly,
-              LengthLimitingTextInputFormatter(2),
-            ]
-          : [FilteringTextInputFormatter.allow(RegExp(r'[\d.,]'))],
+      keyboardType: TextInputType.numberWithOptions(decimal: number.fraction > 0),
+      inputFormatters: [number.formatter],
       style: const TextStyle(fontSize: 13.5),
       decoration: InputDecoration(
         labelText: label,
@@ -1124,8 +1157,8 @@ class _ReportAutoFillDialog extends StatelessWidget {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Плановые данные будут заполнены из перечня работ и плана '
-                  'дома. Фактические данные нужно будет ввести вручную.',
+                  'Заменить текущие строки и скопировать плановые значения в фактические? '
+                  'Проверьте выполненные работы и суммы перед сохранением.',
                   style: TextStyle(
                     fontSize: 13.5,
                     height: 1.4,
@@ -1154,7 +1187,7 @@ class _ReportAutoFillDialog extends StatelessWidget {
                 Expanded(
                   child: FilledButton(
                     onPressed: () => Navigator.pop(context, true),
-                    child: const Text('Заполнить'),
+                    child: const Text('Скопировать'),
                   ),
                 ),
               ],

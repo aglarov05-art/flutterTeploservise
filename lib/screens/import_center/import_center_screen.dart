@@ -96,7 +96,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   // Параметры Шага 2 (таблица ЛС)
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
-  final _jkuTemplate = TextEditingController(text: 'ЖКУ-{house}-{apt}');
+  final _jkuTemplate = TextEditingController();
   final String _premisesType = gisPremisesTypes.first;
   final String _accountType = gisAccountTypes.first;
   bool _preferFileNumbers = true;

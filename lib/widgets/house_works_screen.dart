@@ -5,12 +5,12 @@
 // автозаполнение по характеристикам дома.
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
+import '../utils/gis_work_values.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
@@ -24,7 +24,13 @@ class _WorkItem {
   double? volume;
   int? quantity;
   double? totalCost;
-  bool complete;
+  bool get complete => gisWorkReady(
+        price: price?.toString(),
+        volume: volume?.toString(),
+        quantity: quantity?.toString(),
+        total: totalCost?.toString(),
+        report: false,
+      );
 
   _WorkItem({
     required this.workUuid,
@@ -34,7 +40,6 @@ class _WorkItem {
     this.volume,
     this.quantity,
     this.totalCost,
-    this.complete = false,
   });
 
   factory _WorkItem.fromJson(Map<String, dynamic> j) => _WorkItem(
@@ -45,7 +50,6 @@ class _WorkItem {
         volume: (j['volume'] as num?)?.toDouble(),
         quantity: j['quantity'] as int?,
         totalCost: (j['total_cost'] as num?)?.toDouble(),
-        complete: j['complete'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -279,6 +283,14 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
 
   Future<void> _save() async {
     if (_conflictCtrl.hasWarning) return;
+    for (final item in _items) {
+      if ([item.price, item.volume, item.quantity, item.totalCost]
+          .any((v) => v != null && v <= 0)) {
+        _toast('Работа ${item.code} — укажите значения больше нуля',
+            AppTheme.red(context));
+        return;
+      }
+    }
     ++_request;
     setState(() => _saving = true);
     try {
@@ -510,10 +522,10 @@ class _HouseWorksScreenState extends ConsumerState<HouseWorksScreen>
                 ),
               ),
               child: SafeArea(
-                child: IosAdaptiveBody(
-                  maxWidth: 1040,
-                  addDesktopPadding: false,
-                  child: Padding(
+                child: Center(
+                  heightFactor: 1,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 1040),
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                     child: Row(
                       children: [
@@ -828,7 +840,7 @@ class _WorkCardState extends State<_WorkCard> {
   @override
   void didUpdateWidget(covariant _WorkCard old) {
     super.didUpdateWidget(old);
-    if (old.item.workUuid != widget.item.workUuid) {
+    if (old.item != widget.item) {
       _priceCtrl.text = _fmt(widget.item.price);
       _volumeCtrl.text = _fmt(widget.item.volume);
       _qtyCtrl.text = widget.item.quantity?.toString() ?? '';
@@ -849,8 +861,6 @@ class _WorkCardState extends State<_WorkCard> {
       _priceCtrl.text = '';
       _volumeCtrl.text = '';
     }
-    item.complete = (item.totalCost != null && item.totalCost! > 0) ||
-        (item.price != null && item.volume != null && item.quantity != null);
     setState(() {});
     widget.onChanged();
   }
@@ -972,11 +982,11 @@ class _WorkCardState extends State<_WorkCard> {
             // Режим «Цена × Объём × Кол-во»
             Row(
               children: [
-                Expanded(child: _field('Цена', _priceCtrl, decimal: true)),
+                Expanded(child: _field('Цена', _priceCtrl, GisWorkNumber.price)),
                 const SizedBox(width: 8),
-                Expanded(child: _field('Объём', _volumeCtrl, decimal: true)),
+                Expanded(child: _field('Объём', _volumeCtrl, GisWorkNumber.volume)),
                 const SizedBox(width: 8),
-                SizedBox(width: 82, child: _field('Кол-во', _qtyCtrl)),
+                SizedBox(width: 82, child: _field('Кол-во', _qtyCtrl, GisWorkNumber.quantity)),
               ],
             ),
             const SizedBox(height: 10),
@@ -985,7 +995,7 @@ class _WorkCardState extends State<_WorkCard> {
               children: [
                 Expanded(
                   child:
-                      _field('Итого-стоимость', _totalCtrl, decimal: true),
+                      _field('Итого-стоимость', _totalCtrl, GisWorkNumber.total),
                 ),
                 const SizedBox(width: 8),
                 const Expanded(child: SizedBox()),
@@ -1006,20 +1016,18 @@ class _WorkCardState extends State<_WorkCard> {
     );
   }
 
-  Widget _field(String label, TextEditingController ctrl,
-      {bool decimal = false}) {
+  Widget _field(String label, TextEditingController ctrl, GisWorkNumber number) {
     return TextField(
       controller: ctrl,
-      keyboardType: TextInputType.numberWithOptions(decimal: decimal),
-      inputFormatters: [
-        FilteringTextInputFormatter.allow(
-          decimal ? RegExp(r'[\d.]') : RegExp(r'\d'),
-        ),
-      ],
+      keyboardType: TextInputType.numberWithOptions(decimal: number.fraction > 0),
+      inputFormatters: [number.formatter],
       onChanged: (_) => _apply(),
       style: const TextStyle(fontSize: 14),
       decoration: InputDecoration(
         labelText: label,
+        errorText: ctrl.text.isNotEmpty && double.tryParse(ctrl.text) == 0
+            ? 'Больше 0'
+            : null,
         labelStyle: const TextStyle(fontSize: 12),
         isDense: true,
         contentPadding:

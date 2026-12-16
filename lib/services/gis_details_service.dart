@@ -170,6 +170,9 @@ class GisDetailsService {
       'area': item.area,
       'cadastral_number': item.cadastralNumber,
       'confirmed': item.confirmed,
+      'gis_egrp_conditional_number': item.gisEgrpConditionalNumber,
+      'gis_egrp_registration_number': item.gisEgrpRegistrationNumber,
+      'gis_egrp_registration_date': item.gisEgrpRegistrationDate?.toIso8601String().split('T').first,
     });
     return GisRoom.fromJson(response.data as Map<String, dynamic>);
   }
@@ -193,6 +196,14 @@ class GisDetailsService {
 
   Future<AccountBasis> updateBasis(int id, AccountBasis item) async {
     final data = item.toJson()..remove('account_id');
+    // Редактор передаёт всё основание. При смене типа удаляем прежнюю группу.
+    for (final name in const [
+      'basis_identifier', 'social_type', 'social_number', 'social_date',
+      'supply_not_public', 'supply_number', 'supply_date',
+      'waste_number', 'waste_date', 'waste_effective_date',
+    ]) {
+      data.putIfAbsent(name, () => null);
+    }
     final response = await _dio.put('/gis/details/bases/$id', data: data);
     return AccountBasis.fromJson(response.data as Map<String, dynamic>);
   }

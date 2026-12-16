@@ -18,12 +18,30 @@ class _FixedPermissionNotifier extends PermissionStateNotifier {
   PermissionSnapshot build() => _snapshot;
 }
 
-Dio _stubDio() {
+Dio _stubDio([List<RequestOptions>? requests]) {
   final dio = Dio(BaseOptions(baseUrl: 'https://test.local/api/v1'));
   dio.interceptors.add(
     InterceptorsWrapper(
       onRequest: (options, handler) {
         final path = options.path;
+        if (path.startsWith('/gis/')) {
+          requests?.add(options);
+          if (path != '/gis/preflight') {
+            return handler.reject(DioException(requestOptions: options));
+          }
+          return handler.resolve(Response(
+            requestOptions: options,
+            statusCode: 200,
+            data: const <String, dynamic>{
+              'requisites': {'valid': true, 'errors': [], 'warnings': []},
+              'houses': {'total': 1, 'missing_fias': 0, 'missing_oktmo': 0},
+              'accounts': {'total': 3, 'missing_fias': 0, 'missing_premise': 0,
+                'missing_jku': 1, 'missing_gis_number': 0},
+              'documents': {'total': 3, 'ready': 2, 'problems': 1,
+                'with_advance': 0, 'with_recalculation': 0},
+            },
+          ));
+        }
         if (path == '/payment-documents/periods') {
           return handler.resolve(
             Response(
@@ -35,7 +53,7 @@ Dio _stubDio() {
         }
         if (path == '/payment-documents/locations') {
           return handler.resolve(
-            Response(requestOptions: options, statusCode: 200, data: const []),
+            Response(requestOptions: options, statusCode: 200, data: const [{'id': 7, 'name': 'Дом 7'}]),
           );
         }
         if (path == '/payment-documents/statistics') {
@@ -71,12 +89,13 @@ Dio _stubDio() {
 }
 
 List<dynamic> _overridesFor({
+  List<RequestOptions>? requests,
   required bool canDataImport,
   required bool canAccountImport,
   required bool canDataExport,
 }) {
   return [
-    dioProvider.overrideWithValue(_stubDio()),
+    dioProvider.overrideWithValue(_stubDio(requests)),
     permissionStateProvider.overrideWith(
       () => _FixedPermissionNotifier(
         PermissionSnapshot(
@@ -98,6 +117,47 @@ List<dynamic> _overridesFor({
 }
 
 void main() {
+  for (final problems in [false, true]) {
+    testWidgets('Проверка и выгрузка ПД сохраняют дом и месяц, отчёт = $problems', (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final requests = <RequestOptions>[];
+      await tester.pumpWidget(ProviderScope(
+        overrides: _overridesFor(canDataImport: true, canAccountImport: false,
+            canDataExport: true, requests: requests).cast(),
+        child: const MaterialApp(home: PaymentDocumentsScreen()),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Дом').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Дом 7').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('payment_docs_gis_export_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('За месяц'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('gis_pd_export_confirm_btn')));
+      // Пока открыт диалог проверки, под ним работает индикатор экспорта.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.textContaining('Готово 2 из 3.'), findsOneWidget);
+      expect(find.textContaining('Дом 7\nМарт 2026'), findsOneWidget);
+      expect(requests.single.path, '/gis/preflight');
+      await tester.tap(find.text(problems ? 'Скачать файл проблем' : 'Выгрузить 2'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(2));
+      expect(requests.last.path, problems
+          ? '/gis/export/payment-documents/problems' : '/gis/export/payment-documents');
+      for (final request in requests) {
+        expect(request.queryParameters['period'], '2026-03-01');
+        expect(request.queryParameters['location_id'], 7);
+      }
+    });
+  }
+
   testWidgets(
     'desktop (1200x800) shows Загрузить/Выгрузить and opens GIS PD export sheet',
     (tester) async {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -86,6 +87,70 @@ class _Requests {
 }
 
 void main() {
+  test('Пустой файл и отсутствие сводки не считаются готовой выгрузкой', () {
+    GisExportResult result(int count, {bool known = true, int warnings = 0}) =>
+        GisExportResult(
+          bytes: Uint8List(0),
+          fileName: 'gis.xlsx',
+          exported: count,
+          exportCountKnown: known,
+          skipped: 0,
+          warnings: const [],
+          warningsTotal: warnings,
+        );
+    expect(result(0).exportNotice, contains('Не загружайте'));
+    expect(result(0, known: false).exportNotice, contains('Проверьте содержимое'));
+    expect(result(1, warnings: 7).hasIssues, isTrue);
+    expect(result(1).hasIssues, isFalse);
+  });
+
+  test('Архив ответов загружается целиком, тома выгрузки по отдельности', () {
+    expect(gisArchiveHint('appeals'), contains('ZIP целиком'));
+    expect(gisArchiveHint('appeals'), contains('0.xlsx'));
+    expect(gisArchiveHint('pd'), contains('Распакуйте'));
+    expect(gisAnswersCancelled(false), 'Сохранение отменено.');
+    expect(gisAnswersCancelled(true), contains('Только не выгруженные ранее'));
+  });
+
+  testWidgets('Квитирование требует импорт извещений и экспорт', (tester) async {
+    tester.view.physicalSize = const Size(1680, 2160);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final log = _Requests()..valid = true;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          permissionStateProvider.overrideWith(_Rights.new),
+          gisServiceProvider.overrideWithValue(log.service),
+          gisTemplatesProvider.overrideWith(
+            (_) async => [
+              const GisTemplateInfo(
+                kind: 'kvit',
+                title: 'Квитирование',
+                available: true,
+              ),
+            ],
+          ),
+        ],
+        child: const MaterialApp(home: GisScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gis_tab_paymentsAndKvit')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Предварительное квитирование требует'), findsOneWidget);
+    expect(
+      find.ancestor(
+        of: find.text('Выгрузить'),
+        matching: find.byWidgetPredicate(
+          (w) => w is FilledButton && w.onPressed == null,
+        ),
+      ),
+      findsOneWidget,
+    );
+  });
+
   test('Уникальный номер помещения заполняется из обоих форматов ЛС', () {
     const field = 'gis_premise_unique_number';
     final schema = ImportPolicySchema.fallback();

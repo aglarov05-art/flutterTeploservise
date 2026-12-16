@@ -44,6 +44,7 @@ String formatMonthYearRu(DateTime date) =>
 Future<DateTime?> showMonthYearPickerDialog({
   required BuildContext context,
   required DateTime initialDate,
+  DateTime? currentDate,
   int firstYear = 2020,
   int lastYear = 2100,
   String? title,
@@ -54,6 +55,7 @@ Future<DateTime?> showMonthYearPickerDialog({
     context: context,
     builder: (ctx) => _MonthYearPickerDialog(
       initialDate: initialDate,
+      currentDate: currentDate,
       firstYear: safeFirst,
       lastYear: safeLast,
       title: title,
@@ -63,12 +65,14 @@ Future<DateTime?> showMonthYearPickerDialog({
 
 class _MonthYearPickerDialog extends StatefulWidget {
   final DateTime initialDate;
+  final DateTime? currentDate;
   final int firstYear;
   final int lastYear;
   final String? title;
 
   const _MonthYearPickerDialog({
     required this.initialDate,
+    required this.currentDate,
     required this.firstYear,
     required this.lastYear,
     this.title,
@@ -114,7 +118,7 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
     final cs = Theme.of(context).colorScheme;
-    final now = DateTime.now();
+    final now = widget.currentDate ?? DateTime.now();
     final todayInRange =
         now.year >= widget.firstYear && now.year <= widget.lastYear;
     final yearCount = widget.lastYear - widget.firstYear + 1;
@@ -149,34 +153,39 @@ class _MonthYearPickerDialogState extends State<_MonthYearPickerDialog> {
                     : null,
                 icon: const Icon(Icons.chevron_left_rounded),
               ),
-              InkWell(
-                key: const ValueKey('month_picker_year_toggle'),
-                borderRadius: BorderRadius.circular(10),
-                onTap: _toggleYearGrid,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '$_pickerYear',
-                        style: const TextStyle(
-                          fontSize: 19,
-                          fontWeight: FontWeight.w700,
-                        ),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: InkWell(
+                    key: const ValueKey('month_picker_year_toggle'),
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: _toggleYearGrid,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
                       ),
-                      const SizedBox(width: 4),
-                      Icon(
-                        _pickingYear
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        size: 20,
-                        color: accent,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$_pickerYear',
+                            style: const TextStyle(
+                              fontSize: 19,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            _pickingYear
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: accent,
+                          ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),

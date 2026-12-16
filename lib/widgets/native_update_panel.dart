@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/installer_downloads.dart';
+import '../services/ios_updates.dart';
 import '../services/native_installer_stub.dart'
     if (dart.library.io) '../services/native_installer_io.dart'
     as native;
 import '../utils/app_legal_config.dart';
 import '../utils/platform_info.dart';
+import 'ios_update_panel.dart';
 
 bool isNewerVersion(String available, String installed) {
   final candidate = available.split('.');
@@ -34,11 +36,19 @@ class NativeUpdatePanel extends ConsumerWidget {
   const NativeUpdatePanel({super.key, this.onlyWhenAvailable = false});
   final bool onlyWhenAvailable;
 
-  static bool get supported => AppPlatform.isAndroid || AppPlatform.isWindows;
+  static bool get supported =>
+      AppPlatform.isAndroid || AppPlatform.isWindows || AppPlatform.isIOS;
+
+  static bool enabled(WidgetRef ref) => AppPlatform.isIOS
+      ? ref.watch(iosUpdateChannelProvider).value != null
+      : supported;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!supported) return const SizedBox.shrink();
+    if (AppPlatform.isIOS) {
+      return IosUpdatePanel(onlyWhenAvailable: onlyWhenAvailable);
+    }
     final support = ref.watch(installerSupportedProvider);
     final releases = support.value == true
         ? ref.watch(installerDownloadsProvider)

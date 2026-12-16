@@ -11,10 +11,10 @@ import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
+import '../utils/action_log_format.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'operation_jobs_screen.dart';
-import 'package:intl/intl.dart';
 
 class ActionLogListScreen extends ConsumerStatefulWidget {
   final int? initialUserId;
@@ -57,12 +57,20 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     _EntityOption('Котельные', 'boiler_house'),
     _EntityOption('Дома', 'saved_location'),
     _EntityOption('Инциденты', 'incident'),
+    _EntityOption('Комментарии к инцидентам', 'incident_comment'),
     _EntityOption('Пользователи', 'user'),
+    _EntityOption('Узлы теплосети', 'network_node'),
+    _EntityOption('Участки теплотрассы', 'pipe_segment'),
+    _EntityOption('Оборудование', 'boiler_equipment_unit'),
+    _EntityOption('Детали оборудования', 'equipment_component'),
     _EntityOption('Лицевые счета', 'account'),
     _EntityOption('УК', 'management_company'),
     _EntityOption('Платёжные документы', 'payment_document'),
     _EntityOption('Касса', 'cashier_operation'),
     _EntityOption('Тарифы', 'tariff'),
+    _EntityOption('Дополнительные услуги', 'extra_service'),
+    _EntityOption('Льготы', 'benefit'),
+    _EntityOption('Субсидии', 'subsidy'),
     _EntityOption('Объявления', 'resident_announcement'),
     _EntityOption('Судебная работа', 'legal_case'),
     _EntityOption('Сверка по чекам', 'receipt_reconcile'),
@@ -154,13 +162,14 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     if (_selectedActionType != null && actionStr != _selectedActionType) {
       return false;
     }
-    if (_selectedUserId != null && ev.userId != _selectedUserId) {
+    if (_selectedUserId != null && (ev.userId != _selectedUserId ||
+        ActionLogEntry.automaticAuthor(ev.entityType, ev.changes) != null)) {
       return false;
     }
     final from = _periodDateFrom();
     if (from != null) {
-      final ts = DateTime.tryParse(ev.updatedAt ?? '') ?? ev.receivedAt;
-      if (ts.isBefore(from)) return false;
+      final ts = ActionLogEntry.parseTimestamp(ev.loggedAt);
+      if (ts == null || ts.isBefore(from)) return false;
     }
     if (_searchQuery.isNotEmpty) {
       final q = _searchQuery.toLowerCase();
@@ -173,6 +182,16 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       if (!hay.contains(q)) return false;
     }
     return true;
+  }
+
+  // Сервер сортирует по времени события, затем по ID. Доставка старых
+  // изменений при восстановлении связи не должна переносить их наверх.
+  static int _newestFirst(ActionLogEntry a, ActionLogEntry b) {
+    if (a.timestamp != null && b.timestamp != null) {
+      final byTime = b.timestamp!.compareTo(a.timestamp!);
+      if (byTime != 0) return byTime;
+    }
+    return b.id.compareTo(a.id);
   }
 
   void _handleRealtimeEvent(RealtimeDomainEvent ev) {
@@ -205,16 +224,23 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         entityId: ev.entityIdInt ?? ev.entityId,
         changes: ev.changes,
         entityData: ev.entityData,
-        timestamp: DateTime.tryParse(ev.updatedAt ?? '') ?? ev.receivedAt,
+        timestamp: ActionLogEntry.parseTimestamp(ev.loggedAt),
+        message: ev.message,
+        messageDetails: ev.messageDetails,
         deviceId: ev.deviceId,
         userName: ev.actorName,
       );
-      setState(() {
-        _liveLogs[entry.id] = entry;
-        if (_liveLogs.length > _pageSize) _liveLogs.remove(_liveLogs.keys.first);
-        _isLoading = false;
-        _error = null;
-      });
+      if (_allLogs.isEmpty || _newestFirst(entry, _allLogs.first) < 0) {
+        setState(() {
+          _liveLogs.putIfAbsent(entry.id, () => entry);
+          if (_liveLogs.length > _pageSize) {
+            final oldest = _liveLogs.values.reduce((a, b) => _newestFirst(a, b) > 0 ? a : b);
+            _liveLogs.remove(oldest.id);
+          }
+          _isLoading = false;
+          _error = null;
+        });
+      }
     }
 
     // Пользователи и журнал читаются с сервера. Журнал не зависит от
@@ -315,7 +341,9 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       setState(() {
         _confirmedAccess = true;
         _liveLogs.removeWhere((id, row) =>
-            seen.contains(id) || (from != null && row.timestamp.isBefore(from)));
+            seen.contains(id) ||
+            (deduped.isNotEmpty && _newestFirst(row, deduped.first) >= 0) ||
+            (from != null && row.timestamp?.isBefore(from) != false));
         _allLogs = deduped;
         _hasMore = fetched.length >= targetLimit;
         _isLoading = false;
@@ -544,7 +572,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                           ),
                         ),
                       )
-                    : _buildLogList(),
+                    : _buildLogList(usersAsync.value ?? const []),
           ),
         ],
       ),
@@ -586,6 +614,11 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                   value: null,
                   child: Text('Все сотрудники', style: TextStyle(fontSize: 13)),
                 ),
+                if (_selectedUserId != null && !users.any((u) => u.id == _selectedUserId))
+                  DropdownMenuItem<int?>(
+                    value: _selectedUserId,
+                    child: Text('Сотрудник #$_selectedUserId'),
+                  ),
                 ...users.map((u) => DropdownMenuItem<int?>(
                       value: u.id,
                       child: Text(
@@ -766,13 +799,11 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     );
   }
 
-  Widget _buildLogList() => _buildLogListFrom(
-    _liveLogs.isEmpty
+  Widget _buildLogList(List<ActionLogUser> users) {
+    final directory = {for (final u in users) u.id: u.displayName};
+    final logs = _liveLogs.isEmpty
         ? _allLogs
-        : [..._liveLogs.values.toList().reversed, ..._allLogs],
-  );
-
-  Widget _buildLogListFrom(List<ActionLogEntry> logs) {
+        : [...(_liveLogs.values.toList()..sort(_newestFirst)), ..._allLogs];
     if (logs.isEmpty) {
       return IosEmptyState(
         icon: Icons.history_rounded,
@@ -807,7 +838,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                   child: Center(child: CircularProgressIndicator()),
                 );
               }
-              return _buildLogTile(logs[index]);
+              return _buildLogTile(JournalEvent(logs[index], directory));
             },
           ),
         ),
@@ -815,150 +846,146 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
     );
   }
 
-  Widget _buildLogTile(ActionLogEntry log) {
-    final dateStr = DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
-    final icon = log.actionIcon;
-    final iconColor = log.actionColor(context);
+  Widget _buildLogTile(JournalEvent event) {
+    final log = event.log;
     final onSurface = Theme.of(context).colorScheme.onSurface;
-
+    final preview = event.preview;
+    final remaining = event.differences.length - 1;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: IosGlassCard(
-        onTap: () => _showLogDetails(log),
+        onTap: () => _showLogDetails(event),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            IosSquircleIcon(icon: icon, color: iconColor, size: 36),
+            IosSquircleIcon(icon: log.actionIcon, color: log.actionColor(context), size: 36),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    log.displayDescription,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      color: onSurface,
-                    ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 2,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Icon(Icons.person_outline_rounded,
-                          size: 13.5, color: onSurface.withAlpha(130)),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          log.userName ?? 'ID ${log.userId}',
-                          style: TextStyle(
-                              fontSize: 12, color: onSurface.withAlpha(140)),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Icon(Icons.schedule_rounded,
-                          size: 13.5, color: onSurface.withAlpha(130)),
-                      const SizedBox(width: 4),
                       Text(
-                        dateStr,
-                        style: TextStyle(
-                            fontSize: 12, color: onSurface.withAlpha(140)),
+                        event.author,
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: onSurface),
+                      ),
+                      Text(
+                        log.formattedTime(),
+                        style: TextStyle(fontSize: 12, color: onSurface.withAlpha(175)),
                       ),
                     ],
                   ),
+                  const SizedBox(height: 4),
+                  Text(
+                    event.title,
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500, color: onSurface),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (preview != null) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      preview,
+                      style: TextStyle(fontSize: 13, height: 1.35, color: onSurface.withAlpha(194)),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  if (remaining > 0) ...[
+                    const SizedBox(height: 4),
+                    Text('Ещё изменений · $remaining',
+                        style: TextStyle(fontSize: 12, color: AppTheme.accent(context))),
+                  ],
                 ],
               ),
             ),
             const SizedBox(width: 6),
-            Icon(Icons.chevron_right_rounded,
-                size: 18, color: onSurface.withAlpha(80)),
+            Icon(Icons.chevron_right_rounded, size: 18, color: onSurface.withAlpha(100)),
           ],
         ),
       ),
     );
   }
 
-  void _showLogDetails(ActionLogEntry log) {
-    final dateStr =
-        DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
-    final icon = log.actionIcon;
-    final iconColor = log.actionColor(context);
-
+  void _showLogDetails(JournalEvent event) {
+    final log = event.log;
+    final author = event.automation == null && log.userId > 0 &&
+            !event.author.endsWith('#${log.userId}')
+        ? '${event.author} · ID ${log.userId}'
+        : event.author;
+    final extra = event.extraDetails;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(
-          top: Radius.circular(AppTheme.sheetCornerRadius),
-        ),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
       ),
       builder: (ctx) {
         _details = ModalRoute.of(ctx);
-        final onSurface = Theme.of(ctx).colorScheme.onSurface;
         return SafeArea(
           top: false,
           child: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 IosSheetHeader(
-                  title: log.actionLabel,
-                  subtitle: dateStr,
-                  icon: icon,
-                  iconColor: iconColor,
+                  title: log.id > 0 ? 'Запись №${log.id}' : 'Журнал действий',
+                  subtitle: log.formattedTime(),
+                  icon: log.actionIcon,
+                  iconColor: log.actionColor(ctx),
                 ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        log.displayDescription,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          color: onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
+                      Text(event.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 12),
                       IosGroupedSection(
                         dividerIndent: 16,
                         children: [
-                          IosDetailRow(
-                            label: 'Пользователь',
-                            value: log.userName ?? 'ID ${log.userId}',
-                          ),
-                          IosDetailRow(label: 'Дата', value: dateStr),
-                          IosDetailRow(label: 'Тип действия', value: log.actionLabel),
-                          IosDetailRow(label: 'Тип объекта', value: log.entityLabel),
-                          IosDetailRow(label: 'ID объекта', value: '${log.entityId}'),
-                          if (log.deviceId != null)
+                          IosDetailRow(label: 'Автор', value: author),
+                          if (event.objectId != null && !event.title.contains('#${event.objectId}'))
+                            IosDetailRow(label: 'ID объекта', value: event.objectId!),
+                          if (log.deviceId?.trim().isNotEmpty == true)
                             IosDetailRow(label: 'Устройство', value: log.deviceId!),
                         ],
                       ),
-                      if (log.changes != null && log.changes!.isNotEmpty) ...[
-                        const SizedBox(height: 16),
-                        const IosSectionHeader('Изменения'),
-                        IosGlassCard(
-                          padding: const EdgeInsets.all(12),
-                          child: SizedBox(
-                            width: double.infinity,
-                            child: Text(
-                              _formatChanges(log.changes!),
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: onSurface.withAlpha(175),
-                                fontFamily: 'monospace',
-                                height: 1.45,
-                              ),
-                            ),
+                      if (event.differences.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        if (event.mergedCreation)
+                          const Padding(
+                            padding: EdgeInsets.only(bottom: 12),
+                            child: Text('Автор и время относятся к созданию. Для последующих правок эти данные не сохранились.'),
                           ),
+                        IosGroupedSection(
+                          header: 'Изменения',
+                          dividerIndent: 16,
+                          children: [for (final field in event.differences) _JournalFieldRow(field)],
+                        ),
+                      ] else if (extra != null || log.actionType == 'update') ...[
+                        const SizedBox(height: 14),
+                        Text(extra ?? 'В этой записи нет сравнения значений до и после изменения.'),
+                      ],
+                      if (event.context.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        IosGroupedSection(
+                          header: switch (log.actionType) {
+                            'create' => 'Данные при создании',
+                            'delete' => 'Данные при удалении',
+                            _ => 'Данные записи',
+                          },
+                          dividerIndent: 16,
+                          children: [for (final field in event.context) _JournalFieldRow(field)],
                         ),
                       ],
                     ],
@@ -971,13 +998,41 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
       },
     ).whenComplete(() => _details = null);
   }
+}
 
-  String _formatChanges(Map<String, dynamic> changes) {
-    final buf = StringBuffer();
-    changes.forEach((key, value) {
-      buf.writeln('$key: $value');
-    });
-    return buf.toString().trimRight();
+class _JournalFieldRow extends StatelessWidget {
+  const _JournalFieldRow(this.field);
+
+  final JournalField field;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurface;
+    Widget value(String prefix, String text, Color labelColor) => Padding(
+      padding: const EdgeInsets.only(top: 5),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (prefix.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Text(prefix, style: TextStyle(fontSize: 14, color: labelColor)),
+            ),
+          Expanded(child: Text(text, style: TextStyle(fontSize: 14, color: color))),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(field.label, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+          if (field.before != null) value('Было', field.before!, color.withAlpha(165)),
+          value(field.before == null ? '' : 'Стало', field.value, AppTheme.accent(context)),
+        ],
+      ),
+    );
   }
 }
 

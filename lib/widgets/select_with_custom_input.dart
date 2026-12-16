@@ -53,6 +53,7 @@ class SelectWithCustomInput extends StatefulWidget {
 
   /// Поле только для чтения: статус обработки от портала править нельзя.
   final bool readOnly;
+  final bool allowCustom;
 
   const SelectWithCustomInput({
     super.key,
@@ -65,6 +66,7 @@ class SelectWithCustomInput extends StatefulWidget {
     this.unit,
     this.multiple = false,
     this.readOnly = false,
+    this.allowCustom = true,
   });
 
   @override
@@ -168,7 +170,7 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
                   child: Icon(Icons.help_outline,
                       size: 15, color: scheme.onSurface.withValues(alpha: 0.4)),
                 ),
-              if (_manual && !widget.readOnly && widget.values.isNotEmpty)
+              if (_manual && widget.allowCustom && !widget.readOnly && widget.values.isNotEmpty)
                 TextButton.icon(
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -183,7 +185,10 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
             ],
           ),
           const SizedBox(height: 4),
-          if (_manual) _buildManualField() else _buildPickerField(value, scheme),
+          if (_manual && widget.allowCustom) _buildManualField() else _buildPickerField(value, scheme),
+          if (!widget.allowCustom && _isCustom(value))
+            Text('Значение вне справочника ГИС. Выберите значение из списка.',
+                style: TextStyle(color: scheme.error)),
         ],
       ),
     );
@@ -256,6 +261,7 @@ class _SelectWithCustomInputState extends State<SelectWithCustomInput> {
             ? splitMulti(widget.value).toSet()
             : {if ((widget.value ?? '').isNotEmpty) widget.value!.trim()},
         multiple: widget.multiple,
+        allowCustom: widget.allowCustom,
         emptyLabel: widget.emptyLabel,
       ),
     );
@@ -292,6 +298,7 @@ class _ValuePickerSheet extends StatefulWidget {
   final List<String> values;
   final Set<String> selected;
   final bool multiple;
+  final bool allowCustom;
   final String emptyLabel;
 
   const _ValuePickerSheet({
@@ -299,6 +306,7 @@ class _ValuePickerSheet extends StatefulWidget {
     required this.values,
     required this.selected,
     required this.multiple,
+    required this.allowCustom,
     required this.emptyLabel,
   });
 
@@ -314,7 +322,7 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
   @override
   void initState() {
     super.initState();
-    _selected = {...widget.selected};
+    _selected = widget.allowCustom ? {...widget.selected} : widget.selected.where(widget.values.contains).toSet();
   }
 
   @override
@@ -450,8 +458,8 @@ class _ValuePickerSheetState extends State<_ValuePickerSheet> {
                         child: const Text('Очистить'),
                       ),
                     ),
-                  if (widget.multiple) const SizedBox(width: 8),
-                  Expanded(
+                  if (widget.multiple && widget.allowCustom) const SizedBox(width: 8),
+                  if (widget.allowCustom) Expanded(
                     child: FilledButton.tonalIcon(
                       icon: const Icon(Icons.edit_rounded, size: 18),
                       label: const Text('Свой вариант'),

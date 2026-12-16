@@ -19,7 +19,9 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/heating_network_styles.dart';
+import '../widgets/ai_report_sheet.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/month_year_picker_dialog.dart';
 
 final emergencySegmentsAnalyticsProvider =
     FutureProvider.autoDispose.family<List<EmergencySegmentAnalyticsModel>, int>((ref, years) async {
@@ -368,17 +370,74 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       );
 
   Future<void> _pickRange() async {
-    final now = DateTime.now();
+    final now = _today;
     final picked = await showDateRangePicker(
       context: context,
       firstDate: DateTime(2020),
       lastDate: DateTime(now.year + 1, 12, 31),
-      initialDateRange: _range ??
-          DateTimeRange(start: now.subtract(const Duration(days: 7)), end: now),
+      currentDate: now,
+      initialDateRange:
+          _range ??
+          DateTimeRange(
+            start: DateTime(now.year, now.month, now.day - 7),
+            end: now,
+          ),
       helpText: 'Период отчёта',
       saveText: 'Выбрать',
     );
-    if (picked != null) setState(() => _range = picked);
+    if (mounted && picked != null) setState(() => _range = picked);
+  }
+
+  // Календарные границы для отчёта задаются по Москве, независимо от
+  // часового пояса устройства. Даты смен уже получены с сервера.
+  DateTime get _today {
+    final now = DateTime.now().toUtc().add(const Duration(hours: 3));
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  Future<void> _pickMonth() async {
+    final today = _today;
+    final month = await showMonthYearPickerDialog(
+      context: context,
+      initialDate: _range?.start ?? today,
+      currentDate: today,
+      lastYear: today.year,
+      title: 'Месяц отчёта по инцидентам',
+    );
+    if (!mounted || month == null) return;
+    if (month.isAfter(today)) {
+      _toast('Выберите текущий или прошедший месяц', AppTheme.orange(context));
+      return;
+    }
+    setState(() {
+      _range = DateTimeRange(
+        start: month,
+        end: DateTime(month.year, month.month + 1, 0),
+      );
+    });
+  }
+
+  bool _isFullMonth(DateTimeRange range) =>
+      range.start.day == 1 &&
+      DateUtils.isSameMonth(range.start, range.end) &&
+      range.end.day ==
+          DateUtils.getDaysInMonth(range.end.year, range.end.month);
+
+  Future<void> _aiPeriod(DateTimeRange range) async {
+    if (range.start.isAfter(_today)) {
+      _toast('Период ещё не начался', AppTheme.orange(context));
+      return;
+    }
+    final start = range.start;
+    final end = range.end;
+    final month = _isFullMonth(range);
+    await showAiReport(
+      context,
+      kind: month ? 'month' : 'period',
+      dateFrom: start.toIso8601String().substring(0, 10),
+      dateTo: month ? null : end.toIso8601String().substring(0, 10),
+      status: _statusFilter,
+    );
   }
 
   void _toast(String text, Color color) {
@@ -454,7 +513,16 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                 children: [
                   if (current != null) _currentShiftCard(current, cs),
                   const SizedBox(height: 22),
+                  const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                  _periodCard(cs),
+                  const SizedBox(height: 22),
                   const IosSectionHeader('Прошлые смены', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
+                  if (current != null)
+                    TextButton.icon(
+                      onPressed: _busy ? null : () => _pickAiShift(current),
+                      icon: const Icon(Icons.calendar_today_rounded, size: 18),
+                      label: const Text('ИИ-отчёт по дате смены'),
+                    ),
                   if (past.isEmpty)
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -463,9 +531,6 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                     )
                   else
                     ...past.map((s) => _shiftTile(s, cs)),
-                  const SizedBox(height: 22),
-                  const IosSectionHeader('Отчёт за период', padding: EdgeInsets.fromLTRB(4, 0, 4, 8)),
-                  _periodCard(cs),
                   if (ref.watch(currentOrganizationFunctionProvider).hasRso &&
                       (!ref.watch(permissionStateProvider).isLoaded ||
                           ref.watch(permissionStateProvider).hasPermission(PermissionKey.heatingNetworkRead) ||
@@ -577,6 +642,15 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
               label: const Text('Краткий отчёт на лист'),
             ),
           ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: _busy ? null : () => _aiShift(s.shiftDate),
+              icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+              label: const Text('ИИ-отчёт за дежурство'),
+            ),
+          ),
           const SizedBox(height: 10),
           _staffPickers(cs),
         ],
@@ -678,62 +752,114 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
         ],
       );
 
+  Future<void> _aiShift(String date) {
+    return showAiReport(context, kind: 'shift', dateFrom: date);
+  }
+
+  // В карточках доступны только последние 14 смен.
+  Future<void> _pickAiShift(ShiftInfo current) async {
+    final last = DateTime.tryParse(current.shiftDate);
+    if (last == null || last.year < 2020) {
+      _toast(
+        'Обновите список смен и повторите выбор',
+        AppTheme.orange(context),
+      );
+      return;
+    }
+    final date = await showDatePicker(
+      context: context,
+      firstDate: DateTime(2020),
+      lastDate: last,
+      initialDate: last,
+      currentDate: _today,
+      helpText: 'Дата начала смены в 12:00 МСК',
+    );
+    if (!mounted || date == null) return;
+    await _aiShift(date.toIso8601String().substring(0, 10));
+  }
+
   Widget _shiftTile(ShiftInfo s, ColorScheme cs) {
     final empty = s.total == 0;
+    final compact =
+        MediaQuery.sizeOf(context).width < 490 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18;
+    final actions = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton.icon(
+          icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+          label: const Text('ИИ-отчёт'),
+          onPressed: _busy ? null : () => _aiShift(s.shiftDate),
+        ),
+        IconButton(
+          icon: const Icon(Icons.table_rows_outlined, size: 17),
+          tooltip: 'Краткий отчёт',
+          onPressed: _busy
+              ? null
+              : () => _exportShift(
+                  shiftDate: s.shiftDate,
+                  label: 'Краткий отчёт о дежурстве',
+                  compact: true,
+                ),
+        ),
+        IconButton(
+          icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+          tooltip: 'Полный отчёт PDF',
+          onPressed: _busy
+              ? null
+              : () => _exportShift(
+                  shiftDate: s.shiftDate,
+                  label: 'Отчёт о дежурстве',
+                ),
+        ),
+      ],
+    );
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        dense: true,
-        onTap: _busy ? null : () => _preview(shiftDate: s.shiftDate),
-        leading: IosSquircleIcon(
-          icon: empty ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded,
-          color: empty ? AppTheme.green(context) : AppTheme.orange(context),
-          size: 30,
-        ),
-        title: Text(s.label, style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500)),
-        subtitle: Text(
-          empty
-              ? 'инцидентов не было'
-              : (ref.watch(currentOrganizationFunctionProvider).hasRso
-                  ? 'инцидентов ${s.total} · аварий ${s.boilerFailures} · '
-                      'домов ${s.housesAffected}'
-                      '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'
-                  : 'инцидентов ${s.total} · домов ${s.housesAffected}'
-                      '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'),
-          style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(150)),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Краткая форма доступна и для прошлых смен: отчёт за
-            // вчерашнее дежурство нужен так же часто.
-            IconButton(
-              icon: const Icon(Icons.table_rows_outlined, size: 17),
-              tooltip: 'Краткий отчёт',
-              onPressed: _busy
-                  ? null
-                  : () => _exportShift(
-                        shiftDate: s.shiftDate,
-                        label: 'Краткий отчёт о дежурстве',
-                        compact: true,
-                      ),
+      child: Column(
+        children: [
+          ListTile(
+            dense: true,
+            onTap: _busy ? null : () => _preview(shiftDate: s.shiftDate),
+            leading: IosSquircleIcon(
+              icon: empty
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.warning_amber_rounded,
+              color: empty ? AppTheme.green(context) : AppTheme.orange(context),
+              size: 30,
             ),
-            IconButton(
-              icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-              tooltip: 'Полный отчёт PDF',
-              onPressed: _busy
-                  ? null
-                  : () => _exportShift(
-                      shiftDate: s.shiftDate, label: 'Отчёт о дежурстве'),
+            title: Text(
+              s.label,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w500,
+              ),
             ),
-          ],
-        ),
+            subtitle: Text(
+              empty
+                  ? 'инцидентов не было'
+                  : (ref.watch(currentOrganizationFunctionProvider).hasRso
+                        ? 'инцидентов ${s.total} · аварий ${s.boilerFailures} · '
+                              'домов ${s.housesAffected}'
+                              '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'
+                        : 'инцидентов ${s.total} · домов ${s.housesAffected}'
+                              '${s.stillActive > 0 ? " · не закрыто ${s.stillActive}" : ""}'),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: cs.onSurface.withAlpha(150),
+              ),
+            ),
+            trailing: compact ? null : actions,
+          ),
+          if (compact) actions,
+        ],
       ),
     );
   }
 
   Widget _periodCard(ColorScheme cs) {
     final range = _range;
+    final month = range != null && _isFullMonth(range);
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -763,6 +889,13 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                   Icon(Icons.chevron_right_rounded, color: cs.onSurface.withAlpha(90)),
                 ],
               ),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _busy ? null : _pickMonth,
+            icon: const Icon(Icons.calendar_month_rounded, size: 18),
+            label: Text(
+              month ? formatMonthYearRu(range.start) : 'Выбрать месяц',
             ),
           ),
           const Divider(height: 18),
@@ -800,6 +933,15 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: _busy || range == null ? null : () => _aiPeriod(range),
+              icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+              label: Text(month ? 'ИИ-отчёт за месяц' : 'ИИ-отчёт за период'),
+            ),
           ),
         ],
       ),

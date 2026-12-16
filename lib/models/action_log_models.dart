@@ -3,6 +3,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import '../utils/app_theme.dart';
 
 class ActionLogEntry {
@@ -14,9 +15,11 @@ class ActionLogEntry {
   final dynamic entityId;    // int or String (UUID for management_company)
   final Map<String, dynamic>? changes;
   final Map<String, dynamic>? entityData;
-  final DateTime timestamp;
+  final DateTime? timestamp;
   final String? deviceId;
   final String? message;
+  final String? messageDetails;
+  final Map<String, String> fieldLabels;
   final String? scope;
   final String? screen;
   final String? type;
@@ -34,11 +37,41 @@ class ActionLogEntry {
     required this.timestamp,
     this.deviceId,
     this.message,
+    this.messageDetails,
+    this.fieldLabels = const {},
     this.scope,
     this.screen,
     this.type,
     this.userName,
   });
+
+  // Сервер передаёт смещение UTC. У старых локальных записей без
+  // смещения сохраняем исходное время, как в финансовом аудите.
+  static DateTime? parseTimestamp(Object? value) {
+    return DateTime.tryParse(value?.toString().trim() ?? '');
+  }
+
+  static String? automaticAuthor(
+    String entityType,
+    Map? changes,
+  ) {
+    if (entityType != 'incident') return null;
+    final data = changes ?? const {};
+    if ('${data['source']}'.startsWith('whatsapp_group_bot')) {
+      return 'Бот WhatsApp';
+    }
+    if (data['automated'] == true ||
+        data['auto_resolved'] == true ||
+        (data['activated'] == true && data['start_push_sent'] == true)) {
+      return 'Система (расписание)';
+    }
+    return null;
+  }
+
+  String formattedTime([String pattern = 'dd.MM.yyyy HH:mm:ss']) {
+    final local = timestamp?.toLocal();
+    return local == null ? 'Время не записано' : DateFormat(pattern).format(local);
+  }
 
   factory ActionLogEntry.fromJson(Map<String, dynamic> json) {
     return ActionLogEntry(
@@ -48,17 +81,21 @@ class ActionLogEntry {
       actionType: json['action_type'] as String? ?? '',
       entityType: json['entity_type'] as String? ?? '',
       entityId: json['entity_id'],
-      changes: json['changes'] != null ? Map<String, dynamic>.from(json['changes'] as Map) : null,
-      entityData: json['entity_data'] != null ? Map<String, dynamic>.from(json['entity_data'] as Map) : null,
-      timestamp: json['timestamp'] != null
-          ? DateTime.parse(json['timestamp'] as String)
-          : DateTime.now(),
+      changes: json['changes'] is Map ? Map<String, dynamic>.from(json['changes']) : null,
+      entityData: json['entity_data'] is Map ? Map<String, dynamic>.from(json['entity_data']) : null,
+      timestamp: parseTimestamp(json['timestamp']),
       deviceId: json['device_id'] as String?,
-      message: json['message'] as String?,
-      scope: json['scope'] as String?,
-      screen: json['screen'] as String?,
-      type: json['type'] as String?,
-      userName: json['user_name'] as String?,
+      message: json['message'] is String ? json['message'] : null,
+      messageDetails: json['message_details'] is String ? json['message_details'] : null,
+      fieldLabels: json['field_labels'] is Map
+          ? Map<String, String>.from(json['field_labels'])
+          : const {},
+      scope: json['scope'] is String ? json['scope'] : null,
+      screen: json['screen'] is String ? json['screen'] : null,
+      type: json['type'] is String ? json['type'] : null,
+      userName: json['user_name']?.toString().trim().isNotEmpty == true
+          ? json['user_name'].toString()
+          : json['actor_name']?.toString(),
     );
   }
 
@@ -66,7 +103,7 @@ class ActionLogEntry {
   String get displayDescription {
     if (message != null && message!.isNotEmpty) return message!;
 
-    return '$actionLabel $entityLabel #$entityId';
+    return '$actionLabel $entityLabel${entityId == null || entityId == 0 ? '' : ' #$entityId'}';
   }
 
   String get actionLabel {
@@ -74,6 +111,14 @@ class ActionLogEntry {
       case 'create': return 'Создание';
       case 'update': return 'Обновление';
       case 'delete': return 'Удаление';
+      case 'self_delete': return 'Удаление своего профиля';
+      case 'block': return 'Блокировка';
+      case 'unblock': return 'Разблокировка';
+      case 'activate': return 'Активация';
+      case 'deactivate': return 'Деактивация';
+      case 'stop': return 'Остановка';
+      case 'extend': return 'Продление';
+      case 'report': return 'Жалоба';
       case 'login':  return 'Вход';
       case 'logout': return 'Выход';
       case 'payment': return 'Оплата';
@@ -150,6 +195,23 @@ class ActionLogEntry {
       case 'legal_case': return 'судебного дела';
       case 'receipt_reconcile': return 'сверки по чеку';
       case 'incident_photo': return 'фото инцидента';
+      case 'incident_comment': return 'комментария к инциденту';
+      case 'incident_attachment': return 'вложения инцидента';
+      case 'incident_equipment_defect': return 'дефекта оборудования';
+      case 'resident_announcement': return 'объявления жильцам';
+      case 'resident': return 'жильца';
+      case 'resident_profile': return 'досье жильца';
+      case 'resident_document': return 'документа жильца';
+      case 'house_document': return 'документа дома';
+      case 'user_permission': return 'прав пользователя';
+      case 'network_node': return 'узла теплосети';
+      case 'pipe_segment': return 'участка теплотрассы';
+      case 'pipe_inspection': return 'проверки теплотрассы';
+      case 'boiler_equipment_unit': return 'котла';
+      case 'equipment_component': return 'детали оборудования';
+      case 'equipment_document': return 'документа оборудования';
+      case 'equipment_change_log': return 'записи о замене';
+      case 'organization': return 'организации';
       case 'saved_location_photo': return 'фото дома';
       case 'boiler_house_photo': return 'фото котельной';
       default: return entityType;
@@ -326,5 +388,7 @@ class ActionLogUser {
     );
   }
 
-  String get displayName => fullName ?? username;
+  String get displayName => fullName?.trim().isNotEmpty == true
+      ? fullName!.trim()
+      : username.trim();
 }

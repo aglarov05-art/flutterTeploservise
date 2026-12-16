@@ -53,8 +53,9 @@ class BulkField {
       if (value == null || !value.isFinite || value < 0) {
         throw FormatException('«$label» — введите число от 0');
       }
-      if (key == 'gis_payment_share' && value > 100) {
-        throw FormatException('«$label» — введите число от 0 до 100');
+      if (key == 'gis_payment_share' &&
+          (value < 1 || value > 100 || value != value.truncateToDouble())) {
+        throw FormatException('«$label» — введите целое число от 1 до 100');
       }
       return value;
     }

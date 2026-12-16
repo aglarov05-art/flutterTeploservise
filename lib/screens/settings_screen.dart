@@ -1902,7 +1902,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (kIsWeb)
         _webDownloads(hostContext, r),
 
-      if (NativeUpdatePanel.supported)
+      if (NativeUpdatePanel.enabled(r))
         SettingsCategory(
           id: 'app_updates',
           title: 'Обновление приложения',
@@ -1920,7 +1920,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 subtitle: 'Проверить версию и установить обновление',
                 icon: Icons.system_update_alt_rounded,
                 iconColor: Colors.blue,
-                keywords: const ['версия', 'установка', 'обновления', 'android', 'windows'],
+                keywords: const ['версия', 'установка', 'обновления', 'android', 'windows', 'ios', 'iphone'],
                 customBuilder: (_) => const NativeUpdatePanel(),
               ),
             ]),

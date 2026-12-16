@@ -93,6 +93,10 @@ class RealtimeDomainEvent {
   final int? organizationId;
   final int? userId;
   final String? actorName;
+  // Время записи журнала отличается от версии объекта и от времени приёма.
+  final String? loggedAt;
+  final String? message;
+  final String? messageDetails;
   final String? updatedAt;
   final String? deviceId;
   final int? actionLogId;
@@ -114,6 +118,9 @@ class RealtimeDomainEvent {
     this.organizationId,
     this.userId,
     this.actorName,
+    this.loggedAt,
+    this.message,
+    this.messageDetails,
     this.updatedAt,
     this.deviceId,
     this.actionLogId,
@@ -227,7 +234,14 @@ class RealtimeDomainEvent {
       affectedScopes: affectedScopes,
       organizationId: orgId,
       userId: _toInt(raw['user_id']),
-      actorName: raw['actor_name']?.toString(),
+      // У записи журнала user_name хранит ФИО на момент действия,
+      // actor_name в уведомлении может быть сокращённым.
+      actorName: raw['user_name']?.toString().trim().isNotEmpty == true
+          ? raw['user_name'].toString()
+          : raw['actor_name']?.toString(),
+      loggedAt: raw['timestamp']?.toString(),
+      message: raw['message'] is String ? raw['message'] : null,
+      messageDetails: raw['message_details'] is String ? raw['message_details'] : null,
       updatedAt: updatedAt,
       deviceId: raw['device_id']?.toString(),
       actionLogId: _toInt(raw['action_log_id']) ?? _toInt(raw['id']),

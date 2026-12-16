@@ -86,14 +86,27 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
   int _request = 0;
   late Map<String, dynamic> _document = widget.initialDocument;
 
-  bool get _isDebtDoc => widget.pdType == 'Долговой';
+  bool get _isDebtDoc =>
+      (_document['gis_pd_type'] ?? widget.pdType) == 'Долговой';
 
-  List<String> get _kinds => [
-        'penalties',
-        if (_isDebtDoc) 'debts',
-        'energy',
-        'requisites',
-      ];
+  Map<String, String> get _debtServices {
+    final services = _document['gis_debt_services'];
+    return services is Map && services.isNotEmpty
+        ? Map<String, String>.from(services)
+        : _services;
+  }
+
+  bool _allowed(String kind) => switch (kind) {
+        'debts' => _isDebtDoc,
+        'penalties' => !_isDebtDoc,
+        'energy' => !_isDebtDoc && _document['gis_energy_allowed'] == true,
+        'requisites' => true,
+        _ => false,
+      };
+
+  // Старые несовместимые записи должны оставаться доступными для удаления.
+  Iterable<String> get _kinds => _titles.keys.where(
+      (kind) => _allowed(kind) || (_rows[kind]?.isNotEmpty ?? false));
 
   static const _titles = {
     'penalties': 'Неустойки и судебные расходы',
@@ -190,15 +203,16 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     var document = _document;
     Future<void> loadDocument() async {
       try {
-        document = await service.getPdDocument(widget.documentId);
+        document = {...document, ...await service.getPdDocument(widget.documentId)};
       } catch (_) {
         // При потере связи оставляем последнюю версию из карточки ПД.
       }
     }
     await Future.wait([
-      ..._kinds.map(loadKind),
+      ..._titles.keys.map(loadKind),
       if (!ref.read(isOfflineProvider) &&
           (request > 1 || !document.containsKey(_reasonKey) ||
+              !document.containsKey('gis_energy_allowed') ||
               serverVersionOf(document) == null))
         loadDocument(),
     ]);
@@ -298,9 +312,8 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
-                          _reasonCard(canEdit && !offline, offline),
-                          if (!_isDebtDoc)
-                            IosGlassCard(
+                          if (!_isDebtDoc) _reasonCard(canEdit && !offline, offline),
+                          IosGlassCard(
                               tintColor: AppTheme.accent(context),
                               margin: const EdgeInsets.only(bottom: 16),
                               padding: const EdgeInsets.all(14),
@@ -314,8 +327,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Text(
-                                      'Раздел «Задолженность по периодам» доступен '
-                                      'только для документа с типом «Долговой».',
+                                      _isDebtDoc
+                                          ? 'Долговой ПД принимает задолженность за 36 предыдущих месяцев. '
+                                            'Пени и составляющие стоимости электроэнергии не выгружаются.'
+                                          : 'ДПД доступен для долгового документа. '
+                                            'Составляющие стоимости электроэнергии доступны для ЛС РСО '
+                                            'с начислениями за электроснабжение.',
                                       style: TextStyle(
                                         fontSize: 13,
                                         height: 1.35,
@@ -328,6 +345,17 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                             ),
                           for (final kind in _kinds) ...[
                             _header(kind),
+                            const SizedBox(height: 8),
+                            if (!_allowed(kind))
+                              Text('Эти записи несовместимы с ПД. Удалите их перед выгрузкой.',
+                                  style: TextStyle(color: AppTheme.red(context))),
+                            if (kind == 'requisites')
+                              Text(_isDebtDoc
+                                  ? 'Если получателей несколько, укажите номер реквизита в каждой строке ДПД.'
+                                  : 'При нескольких получателях укажите номер реквизита для каждой '
+                                    'неустойки и взноса. Приложение может направить текущие услуги '
+                                    'одному получателю. Для передачи долга или аванса по нескольким '
+                                    'реквизитам нужна форма 13.1.0.1 или новее.'),
                             const SizedBox(height: 8),
                             if (_missing.containsKey(kind))
                               Padding(
@@ -350,7 +378,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                             else
                               ...(_rows[kind] ?? [])
                                   .map((r) => _tile(kind, r, canEdit: canEdit, offline: offline)),
-                            if (canEdit && !_missing.containsKey(kind))
+                            if (canEdit && _allowed(kind) && !_missing.containsKey(kind))
                               Padding(
                                 padding: const EdgeInsets.only(top: 4, bottom: 18),
                                 child: Align(
@@ -410,7 +438,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     if (!mounted || saved == null) return;
     setState(() {
       ++_request;
-      _document = saved;
+      _document = {..._document, ...saved};
     });
     _toast('Основание перерасчёта сохранено');
     await _load(silent: true);
@@ -451,6 +479,10 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
       if (period.length >= 2) subtitle.add('${period[1]}.${period[0]}');
     }
     if (kind == 'requisites') {
+      if (_document['gis_has_capital'] == true &&
+          row.data['number'] == _document['gis_capital_requisite']) {
+        subtitle.add('Взнос на капитальный ремонт');
+      }
       if ((row.data['bik'] ?? '').toString().isNotEmpty) {
         subtitle.add('БИК ${row.data['bik']}');
       }
@@ -458,15 +490,18 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
         subtitle.add('счёт ${row.data['account_number']}');
       }
     }
+    if (row.data['requisite_number'] != null) {
+      subtitle.add('Реквизит ${row.data['requisite_number']}');
+    }
     final pending = row.data['_local_pending'] == true;
     if (pending) subtitle.add('Ожидает отправки');
     final title = kind == 'debts'
-        ? (_services[row.title] ?? row.title)
+        ? (_debtServices[row.title] ?? row.title)
         : row.title;
 
     return IosGlassCard(
       margin: const EdgeInsets.only(bottom: 8),
-      onTap: canEdit ? () => _edit(kind, row) : null,
+      onTap: canEdit && _allowed(kind) ? () => _edit(kind, row) : null,
       padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
       child: Row(
         children: [
@@ -506,7 +541,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               ),
             ),
           ],
-          if (canEdit)
+          if (canEdit && (_allowed(kind) || (!offline && !pending && (row.id ?? 0) > 0)))
             PopupMenuButton<String>(
               icon: Icon(Icons.more_horiz_rounded, color: cs.onSurface.withAlpha(150)),
               onSelected: (value) {
@@ -514,7 +549,8 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                 if (value == 'delete') _delete(kind, row);
               },
               itemBuilder: (_) => [
-                const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+                if (_allowed(kind))
+                  const PopupMenuItem(value: 'edit', child: Text('Изменить')),
                 if (!offline && !pending && (row.id ?? 0) > 0)
                   const PopupMenuItem(value: 'delete', child: Text('Удалить')),
               ],
@@ -532,15 +568,73 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
     final requisite = TextEditingController(
         text: '${row?.data['requisite_number'] ?? ''}');
     final number = TextEditingController(text: '${row?.data['number'] ?? ''}');
+    final hasCapital = _document['gis_has_capital'] == true;
+    var forCapital = row != null && row.data['number'] == _document['gis_capital_requisite'];
     final bik = TextEditingController(text: '${row?.data['bik'] ?? ''}');
     final account =
         TextEditingController(text: '${row?.data['account_number'] ?? ''}');
     var penaltyKind = '${row?.data['kind'] ?? _penaltyKinds.first}';
     var energyName = '${row?.data['name'] ?? _energyNames.first}';
-    var service = '${row?.data['service'] ?? 'heating'}';
+    final services = _debtServices;
+    var service = '${row?.data['service'] ?? services.keys.first}';
     DateTime? period = row?.data['period_date'] == null
         ? null
         : DateTime.tryParse('${row!.data['period_date']}');
+
+    final month = DateTime.tryParse('${_document['period_date']}');
+    String? error;
+    String? validate() {
+      if (!_allowed(kind)) return 'Эта запись несовместима с ПД';
+      if (kind == 'penalties') {
+        if (!_penaltyKinds.contains(penaltyKind)) return 'Выберите вид начисления';
+        if (reason.text.trim().isEmpty) return 'Укажите основание начислений';
+        if (reason.text.trim().runes.length > 1000) {
+          return 'Основание начислений не должно превышать 1000 символов';
+        }
+      }
+      if (kind == 'debts') {
+        if (!services.containsKey(service)) return 'Выберите услугу ДПД';
+        if (period == null) return 'Укажите период задолженности';
+        if (month == null) return 'Обновите документ для проверки расчётного месяца';
+        final months = (month.year - period!.year) * 12 + month.month - period!.month;
+        if (months < 1 || months > 36) {
+          return 'Выберите один из 36 месяцев до расчётного месяца ПД';
+        }
+      }
+      if (kind == 'energy' && !_energyNames.contains(energyName)) {
+        return 'Выберите составляющую стоимости ЭЭ';
+      }
+      if (kind == 'requisites') {
+        if (number.text.trim().isEmpty) return 'Укажите номер реквизита';
+        if (number.text.trim().runes.length > 255) return 'Номер реквизита слишком длинный';
+        if ((_rows['requisites'] ?? []).any(
+            (r) => r.id != row?.id && r.data['number'] == number.text.trim())) {
+          return 'Номер реквизита уже используется в этом ПД';
+        }
+        if (bik.text.trim().isEmpty != account.text.trim().isEmpty) {
+          return 'Заполните БИК и расчётный счёт вместе или оставьте оба поля пустыми';
+        }
+        if (bik.text.trim().isNotEmpty && !RegExp(r'^[0-9]{9}$').hasMatch(bik.text.trim())) {
+          return 'БИК должен содержать 9 цифр';
+        }
+        if (account.text.trim().isNotEmpty && !RegExp(r'^[0-9]{20}$').hasMatch(account.text.trim())) {
+          return 'Расчётный счёт должен содержать 20 цифр';
+        }
+      }
+      if ((kind == 'penalties' || kind == 'debts') &&
+          (_rows['requisites']?.length ?? 0) > 1 && requisite.text.trim().isEmpty) {
+        return 'При нескольких реквизитах укажите номер получателя';
+      }
+      if (requisite.text.trim().isNotEmpty &&
+          !(_rows['requisites'] ?? []).any((r) => r.data['number'] == requisite.text.trim())) {
+        return 'Реквизит с таким номером не найден в этом ПД';
+      }
+      if (amount.text.trim().isEmpty) return 'Укажите сумму';
+      if (!RegExp(r'^-?[0-9]{1,8}(?:[.,][0-9]{1,2})?$').hasMatch(amount.text.trim())) {
+        return 'Укажите сумму с точностью до копеек, до 8 цифр до запятой';
+      }
+      return null;
+    }
 
     final saved = await showDialog<bool>(
       context: context,
@@ -557,7 +651,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
               children: [
                 if (kind == 'penalties') ...[
                   DropdownButtonFormField<String>(
-                    initialValue: penaltyKind,
+                    initialValue: _penaltyKinds.contains(penaltyKind) ? penaltyKind : null,
                     isExpanded: true,
                     decoration:
                         const InputDecoration(labelText: 'Вид начисления *'),
@@ -572,16 +666,16 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     controller: reason,
                     maxLines: 2,
                     decoration: const InputDecoration(
-                        labelText: 'Основания начислений'),
+                        labelText: 'Основания начислений *'),
                   ),
                 ],
                 if (kind == 'debts') ...[
                   DropdownButtonFormField<String>(
-                    initialValue: service,
+                    initialValue: services.containsKey(service) ? service : null,
                     isExpanded: true,
                     decoration: const InputDecoration(labelText: 'Услуга *'),
                     items: [
-                      for (final e in _services.entries)
+                      for (final e in services.entries)
                         DropdownMenuItem(value: e.key, child: Text(e.value)),
                     ],
                     onChanged: (v) => setDialog(() => service = v!),
@@ -599,7 +693,8 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     onTap: () async {
                       final picked = await showMonthYearPickerDialog(
                         context: ctx,
-                        initialDate: period ?? DateTime.now(),
+                        initialDate: period ?? (month == null
+                            ? DateTime.now() : DateTime(month.year, month.month - 1)),
                         firstYear: 2000,
                         lastYear: 2100,
                         title: 'Период задолженности',
@@ -614,7 +709,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                 ],
                 if (kind == 'energy')
                   DropdownButtonFormField<String>(
-                    initialValue: energyName,
+                    initialValue: _energyNames.contains(energyName) ? energyName : null,
                     isExpanded: true,
                     decoration: const InputDecoration(
                         labelText: 'Наименование составляющей *'),
@@ -633,7 +728,8 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     controller: number,
                     decoration: const InputDecoration(
                       labelText: 'Номер реквизита *',
-                      helperText: 'По нему услуги связываются со счётом',
+                      helperText: 'БИК и счёт по умолчанию берутся у организации',
+                      helperMaxLines: 2,
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -647,6 +743,13 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                     decoration:
                         const InputDecoration(labelText: 'Расчётный счёт'),
                   ),
+                  if (hasCapital)
+                    CheckboxListTile(
+                      value: forCapital,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Получатель взноса на капитальный ремонт'),
+                      onChanged: (value) => setDialog(() => forCapital = value == true),
+                    ),
                 ],
                 const SizedBox(height: 10),
                 TextField(
@@ -655,7 +758,7 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: InputDecoration(
                     labelText: kind == 'requisites'
-                        ? 'Сумма к оплате, ₽'
+                        ? 'Сумма к оплате, ₽ *'
                         : 'Сумма, ₽ *',
                   ),
                 ),
@@ -664,9 +767,13 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                   TextField(
                     controller: requisite,
                     decoration: const InputDecoration(
-                        labelText: 'Номер платёжного реквизита'),
+                        labelText: 'Номер платёжного реквизита',
+                        helperText: 'Обязателен при нескольких получателях',
+                        helperMaxLines: 2),
                   ),
                 ],
+                if (error != null)
+                  Text(error!, style: TextStyle(color: AppTheme.red(context))),
               ],
             ),
           ),
@@ -675,7 +782,14 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
                 onPressed: () => Navigator.of(ctx).pop(false),
                 child: const Text('Отмена')),
             FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
+                onPressed: () {
+                  final message = validate();
+                  if (message != null) {
+                    setDialog(() => error = message);
+                    return;
+                  }
+                  Navigator.of(ctx).pop(true);
+                },
                 child: const Text('Сохранить')),
           ],
         ),
@@ -688,24 +802,12 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
       return;
     }
 
-    final value = double.tryParse(amount.text.replaceAll(',', '.'));
-    if (kind == 'debts' && period == null) {
-      _toast('Укажите период задолженности', error: true);
-      return;
-    }
-    if (kind == 'requisites' && number.text.trim().isEmpty) {
-      _toast('Укажите номер реквизита', error: true);
-      return;
-    }
-    if (kind != 'requisites' && value == null) {
-      _toast('Укажите сумму', error: true);
-      return;
-    }
-
+    final value = double.parse(amount.text.trim().replaceAll(',', '.'));
+    String? optional(String raw) => raw.trim().isEmpty ? null : raw.trim();
     final data = <String, dynamic>{
       if (kind == 'penalties') ...{
         'kind': penaltyKind,
-        if (reason.text.trim().isNotEmpty) 'reason': reason.text.trim(),
+        'reason': reason.text.trim(),
         'amount': value,
       },
       if (kind == 'debts') ...{
@@ -716,14 +818,13 @@ class _PdExtraScreenState extends ConsumerState<PdExtraScreen>
       if (kind == 'energy') ...{'name': energyName, 'amount': value},
       if (kind == 'requisites') ...{
         'number': number.text.trim(),
-        if (bik.text.trim().isNotEmpty) 'bik': bik.text.trim(),
-        if (account.text.trim().isNotEmpty)
-          'account_number': account.text.trim(),
-        'amount': ?value,
+        if (hasCapital) 'for_capital': forCapital,
+        'bik': optional(bik.text),
+        'account_number': optional(account.text),
+        'amount': value,
       },
       if (kind == 'penalties' || kind == 'debts')
-        if (requisite.text.trim().isNotEmpty)
-          'requisite_number': requisite.text.trim(),
+        'requisite_number': optional(requisite.text),
     };
 
     try {

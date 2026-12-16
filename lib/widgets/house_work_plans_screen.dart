@@ -104,6 +104,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
   bool _autoFilling = false;
   String? _error;
   late int _year;
+  List<int> _templateMonths = [];
   late final LiveConflictController _conflictCtrl;
 
   @override
@@ -201,6 +202,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
           (catalogData['items'] as List).cast<Map<String, dynamic>>();
 
       _buildTree(catalogItems);
+      _templateMonths = (plansData['template_months'] as List?)?.cast<int>() ?? [];
 
       if (_dirty) {
         final version = plansData['updated_at']?.toString();
@@ -331,7 +333,10 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
       final dio = ref.read(dioProvider);
       final resp = await dio.post(
         '/work-plans/${widget.locationId}/auto-fill',
-        data: {'year': _year},
+        data: {
+          'year': _year,
+          if (_templateMonths.isNotEmpty) 'months': _templateMonths,
+        },
       );
       final data = resp.data as Map<String, dynamic>;
       final proposed = (data['items'] as List)
@@ -367,8 +372,10 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
     }
   }
 
-  void _changeYear(int delta) {
+  Future<void> _changeYear(int delta) async {
+    if (_saving || _autoFilling || !await _confirmLeave() || !mounted) return;
     _year += delta;
+    _templateMonths = [];
     _dirty = false;
     _load();
   }
@@ -518,10 +525,10 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
                 ),
               ),
               child: SafeArea(
-                child: IosAdaptiveBody(
-                  maxWidth: 1040,
-                  addDesktopPadding: false,
-                  child: Padding(
+                child: Center(
+                  heightFactor: 1,
+                  child: Container(
+                    constraints: const BoxConstraints(maxWidth: 1040),
                     padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
                     child: Row(
                       children: [
@@ -684,6 +691,7 @@ class _HouseWorkPlansScreenState extends ConsumerState<HouseWorkPlansScreen>
                   key: ValueKey('${item.workUuid}_$_year'),
                   item: item,
                   year: _year,
+                  templateMonths: _templateMonths,
                   onChanged: () => setState(() => _dirty = true),
                   onRemove: () {
                     setState(() {
@@ -849,12 +857,14 @@ class _PlanAutoFillDialog extends StatelessWidget {
 
 /// Карточка одной работы плана с полями ввода по месяцам.
 class _PlanCard extends StatefulWidget {
+  final List<int> templateMonths;
   final _PlanItem item;
   final int year;
   final VoidCallback onChanged;
   final VoidCallback onRemove;
 
   const _PlanCard({
+    required this.templateMonths,
     super.key,
     required this.item,
     required this.year,
@@ -887,8 +897,7 @@ class _PlanCardState extends State<_PlanCard> {
   @override
   void didUpdateWidget(covariant _PlanCard old) {
     super.didUpdateWidget(old);
-    if (old.item.workUuid != widget.item.workUuid ||
-        old.year != widget.year) {
+    if (old.item != widget.item || old.year != widget.year) {
       for (int m = 1; m <= 12; m++) {
         _controllers[m]!.text = widget.item.months[m] ?? '';
       }
@@ -928,6 +937,9 @@ class _PlanCardState extends State<_PlanCard> {
     final cs = Theme.of(context).colorScheme;
     final item = widget.item;
     final filledMonths = item.filledMonthsCount;
+    final excluded = filledMonths > 0 &&
+        widget.templateMonths.isNotEmpty &&
+        !widget.templateMonths.any((m) => item.months[m]?.isNotEmpty == true);
 
     return IosGlassCard(
       onTap: () => setState(() => _expanded = !_expanded),
@@ -1022,6 +1034,11 @@ class _PlanCardState extends State<_PlanCard> {
               ),
             ],
           ),
+          if (excluded)
+            Text(
+              'Работа не попадёт в файл. Заполните хотя бы один месяц периода шаблона.',
+              style: TextStyle(fontSize: 12, color: AppTheme.orange(context)),
+            ),
           if (_expanded) ...[
             const SizedBox(height: 12),
             Divider(
@@ -1055,7 +1072,8 @@ class _PlanCardState extends State<_PlanCard> {
             ),
             const SizedBox(height: 8),
             Text(
-              'Число (0-99) или даты ДД.ММ.ГГГГ через ;',
+              'Число (0-99) или даты ДД.ММ.ГГГГ через ;'
+              '${widget.templateMonths.isNotEmpty && widget.templateMonths.length < 12 ? '\nВыгружаемые месяцы — ${widget.templateMonths.map((m) => _monthNames[m - 1]).join(', ')}' : ''}',
               style: TextStyle(
                 fontSize: 11.5,
                 color: cs.onSurface.withAlpha(120),

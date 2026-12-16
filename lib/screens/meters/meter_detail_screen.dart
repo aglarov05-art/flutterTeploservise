@@ -1054,10 +1054,7 @@ class _MeterDetailScreenState extends ConsumerState<MeterDetailScreen>
           for (int i = 0; i < _logs.length; i++) ...[
             Builder(builder: (_) {
               final entry = _logs[i];
-              final dt = entry.timestamp.toLocal();
-              final stamp =
-                  '${dt.day.toString().padLeft(2, '0')}.${dt.month.toString().padLeft(2, '0')}.${dt.year} '
-                  '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+              final stamp = entry.formattedTime('dd.MM.yyyy HH:mm');
               return Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(

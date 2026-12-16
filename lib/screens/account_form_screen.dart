@@ -18,6 +18,7 @@ import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/gis_validators.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/ru_phone_formatter.dart';
 import '../widgets/account_phone_dialog.dart';
@@ -294,7 +295,23 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
       if (_isEditing) {
         // AccountUpdate сериализуется с includeIfNull: false — поля ГИС,
         // которых нет на этом экране, не затираются.
+        final previous = widget.account!;
         final update = AccountUpdate(
+          clearedFields: {
+            if (_t(_jku) == null && previous.jkuIdentifier != null) 'jku_identifier',
+            if (_t(_els) == null && previous.gisEls != null) 'gis_els',
+            if (_t(_entranceNumber) == null && previous.gisEntranceNumber != null)
+              'gis_entrance_number',
+            if (_t(_premisesNumber) == null && previous.gisPremisesNumber != null)
+              'gis_premises_number',
+            if (_accountType == null && gisAccountTypes.contains(previous.gisAccountType))
+              'gis_account_type',
+            if (_premisesType == null && gisPremisesTypes.contains(previous.gisPremisesType))
+              'gis_premises_type',
+            if (!gisTenantAllowed(_accountType)) 'gis_is_tenant',
+            if (_docType == null && gisDocumentTypes.contains(previous.gisDocType))
+              ...['gis_doc_type', 'gis_doc_series', 'gis_doc_number', 'gis_doc_date'],
+          },
           accountNumber: _t(_number),
           fio: _t(_fio),
           address: _t(_address),
@@ -305,7 +322,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           heatedArea: _d(_heatedArea),
           residentsCount: _i(_residents),
           roomsCount: _i(_rooms),
-          jkuIdentifier: _t(_jku),
+          jkuIdentifier: _t(_jku) == previous.jkuIdentifier
+              ? null : _t(_jku)?.toUpperCase(),
           gisEls: _t(_els),
           cadastralNumber: _t(_cadastral),
           serviceType: _t(_serviceType),
@@ -336,7 +354,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           phone: normalizeRuPhoneForApi(_phone.text),
           email: _t(_email),
           area: _d(_area),
-          jkuIdentifier: _t(_jku),
+          jkuIdentifier: _t(_jku)?.toUpperCase(),
+          gisAccountType: _accountType ?? gisAccountTypes.first,
           serviceType: _t(_serviceType),
           status: _status,
           cadastralNumber: _t(_cadastral),
@@ -631,6 +650,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             _header('Площади и проживающие'),
             _card([
               _field(_area, 'Общая площадь',
+                  validator: (v) => gisAccountAreaError(v, _accountType),
                   icon: Icons.square_foot, iconColor: Colors.blue,
                   suffix: 'м²', number: true),
               _divider(),
@@ -710,6 +730,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             _header('Идентификаторы'),
             _card([
               _field(_jku, 'Идентификатор ЖКУ',
+                  validator: (v) => _isEditing && _t(_jku) == widget.account?.jkuIdentifier
+                      ? null : gisJkuError(v),
                   icon: Icons.qr_code_2, iconColor: Colors.purple,
                   hint: '80РС558347-01',
                   help: 'Присваивает портал ГИС. Можно оставить пустым'),

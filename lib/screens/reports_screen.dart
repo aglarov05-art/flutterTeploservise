@@ -10,6 +10,7 @@ import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/realtime_event_bus.dart';
+import '../widgets/ai_report_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
@@ -327,6 +328,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
                 ),
           title: const FittedBox(fit: BoxFit.scaleDown, child: Text('Реестры и отчёты')),
           actions: [
+            if (!_compact && _lastReportType == null) ...[
+              _aiDebtButton(),
+              const SizedBox(width: 8),
+            ],
             IosCircleIconButton(
               icon: Icons.help_outline_rounded,
               tooltip: 'Как читать отчёты',
@@ -605,12 +610,24 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   // КАТАЛОГ ОТЧЁТОВ
   // ═══════════════════════════════════════════════════════════════════
 
+  Widget _aiDebtButton() => FilledButton.tonalIcon(
+    icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+    label: const Text('ИИ-аналитика долгов'),
+    onPressed: _loadingPeriods || _isExporting
+        ? null
+        : () => _loadReport('ai_debt'),
+  );
+
   Widget _buildReportCatalog(ThemeData theme, bool isDark) {
     return ListView(
       key: const PageStorageKey('report_catalog'),
       padding: const EdgeInsets.all(12),
       children: [
-        if (_compact) _buildFilters(theme, isDark),
+        if (_compact) ...[
+          _buildFilters(theme, isDark),
+          _aiDebtButton(),
+          const SizedBox(height: 12),
+        ],
         if (_highlightExportXlsx) ...[
           IosGlassCard(
             key: const Key('reports_export_xlsx_highlight'),
@@ -899,6 +916,31 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
               ? SnackBarAction(label: 'Повторить', textColor: Colors.white, onPressed: _loadPeriods)
               : null,
         ),
+      );
+      return;
+    }
+
+    if (type == 'ai_debt') {
+      final end = DateTime.tryParse(_targetPeriod ?? '');
+      final start = _rangeMode
+          ? DateTime.tryParse(_selectedPeriodFrom ?? '')
+          : end;
+      if (start == null || end == null || start.isAfter(end)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Проверьте границы расчётного периода'),
+          ),
+        );
+        return;
+      }
+      String month(DateTime d) =>
+          DateTime(d.year, d.month).toIso8601String().substring(0, 10);
+      await showAiReport(
+        context,
+        kind: 'debt',
+        dateFrom: month(start),
+        dateTo: month(end),
+        scope: _scope,
       );
       return;
     }

@@ -15,6 +15,7 @@ import '../services/realtime_event_bus.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../utils/gis_dictionaries.dart';
+import '../utils/gis_validators.dart';
 import '../utils/upload_file.dart';
 import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
@@ -56,7 +57,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
   // Заполнен по умолчанию: без идентификатора ЖКУ счёт не попадёт
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
-  final _jkuTemplate = TextEditingController(text: 'ЖКУ-{house}-{apt}');
+  final _jkuTemplate = TextEditingController();
   final _area = TextEditingController();
   /// Подъезд на всю партию — колонка C листа «Жилые помещения» шаблона
   /// МКД. Колонка «Подъезд» в файле важнее этого значения.
@@ -197,6 +198,11 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   /// тем же планировщиком, но ничего не записывает. Видно заранее, что
   /// создастся, что найдётся среди существующих и почему пропущено.
   Future<void> _generate({bool dryRun = false}) async {
+    final issue = gisShareError(_paymentShare.text);
+    if (_source != _Source.file && issue != null) {
+      setState(() => _error = issue);
+      return;
+    }
     if (_plannedCount == 0) {
       setState(() => _error = 'Укажите диапазон или список номеров квартир');
       return;
@@ -447,7 +453,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           ),
           const SizedBox(height: 12),
           _field(_jkuTemplate, 'Шаблон идентификатора ЖКУ',
-              hint: 'ЖКУ-{house}-{apt}'),
+              hint: 'Для новых счетов оставьте пустым'),
           _preview('Идентификатор ЖКУ', _jkuTemplate.text),
           if (_source == _Source.file)
             Padding(

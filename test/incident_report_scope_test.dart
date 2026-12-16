@@ -83,6 +83,11 @@ void main() {
     await tester.pumpAndSettle();
     Future<void> tapText(String label) async {
       final item = find.text(label);
+      // Прошлые смены ниже выбора месяца и периода. На небольшом экране
+      // ListView создаёт их карточки только при прокрутке.
+      if (item.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(item, 200);
+      }
       await tester.ensureVisible(item);
       await tester.pumpAndSettle();
       await tester.tap(item);

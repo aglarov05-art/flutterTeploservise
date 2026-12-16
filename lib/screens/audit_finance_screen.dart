@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import '../models/action_log_models.dart';
 import '../providers/action_log_providers.dart';
 import '../services/action_log_service.dart';
@@ -569,8 +568,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
 
   Widget _buildLogTile(ActionLogEntry log) {
     final cs = Theme.of(context).colorScheme;
-    final dateStr =
-        DateFormat('dd.MM.yy HH:mm').format(log.timestamp.toLocal());
+    final dateStr = log.formattedTime('dd.MM.yy HH:mm');
     final icon = log.actionIcon;
     final iconColor = log.actionColor(context);
     final (categoryLabel, categoryColor) = _categoryBadge(log.entityType);
@@ -673,8 +671,7 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
   }
 
   void _showLogDetails(ActionLogEntry log) {
-    final dateStr =
-        DateFormat('dd.MM.yyyy HH:mm:ss').format(log.timestamp.toLocal());
+    final dateStr = log.formattedTime();
     final actionColor = log.actionColor(context);
     showModalBottomSheet(
       context: context,

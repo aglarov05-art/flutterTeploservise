@@ -17,6 +17,10 @@ import '../utils/web_download.dart';
 class FileExportHelper {
   static bool get _isDesktop => AppPlatform.isDesktop;
 
+  /// Мобильное меню «Поделиться» не возвращает путь даже при успехе.
+  static bool exportCancelled(String? result) =>
+      !kIsWeb && _isDesktop && result == null;
+
   /// Кроссплатформенный экспорт из байтов (работает на Web, Desktop и Mobile).
   /// Возвращает путь/имя сохранённого файла (Desktop/Web) или null (Mobile share).
   static Future<String?> exportBytes({

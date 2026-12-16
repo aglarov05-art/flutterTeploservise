@@ -61,7 +61,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
   // Заполнен по умолчанию: без идентификатора ЖКУ счёт не попадёт
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
-  final _jkuTemplate = TextEditingController(text: 'ЖКУ-{house}-{apt}');
+  final _jkuTemplate = TextEditingController();
   final _search = TextEditingController();
 
   _Mode _mode = _Mode.byHouses;
@@ -1629,7 +1629,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             controller: _jkuTemplate,
             decoration: const InputDecoration(
               labelText: 'Шаблон идентификатора ЖКУ',
-              helperText: 'без него счёт не попадёт в выгрузку ГИС ЖКХ',
+              helperText: 'Присваивает ГИС ЖКХ. Оставьте пустым для новых счетов',
               isDense: true,
             ),
           ),

@@ -134,7 +134,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         TextEditingController(text: a.gisEgrpRegistrationNumber ?? '');
     _egrpRegDate =
         TextEditingController(text: _asDisplayDate(a.gisEgrpRegistrationDate));
-    _isTenant = a.gisIsTenant;
+    _isTenant = gisTenantAllowed(a.gisAccountType) ? a.gisIsTenant : null;
     _isSplit = a.gisIsSplit;
     _baselineValues = _readCurrentValuesRaw();
     _conflictCtrl = LiveConflictController(
@@ -172,6 +172,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         'gis_doc_type': _docType,
         'gis_doc_number': _t(_docNumber),
         'gis_doc_series': _t(_docSeries),
+        'gis_doc_date': _isoDate(_docDate),
         'gis_ogrn': _t(_ogrn),
         'gis_nza': _t(_nza),
         'gis_kpp': _t(_kpp),
@@ -189,6 +190,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
         'gis_confirmed': _confirmed,
         'gis_egrp_conditional_number': _t(_egrpConditional),
         'gis_egrp_registration_number': _t(_egrpRegNumber),
+        'gis_egrp_registration_date': _isoDate(_egrpRegDate),
       };
 
   static bool _valsEq(dynamic a, dynamic b) {
@@ -248,6 +250,12 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
           break;
         case 'gis_doc_number':
           setText(_docNumber, val);
+          break;
+        case 'gis_doc_date':
+          setText(_docDate, _asDisplayDate(val?.toString()));
+          break;
+        case 'gis_egrp_registration_date':
+          setText(_egrpRegDate, _asDisplayDate(val?.toString()));
           break;
         case 'gis_doc_series':
           setText(_docSeries, val);
@@ -470,10 +478,14 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     if (!_formKey.currentState!.validate()) return;
     setState(() => _saving = true);
     try {
-      // AccountUpdate сериализуется с includeIfNull: false, поэтому
-      // незаполненные поля вообще не уедут и ничего не затрут.
+      final values = _readCurrentValuesRaw();
       final update = AccountUpdate(
-        jkuIdentifier: _t(_jku),
+        clearedFields: {
+          for (final field in values.keys)
+            if (values[field] == null && _baselineValues[field] != null) field,
+        },
+        jkuIdentifier: _t(_jku) == _baselineValues['jku_identifier']
+            ? null : _t(_jku)?.toUpperCase(),
         gisEls: _t(_els),
         gisAccountType: _t(_accountType),
         gisIsTenant: _isTenant,
@@ -645,11 +657,25 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                 const SizedBox(height: 20),
 
             _header('Идентификаторы'),
-            _field(_jku, 'Идентификатор ЖКУ', hint: '80РС558347-01'),
+            _field(_jku, 'Идентификатор ЖКУ', validator: (v) => _t(_jku) == _baselineValues['jku_identifier']
+                ? null : gisJkuError(v), hint: '80РС558347-01'),
             _field(_els, 'Единый лицевой счет (ЕЛС)', hint: '1234567890'),
-            _field(_accountType, 'Тип лицевого счета', hint: 'Лицевой счет'),
-            _tristate('Является нанимателем', _isTenant,
-                (v) => setState(() => _isTenant = v)),
+            _dropdown(
+              'Тип лицевого счета',
+              gisAccountTypes.contains(_t(_accountType)) ? _t(_accountType) : null,
+              gisAccountTypes,
+              (value) => setState(() {
+                _accountType.text = value ?? '';
+                if (!gisTenantAllowed(value)) _isTenant = null;
+              }),
+              emptyHint: 'по умолчанию — ЛС УО',
+              validator: (_) => _t(_accountType) != null &&
+                      !gisAccountTypes.contains(_t(_accountType))
+                  ? 'Выберите тип счёта из списка' : null,
+            ),
+            if (gisTenantAllowed(_t(_accountType)))
+              _tristate('Является нанимателем', _isTenant,
+                  (v) => setState(() => _isTenant = v)),
             _tristate('ЛС на помещение разделены', _isSplit,
                 (v) => setState(() => _isSplit = v)),
 
@@ -676,6 +702,8 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
               gisDocumentTypes,
               (v) => setState(() => _docType = v),
               emptyHint: 'не указан',
+              validator: (_) => _docFilled && _docType == null
+                  ? 'Выберите вид документа' : null,
             ),
             if (_docFilled) ...[
               _field(_docSeries, 'Серия', hint: 'до 45 символов',
@@ -703,7 +731,8 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
 
             const SizedBox(height: 12),
             _header('Площади и проживающие'),
-            _field(_area, 'Общая площадь, кв. м', number: true),
+            _field(_area, 'Общая площадь, кв. м', number: true,
+                validator: (v) => gisAccountAreaError(v, _t(_accountType))),
             _field(_livingArea, 'Жилая площадь, кв. м', number: true),
             _field(_heatedArea, 'Отапливаемая площадь, кв. м', number: true),
             _field(_residents, 'Количество проживающих', number: true),
@@ -727,7 +756,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
             _field(_premisesNumber, 'Номер помещения/блока', hint: '1'),
             _field(_roomNumber, 'Номер комнаты'),
             _field(_paymentShare, 'Доля внесения платы, %',
-                hint: '100', number: true),
+                hint: '100', number: true, validator: gisShareError),
             // Пусто = сервер выведет характеристику сам при выгрузке.
             // Портал требует её при подтверждении сведений поставщиком.
             _dropdown(
@@ -760,7 +789,9 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
             // Заполняется, когда привязать помещение по кадастровому
             // номеру не удалось — лист «Доп критерии поиска в ЕГРП».
             _field(_egrpConditional, 'Условный номер ЕГРП'),
-            _field(_egrpRegNumber, 'Номер гос. регистрации права'),
+            _field(_egrpRegNumber, 'Номер гос. регистрации права',
+                validator: (_) => gisEgrpError(_egrpConditional.text,
+                    _egrpRegNumber.text, _egrpRegDate.text)),
             _dateField(_egrpRegDate, 'Дата гос. регистрации права'),
 
             const SizedBox(height: 12),
@@ -861,11 +892,13 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
     List<String> options,
     ValueChanged<String?> onChanged, {
     String? emptyHint,
+    String? Function(String?)? validator,
   }) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: DropdownButtonFormField<String>(
           initialValue: value,
+          validator: validator,
           isExpanded: true,
           decoration: InputDecoration(
             labelText: label,

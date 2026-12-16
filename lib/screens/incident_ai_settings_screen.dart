@@ -191,7 +191,9 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                   else ...[
                     Text(
                       'Сервис и модель ИИ общие для всех сотрудников организации. '
-                      'Для ответов в WhatsApp действует отдельная инструкция.',
+                      'Для ответов в WhatsApp действует отдельная инструкция. '
+                      'ИИ-отчёты используют только браузер Google. Если смена сервиса запрещена, '
+                      'для отчётов выберите браузер Google по умолчанию.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),

@@ -283,7 +283,7 @@ Future<GisPaymentDocsExportOptions?> pickGisPaymentDocsExportOptions(
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: Text(
-                                    'В шаблон попадут все периоды по домам, привязанным к котельной.',
+                                    'В шаблон попадут все периоды с учётом фильтров списка.',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       height: 1.35,
@@ -348,6 +348,8 @@ Future<void> runGisPaymentDocsExport(
   DateTime? initialPeriod,
   List<DateTime> availablePeriods = const [],
   List<int>? accountIds,
+  Map<String, dynamic> pdFilters = const {},
+  String selection = 'Все дома с котельной на балансе',
 }) async {
   final options = preselectedOptions ??
       await pickGisPaymentDocsExportOptions(
@@ -359,21 +361,67 @@ Future<void> runGisPaymentDocsExport(
 
   try {
     final service = ref.read(gisServiceProvider);
+    final check = await service.preflight(
+      period: options.period,
+      accountIds: accountIds,
+      pdFilters: pdFilters,
+    );
+    if (!context.mounted) return;
+    final docs = check.documents;
+    final decision = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Проверка выгрузки ПД'),
+        content: SingleChildScrollView(
+          child: Text([
+            selection,
+            options.period == null ? 'Все периоды' : _formatMonthYear(options.period!),
+            'Готово ${docs.ready} из ${docs.total}. С проблемами ${docs.problems}.',
+            if (docs.total == 0) 'За выбранный период и с этими фильтрами нет документов.',
+            ...check.errors,
+            ...check.warnings,
+          ].join('\n')),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Закрыть'),
+          ),
+          if (docs.problems > 0)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'problems'),
+              child: const Text('Скачать файл проблем'),
+            ),
+          if (check.valid && docs.ready > 0)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'export'),
+              child: Text('Выгрузить ${docs.ready}'),
+            ),
+        ],
+      ),
+    );
+    if (!context.mounted || decision == null) return;
+    if (decision == 'problems') {
+      await _downloadPdProblems(context, ref, period: options.period,
+          accountIds: accountIds, pdFilters: pdFilters);
+      return;
+    }
     final result = await service.exportPaymentDocuments(
       period: options.period,
       accountIds: accountIds,
+      pdFilters: pdFilters,
     );
     final mime = result.isArchive
         ? 'application/zip'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-    await FileExportHelper.exportBytes(
+    final saved = await FileExportHelper.exportBytes(
       bytes: result.bytes,
       fileName: result.fileName,
       mimeType: mime,
       subject: title,
     );
-    if (!context.mounted) return;
+    if (FileExportHelper.exportCancelled(saved) || !context.mounted) return;
 
     const archiveHint = 'Распакуйте ZIP и загрузите каждый файл в ГИС ЖКХ.';
     if (!result.hasIssues) {
@@ -382,7 +430,7 @@ Future<void> runGisPaymentDocsExport(
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            '$total$next Затем верните «…_Результат.xlsx» в раздел «ГИС ЖКХ» для квитирования.',
+            '$total$next Проверьте статус. Для проекта выберите «Разместить информацию о начислениях», затем верните результат в раздел «ГИС ЖКХ».',
           ),
           backgroundColor: AppTheme.green(context),
         ),
@@ -437,7 +485,9 @@ Future<void> runGisPaymentDocsExport(
                           runSpacing: 8,
                           children: [
                             IosStatusPill(
-                              label: 'Выгружено: ${result.exported}',
+                              label: result.exportCountKnown
+                                  ? 'Выгружено: ${result.exported}'
+                                  : 'Количество неизвестно',
                               color: green,
                               icon: Icons.check_circle_rounded,
                             ),
@@ -461,17 +511,21 @@ Future<void> runGisPaymentDocsExport(
                             padding: const EdgeInsets.all(12),
                             child: const Text(
                               'Проверьте список проблем и исправьте данные перед повторной выгрузкой.\n'
-                              'После загрузки ПД на портал верните файл «…_Результат.xlsx» '
-                              'в раздел «ГИС ЖКХ» для квитирования.',
+                              'Проверьте статус на портале. Для проекта выберите '
+                              '«Разместить информацию о начислениях», затем верните '
+                              'файл результата в раздел «ГИС ЖКХ» для квитирования.',
                               style: TextStyle(fontSize: 12.5, height: 1.4),
                             ),
                           ),
                         ],
-                        if (result.isArchive) ...[
+                        if (result.exportNotice != null) ...[
+                          const SizedBox(height: 12),
+                          Text(result.exportNotice!),
+                        ] else if (result.isArchive) ...[
                           const SizedBox(height: 12),
                           const Text(archiveHint),
                         ],
-                        if (result.warnings.isNotEmpty) ...[
+                        if (result.warnings.isNotEmpty || result.warningsHidden > 0) ...[
                           const SizedBox(height: 12),
                           IosGlassCard(
                             padding: const EdgeInsets.all(12),
@@ -491,7 +545,7 @@ Future<void> runGisPaymentDocsExport(
                                   ),
                                 if (result.warningsHidden > 0)
                                   Text(
-                                    'и ещё ${result.warningsHidden} — полный список в журнале сервера',
+                                    'Ещё предупреждений за пределами сводки — ${result.warningsHidden}',
                                     style: const TextStyle(
                                       fontSize: 11.5,
                                       fontStyle: FontStyle.italic,
@@ -513,6 +567,7 @@ Future<void> runGisPaymentDocsExport(
                                   ref,
                                   period: options.period,
                                   accountIds: accountIds,
+                                  pdFilters: pdFilters,
                                 );
                               },
                               icon: const Icon(
@@ -570,6 +625,7 @@ Future<void> _downloadPdProblems(
   WidgetRef ref, {
   DateTime? period,
   List<int>? accountIds,
+  Map<String, dynamic> pdFilters = const {},
 }) async {
   try {
     final result = await ref
@@ -577,6 +633,7 @@ Future<void> _downloadPdProblems(
         .exportPaymentDocumentsProblems(
           period: period,
           accountIds: accountIds,
+          pdFilters: pdFilters,
         );
     final mime = result.fileName.toLowerCase().endsWith('.zip')
         ? 'application/zip'

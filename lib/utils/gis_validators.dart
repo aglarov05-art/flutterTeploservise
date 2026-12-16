@@ -198,3 +198,47 @@ double? parseGisDecimal(String? value) {
   if (text.isEmpty) return null;
   return double.tryParse(text.replaceAll(',', '.'));
 }
+
+/// ИЖКУ состоит из ЕЛС и двухзначного номера услуги.
+String? gisJkuError(String? value) {
+  final text = (value ?? '').trim().toUpperCase();
+  if (text.isEmpty || RegExp(r'^[0-9]{2}[АВЕКМНОРСТУХ]{2}[0-9]{6}-[0-9]{2}$').hasMatch(text)) {
+    return null;
+  }
+  return 'Формат 75НЕ533315-01, буквы кириллицей';
+}
+
+bool gisTenantAllowed(String? type) =>
+    !const {'ЛС ТКО', 'ЛС КР', 'ЛС ОГВ/ОМС'}.contains(type);
+
+String? gisAccountAreaError(String? value, String? type) {
+  final error = gisDecimalError(value, maxIntDigits: 16);
+  if (error != null) return error;
+  if ((type == null || type == 'ЛС УО') && (parseGisDecimal(value) ?? 0) <= 0) {
+    return 'Для ЛС УО укажите общую площадь больше нуля';
+  }
+  return null;
+}
+
+String? gisShareError(String? value) {
+  final text = value?.trim() ?? '';
+  if (text.isEmpty) return null;
+  final amount = parseGisDecimal(text);
+  if (amount == null || amount < 1 || amount > 100 ||
+      amount != amount.truncateToDouble()) {
+    return 'Доля должна быть целым числом от 1 до 100';
+  }
+  return null;
+}
+
+String? gisEgrpError(String? conditional, String? number, String? date) {
+  final code = conditional?.trim() ?? '';
+  final registration = number?.trim() ?? '';
+  final when = date?.trim() ?? '';
+  if (code.length > 255) return 'Условный номер ЕГРП до 255 символов';
+  if (registration.length > 45) return 'Номер регистрации до 45 символов';
+  if (registration.isEmpty != when.isEmpty) {
+    return 'Укажите номер и дату регистрации вместе или оставьте только условный номер';
+  }
+  return gisDateError(when);
+}

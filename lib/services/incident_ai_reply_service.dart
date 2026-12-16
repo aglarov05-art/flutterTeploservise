@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/ai_report.dart';
 import '../models/incident_ai_reply.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
@@ -273,6 +274,48 @@ class IncidentAiReplyService {
     );
   }
 
+  Future<AiReportPreview> previewReport(
+    String kind,
+    Map<String, dynamic> selection,
+    CancelToken token,
+  ) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/ai-reports/$kind/preview',
+      data: selection,
+      options: _options(),
+      cancelToken: token,
+    );
+    final data = response.data!;
+    // В старых ответах нет функции организации. Фиксируем её при
+    // получении сводки, а не при последующем сохранении файла.
+    if (data['organization_function'] == null &&
+        TenantService.currentOrganizationId != null) {
+      return AiReportPreview.fromJson({
+        ...data,
+        'organization_function':
+            TenantService.currentOrganizationFunction.apiValue,
+      });
+    }
+    return AiReportPreview.fromJson(data);
+  }
+
+  Future<AiReportResult> generateReport({
+    required String kind,
+    required String snapshot,
+    required AiReportStyle style,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    final result = await _postAi(
+      '/ai-reports/$kind',
+      endpoint: 'generate',
+      data: {'snapshot': snapshot, 'style': style.name},
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    return AiReportResult.fromJson(result);
+  }
+
   Future<IncidentAiDraft> _generate(
     AiReplyTarget target, {
     required String endpoint,
@@ -281,7 +324,25 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?)? onVerification,
   }) async {
-    final path = target._path;
+    final result = await _postAi(
+      target._path,
+      endpoint: endpoint,
+      requestId: requestId,
+      data: data,
+      cancelToken: cancelToken,
+      onVerification: onVerification,
+    );
+    return IncidentAiDraft.fromJson(result);
+  }
+
+  Future<Map<String, dynamic>> _postAi(
+    String path, {
+    required String endpoint,
+    String? requestId,
+    required Map<String, dynamic> data,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?)? onVerification,
+  }) async {
     final verification = onVerification == null
         ? null
         : _GoogleVerification(this, path, cancelToken, onVerification);
@@ -295,7 +356,7 @@ class IncidentAiReplyService {
         ),
         cancelToken: cancelToken,
       );
-      return IncidentAiDraft.fromJson(response.data!);
+      return response.data!;
     } finally {
       verification?.stop();
     }

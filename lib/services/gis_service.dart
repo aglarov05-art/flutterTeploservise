@@ -147,6 +147,7 @@ class GisExportResult {
   final String fileName;
   final File? file;
   final int exported;
+  final bool exportCountKnown;
   final int skipped;
   final List<String> warnings;
 
@@ -168,6 +169,7 @@ class GisExportResult {
     required this.fileName,
     this.file,
     required this.exported,
+    this.exportCountKnown = true,
     required this.skipped,
     required this.warnings,
     this.warningsTotal = 0,
@@ -179,9 +181,15 @@ class GisExportResult {
   int get warningsHidden =>
       warningsTotal > warnings.length ? warningsTotal - warnings.length : 0;
 
-  bool get hasStats => exported > 0 || hasIssues;
+  bool get hasStats => exportCountKnown || skipped > 0 || warningsTotal > 0;
+  String? get exportNotice => !exportCountKnown
+      ? 'Сервер не передал количество записей. Проверьте содержимое файла перед загрузкой.'
+      : exported == 0
+      ? 'Выгружено 0 записей. Не загружайте пустой файл на портал.'
+      : null;
   bool get hasIssues =>
-      skipped > 0 || notInWork > 0 || problems > 0 || warnings.isNotEmpty;
+      exportNotice != null || skipped > 0 || notInWork > 0 ||
+      problems > 0 || warningsTotal > 0 || warnings.isNotEmpty;
   bool get isArchive => fileName.toLowerCase().endsWith('.zip');
 }
 
@@ -201,11 +209,17 @@ class GisService {
     DateTime? period,
     DateTime? periodFrom,
     DateTime? periodTo,
+    List<int>? accountIds,
+    Map<String, dynamic> pdFilters = const {},
     CancelToken? cancelToken,
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/gis/preflight',
-      queryParameters: _pdPeriod(period, periodFrom, periodTo),
+      queryParameters: {
+        ...pdFilters,
+        ..._pdPeriod(period, periodFrom, periodTo),
+        ..._ids('account_ids', accountIds),
+      },
       cancelToken: cancelToken,
       options: Options(
         extra: const {offlineNoStoreExtraKey: true},
@@ -289,11 +303,13 @@ class GisService {
         // Битое процентное кодирование — сводку просто не показываем.
       }
     }
+    final exported = int.tryParse(response.headers.value('x-export-exported') ?? '');
     return GisExportResult(
       bytes: bytes,
       fileName: name,
       file: file,
-      exported: int.tryParse(response.headers.value('x-export-exported') ?? '') ?? 0,
+      exported: exported ?? 0,
+      exportCountKnown: exported != null,
       skipped: int.tryParse(response.headers.value('x-export-skipped') ?? '') ?? 0,
       // Обращения, не попавшие в файл из-за статуса на портале: ответ
       // по ним портал не примет (INT043021), пока не взяли в работу.
@@ -351,8 +367,10 @@ class GisService {
     DateTime? periodFrom,
     DateTime? periodTo,
     List<int>? accountIds,
+    Map<String, dynamic> pdFilters = const {},
   }) =>
       _download('/gis/export/payment-documents', query: {
+        ...pdFilters,
         ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),
       });
@@ -364,8 +382,10 @@ class GisService {
     DateTime? periodFrom,
     DateTime? periodTo,
     List<int>? accountIds,
+    Map<String, dynamic> pdFilters = const {},
   }) =>
       _download('/gis/export/payment-documents/problems', query: {
+        ...pdFilters,
         ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),
       });
@@ -799,10 +819,12 @@ class GisService {
 
   /// Привязка шаблона фиксации к дому.
   Future<Map<String, dynamic>> bindReportTemplate(
-      String reportingPeriodGuid, int? locationId) async {
+      String reportingPeriodGuid, int? locationId, {DateTime? period}) async {
     final response = await _dio.post('/work-reports/templates/bind', data: {
       'reporting_period_guid': reportingPeriodGuid,
       'location_id': locationId,
+      if (period != null) 'year': period.year,
+      if (period != null) 'month': period.month,
     });
     return (response.data as Map).cast<String, dynamic>();
   }

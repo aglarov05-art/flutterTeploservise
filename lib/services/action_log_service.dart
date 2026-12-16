@@ -27,6 +27,7 @@ class ActionLogService {
     final queryParams = <String, dynamic>{
       'limit': limit,
       'offset': offset,
+      'history_only': true,
     };
     if (userId != null) queryParams['user_id'] = userId;
     if (entityType != null) queryParams['entity_type'] = entityType;

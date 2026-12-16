@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:drift/drift.dart' show Variable;
 import '../database/database.dart' show OfflineOutboxDb;
+import '../models/action_log_models.dart';
 import '../models/cashier_detail_models.dart';
 import '../utils/gost_qr_builder.dart';
 import '../utils/money_format.dart' show formatPeriodRu;
@@ -110,6 +111,12 @@ abstract final class OfflineResolverDomains {
   }
 
   static bool _accept(String path, _Row row, _Query q) {
+    if (path == '/action-logs' && q['user_id'] != null) {
+      final changes = row['changes'];
+      if (ActionLogEntry.automaticAuthor('${row['entity_type']}', changes is Map ? changes : null) != null) {
+        return false;
+      }
+    }
     if (path == '/residents' && !_residentMatches(row, q['status']?.toUpperCase())) {
       return false;
     }
@@ -495,8 +502,18 @@ abstract final class OfflineResolverDomains {
             parentId: path.startsWith('/gis/details/pd/') ? _int(query['payment_document_id']) : null,
           );
     final rows = all.where((r) => _accept(path, r, query)).toList();
+    if (path == '/action-logs') {
+      // В кэше могут одновременно быть даты с Z и разными смещениями.
+      final instants = {
+        for (final row in rows) row: ActionLogEntry.parseTimestamp(row['timestamp'])?.microsecondsSinceEpoch,
+      };
+      rows.sort((a, b) {
+        final byTime = (instants[b] ?? -1).compareTo(instants[a] ?? -1);
+        return byTime == 0 ? _compare(b['id'], a['id']) : byTime;
+      });
+      return _slice(rows, query);
+    }
     final sortBy = switch (path) {
-      '/action-logs' => 'timestamp',
       '/subsidies' => 'period_start',
       '/tariffs' => 'effective_from',
       '/extra-services' => 'name',

@@ -565,7 +565,12 @@ class AccountUpdate {
   final String? gisEgrpRegistrationNumber;
   final String? gisEgrpRegistrationDate;
 
+  /// Изменённые пользователем поля, которые нужно явно очистить.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final Set<String> clearedFields;
+
   AccountUpdate({
+    this.clearedFields = const {},
     this.locationId,
     this.accountNumber,
     this.address,
@@ -612,7 +617,10 @@ class AccountUpdate {
   });
 
   factory AccountUpdate.fromJson(Map<String, dynamic> json) => _$AccountUpdateFromJson(json);
-  Map<String, dynamic> toJson() => _$AccountUpdateToJson(this);
+  Map<String, dynamic> toJson() => {
+        for (final name in clearedFields) name: null,
+        ..._$AccountUpdateToJson(this),
+      };
 }
 
 /// Архитектурный тип 3D-дома на карте: многоквартирный (МКД) или частный дом (ИЖС/ЖД).
