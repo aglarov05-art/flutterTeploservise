@@ -120,6 +120,7 @@ void main() {
     bool files = false,
     bool readOnly = false,
     bool failFirst = false,
+    bool useRealFilters = false,
     IncidentResponse? record,
     Stream<IncidentResponse>? updates,
   }) async {
@@ -186,7 +187,8 @@ void main() {
           }),
           incidentScheduleManagerProvider.overrideWithValue(_Schedule()),
           allIncidentsProvider.overrideWith((_) => Stream.value([inc])),
-          incidentViewModelsProvider.overrideWithValue(AsyncData([vm])),
+          if (!useRealFilters)
+            incidentViewModelsProvider.overrideWithValue(AsyncData([vm])),
           currentUserProvider.overrideWith((_) => Completer<Never>().future),
           incidentActivityFeedProvider(
             42,
@@ -327,6 +329,53 @@ void main() {
       },
     );
   }
+  for (final size in const [Size(320, 667), Size(1200, 800)]) {
+    testWidgets(
+      'Закрытое обращение ГИС остаётся в завершённых до подтверждения, $size',
+      (tester) async {
+        await open(
+          tester,
+          size,
+          useRealFilters: true,
+          record: IncidentResponse.fromJson({
+            'id': 42,
+            'title': 'Проверка отопления',
+            'status': 'resolved',
+            'gis_appeal_guid': 'test-42',
+            'gis_appeal_date': '2020-12-24T08:30:45+03:00',
+            'gis_appeal_status': 'В работе',
+            'gis_answer_at': '2021-01-04T11:00:00+03:00',
+          }),
+        );
+        final active = find.text('Активные 0');
+        final completed = find.text('Заверш. 1');
+        final card = find.byKey(const Key('incident_card_42'));
+        final warning = find.textContaining('Проверьте отправку');
+        expect(active, findsOneWidget);
+        expect(completed, findsOneWidget);
+        expect(find.text('Все 1'), findsOneWidget);
+        expect(card, findsNothing);
+        expect(warning, findsNothing);
+
+        await tester.tap(completed);
+        await _settle(tester);
+        expect(card, findsOneWidget);
+        expect(find.text('Закрыт в Teplo4'), findsOneWidget);
+        expect(find.text('Просрочено: 1'), findsOneWidget);
+        expect(find.text('Ответ просрочен'), findsOneWidget);
+        await show(tester, warning);
+
+        await tester.tap(active);
+        await _settle(tester);
+        expect(card, findsNothing);
+        expect(warning, findsNothing);
+        expect(find.text('Просрочено: 1'), findsNothing);
+        expect(completed, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'Локальное закрытие и выгрузка не прячут просрочку до подтверждения ГИС',
     (tester) async {

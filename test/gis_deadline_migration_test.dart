@@ -30,11 +30,14 @@ void main() {
       expect(before.gisAnswerText, 'Черновик');
       expect(before.gisReplyDeadline?.toUtc(), DateTime.utc(2026, 1, 11, 9));
       expect(before.needsGisReply, isTrue);
+      expect(before.isDoneInJournal, isTrue);
       await repo.updateIncidentOffline(
         IncidentUpdate(id: 21, status: IncidentStatus.inProgress),
         resume: true,
       );
       final after = (await repo.watchIncidentById(21).first)!;
+      expect(after.isDoneInJournal, isFalse);
+      expect(after.needsGisReply, isTrue);
       expect(after.finishedAt, before.finishedAt);
       expect(after.gisReplyDeadline, before.gisReplyDeadline);
       expect(after.gisAnswerText, 'Черновик');

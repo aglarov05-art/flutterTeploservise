@@ -12,7 +12,7 @@ void main() {
 
   Future<void> show(
     WidgetTester t, {
-    String status = 'В работе',
+    String? status = 'В работе',
     bool noDate = false,
     bool noReply = false,
     bool reduceMotion = false,
@@ -80,6 +80,24 @@ void main() {
       expect(pulse, findsNothing);
       expect(find.textContaining('Просрочен'), findsNothing);
     }
+  });
+
+  testWidgets(
+    'Закрытие в Teplo4 без статуса на портале сохраняет контроль срока',
+    (t) async {
+      await show(t, status: null);
+      expect(find.text('Закрыт в Teplo4'), findsOneWidget);
+      expect(find.text('Ответ просрочен'), findsOneWidget);
+      expect(pulse, findsOneWidget);
+    },
+  );
+
+  testWidgets('Отзыв отличается от исполнения и не требует ответа', (t) async {
+    await show(t, status: '  ОТОЗВАНО ');
+    expect(find.text('Отозвано'), findsOneWidget);
+    expect(find.text('Исполнено'), findsNothing);
+    expect(find.byType(GisAppealDeadline), findsNothing);
+    expect(pulse, findsNothing);
   });
 
   testWidgets('Для свежего обращения показан срок без пульсации', (t) async {

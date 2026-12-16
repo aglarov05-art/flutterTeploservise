@@ -136,7 +136,7 @@ abstract final class IncidentPrintPdf {
               },
               if (incident.isGisAppeal) ...{
                 'Регистрация в ГИС': _registration(incident),
-                'Срок ответа': incident.gisAnswerNotRequired
+                'Срок ответа': incident.gisAnswerNotRequired || incident.isGisWithdrawn
                     ? 'Ответ не требуется'
                     : switch (incident.gisReplyDeadline) {
                         final deadline? => gisAppealTime(deadline),
@@ -299,16 +299,18 @@ abstract final class IncidentPrintPdf {
 
   static String _status(IncidentResponse i, DateTime now) {
     if (i.isGisAppeal) {
+      if (i.isGisWithdrawn) return 'Отозвано в ГИС';
+      if (i.isGisCompletionConfirmed) return 'Завершено в ГИС';
       if (i.gisAnswerNotRequired) return 'Ответ не требуется';
-      if (i.isDoneInJournal) return 'Завершено в ГИС';
       final exported = _value(i.gisAnswerAt) != null;
-      if (i.gisReplyOverdueAt(now)) {
-        return exported
-            ? 'Ответ просрочен. Проверьте отправку'
-            : 'Ответ просрочен';
-      }
-      if (exported) return 'Проверьте отправку в ГИС';
-      return 'В работе';
+      final overdue = i.gisReplyOverdueAt(now);
+      return [
+        if (i.isDoneInJournal) 'Закрыт в Teplo4',
+        if (overdue) 'Ответ просрочен',
+        if (exported) 'Проверьте отправку в ГИС',
+        if (!overdue && !exported)
+          i.isDoneInJournal ? 'Нет подтверждения ГИС' : 'В работе',
+      ].join('. ');
     }
     if (i.status == IncidentStatus.resolved) return 'Решён';
     if (i.status == IncidentStatus.closed) return 'Закрыт';

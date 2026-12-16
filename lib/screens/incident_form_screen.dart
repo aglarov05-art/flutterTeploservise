@@ -1589,7 +1589,9 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             style: theme.textTheme.titleMedium,
           ),
           const Divider(height: 22),
-          if (incident.gisAnswerNotRequired)
+          if (incident.isGisWithdrawn)
+            const Text('Обращение отозвано в ГИС ЖКХ')
+          else if (incident.gisAnswerNotRequired)
             const Text('По отметке ГИС ответ не требуется')
           else ...[
             Text('Срок ответа · 10 дней с регистрации', style: theme.textTheme.labelMedium),

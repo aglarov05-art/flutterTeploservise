@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/incident_providers.dart';
@@ -46,8 +45,7 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
     final activeIds = ref.watch(allIncidentsProvider).whenOrNull(
       data: (incidents) => incidents
           .where((i) =>
-              i.status != IncidentStatus.resolved &&
-              i.status != IncidentStatus.closed &&
+              !i.isDoneInJournal &&
               (hasRso || !isBoilerOnlyIncident(i)))
           .map((i) => i.id)
           .toSet(),

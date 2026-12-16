@@ -327,25 +327,36 @@ class IncidentResponse {
 
   /// Ровно 240 часов с регистрации. Отдельная колонка AD в файле ГИС
   /// содержит справочную дату портала и не меняет этот срок.
-  DateTime? get gisReplyDeadline => gisAnswerNotRequired
+  DateTime? get gisReplyDeadline => gisAnswerNotRequired || isGisWithdrawn
       ? null
       : gisRegisteredAt?.add(const Duration(days: 10));
 
-  bool get _gisConfirmed {
-    final value = gisAppealStatus?.trim().toLowerCase().replaceAll('ё', 'е');
-    return value == 'исполнено' || value == 'закрыто';
-  }
+  late final String? _portalStatus =
+      isGisAppeal ? gisAppealStatus?.trim().toLowerCase().replaceAll('ё', 'е') : null;
+
+  bool get isGisCompletionConfirmed => switch (_portalStatus) {
+    'исполнено' || 'закрыто' => true,
+    _ => false,
+  };
+
+  /// Отзыв прекращает ожидание ответа, но не подтверждает его отправку.
+  bool get isGisWithdrawn => _portalStatus == 'отозвано';
 
   /// Сохранение черновика может локально закрыть инцидент. Даже отметка
   /// выгрузки XLSX ещё не подтверждает, что портал принял ответ.
   bool get needsGisReply =>
-      isGisAppeal && !gisAnswerNotRequired && !_gisConfirmed;
+      isGisAppeal &&
+      !gisAnswerNotRequired &&
+      !isGisCompletionConfirmed &&
+      !isGisWithdrawn;
 
-  bool get isDoneInJournal {
-    if (isGisAppeal && _gisConfirmed) return true;
-    if (needsGisReply) return false;
-    return status == IncidentStatus.resolved || status == IncidentStatus.closed;
-  }
+  /// Вкладка журнала отражает завершение работ в Teplo4. Срок ответа на
+  /// портале проверяется отдельно, в том числе у завершённых инцидентов.
+  bool get isDoneInJournal =>
+      status == IncidentStatus.resolved ||
+      status == IncidentStatus.closed ||
+      isGisCompletionConfirmed ||
+      isGisWithdrawn;
 
   bool gisReplyOverdueAt(DateTime now) {
     if (!needsGisReply) return false;

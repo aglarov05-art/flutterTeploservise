@@ -11,9 +11,16 @@ import '../utils/gis_appeal_time.dart';
   BuildContext context,
   IncidentResponse incident,
 ) {
-  if (!incident.isGisAppeal || incident.gisAnswerNotRequired) return null;
-  if (incident.isDoneInJournal) {
+  if (!incident.isGisAppeal) return null;
+  if (incident.isGisWithdrawn) {
+    return ('Отозвано', Theme.of(context).colorScheme.onSurfaceVariant);
+  }
+  if (incident.isGisCompletionConfirmed) {
     return (incident.gisAppealStatus!.trim(), AppTheme.green(context));
+  }
+  if (incident.gisAnswerNotRequired) return null;
+  if (incident.isDoneInJournal) {
+    return ('Закрыт в Teplo4', Theme.of(context).colorScheme.onSurfaceVariant);
   }
   if (incident.isOverdue) return ('Просрочен', AppTheme.red(context));
   return ('Ожидает ответа', AppTheme.accent(context));

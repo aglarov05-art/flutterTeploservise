@@ -338,9 +338,34 @@ void main() {
         generatedAt: generatedAt,
         fontOverride: font,
       );
+      expect(font.text, contains('Закрыт в Teplo4'));
+      expect(font.text, isNot(contains('Завершено в ГИС')));
       expect(font.text, contains('Ответ просрочен'));
       expect(font.text, contains('Проверьте отправку'));
       expect(font.text, contains('Срок ответа 14.12.2026 14:30'));
+    },
+  );
+
+  test(
+    'В журнале PDF у отозванного обращения нет срока и подтверждения ответа',
+    () async {
+      await IncidentPrintPdf.buildPdfBytes(
+        incidents: [
+          IncidentResponse(
+            id: 21,
+            gisAppealGuid: 'test',
+            gisAppealStatus: 'Отозвано',
+            gisAppealDate: '2024-12-01T10:00:00Z',
+          ),
+        ],
+        journal: true,
+        generatedAt: generatedAt,
+        fontOverride: font,
+      );
+      expect(font.text, contains('Отозвано в ГИС'));
+      expect(font.text, isNot(contains('Завершено в ГИС')));
+      expect(font.text, isNot(contains('Ответ до')));
+      expect(font.text, isNot(contains('Ответ просрочен')));
     },
   );
 

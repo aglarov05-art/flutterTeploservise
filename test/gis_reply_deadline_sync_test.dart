@@ -34,13 +34,20 @@ void main() {
       }
       expect(cached.gisReplyDeadline?.toUtc(), DateTime.utc(2024, 12, 24, 9));
       expect(cached.gisReplyOverdueAt(DateTime.utc(2025)), isTrue);
+      expect(journal.last.isDoneInJournal, isTrue);
+      expect(cached.isDoneInJournal, isTrue);
+      expect(cached.isGisCompletionConfirmed, isFalse);
+      expect(cached.needsGisReply, isTrue);
       await repo.upsertIncidents([
         IncidentResponse.fromJson({
           ...record,
           'gis_appeal_status': 'Исполнено',
         }),
       ]);
-      expect((await repo.watchIncidentById(42).first)!.isOverdue, isFalse);
+      final confirmed = (await repo.watchIncidentById(42).first)!;
+      expect(confirmed.isDoneInJournal, isTrue);
+      expect(confirmed.isGisCompletionConfirmed, isTrue);
+      expect(confirmed.isOverdue, isFalse);
       await repo.upsertIncidents([
         IncidentResponse.fromJson({...record, 'gis_answer_not_required': true}),
       ]);

@@ -97,11 +97,15 @@ void main() {
     },
   );
 
-  test('Выгрузка и закрытие в приложении не заменяют подтверждение ГИС', () {
+  test('Вкладка зависит от закрытия, контроль срока — от статуса ГИС', () {
     for (final status in IncidentStatus.values) {
       final item = _appeal(status: status, exported: '2024-02-28T15:00:00Z');
       expect(item.needsGisReply, isTrue);
-      expect(item.isDoneInJournal, isFalse);
+      expect(
+        item.isDoneInJournal,
+        status == IncidentStatus.resolved || status == IncidentStatus.closed,
+        reason: status.name,
+      );
       expect(item.gisReplyOverdueAt(DateTime.utc(2025)), isTrue);
     }
     for (final status in [' Исполнено ', 'ЗАКРЫТО']) {
@@ -111,6 +115,37 @@ void main() {
       expect(item.gisReplyOverdueAt(DateTime.utc(2025)), isFalse);
     }
   });
+
+  test(
+    'Журнал разделяет локальное закрытие, выгрузку, отзыв и подтверждение ГИС',
+    () async {
+      const sent = '2024-02-28T15:00:00Z';
+      final c = _journal([
+        _appeal(id: 1, status: IncidentStatus.resolved, exported: sent),
+        _appeal(id: 2, status: IncidentStatus.closed, portalStatus: null),
+        _appeal(id: 3, status: IncidentStatus.inProgress, exported: sent),
+        _appeal(id: 4, portalStatus: ' Исполнено '),
+        _appeal(id: 5, portalStatus: 'ЗАКРЫТО'),
+        _appeal(id: 6, portalStatus: '  ОТОЗВАНО '),
+        _appeal(id: 7, portalStatus: 'Получено'),
+      ]);
+      await c.read(allIncidentsProvider.future);
+      final filter = c.read(incidentFilterProvider.notifier);
+      List<int> ids() => c
+          .read(filteredIncidentsProvider)
+          .requireValue
+          .map((i) => i.id)
+          .toList();
+      expect(ids(), [3, 7]);
+      filter.setQuickFilter(IncidentQuickFilter.completed);
+      expect(ids(), [1, 2, 4, 5, 6]);
+      filter.setOverdueOnly(true);
+      expect(ids(), [1, 2]);
+      filter.setQuickFilter(IncidentQuickFilter.all);
+      filter.setOverdueOnly(true);
+      expect(ids(), [1, 2, 3, 7]);
+    },
+  );
 
   test(
     'Не требующее ответа обращение следует локальному статусу без срока',
@@ -157,7 +192,7 @@ void main() {
           id: 1,
           registered: old,
           imported: today,
-          status: IncidentStatus.resolved,
+          status: IncidentStatus.inProgress,
         ),
         _appeal(id: 2, registered: today, imported: old),
         _appeal(id: 3, registered: today, portalStatus: 'Исполнено'),
@@ -207,6 +242,9 @@ void main() {
     );
     final c = _journal([item]);
     await c.read(allIncidentsProvider.future);
+    c
+        .read(incidentFilterProvider.notifier)
+        .setQuickFilter(IncidentQuickFilter.completed);
     final listChanged = Completer<void>();
     final cardChanged = Completer<void>();
     c.read(incidentScheduleManagerProvider);
