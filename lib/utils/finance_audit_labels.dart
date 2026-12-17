@@ -70,6 +70,7 @@ const _ignore = {
   'readings', 'operation_type', 'from_stage', 'to_stage', 'from_recovery_status',
   'to_recovery_status', 'from_period_date', 'to_period_date', 'field_name',
   'event_type', 'operation', 'tx_group_id', 'entity_data', 'snapshot_before',
+  'account_reference', 'original_operation_type', 'service_label', 'payment_method_label',
 };
 const _markers = {'bank_details', 'text_content', 'private_details', 'additional_data', 'notes',
   'remote_system_info', 'temp_sensor_info', 'pressure_sensor_info'};
@@ -87,8 +88,9 @@ const _money = {
   'document_paid', 'document_debt_end', 'document_debt_start', 'document_charged', 'document_recalc',
   'recognized_total_paid', 'amount', 'debt_snapshot', 'debt_amount', 'total_debt_distributed',
   'claimed_principal', 'claimed_penalty', 'claimed_state_duty', 'capped_excess', 'debt_end', 'debt_start',
+  'overpayment_amount', 'total_amount',
 };
-final _serviceField = RegExp(r'^(charged|paid|recalc|debt(?=_.+_(?:start|end)$))_(.+?)(?:_(start|end))?$');
+final _serviceField = RegExp(r'^(charged|paid|recalc|debt_start|debt_end|debt(?=_.+_(?:start|end)$))_(.+?)(?:_(start|end))?$');
 const _components = {
   'payment': 'Оплачено', 'paid': 'Оплачено', 'pay_auto': 'Оплачено',
   'charge': 'Начислено', 'charged': 'Начислено', 'recalc': 'Перерасчёт',
@@ -99,10 +101,17 @@ const _services = {
   'cold_water': 'Холодная вода', 'waste': 'Вывоз отходов', 'gas': 'Газ',
   'odn_electricity': 'ОДН по электроэнергии', 'odn_water': 'ОДН по воде',
   'electricity': 'Электроэнергия', 'sewerage': 'Водоотведение', 'all': 'Все услуги',
+  'water_disposal': 'Водоотведение', 'parking': 'Парковка', 'intercom': 'Домофон',
+  'odn_hot_water': 'Горячая вода на общедомовые нужды', 'odn_cold_water': 'Холодная вода на общедомовые нужды',
+  'odn_sewerage': 'Водоотведение на общедомовые нужды', 'capital_repair': 'Капитальный ремонт',
+  'penalty': 'Пени', 'penalties': 'Пени', 'antenna': 'Антенна',
 };
 final _stages = {for (final e in LegalCaseStage.values) e.apiValue: e.label};
 final _recovery = {for (final e in LegalRecoveryStatus.values) e.apiValue: e.label};
-const _methods = {'cashier': 'Касса', 'cash': 'Наличные', 'bank': 'Банк', 'card': 'Карта'};
+const _methods = {
+  'cashier': 'Касса', 'cash': 'Наличные', 'bank': 'Банк', 'card': 'Карта',
+  'bank_transfer': 'Банковский перевод', 'online': 'Онлайн', 'sbp': 'Система быстрых платежей',
+};
 const _noticeTypes = {'warning': 'Предупреждение', 'pretrial': 'Досудебное уведомление', 'court': 'Судебное уведомление'};
 const _statuses = {
   'draft': 'Черновик', 'sent': 'Отправлено', 'delivered': 'Доставлено',
@@ -111,6 +120,8 @@ const _statuses = {
   'applied': 'Применено', 'undone': 'Отменено', 'cancelled': 'Отменено',
   'archived': 'В архиве', 'replaced': 'Заменён', 'duplicate': 'Дубликат',
   'error': 'Ошибка', 'skipped': 'Пропущено', 'valid': 'Действует', 'superseded': 'Заменено',
+  'active': 'Действует', 'inactive': 'Неактивен', 'closed': 'Закрыт', 'open': 'Открыт',
+  'paid': 'Оплачено', 'partial': 'Оплачено частично', 'debt': 'Есть долг', 'overpaid': 'Переплата',
 };
 const _scenarios = {
   'exact_match': 'Данные чека совпали', 'missing_payment': 'Платёж не найден',
@@ -154,19 +165,24 @@ const _labels = {
   'extra_phone_id': 'ID дополнительного телефона', 'label': 'Подпись', 'rate_changed_count': 'Изменено ставок',
   'notes': 'Примечания', 'remote_system_info': 'Дистанционная система',
   'temp_sensor_info': 'Сведения о датчике температуры', 'pressure_sensor_info': 'Сведения о датчике давления',
-  'account_number': 'Номер ЛС', 'account_id': 'ID лицевого счёта', 'location_name': 'Дом',
-  'location_id': 'ID дома', 'address': 'Адрес', 'fio': 'ФИО', 'phone': 'Телефон', 'email': 'Почта',
+  'account_number': 'Номер ЛС', 'account_id': 'Номер счёта в системе', 'location_name': 'Дом',
+  'location_id': 'Номер дома в системе', 'address': 'Адрес', 'fio': 'ФИО', 'phone': 'Телефон', 'email': 'Почта',
+  'gis_premises_number': 'Квартира или помещение', 'gis_room_number': 'Комната',
+  'apartment_number': 'Квартира', 'apartment': 'Квартира',
   'area': 'Площадь', 'service_type': 'Вид услуги', 'status': 'Статус', 'name': 'Название', 'site_number': 'Участок',
   'site_manager': 'Ответственный', 'jku_identifier': 'Идентификатор ЖКУ', 'open_date': 'Дата открытия',
-  'close_date': 'Дата закрытия', 'payment_document_id': 'ID платёжного документа', 'amount': 'Сумма',
+  'close_date': 'Дата закрытия', 'payment_document_id': 'Платёжный документ', 'amount': 'Сумма',
+  'overpayment_amount': 'Зачислено авансом', 'total_amount': 'Общая сумма',
+  'client_created_at': 'Время на кассе', 'is_undone': 'Операция отменена',
   'period_date': 'Расчётный период', 'period': 'Расчётный период', 'period_change': 'Расчётный период',
+  'payment_period': 'Период оплаты',
   'period_from': 'С периода', 'period_to': 'По период', 'periods': 'Периоды', 'next_period': 'Следующий период',
   'anchor_period': 'Исходный период', 'balance_period_date': 'Период сальдо', 'payment_method': 'Способ оплаты',
   'payment_date': 'Дата платежа', 'original_operation_id': '№ исходной операции', 'service': 'Услуга',
   'services': 'Услуги', 'reason': 'Причина', 'note': 'Примечание', 'comment': 'Комментарий',
   'total_paid': 'Оплачено по документу', 'total_debt_end': 'Долг на конец периода',
   'total_debt_start': 'Входящий долг', 'total_charged': 'Начислено по документу', 'total_recalc': 'Итого перерасчёт',
-  'debt_start': 'Входящий долг', 'debt_end': 'Долг на конец периода', 'capped_excess': 'Сумма сверх ограничения',
+  'debt_start': 'Входящий долг', 'debt_end': 'Долг на конец периода', 'capped_excess': 'Остаток без зачисления',
   'gis_recalc_reason': 'Основание перерасчёта', 'cascaded_documents': 'Пересчитано последующих документов',
   'cascade_period_from': 'Начало пересчёта', 'cascade_period_to': 'Конец пересчёта',
   'created': 'Создано', 'updated': 'Обновлено', 'skipped': 'Пропущено', 'deleted': 'Удалено', 'changed': 'Исправлено',
@@ -193,7 +209,7 @@ const _labels = {
   'debt_snapshot': 'Долг на момент события', 'debt_amount': 'Сумма долга', 'debt_notice_id': '№ уведомления',
   'notice_type': 'Вид уведомления', 'issued_date': 'Дата составления', 'sent_date': 'Дата отправки',
   'text_content': 'Текст уведомления', 'source_op': 'Основание', 'scenario': 'Результат сверки',
-  'target_doc_id': 'ID документа сверки', 'recognized_total_paid': 'Сумма по чеку', 'documents_count': 'Затронуто документов',
+  'target_doc_id': 'Номер документа сверки', 'recognized_total_paid': 'Сумма по чеку', 'documents_count': 'Затронуто документов',
   'document_debt_start': 'Входящий долг по документу', 'document_debt_end': 'Долг на конец периода',
   'document_paid': 'Оплачено по документу', 'document_charged': 'Начислено по документу',
   'document_recalc': 'Перерасчёт по документу', 'restored_doc_ids': 'Восстановленные документы',

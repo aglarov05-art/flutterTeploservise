@@ -95,7 +95,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
   String? _remoteUpdateBanner;
   Timer? _remoteBannerTimer;
   final _panelRevision = ValueNotifier<int>(0);
-  ModalRoute<void>? _paymentSheet;
+  ModalRoute<dynamic>? _paymentSheet;
   int _detailsRequest = 0;
   int _historyRequest = 0;
   bool _needHistory = false;
@@ -1510,6 +1510,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               ? () => setState(() => _historyExpanded = !_historyExpanded)
               : null,
           onLoadOperations: () => _loadOperations(),
+          onJournalRoute: (route) => _paymentSheet = route,
           onLoadMoreOperations: (_operationsPage?.truncated == true)
               ? () => _loadOperations(
                     limit: (_operationsPage!.limit + 200).clamp(200, 1000),

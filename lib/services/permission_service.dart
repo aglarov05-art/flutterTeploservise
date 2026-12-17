@@ -60,6 +60,9 @@ class PermissionSnapshot {
       hasPermission(PermissionKey.analyticsRead) ||
       hasPermission(PermissionKey.accountRead);
 
+  bool get canSearchAiRecords =>
+      isLoaded && isAdmin && hasPermission(PermissionKey.scopeAllObjects);
+
   PermissionSnapshot copyWith({
     Map<String, bool>? permissions,
     int? version,

@@ -59,6 +59,17 @@ String financeAction(String entity, String action, Map? changes) {
   if (entity == 'payment_document' && operation == 'org_period_shift') {
     return 'org_period_shift';
   }
+  if (entity == 'payment_document' || entity == 'cashier_operation') {
+    final kind = changes?['operation_type'] ?? operation;
+    if (entity == 'cashier_operation' &&
+        (action == 'create' || action == 'update') &&
+        kind is String &&
+        cashActions.contains(kind)) {
+      return kind;
+    }
+    if (action == 'pay') return 'payment';
+    if (action == 'correct') return 'correction';
+  }
   final event = changes?['event_type'];
   if (entity == 'legal_case' &&
       event is String &&

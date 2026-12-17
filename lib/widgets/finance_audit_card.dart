@@ -18,7 +18,10 @@ class FinanceAuditCard extends StatelessWidget {
   final ValueChanged<ModalRoute<dynamic>?> onRoute;
   final bool showSeconds;
 
-  (String, Color) _categoryBadge(BuildContext context, String entityType) {
+  static (String, Color) _categoryBadge(
+    BuildContext context,
+    String entityType,
+  ) {
     return switch (entityType) {
       'payment_document' => ('Платёжный документ', AppTheme.systemPurple),
       'cashier_operation' => ('Кассовая операция', AppTheme.green(context)),
@@ -38,7 +41,7 @@ class FinanceAuditCard extends StatelessWidget {
       'meter_value' || 'meter_reading' => ('Показания ПУ', Colors.teal),
       'legal_case' => ('Судебная работа', AppTheme.red(context)),
       'receipt_reconcile' => ('Сверка по чекам', AppTheme.accent(context)),
-      _ => (entityType, Colors.blueGrey),
+      _ => ('Финансовая операция', Colors.blueGrey),
     };
   }
 
@@ -51,7 +54,7 @@ class FinanceAuditCard extends StatelessWidget {
     final preview = audit.preview;
     final reason = audit.explanations.firstOrNull;
     return IosGlassCard(
-      onTap: () => _showLogDetails(context),
+      onTap: () => showDetails(context, audit: audit, onRoute: onRoute),
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -129,83 +132,135 @@ class FinanceAuditCard extends StatelessWidget {
     );
   }
 
-  void _showLogDetails(BuildContext context) {
+  static Future<void> showDetails(
+    BuildContext context, {
+    required FinanceAudit audit,
+    ValueChanged<ModalRoute<dynamic>?>? onRoute,
+    bool fromCashier = false,
+  }) {
     final event = audit.event;
     final log = audit.log;
     final (label, color) = _categoryBadge(context, log.entityType);
     final id = event.objectId;
-    final actor = log.userId > 0 && !audit.author.endsWith('#${log.userId}')
-        ? '${audit.author} · ID ${log.userId}'
-        : audit.author;
+    final address = audit.address;
+    final payment = audit.isPaymentRecord;
+    final record = fromCashier ? 'Операция №${log.id}' : 'Запись №${log.id}';
     final info = [
       ...event.context,
-      if (id != null &&
+      if (!fromCashier &&
+          id != null &&
           id != '${audit.data['payment_document_id']}' &&
-          !audit.subject.contains('#$id'))
+          (payment || !audit.subject.contains('#$id')))
         JournalField(label, '№$id'),
     ];
-    Widget section(String title, List<JournalField> fields) => Padding(
+    Widget section(
+      String? title,
+      List<JournalField> fields, {
+      String? footer,
+    }) => Padding(
       padding: const EdgeInsets.only(top: 16),
       child: IosGroupedSection(
         header: title,
+        footer: footer,
         dividerIndent: 16,
-        children: [for (final field in fields) JournalFieldRow(field)],
+        children: [
+          for (final field in fields)
+            if (payment && field.before == null)
+              _PaymentFieldRow(field)
+            else
+              JournalFieldRow(field),
+        ],
       ),
     );
 
-    showModalBottomSheet<void>(
+    return showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(
           top: Radius.circular(AppTheme.sheetCornerRadius),
         ),
       ),
       builder: (ctx) {
-        onRoute(ModalRoute.of(ctx));
+        onRoute?.call(ModalRoute.of(ctx));
         return SafeArea(
           top: false,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                IosSheetHeader(
-                  title: 'Запись №${log.id}',
-                  subtitle: log.formattedTime(),
-                  subtitleMaxLines: 2,
-                  icon: log.actionIcon,
-                  iconColor: color,
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              IosSheetHeader(
+                title: payment ? audit.title : record,
+                titleMaxLines: 3,
+                subtitle: payment ? record : log.formattedTime(),
+                subtitleMaxLines: 2,
+                icon: log.actionIcon,
+                iconColor: color,
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(16, payment ? 0 : 12, 16, 28),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        audit.title,
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w600,
+                      if (!payment)
+                        Text(
+                          audit.title,
+                          style: const TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
-                      ),
-                      if (audit.subject.isNotEmpty) ...[
+                      if (!payment && audit.subject.isNotEmpty) ...[
                         const SizedBox(height: 5),
                         Text(
                           audit.subject,
                           style: const TextStyle(fontSize: 15),
                         ),
                       ],
-                      const SizedBox(height: 8),
-                      Text(
-                        actor,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w500,
-                          color: AppTheme.accent(ctx),
+                      if (payment) ...[
+                        section(null, [
+                          JournalField(switch (audit.action) {
+                            'undo' => 'Кто отменил',
+                            'redo' => 'Кто восстановил',
+                            _ => 'Сотрудник',
+                          }, audit.author),
+                          ?audit.cashierTime,
+                          JournalField(
+                            'Записано в журнал',
+                            log.formattedTime(),
+                          ),
+                        ]),
+                        if (address != null)
+                          section(
+                            address.current
+                                ? 'Текущие данные лицевого счёта'
+                                : 'Лицевой счёт и адрес',
+                            address.fields,
+                            footer: address.current
+                                ? 'В записи нет адреса. Данные из карточки счёта могли измениться.'
+                                : address.summary == null && audit.isCash
+                                ? 'Адрес в истории не записан.'
+                                : null,
+                          )
+                        else if (audit.isCash)
+                          const IosSectionFooter(
+                            'Лицевой счёт и адрес в истории не записаны.',
+                          ),
+                        if (audit.distribution.isNotEmpty)
+                          section('Суммы по услугам', audit.distribution),
+                      ] else ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          audit.author,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w500,
+                            color: AppTheme.accent(ctx),
+                          ),
                         ),
-                      ),
+                      ],
                       if (audit.explanations.isNotEmpty)
                         section('Пояснения', audit.explanations),
                       if (audit.lacksReason)
@@ -213,6 +268,8 @@ class FinanceAuditCard extends StatelessWidget {
                           padding: EdgeInsets.only(top: 10),
                           child: Text('Причина не указана'),
                         ),
+                      if (payment && info.isNotEmpty)
+                        section('Подробности', info),
                       if (event.differences.isNotEmpty)
                         section('Что изменилось', event.differences),
                       if (audit.lacksComparison)
@@ -224,9 +281,9 @@ class FinanceAuditCard extends StatelessWidget {
                         section(switch (audit.action) {
                           'batch_upsert' => 'Показания по приборам',
                           'fix_declared_periods' => 'Периоды по операциям',
-                          _ => 'По услугам',
+                          _ => 'Изменения по услугам',
                         }, audit.details),
-                      if (info.isNotEmpty)
+                      if (!payment && info.isNotEmpty)
                         section(switch (audit.action) {
                           'create' => 'Данные при создании',
                           'delete' => 'Данные перед удалением',
@@ -235,11 +292,57 @@ class FinanceAuditCard extends StatelessWidget {
                     ],
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
-    ).whenComplete(() => onRoute(null));
+    ).whenComplete(() => onRoute?.call(null));
+  }
+}
+
+class _PaymentFieldRow extends StatelessWidget {
+  const _PaymentFieldRow(this.field);
+  final JournalField field;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final label = Text(
+            field.label,
+            style: TextStyle(color: muted, fontSize: 14),
+          );
+          final stacked =
+              constraints.maxWidth <
+              MediaQuery.textScalerOf(context).scale(270);
+          final value = Text(
+            field.value,
+            textAlign: stacked ? TextAlign.start : TextAlign.end,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          );
+          if (stacked) {
+            return SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [label, const SizedBox(height: 4), value],
+              ),
+            );
+          }
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 4, child: label),
+              const SizedBox(width: 12),
+              Expanded(flex: 5, child: value),
+            ],
+          );
+        },
+      ),
+    );
   }
 }

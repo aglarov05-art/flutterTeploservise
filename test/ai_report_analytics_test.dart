@@ -38,7 +38,11 @@ Future<List<RequestOptions>> _open(
   bool meterOnly = false,
   bool assistant = false,
   bool direct = false,
+  bool recordSearch = false,
+  PermissionSnapshot Function()? rights,
+  Map<String, dynamic> Function(int offset)? page,
   bool cacheable = false,
+  int? generationError,
   bool requiresObject = false,
   bool objectRevoked = false,
   bool dropTask = false,
@@ -63,6 +67,9 @@ Future<List<RequestOptions>> _open(
             'organization_function': 'both',
             if (assistant) 'assistant': true,
             if (direct) 'direct': true,
+            if (recordSearch) 'record_search': true,
+            if (recordSearch)
+              'record_sources': ['Сотрудники', 'Жильцы', 'Лицевые счета'],
             'reports': [
               for (final e in _reports.entries)
                 {
@@ -104,6 +111,19 @@ Future<List<RequestOptions>> _open(
             ],
           };
         } else if (path.endsWith('/generate')) {
+          if (generationError != null) {
+            handler.resolve(
+              Response(
+                requestOptions: request,
+                statusCode: 200,
+                data: {
+                  'ai_error_status': generationError,
+                  'detail': 'Сбой генерации.',
+                },
+              ),
+            );
+            return;
+          }
           if (objectRevoked &&
               requests.where((r) => r.path == path).length > 1) {
             handler.resolve(
@@ -150,6 +170,7 @@ Future<List<RequestOptions>> _open(
             'has_data': true,
             'snapshot': 'locked',
             'prepared_at': '2026-12-16T08:30:00+03:00',
+            ...?page?.call(request.data['offset'] as int? ?? 0),
           };
         } else {
           data = [
@@ -172,13 +193,17 @@ Future<List<RequestOptions>> _open(
           (_, _) => OrganizationFunction.both,
         ),
         permissionStateProvider.overrideWithBuild(
-          (_, _) => PermissionSnapshot(
-            isLoaded: true,
-            permissions: {
-              if (!meterOnly) 'report.read': true,
-              'meter.read': true,
-            },
-          ),
+          (_, _) =>
+              rights?.call() ??
+              PermissionSnapshot(
+                isLoaded: true,
+                isAdmin: recordSearch,
+                permissions: {
+                  if (recordSearch) 'scope.all_objects': true,
+                  if (!meterOnly) 'report.read': true,
+                  'meter.read': true,
+                },
+              ),
         ),
       ],
       child: MaterialApp(
@@ -205,7 +230,387 @@ Future<void> _tap(WidgetTester tester, String title) async {
   await tester.pumpAndSettle();
 }
 
+Map<String, dynamic> _records(int offset) => {
+  'title': 'Обещания оплаты',
+  'local_answer': 'Нет оплаты по двум обещаниям.',
+  'local_records': [
+    if (offset == 0)
+      {'ФИО': 'Иванов Иван', 'ЛС': '12345', 'Телефон': '+7 (000) 000-00-01'}
+    else
+      {'ФИО': 'Петров Пётр', 'ЛС': '67890', 'Срок': '10.11.2026'},
+  ],
+  'local_total': 2,
+  'next_offset': offset == 0 ? 1 : null,
+};
+
+Future<void> _recordQuestion(WidgetTester tester, String question) async {
+  await _tap(tester, 'Pulse AI');
+  await tester.enterText(
+    find.byKey(const ValueKey('pulse_question')),
+    question,
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> _showRecords(WidgetTester tester) async {
+  await _tap(tester, 'К записям · 2');
+}
+
 void main() {
+  testWidgets('Директор ищет сведения о людях и ЛС с исходным текстом', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+    );
+    await _tap(tester, 'Pulse AI');
+    for (final question in [
+      'Всё о сотруднике Иванове',
+      'Полная информация о жильце Петрове',
+      'все данные по ЛС 00125',
+      'покажи всех жильцов и сотрудников',
+    ]) {
+      await tester.enterText(
+        find.byKey(const ValueKey('pulse_question')),
+        question,
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Найти в базе без Google');
+      expect(requests.last.path, '/ai-reports/direct/preview');
+      expect(requests.last.data, {
+        'topics': [],
+        'assistant': {'question': question, 'format': 'answer'},
+      });
+      await tester.tap(find.byTooltip('Закрыть'));
+      await tester.pumpAndSettle();
+    }
+    expect(requests, hasLength(5));
+  });
+
+  testWidgets('Директор видит строки своего поиска даже при ошибке генерации', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+      generationError: 503,
+      page: (_) => {
+        'title': 'Должники',
+        'local_answer': 'Найдено две записи.',
+        'local_records': [
+          {
+            'ФИО': 'Иванов Иван',
+            'ЛС': '100234',
+            'Телефон': '+7 (000) 000-00-01',
+            'Адрес': 'ул. Вымышленная 15, кв. 8',
+            'Долг': '123,10 ₽',
+          },
+          {
+            'ФИО': 'Иванова Анна',
+            'ЛС': '100235',
+            'Телефон': '+7 (000) 000-00-02',
+            'Адрес': 'ул. Вымышленная 15, кв. 9',
+            'Долг': '456,20 ₽',
+          },
+        ],
+        'local_total': 2,
+      },
+    );
+    const text = 'должники на Вымышленной 15 дай телефоны и суммы';
+    await _recordQuestion(tester, text);
+    await _tap(tester, 'Спросить в Google');
+    expect(requests[1].data, {
+      'topics': [],
+      'assistant': {'question': text, 'format': 'answer'},
+    });
+    expect(requests[2].data, {'snapshot': 'locked', 'style': 'analysis'});
+    expect(find.text('Найдено две записи.'), findsOneWidget);
+    expect(find.text('Уточнить в Google'), findsNothing);
+    await _showRecords(tester);
+    for (final (name, number, phone, apartment, amount) in [
+      ('Иванов Иван', '100234', '01', '8', '123,10 ₽'),
+      ('Иванова Анна', '100235', '02', '9', '456,20 ₽'),
+    ]) {
+      final row = tester
+          .widget<EditableText>(find.textContaining(name, skipOffstage: false))
+          .controller
+          .text;
+      expect(row, contains('ЛС · $number'));
+      expect(row, contains('+7 (000) 000-00-$phone'));
+      expect(row, contains('ул. Вымышленная 15, кв. $apartment'));
+      expect(row, contains(amount));
+    }
+  });
+
+  testWidgets('В автоподборе директора сводка сочетает тепло и обращения', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+    );
+    const text = 'Рост тепла за прошлый месяц + обращения + отчёт директору';
+    await _recordQuestion(tester, text);
+    await _tap(tester, 'Сначала посмотреть показатели');
+    expect(requests.last.data, {
+      'topics': ['appeals', 'meters'],
+      'assistant': {'question': text, 'format': 'report'},
+    });
+  });
+
+  testWidgets('Поиск и выбор раздела, даже если доступных тем отчётов нет', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+      rights: () => const PermissionSnapshot(
+        isLoaded: true,
+        isAdmin: true,
+        permissions: {
+          'scope.all_objects': true,
+          'user.read': true,
+          'resident.read': true,
+        },
+      ),
+    );
+    await _tap(tester, 'Pulse AI');
+    await _tap(tester, 'Все доступные разделы');
+    await tester.enterText(find.byType(TextField).last, 'СОТРУД');
+    await tester.pumpAndSettle();
+    expect(find.text('Жильцы'), findsNothing);
+    await _tap(tester, 'Сотрудники');
+    await _tap(tester, 'Найти в базе без Google');
+    expect(requests, hasLength(2));
+    expect(requests.last.data, {
+      'topics': [],
+      'assistant': {'question': 'Раздел: Сотрудники.', 'format': 'answer'},
+    });
+    await tester.tap(find.byTooltip('Закрыть'));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Сотрудники');
+    await _tap(tester, 'Жильцы');
+    await tester.enterText(
+      find.byKey(const ValueKey('pulse_question')),
+      'ЛС 12345',
+    );
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Найти в базе без Google');
+    expect(requests, hasLength(3));
+    expect(requests.last.data, {
+      'topics': [],
+      'assistant': {'question': 'Раздел: Жильцы. ЛС 12345', 'format': 'answer'},
+    });
+  });
+
+  testWidgets(
+    'Вопрос об обещаниях открывает список, догрузка не повторяет генерацию',
+    (tester) async {
+      var admin = true;
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: _records,
+        rights: () => PermissionSnapshot(
+          isAdmin: admin,
+          isLoaded: true,
+          permissions: const {'report.read': true, 'scope.all_objects': true},
+        ),
+      );
+      const question =
+          'у меня есть обещавшие заплатить жильцы  кто из них мне не заплатил дай мне их данные';
+      await _recordQuestion(tester, question);
+      expect(find.textContaining('обещания за всё время'), findsOneWidget);
+      await _tap(tester, 'Спросить в Google');
+      expect(requests, hasLength(3));
+      expect(requests[1].data['topics'], isEmpty);
+      expect(requests[2].data, {'snapshot': 'locked', 'style': 'analysis'});
+      expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
+      expect(find.text('Уточнить в Google'), findsNothing);
+      await _showRecords(tester);
+      expect(find.textContaining('Иванов Иван'), findsOneWidget);
+      expect(find.textContaining('+7 (000) 000-00-01'), findsOneWidget);
+      await _tap(tester, 'Показать ещё');
+      expect(requests, hasLength(4));
+      expect(requests.last.path, '/ai-reports/direct/preview');
+      expect(requests.last.data, {
+        'topics': [],
+        'assistant': {'question': question, 'format': 'answer'},
+        'offset': 1,
+      });
+      expect(find.text('Записи из базы · 2 из 2'), findsOneWidget);
+      expect(find.textContaining('Петров Пётр'), findsOneWidget);
+      expect(find.text('Показать ещё'), findsNothing);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(BottomSheet)),
+        listen: false,
+      );
+      admin = false;
+      container.invalidate(permissionStateProvider);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.textContaining('Иванов Иван'), findsNothing);
+      expect(find.textContaining('Петров Пётр'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Поиск без темы и доступа к отчётам показывает данные без Google',
+    (tester) async {
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        meterOnly: true,
+        recordSearch: true,
+        page: (offset) => {
+          ..._records(offset),
+          'snapshot': null,
+          'unavailable': 'Браузер выключен',
+        },
+      );
+      await _recordQuestion(tester, 'Найди Иванова');
+      await _tap(tester, 'Спросить в Google');
+      expect(requests, hasLength(2));
+      expect(requests.last.data['topics'], isEmpty);
+      expect(find.text('Браузер выключен'), findsOneWidget);
+      expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
+      await _showRecords(tester);
+      expect(find.textContaining('Иванов Иван'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Ручной поиск обходит автоподбор темы и показывает пустой ответ',
+    (tester) async {
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: (_) => {
+          'has_data': false,
+          'snapshot': null,
+          'metrics': <String, String>{},
+          'local_answer': 'Совпадений по заданным условиям нет.',
+          'notes': ['Совпадений по заданным условиям нет.'],
+          'local_records': [],
+          'local_total': 0,
+        },
+      );
+      await _recordQuestion(tester, 'Покажи обращения');
+      await _tap(tester, 'Поиск по базе');
+      await _tap(tester, 'Спросить в Google');
+      expect(requests, hasLength(2));
+      expect(requests.last.data['topics'], isEmpty);
+      expect(find.text('Совпадений по заданным условиям нет.'), findsOneWidget);
+      expect(find.text('Данные в Google не передавались.'), findsOneWidget);
+    },
+  );
+
+  testWidgets('Ручной выбор дат сохраняется при догрузке обещаний', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+      page: _records,
+    );
+    await _recordQuestion(tester, 'Кто обещал и не заплатил за прошлый месяц?');
+    await _tap(tester, 'Одна тема с ручным выбором дат и объекта');
+    await _tap(tester, 'Уточнить параметры');
+    await _tap(tester, 'Проверить показатели');
+    expect(requests.last.path, '/ai-reports/recovery/preview');
+    final first = requests.last.data as Map;
+    expect(first['date_from'], '2026-11-01');
+    expect(first['date_to'], '2026-11-30');
+    await _showRecords(tester);
+    await _tap(tester, 'Показать ещё');
+    expect(requests.last.path, '/ai-reports/recovery/preview');
+    expect(requests.last.data, {...first, 'offset': 1});
+  });
+
+  testWidgets('Список из неожиданного ответа сотруднику не отображается', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      page: _records,
+    );
+    await _recordQuestion(tester, 'Кто обещал и не заплатил?');
+    await _tap(tester, 'Спросить в Google');
+    expect(requests.last.data['topics'], ['recovery']);
+    expect(find.textContaining('Доступ изменился'), findsOneWidget);
+    expect(find.textContaining('Нет оплаты по двум обещаниям.'), findsNothing);
+    expect(
+      find.textContaining('Иванов Иван', skipOffstage: false),
+      findsNothing,
+    );
+    expect(requests, hasLength(2));
+  });
+
+  testWidgets('Смена раздела между страницами не смешивает две выдачи', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+      page: (offset) => {
+        ..._records(offset),
+        if (offset > 0) 'title': 'Лицевые счета',
+      },
+    );
+    await _recordQuestion(tester, 'Просроченные обещания оплаты');
+    await _tap(tester, 'Найти в базе без Google');
+    await _showRecords(tester);
+    await _tap(tester, 'Показать ещё');
+    expect(requests, hasLength(3));
+    expect(find.textContaining('Данные изменились'), findsOneWidget);
+    expect(
+      find.textContaining('Петров Пётр', skipOffstage: false),
+      findsNothing,
+    );
+    expect(find.text('Показать ещё'), findsNothing);
+  });
+
+  testWidgets('Без полного доступа к объектам поиск по базе закрыт', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      assistant: true,
+      direct: true,
+      recordSearch: true,
+      rights: () => const PermissionSnapshot(
+        isLoaded: true,
+        isAdmin: true,
+        permissions: {'report.read': true},
+      ),
+    );
+    await _recordQuestion(tester, 'Найди Иванова');
+    expect(find.text('Поиск по базе'), findsNothing);
+    expect(find.textContaining('Уточните вопрос'), findsOneWidget);
+    await _tap(tester, 'Спросить в Google');
+    expect(requests, hasLength(1));
+  });
+
   testWidgets(
     'Составное поручение за одно нажатие и уточнение по тому же снимку',
     (tester) async {

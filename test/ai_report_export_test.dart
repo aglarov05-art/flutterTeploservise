@@ -13,6 +13,11 @@ AiReportPreview _preview(AssistantFormat format) => AiReportPreview.fromJson({
   'metrics': {'Дом А': '50 < 100 кВт·ч'},
   'notes': ['Есть пробелы в показаниях.'],
   'local_labels': {'Дом А': 'ул. Летняя, д. 4', 'Дом Б': 'Не использовать'},
+  'local_answer': 'Ответ из БД',
+  'local_total': 1,
+  'local_records': [
+    {'ФИО': 'Иванов Иван'},
+  ],
   'has_data': true,
   'snapshot': 'opaque-snapshot',
   'prepared_at': '2026-03-30T22:52:00Z',
@@ -37,6 +42,7 @@ void main() {
     test('Документ «${format.label}» во всех трёх форматах', () async {
       final data = _preview(format);
       const scope = 'Все дома';
+      expect(result.forClipboard(data, scope), isNot(contains('Иванов Иван')));
       final pdf = await AiReportExport.pdf.build(data, result, scope: scope);
       expect(ascii.decode(pdf.take(4).toList()), '%PDF');
       final md = utf8.decode(
@@ -81,6 +87,8 @@ void main() {
         }
         for (final hidden in [
           'Не использовать',
+          'Иванов Иван',
+          'Ответ из БД',
           'opaque-snapshot',
           'Внутреннее поручение',
           '\u0001',

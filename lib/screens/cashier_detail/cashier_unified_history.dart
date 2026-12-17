@@ -1,11 +1,43 @@
 import 'package:flutter/material.dart';
 
+import '../../models/action_log_models.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/finance_audit.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/finance_audit_card.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
 import '../../widgets/review_common_widgets.dart';
+
+extension _JournalLine on CashierOperationItem {
+  // В журнале кассы номер и вид исходной операции записаны в служебной
+  // пометке. Обычные примечания сотрудников так не интерпретируем.
+  ({int id, String type})? get reversalTarget =>
+      operationType == 'undo' || operationType == 'redo'
+          ? FinanceAudit.reversalTarget(note ?? '')
+          : null;
+
+  String get originalType => reversalTarget?.type ?? operationType;
+
+  String get groupType =>
+      operationType == 'recalc' && note == 'Списание копеек округления при оплате'
+          ? 'payment'
+          : operationType;
+
+  bool sameActionAs(CashierOperationItem previous) =>
+      txGroupId?.isNotEmpty == true &&
+      txGroupId == previous.txGroupId &&
+      createdAt == previous.createdAt &&
+      createdBy == previous.createdBy &&
+      createdByName == previous.createdByName &&
+      groupType == previous.groupType;
+
+  String get changeSummary =>
+      originalType == 'payment' || oldValue == null || newValue == null
+          ? formatRub(amount)
+          : '${formatRub(oldValue!)} → ${formatRub(newValue!)}';
+}
 
 /// Единая история лицевого счёта и документа с вкладками `ReviewFilterPillBar`:
 /// - **События** (банковская выписка + локальные pending-платежи, фильтры, поиск)
@@ -25,6 +57,7 @@ class CashierUnifiedHistory extends StatefulWidget {
   final String? operationsError;
   final List<Map<String, dynamic>> xlsDetails;
   final VoidCallback onLoadOperations;
+  final ValueChanged<ModalRoute<dynamic>?>? onJournalRoute;
   final VoidCallback? onLoadMoreOperations;
   final ValueChanged<int> onOpenPeriodDoc;
   final void Function({String? txGroupId, int? operationId}) onOpenReceipt;
@@ -45,6 +78,7 @@ class CashierUnifiedHistory extends StatefulWidget {
     this.operationsError,
     required this.xlsDetails,
     required this.onLoadOperations,
+    this.onJournalRoute,
     this.onLoadMoreOperations,
     required this.onOpenPeriodDoc,
     required this.onOpenReceipt,
@@ -1203,18 +1237,13 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       );
     }
 
-    // Группируем операции по tx_group_id (один чек с несколькими услугами — одна карточка).
+    // После восстановления новая отмена получает прежний tx_group_id.
+    // В выдаче по времени и номеру соседствуют строки одного действия.
     final groups = <List<CashierOperationItem>>[];
-    final indexByKey = <String, int>{};
     for (final op in page.operations) {
-      final gk = (op.txGroupId != null && op.txGroupId!.isNotEmpty)
-          ? '${op.operationType}:${op.txGroupId}'
-          : 'single:${op.id}';
-      final existingIdx = indexByKey[gk];
-      if (existingIdx != null) {
-        groups[existingIdx].add(op);
+      if (groups.isNotEmpty && op.sameActionAs(groups.last.first)) {
+        groups.last.add(op);
       } else {
-        indexByKey[gk] = groups.length;
         groups.add([op]);
       }
     }
@@ -1281,23 +1310,78 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     Color green,
     Color orange,
   ) {
-    final head = grp.first;
+    // У платежа может быть отдельная проводка перерасчёта для округления.
+    // Номинал чека определяется только строками оплаты, как и при его отмене.
+    final payments = grp.where((op) => op.originalType == 'payment').toList();
+    final primary = payments.isEmpty ? grp : payments;
+    final head = primary.first;
     final allUndone = grp.every((o) => o.isUndone);
-    final totalAmt = grp.fold<double>(0.0, (a, b) => a + b.amount);
+    final totalAmt = primary.fold<double>(0.0, (a, b) => a + b.amount);
     final isPayment = head.operationType == 'payment';
+    final note = FinanceAudit.noteText(head.note ?? '');
     final scanItemId = grp
         .where((o) => o.hasReceiptScan && o.reconcileItemId != null)
         .map((o) => o.reconcileItemId!)
         .firstOrNull;
 
-    return Container(
+    final doc = widget.details;
+    final entry = ActionLogEntry(
+      id: head.id,
+      entityType: 'cashier_operation',
+      entityId: head.id,
+      actionType: head.operationType,
+      userId: head.createdBy ?? 0,
+      userName: head.createdByName,
+      timestamp: ActionLogEntry.parseTimestamp(head.createdAt),
+      changes: {
+        'payment_document_id': doc.id,
+        'account_reference': {
+          'account_number': ?doc.accountNumber,
+          'address': ?doc.address,
+          'location_name': ?doc.locationName,
+        },
+        'period_date': ?doc.periodDate,
+        'payment_date': ?head.paymentDate,
+        'client_created_at': ?head.clientCreatedAt,
+        if (payments.isNotEmpty) 'payment_method': ?head.paymentMethod,
+        'period_from': ?head.periodFrom,
+        'period_to': ?head.periodTo,
+        'amount': totalAmt,
+        'is_undone': allUndone,
+        if (head.reversalTarget case final target?) ...{
+          'original_operation_id': target.id,
+          'original_operation_type': target.type,
+        } else if (note.isNotEmpty)
+          'note': note,
+        'operations': [
+          for (final op in grp)
+            {
+              'id': op.id,
+              'type': op.originalType,
+              'service': ?op.service,
+              'service_label': op.serviceLabel,
+              'field_name': ?op.fieldName,
+              'amount': op.amount,
+              'old_value': ?op.oldValue,
+              'new_value': ?op.newValue,
+              'old_debt_end': ?op.oldDebtEnd,
+              'new_debt_end': ?op.newDebtEnd,
+            },
+        ],
+      },
+    );
+    final audit = FinanceAudit(entry, const {});
+    return IosGlassCard(
+      key: Key('journal_operation_${head.id}'),
+      onTap: () => FinanceAuditCard.showDetails(
+        context,
+        audit: audit,
+        fromCashier: true,
+        onRoute: widget.onJournalRoute,
+      ),
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: AppTheme.glassBorder(context)),
-      ),
+      borderRadius: 13,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1310,7 +1394,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      head.operationLabel,
+                      entry.actionLabel == entry.actionType ? 'Кассовая операция' : entry.actionLabel,
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -1319,16 +1403,15 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                     ),
                     if (allUndone)
                       ReviewStatusBadge(
-                        label: 'Отменена',
+                        label: head.operationType == 'undo' ? 'Восстановлено' : 'Отменена',
                         icon: Icons.undo_rounded,
                         color: orange,
                         compact: true,
                       ),
-                    if (head.createdByName != null && head.createdByName!.isNotEmpty)
-                      Text(
-                        '· ${head.createdByName}',
-                        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(165)),
-                      ),
+                    Text(
+                      audit.author,
+                      style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(165)),
+                    ),
                   ],
                 ),
               ),
@@ -1342,6 +1425,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   decoration: allUndone ? TextDecoration.lineThrough : null,
                 ),
               ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: cs.onSurfaceVariant),
             ],
           ),
           const SizedBox(height: 4),
@@ -1349,9 +1433,9 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             Padding(
               padding: const EdgeInsets.only(top: 2),
               child: Text(
-                '• ${op.serviceLabel}'
-                '${op.fieldName != null ? ' [${op.fieldName}]' : ''}: '
-                '${op.oldValue != null && op.newValue != null ? '${formatRub(op.oldValue!)} → ${formatRub(op.newValue!)}' : formatRub(op.amount)}'
+                '• ${FinanceAudit.serviceLabel(op.service ?? '', label: op.serviceLabel)}'
+                '${payments.isNotEmpty && op.originalType == 'recalc' ? ' (округление)' : ''}'
+                ' · ${op.changeSummary}'
                 '${_formatOpPeriodSuffix(op)}',
                 softWrap: true,
                 style: TextStyle(
@@ -1360,10 +1444,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                 ),
               ),
             ),
-          if (head.note != null && head.note!.isNotEmpty) ...[
+          if (note.isNotEmpty) ...[
             const SizedBox(height: 3),
             Text(
-              'Примечание: ${head.note}',
+              note,
               style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(160)),
             ),
           ],
@@ -1377,7 +1461,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 Text(
-                  formatDateTimeRu(head.createdAt ?? head.paymentDate),
+                  head.createdAt == null ? formatDateRu(head.paymentDate) : entry.formattedTime(),
                   style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(140)),
                 ),
                 if ((scanItemId != null &&

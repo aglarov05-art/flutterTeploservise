@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
+import '../services/incident_ai_reply_service.dart';
 import '../services/pulse_intent.dart';
 import '../services/pulse_voice_service.dart';
 import 'pulse_voice_input.dart';
@@ -16,15 +17,24 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
   const PulseAssistantComposer({
     super.key,
     this.voice = false,
+    this.recordSearch = false,
+    this.recordSources = const [],
     this.pickVoice = PulseVoiceService.pick,
     required this.topics,
     required this.onContinue,
     this.onDirect,
+    this.onHouseCoordinates,
+    this.onHouseCoordinateIntent,
   });
 
   final bool voice;
+  final bool recordSearch;
+  final List<String> recordSources;
   final Future<PlatformFile?> Function() pickVoice;
   final List<AnalysisType> topics;
+  final VoidCallback? onHouseCoordinates;
+  final Future<HouseCoordinateIntent?> Function(String, CancelToken)?
+  onHouseCoordinateIntent;
   final void Function(AnalysisType, AssistantTask) onContinue;
   final Future<void> Function(
     List<AnalysisType>,
@@ -44,8 +54,12 @@ class _PulseAssistantComposerState
   final _question = TextEditingController();
   bool _recording = false;
   bool _manual = false;
+  bool _searchOnly = false;
+  String? _source;
   Set<String>? _chosen;
   CancelToken? _active;
+  bool _checkingIntent = false;
+  String? _intentMessage;
   AnalysisType? _manualTopic;
   AssistantFormat? _manualFormat;
 
@@ -72,46 +86,186 @@ class _PulseAssistantComposerState
     }
   }
 
+  Future<void> _understand(String question) async {
+    if (_active != null || _recording || _question.text.trim() != question) {
+      return;
+    }
+    FocusScope.of(context).unfocus();
+    final token = CancelToken();
+    bool current() =>
+        mounted &&
+        !token.isCancelled &&
+        _active == token &&
+        _question.text.trim() == question &&
+        ModalRoute.of(context)?.isCurrent == true;
+    setState(() {
+      _checkingIntent = true;
+      _active = token;
+      _intentMessage = null;
+    });
+    try {
+      final intent = await widget.onHouseCoordinateIntent!(question, token);
+      if (!current() || intent == null) return;
+      switch (intent) {
+        case HouseCoordinateIntent.houseCoordinates:
+          widget.onHouseCoordinates!();
+        case HouseCoordinateIntent.other:
+          _intentMessage =
+              'Похоже, это другое поручение. Google не распознал запрос на заполнение координат домов.';
+        case HouseCoordinateIntent.clarify:
+          _intentMessage =
+              'Уточните, хотите ли вы отметить на карте все дома организации и записать их местоположение в карточки.';
+      }
+    } catch (error) {
+      if (current()) {
+        _intentMessage = IncidentAiReplyService.errorMessage(error);
+      }
+    } finally {
+      if (mounted && _active == token) {
+        setState(() {
+          _checkingIntent = false;
+          _active = null;
+        });
+      }
+    }
+  }
+
+  void _cancelIntent() {
+    if (!_checkingIntent) return;
+    _active?.cancel();
+    setState(() {
+      _active = null;
+      _checkingIntent = false;
+    });
+  }
+
+  Future<void> _pickSource() async {
+    FocusScope.of(context).unfocus();
+    final available = widget.recordSources;
+    String normalized(String text) =>
+        text.trim().toLowerCase().replaceAll('ё', 'е');
+    var filter = '';
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 660),
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) {
+          final matches = [
+            if (filter.isEmpty) '',
+            for (final title in available)
+              if (normalized(title).contains(filter)) title,
+          ];
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: FractionallySizedBox(
+              heightFactor: 0.8,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        labelText: 'Найти раздел',
+                        border: OutlineInputBorder(),
+                      ),
+                      onChanged: (value) =>
+                          update(() => filter = normalized(value)),
+                    ),
+                  ),
+                  Expanded(
+                    child: matches.isEmpty
+                        ? const Center(child: Text('Раздел не найден'))
+                        : ListView.builder(
+                            itemCount: matches.length,
+                            itemBuilder: (context, index) {
+                              final value = matches[index];
+                              return ListTile(
+                                title: Text(
+                                  value.isEmpty
+                                      ? 'Все доступные разделы'
+                                      : value,
+                                ),
+                                selected: value == (_source ?? ''),
+                                onTap: () => Navigator.pop(context, value),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    if (mounted && selected != null) {
+      setState(() => _source = selected.isEmpty ? null : selected);
+    }
+  }
+
   AnalysisType? _suggest(String question) {
     if (question.isEmpty) return null;
     final kind = predictPulseIntent(question);
     return widget.topics.where((topic) => topic.kind == kind).firstOrNull;
   }
 
-  AssistantFormat _format(String question) {
-    final text = question.toLowerCase().replaceAll('ё', 'е');
-    if (text.contains('записк')) return AssistantFormat.memo;
-    if (text.contains('письм')) return AssistantFormat.letter;
-    if (text.contains('справк')) return AssistantFormat.certificate;
-    if (RegExp(r'(^|[^а-я])акт(ы|а|ом)?([^а-я]|$)').hasMatch(text)) {
-      return AssistantFormat.act;
-    }
-    if (text.contains('отчет') || text.contains('сводк')) {
-      return AssistantFormat.report;
-    }
-    return AssistantFormat.answer;
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context).textTheme;
     final question = _question.text.trim();
-    final topic = _manualTopic ?? _suggest(question);
-    final format = _manualFormat ?? _format(question);
-    final missing = question.isEmpty && format == AssistantFormat.answer;
-    final overLimit = question.runes.length > AssistantTask.limit;
     final direct = widget.onDirect != null && !_manual;
+    final topic = direct ? null : _manualTopic ?? _suggest(question);
+    final format = _manualFormat ?? predictPulseFormat(question);
+    final missing = question.isEmpty && format == AssistantFormat.answer;
     final busy = _recording || _active != null;
-    final kinds =
-        _chosen ??
-        (direct
-            ? predictPulseTopics(
-                question,
-                widget.topics.map((e) => e.kind),
-              ).toSet()
-            : <String>{});
+    final canSearch = direct && widget.recordSearch;
+    final searchOnly = canSearch && (_searchOnly || widget.topics.isEmpty);
+    final coordinatesOnly =
+        widget.onHouseCoordinates != null &&
+        widget.topics.isEmpty &&
+        !canSearch;
+    final coordinates =
+        coordinatesOnly ||
+        (widget.onHouseCoordinates != null &&
+            !_manual &&
+            !_searchOnly &&
+            _chosen == null &&
+            isPulseHouseCoordinates(question));
+    final source = searchOnly ? _source : null;
+    final offerIntent =
+        direct &&
+        widget.onHouseCoordinateIntent != null &&
+        widget.onHouseCoordinates != null &&
+        !_searchOnly &&
+        source == null &&
+        _chosen == null &&
+        question.isNotEmpty;
+    final requestText = source == null
+        ? question
+        : 'Раздел: $source. $question'.trimRight();
+    final overLimit = requestText.runes.length > AssistantTask.limit;
+    final predict = canSearch ? predictPulseDirectorTopics : predictPulseTopics;
+    final kinds = searchOnly || !direct
+        ? <String>{}
+        : _chosen ??
+              predict(question, widget.topics.map((e) => e.kind)).toSet();
     final topics = widget.topics.where((e) => kinds.contains(e.kind)).toList();
-    final ask = !busy && question.isNotEmpty && !overLimit && topics.isNotEmpty;
+    final search =
+        canSearch && (searchOnly || (_chosen == null && topics.isEmpty));
+    final promises =
+        canSearch &&
+        (source == 'Обещания оплаты' ||
+            (source == null && isPulsePaymentPromise(question)));
+    final ask =
+        !busy &&
+        requestText.isNotEmpty &&
+        !overLimit &&
+        (topics.isNotEmpty || search);
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -121,74 +275,184 @@ class _PulseAssistantComposerState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Что нужно узнать?', style: theme.headlineSmall),
+              Text(
+                coordinatesOnly ? 'Координаты домов' : 'Что нужно узнать?',
+                style: theme.headlineSmall,
+              ),
               const SizedBox(height: 8),
               Text(
-                direct
+                coordinates
+                    ? 'Pulse может заполнить широту и долготу в карточках домов организации.'
+                    : searchOnly
+                    ? 'Например, «Покажи телефоны сотрудников» или «Найди жильца по ЛС 12345».'
+                    : canSearch
+                    ? 'Например, кто обещал заплатить и не заплатил? Покажи ФИО, адреса и телефоны.'
+                    : direct
                     ? 'Например, покажи дома с ростом расхода тепла больше 20 % за последний месяц, проверь обращения и составь отчёт директору.'
                     : 'Выберите одну тему. Для документов вопрос можно оставить пустым.',
                 style: theme.bodyMedium,
               ),
               const SizedBox(height: 18),
+              if (widget.onHouseCoordinates != null &&
+                  !coordinates &&
+                  question.isEmpty &&
+                  !_manual &&
+                  !_searchOnly) ...[
+                OutlinedButton.icon(
+                  onPressed: busy ? null : widget.onHouseCoordinates,
+                  icon: const Icon(Icons.pin_drop_outlined),
+                  label: const Text('Координаты домов'),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (canSearch && widget.topics.isNotEmpty) ...[
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: false, label: Text('Автоподбор')),
+                    ButtonSegment(value: true, label: Text('Поиск по базе')),
+                  ],
+                  selected: {searchOnly},
+                  showSelectedIcon: false,
+                  onSelectionChanged: busy
+                      ? null
+                      : (selection) => setState(() {
+                          _searchOnly = selection.single;
+                          _chosen = null;
+                          _intentMessage = null;
+                        }),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (searchOnly && widget.recordSources.isNotEmpty) ...[
+                OutlinedButton.icon(
+                  onPressed: busy ? null : _pickSource,
+                  icon: const Icon(Icons.filter_list),
+                  label: Text(source ?? 'Все доступные разделы'),
+                ),
+                const SizedBox(height: 12),
+              ],
               PulseVoiceInput(
+                key: const ValueKey('pulse_input'),
                 controller: _question,
                 serverVoice: widget.voice,
+                guidance: coordinates
+                    ? 'Адреса берём из карточек. На следующем экране выберите параметры и запустите поиск.'
+                    : searchOnly
+                    ? source == null
+                          ? 'Введите вопрос или выберите раздел, чтобы увидеть его записи.'
+                          : 'Оставьте поле пустым, чтобы увидеть все записи раздела.'
+                    : search
+                    ? 'Можно указать ФИО, адрес или лицевой счёт. В «Поиске по базе» можно выбрать раздел.'
+                    : null,
                 enabled: _active == null,
                 pickVoice: widget.pickVoice,
                 onRecording: (value) => setState(() => _recording = value),
-                onChanged: () => setState(() {}),
+                onChanged: () => setState(() => _intentMessage = null),
               ),
-              const SizedBox(height: 20),
-              if (direct) ...[
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: Text(
-                    topics.isEmpty
-                        ? 'Выбрать темы'
-                        : topics.map((e) => e.title).join(' · '),
+              if (offerIntent) ...[
+                const SizedBox(height: 12),
+                if (_checkingIntent) ...[
+                  const Text('Google разбирает поручение…'),
+                  OutlinedButton.icon(
+                    onPressed: _cancelIntent,
+                    icon: const Icon(Icons.cancel_outlined),
+                    label: const Text('Отменить запрос'),
                   ),
-                  subtitle: Text(
-                    _chosen == null
-                        ? 'Автоподбор по вопросу · до трёх доступных тем'
-                        : 'Темы выбраны вручную',
+                ] else ...[
+                  FilledButton.tonalIcon(
+                    onPressed: busy || overLimit
+                        ? null
+                        : () => _understand(question),
+                    icon: const Icon(Icons.auto_awesome_outlined),
+                    label: const Text('Понять поручение через Google'),
                   ),
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      children: [
-                        for (final item in widget.topics)
-                          FilterChip(
-                            label: Text(item.title),
-                            selected: kinds.contains(item.kind),
-                            onSelected:
-                                busy ||
-                                    (kinds.length == 3 &&
-                                        !kinds.contains(item.kind))
-                                ? null
-                                : (selected) => setState(() {
-                                    final next = kinds.toSet();
-                                    if (selected) {
-                                      next.add(item.kind);
-                                    } else {
-                                      next.remove(item.kind);
-                                    }
-                                    _chosen = next;
-                                  }),
-                          ),
-                      ],
+                  const SizedBox(height: 6),
+                  Text(
+                    'Pulse отправит фразу после маскировки в режим ИИ Google через Chromium, '
+                    'чтобы понять, нужно ли заполнить координаты домов. '
+                    'Уберите личные данные перед отправкой. Карточки останутся без изменений.',
+                    style: theme.bodySmall,
+                  ),
+                  if (_intentMessage case final message?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(message, style: theme.bodyMedium),
                     ),
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => setState(() => _chosen = null),
-                      child: const Text('Подобрать по вопросу'),
-                    ),
-                  ],
+                ],
+              ],
+              if (overLimit && source != null)
+                Text(
+                  'Сократите запрос на ${requestText.runes.length - AssistantTask.limit} симв. В лимит входит название раздела.',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-                if (question.isNotEmpty && topics.isEmpty)
+              const SizedBox(height: 20),
+              if (coordinates)
+                FilledButton.icon(
+                  onPressed: busy ? null : widget.onHouseCoordinates,
+                  icon: const Icon(Icons.pin_drop_outlined),
+                  label: const Text('Настроить поиск координат'),
+                )
+              else if (direct) ...[
+                if (!searchOnly)
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(
+                      search && question.isNotEmpty
+                          ? 'Поиск по записям организации'
+                          : topics.isEmpty
+                          ? 'Выбрать темы'
+                          : topics.map((e) => e.title).join(' · '),
+                    ),
+                    subtitle: Text(
+                      _chosen == null
+                          ? 'Автоподбор по вопросу · до трёх доступных тем'
+                          : 'Темы выбраны вручную',
+                    ),
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        children: [
+                          for (final item in widget.topics)
+                            FilterChip(
+                              label: Text(item.title),
+                              selected: kinds.contains(item.kind),
+                              onSelected:
+                                  busy ||
+                                      (kinds.length == 3 &&
+                                          !kinds.contains(item.kind))
+                                  ? null
+                                  : (selected) => setState(() {
+                                      final next = kinds.toSet();
+                                      if (selected) {
+                                        next.add(item.kind);
+                                      } else {
+                                        next.remove(item.kind);
+                                      }
+                                      _chosen = next;
+                                      _intentMessage = null;
+                                    }),
+                            ),
+                        ],
+                      ),
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => setState(() => _chosen = null),
+                        child: const Text('Подобрать по вопросу'),
+                      ),
+                    ],
+                  ),
+                if (question.isNotEmpty &&
+                    topics.isEmpty &&
+                    !search &&
+                    !offerIntent)
                   const Text('Уточните вопрос или выберите доступные темы.'),
                 Text(
-                  'Без даты берём текущий месяц. «За последний месяц» означает прошлый календарный месяц.',
+                  promises
+                      ? 'Без даты проверим обещания за всё время. Можно указать месяц.'
+                      : search
+                      ? 'Без периода ищем за всё время в доступных вам разделах организации.'
+                      : 'Без даты берём текущий месяц. «За последний месяц» означает прошлый календарный месяц.',
                   style: theme.bodySmall,
                 ),
               ] else ...[
@@ -225,47 +489,65 @@ class _PulseAssistantComposerState
                     ),
                   ),
               ],
-              const SizedBox(height: 20),
-              const IosSectionHeader('Формат'),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final item in AssistantFormat.values)
-                    ChoiceChip(
-                      selected: format == item,
-                      label: Text(item.label),
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() => _manualFormat = item),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              if (direct) ...[
+              if (!coordinates) ...[
+                const SizedBox(height: 20),
+                const IosSectionHeader('Формат'),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final item in AssistantFormat.values)
+                      ChoiceChip(
+                        selected: format == item,
+                        label: Text(item.label),
+                        onSelected: busy
+                            ? null
+                            : (_) => setState(() => _manualFormat = item),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+              ],
+              if (!coordinates && direct) ...[
                 Text(
-                  'По кнопке «Спросить в Google» Pulse передаст вопрос после маскировки и сводные показатели в режим ИИ Google через Chromium.',
+                  search
+                      ? 'По кнопке «Спросить в Google» Pulse передаст в Google через Chromium только описание задачи и сводку. Текст поиска и сами записи останутся в Pulse.'
+                      : 'По кнопке «Спросить в Google» Pulse передаст вопрос после маскировки и сводные показатели в режим ИИ Google через Chromium.',
                   style: theme.bodySmall,
                 ),
                 const SizedBox(height: 8),
                 FilledButton.icon(
                   onPressed: ask
-                      ? () =>
-                            _ask(topics, AssistantTask(question, format), true)
+                      ? () => _ask(
+                          topics,
+                          AssistantTask(requestText, format),
+                          true,
+                        )
                       : null,
                   icon: const Icon(Icons.auto_awesome_rounded),
                   label: const Text('Спросить в Google'),
                 ),
                 OutlinedButton.icon(
                   onPressed: ask
-                      ? () =>
-                            _ask(topics, AssistantTask(question, format), false)
+                      ? () => _ask(
+                          topics,
+                          AssistantTask(requestText, format),
+                          false,
+                        )
                       : null,
-                  icon: const Icon(Icons.preview_outlined),
-                  label: const Text('Сначала посмотреть показатели'),
+                  icon: Icon(
+                    search || promises ? Icons.search : Icons.preview_outlined,
+                  ),
+                  label: Text(
+                    search || promises
+                        ? 'Найти в базе без Google'
+                        : 'Сначала посмотреть показатели',
+                  ),
                 ),
-                if (_active != null && topics.any((t) => t.requiresObject))
+                if (_active != null &&
+                    !_checkingIntent &&
+                    topics.any((t) => t.requiresObject))
                   const Text('Проверяем доступ к объектам…'),
-              ] else ...[
+              ] else if (!coordinates) ...[
                 FilledButton.icon(
                   onPressed: _recording || topic == null || missing || overLimit
                       ? null
@@ -286,11 +568,14 @@ class _PulseAssistantComposerState
                   style: theme.bodySmall,
                 ),
               ],
-              if (widget.onDirect != null)
+              if (widget.onDirect != null && widget.topics.isNotEmpty)
                 TextButton(
                   onPressed: busy
                       ? null
-                      : () => setState(() => _manual = !_manual),
+                      : () => setState(() {
+                          _manual = !_manual;
+                          _intentMessage = null;
+                        }),
                   child: Text(
                     direct
                         ? 'Одна тема с ручным выбором дат и объекта'

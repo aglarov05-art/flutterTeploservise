@@ -62,12 +62,11 @@ Future<RealtimeEventBus> _open(
     ),
   );
   await tester.pumpAndSettle();
-  expect(
-    requests
-        .firstWhere((r) => r.path == '/action-logs/')
-        .queryParameters['history_only'],
-    true,
-  );
+  final query = requests
+      .firstWhere((r) => r.path == '/action-logs/')
+      .queryParameters;
+  expect(query['history_only'], true);
+  expect(query['include_account_reference'], true);
   return bus;
 }
 
@@ -156,6 +155,19 @@ void main() {
         old.details.last.summary,
         'Долг на конец периода · Стоянка · Переплата 5,00 ₽ → 30,00 ₽',
       );
+      final oldUndo = _event('undo', {
+        'undone_operations': [
+          {..._operation, 'amount': 1200},
+        ],
+      });
+      final newUndo = _event('undo', {
+        'operations': [
+          {..._operation, 'amount': -1200},
+        ],
+      });
+      for (final record in [oldUndo, newUndo]) {
+        expect(record.distribution.single.summary, 'Отопление · −1 200,00 ₽');
+      }
     },
   );
 
@@ -430,7 +442,14 @@ void main() {
       );
       await tester.tap(find.text('Отменена оплата · 1 200,00 ₽'));
       await tester.pumpAndSettle();
-      expect(find.text('Анна Иванова · ID 3'), findsOneWidget);
+      expect(find.text('Кто отменил'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Анна Иванова'),
+        ),
+        findsOneWidget,
+      );
       expect(
         find.text(ActionLogEntry.fromJson(_base).formattedTime()),
         findsOneWidget,
@@ -441,6 +460,169 @@ void main() {
       expect(find.text('Оплачено · Отопление · №143'), findsOneWidget);
       expect(find.textContaining('internal-id'), findsNothing);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Платёж по двум услугам раскрывает счёт, адрес, время и суммы без служебных кодов',
+    (tester) async {
+      tester.view.physicalSize = const Size(375, 750);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _open(tester, [
+        {
+          ..._base,
+          'action_type': 'payment',
+          'user_name': 'Ольга Орлова',
+          'message': 'Оплата: paid_heating, hot_water',
+          'changes': {
+            'account_number': '001-90',
+            'location_name': 'ул. Садовая, д. 17',
+            'gis_premises_number': '10А',
+            'gis_room_number': '2',
+            'account_id': 72356,
+            'location_id': 98473,
+            'account_reference': {'address': 'Другой дом'},
+            'payment_method': 'bank',
+            'payment_date': '2026-12-09',
+            'client_created_at': '2026-12-09T14:37:29',
+            'period_date': '2026-12-01',
+            'period_from': '2026-10-01',
+            'period_to': '2026-11-01',
+            'total_paid': {'old': 200, 'new': 1250.25},
+            'amount': 1050.25,
+            'tx_group_id': 'internal-id',
+            'operations': [
+              {
+                ..._operation,
+                'old_value': 200,
+                'new_value': 1000,
+                'amount': 800,
+                'service_label': 'heating',
+                'old_debt_end': 800,
+                'new_debt_end': 0,
+              },
+              {
+                'type': 'payment',
+                'field_name': 'paid_hot_water',
+                'amount': 250.25,
+              },
+            ],
+          },
+        },
+      ]);
+      expect(
+        find.textContaining('ул. Садовая, д. 17, кв. 10А'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Принята оплата · 1 050,25 ₽'));
+      await tester.pumpAndSettle();
+      for (final text in [
+        'Сотрудник',
+        'Ольга Орлова',
+        'Записано в журнал',
+        ActionLogEntry.fromJson(_base).formattedTime(),
+        'Время на кассе',
+        '09.12.2026 14:37:29',
+        'Дата платежа',
+        '09.12.2026',
+        'Банк',
+        'Дом',
+        'ул. Садовая, д. 17',
+        'Квартира',
+        '10А',
+        'Комната',
+        '2',
+        'Лицевой счёт',
+        '001-90',
+        'Платёжный документ',
+        '№7',
+        'Декабрь 2026',
+        'Октябрь 2026 — Ноябрь 2026',
+        'Отопление',
+        '800,00 ₽',
+        'Горячая вода',
+        '250,25 ₽',
+        '1 250,25 ₽',
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byType(BottomSheet),
+            matching: find.text(text),
+          ),
+          findsWidgets,
+          reason: text,
+        );
+      }
+      for (final text in [
+        'internal-id',
+        'Другой дом',
+        '72356',
+        '98473',
+        'paid_',
+        'heating',
+        'hot_water',
+        'bank',
+      ]) {
+        expect(find.textContaining(text), findsNothing);
+      }
+      await tester.ensureVisible(find.text('1 250,25 ₽'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('У старого платежа адрес из справочника отделён от истории', (
+    tester,
+  ) async {
+    await _open(tester, [
+      {
+        ..._base,
+        'action_type': 'payment',
+        'changes': {
+          'amount': 123,
+          'account_number': '000019',
+          'account_reference': {'address': 'ул. Лесная, д. 7, кв. 21Б'},
+          'message': 'Оплата (heating: 123 ₽)',
+        },
+      },
+    ]);
+    expect(find.textContaining('Лесная'), findsNothing);
+    await tester.tap(find.text('Принята оплата · 123,00 ₽'));
+    await tester.pumpAndSettle();
+    expect(find.text('ТЕКУЩИЕ ДАННЫЕ ЛИЦЕВОГО СЧЁТА'), findsOneWidget);
+    expect(find.text('ул. Лесная, д. 7'), findsOneWidget);
+    expect(find.text('21Б'), findsOneWidget);
+    expect(find.textContaining('могли измениться'), findsOneWidget);
+    expect(find.textContaining('heating'), findsNothing);
+    expect(find.text('Оплата (Отопление: 123 ₽)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test(
+    'Неизвестные коды кассы не становятся названиями услуг и способов оплаты',
+    () {
+      final audit = _event('create', {
+        'operation_type': 'payment',
+        'payment_method': 'external_gateway',
+        'service': 'house_feed, hot_water',
+        'amount': '1 256,50',
+        'gis_premises_number': '100',
+        'gis_premises_type': 'Нежилое помещение',
+        'location_name': 'Дом 7',
+        'message': 'Оплата (house_feed: 123 ₽)',
+      }, 'cashier_operation');
+      expect(audit.title, 'Принята оплата · 1 256,50 ₽');
+      expect(audit.address!.fields.last.summary, 'Нежилое помещение · 100');
+      expect(audit.subject, contains('Дополнительная услуга, Горячая вода'));
+      expect(
+        audit.event.context.map((e) => e.value),
+        contains('Другой способ'),
+      );
+      expect(
+        audit.event.context.map((e) => e.summary).join(),
+        isNot(matches(RegExp('[A-Za-z]'))),
+      );
     },
   );
 }

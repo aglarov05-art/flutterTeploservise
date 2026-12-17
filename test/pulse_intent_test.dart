@@ -2,6 +2,34 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/services/pulse_intent.dart';
 
 void main() {
+  test('Обещания оплаты ведут к работе с должниками даже при диктовке', () {
+    const kinds = ['recovery', 'collection', 'appeals'];
+    for (final question in [
+      'у меня есть обещавшие заплатить жильцы  кто из них мне не заплатил дай мне их данные',
+      'Кто обещал и так и не заплатил?',
+      'Дай имена и телефоны жителей с просроченными обещаниями оплаты',
+      'По каким ЛС есть обещанные платежи?',
+      'Кто не сдержал обещание оплатить?',
+      'Кто пообещал, но не погасил задолженность?',
+      'Кто обязался заплатить и не заплатил?',
+      'Договорились оплатить, кто ещё не внёс деньги?',
+    ]) {
+      expect(predictPulseIntent(question), 'recovery', reason: question);
+      expect(predictPulseTopics(question, kinds), [
+        'recovery',
+      ], reason: question);
+      expect(predictPulseTopics(question, ['collection']), isEmpty);
+    }
+    expect(
+      predictPulseTopics('Покажи жалобы и список обещавших заплатить', kinds),
+      unorderedEquals(['recovery', 'appeals']),
+    );
+    expect(
+      predictPulseTopics('Сравни собираемость и обещания оплаты', kinds),
+      unorderedEquals(['recovery', 'collection']),
+    );
+  });
+
   test('Составной запрос сохраняет разные задачи и учитывает каталог', () {
     const kinds = [
       'meters',
@@ -31,6 +59,98 @@ void main() {
     ]);
   });
 
+  test('Падеж слова «работы» сохраняет тему плана и права сотрудника', () {
+    const question =
+        'Сводка руководителя по итогам месяца, обращениям ГИС и работам по плану';
+    const kinds = ['executive', 'appeals', 'works'];
+    expect(predictPulseTopics(question, kinds), kinds);
+    expect(predictPulseDirectorTopics(question, kinds), kinds);
+    expect(predictPulseTopics(question, kinds.take(2)), kinds.take(2));
+    expect(predictPulseIntent('Отчёт о работах согласно плану'), 'works');
+    expect(predictPulseIntent('Отчёт о работах по плану ТО'), 'maintenance');
+    expect(predictPulseIntent('Мы работаем по плану'), isNull);
+    expect(
+      predictPulseDirectorTopics('Кто занят работами по плану?', kinds),
+      isEmpty,
+    );
+  });
+
+  test('Уточнение статуса не добавляет сводку без отдельного поручения', () {
+    const kinds = ['appeals', 'executive'];
+    expect(
+      predictPulseTopics(
+        'В ноябре сколько было обращений ГИС ЖКХ и сколько просрочено? '
+        'Не путай открытые с просроченными.',
+        kinds,
+      ),
+      ['appeals'],
+    );
+    expect(
+      predictPulseTopics(
+        'Заявки за осень. Сколько всего и сколько закрыто?',
+        kinds,
+      ),
+      ['appeals'],
+    );
+    expect(
+      predictPulseTopics('Сколько всего и сколько закрыто?', kinds),
+      isEmpty,
+    );
+    expect(predictPulseIntent('Какие остались открытыми?'), isNull);
+    expect(
+      predictPulseTopics('Сводка директора за октябрь плюс обращения', kinds),
+      ['executive', 'appeals'],
+    );
+  });
+
+  test('Прогноз относится к перечислению, но не к следующему предложению', () {
+    const kinds = ['debt_forecast', 'heat_forecast', 'collection'];
+    expect(
+      predictPulseTopics(
+        'Сделай прогноз долга, потребления тепла. Остаток долга на сегодня',
+        kinds,
+      ),
+      kinds,
+    );
+    expect(
+      predictPulseTopics('Что будет с задолженностью через два месяца?', kinds),
+      ['debt_forecast'],
+    );
+    expect(
+      predictPulseTopics('Дай прогноз расхода тепла и текущий долг', kinds),
+      ['heat_forecast', 'collection'],
+    );
+    expect(predictPulseTopics('Долг потребителя за июнь', kinds), [
+      'collection',
+    ]);
+    expect(predictPulseTopics('Потери тепла', ['heat_forecast']), isEmpty);
+  });
+
+  test('Адресат и формат не заслоняют тему. Права проверяются до лимита', () {
+    const question =
+        'Для директора покажи список льготников и начисления, '
+        'проанализируй заявки. Спрогнозируй долг';
+    const available = ['benefits', 'charges', 'appeals', 'debt_forecast'];
+    expect(predictPulseTopics(question, available), available.take(3));
+    expect(predictPulseTopics(question, available.skip(1)), available.skip(1));
+    expect(predictPulseTopics(question, ['executive']), isEmpty);
+    expect(predictPulseIntent('Дай справку по льготам'), 'benefits');
+    expect(predictPulseIntent('Для директора'), isNull);
+  });
+
+  test(
+    'Расход на Гкал и обслуживание оборудования относятся к разным темам',
+    () {
+      expect(
+        predictPulseTopics(
+          'Сравни расход топлива на Гкал. У каких котлов просрочено ТО?',
+          ['meters', 'efficiency', 'maintenance'],
+        ),
+        ['efficiency', 'maintenance'],
+      );
+    },
+  );
+
   test('Русские вопросы и диктовка по всем направлениям каталога', () {
     const questions = {
       'Составь короткую сводку нашему руководителю': 'executive',
@@ -55,6 +175,8 @@ void main() {
 
   test('Контекст влияет на выбор темы', () {
     const questions = {
+      'Какие есть ошибки в платёжках?': 'charges',
+      'Откуда столько отмен платежей?': 'audit',
       'Кто уже погасил задолженность?': 'recovery',
       'Что будет с задолженностью через месяц?': 'debt_forecast',
       'Покажи выработку тепла за период': 'efficiency',

@@ -15,6 +15,7 @@ class PulseVoiceInput extends ConsumerStatefulWidget {
     super.key,
     required this.controller,
     required this.serverVoice,
+    this.guidance,
     required this.enabled,
     required this.pickVoice,
     required this.onRecording,
@@ -23,6 +24,7 @@ class PulseVoiceInput extends ConsumerStatefulWidget {
 
   final TextEditingController controller;
   final bool serverVoice;
+  final String? guidance;
   final bool enabled;
   final Future<PlatformFile?> Function() pickVoice;
   final ValueChanged<bool> onRecording;
@@ -261,7 +263,7 @@ class _PulseVoiceInputState extends ConsumerState<PulseVoiceInput> {
           ),
         const SizedBox(height: 4),
         Text(
-          'Не указывайте ФИО, адреса и номера счетов. Объект можно выбрать на следующем шаге.'
+          '${widget.guidance ?? 'Не указывайте ФИО, адреса и номера счетов. Объект можно выбрать на следующем шаге.'}'
           '${!widget.serverVoice && showIncidentDictation ? ' Речь с микрофона распознаёт служба устройства или браузера, в том числе через интернет.' : ''}',
           style: theme.textTheme.bodySmall,
         ),

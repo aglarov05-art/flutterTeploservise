@@ -7,7 +7,7 @@ String restoreReportLabels(String text, Map<String, String> labels) {
   for (final match in _object.allMatches(text)) {
     var start = match.start + match[1]!.length;
     if (start < cursor) continue;
-    final noun = match[2]!;
+    var noun = match[2]!;
     final lower = noun.toLowerCase();
     final kind = lower.startsWith('дом')
         ? 'Дом'
@@ -37,7 +37,22 @@ String restoreReportLabels(String text, Map<String, String> labels) {
       start--;
       end++;
     }
-    final preceding = text.substring(cursor, start);
+    var preceding = text.substring(cursor, start);
+    // В обороте «к объекту Дом А» падеж уже задан словом «объект».
+    // Убираем его только после успешной расшифровки одиночной метки.
+    if (kind == 'Дом' && names.length == 1) {
+      final site = _siteBeforeHouse.firstMatch(preceding);
+      if (site != null) {
+        final preposition = switch (site[2]) {
+          null => '',
+          'на' => 'в ',
+          _ => 'В ',
+        };
+        preceding =
+            '${preceding.substring(0, site.start)}${site[1]}$preposition';
+        noun = '${site[3]!.startsWith('О') ? 'Дом' : 'дом'}${site[4] ?? ''}';
+      }
+    }
     output.write(preceding);
     final legal = kind == 'УК' && names.every(_company.hasMatch);
     final address = kind == 'Дом' && names.any(_address.hasMatch);
@@ -140,6 +155,11 @@ final _code = RegExp(
   unicode: true,
 );
 final _initials = RegExp(r'\.\s*[А-ЯЁ]\.');
+final _siteBeforeHouse = RegExp(
+  r'(^|[^\p{L}\p{N}_])(?:(на)[ \t\u00a0\u202f]+(?=объекте))?(объект)(а|у|е|ом)?[ \t\u00a0\u202f]+$',
+  unicode: true,
+  caseSensitive: false,
+);
 final _afterU = RegExp(
   r'(?:^|[^\p{L}\p{N}_])[Уу][ \t\u00a0\u202f]+$',
   unicode: true,

@@ -113,6 +113,10 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   final _scroll = ScrollController();
   final _followUp = TextEditingController();
   final _history = <({String question, String answer})>[];
+  final _records = <Map<String, String>>[];
+  final _recordHeading = GlobalKey();
+  int? _nextOffset;
+  bool _paging = false;
   CancelToken? _request;
   AiReportPreview? _preview;
   AiReportResult? _report;
@@ -127,14 +131,19 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   bool _copied = false;
 
   bool get _busy => _request != null || _exporting != null;
-  bool _allowed(PermissionSnapshot rights) =>
-      rights.isLoaded &&
-      (widget.topics.isNotEmpty
-          ? widget.topics.every((t) => t.allows(rights.hasPermission))
-          : widget.analysis?.allows(rights.hasPermission) ??
-                (widget.kind == 'debt'
-                    ? rights.hasReportAccess
-                    : rights.hasPermission(PermissionKey.reportRead)));
+  bool _allowed(PermissionSnapshot rights) {
+    if (!rights.isLoaded) return false;
+    if (_records.isNotEmpty && !rights.canSearchAiRecords) return false;
+    if (widget.kind == 'direct') {
+      return widget.topics.isEmpty
+          ? rights.canSearchAiRecords
+          : widget.topics.every((t) => t.allows(rights.hasPermission));
+    }
+    return widget.analysis?.allows(rights.hasPermission) ??
+        (widget.kind == 'debt'
+            ? rights.hasReportAccess
+            : rights.hasPermission(PermissionKey.reportRead));
+  }
 
   @override
   void initState() {
@@ -145,8 +154,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     ref.listenManual(incidentAiReplyServiceProvider, (_, _) => _expire());
     ref.listenManual(permissionStateProvider, (previous, rights) {
       if (!_allowed(rights) ||
-          ((widget.analysis != null || widget.topics.isNotEmpty) &&
-              !mapEquals(previous?.permissions, rights.permissions))) {
+          ((widget.analysis != null || widget.kind == 'direct') &&
+              (previous?.isAdmin != rights.isAdmin ||
+                  !mapEquals(previous?.permissions, rights.permissions)))) {
         _expire();
       }
     });
@@ -161,6 +171,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       _request = null;
       _preview = null;
       _report = null;
+      _records.clear();
+      _nextOffset = null;
       _history.clear();
       _followUp.clear();
       _frame = null;
@@ -191,6 +203,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     setState(() {
       _request = null;
       _frame = null;
+      _paging = false;
     });
   }
 
@@ -203,14 +216,34 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
+  bool _pageMatches(AiReportPreview page, int? offset) {
+    final loaded = _records.length + page.localRecords.length;
+    if (loaded > page.localTotal ||
+        (page.localTotal > 0 && page.localRecords.isEmpty) ||
+        page.nextOffset != (loaded < page.localTotal ? loaded : null)) {
+      return false;
+    }
+    if (offset == null) return true;
+    final first = _preview;
+    return first != null &&
+        offset == _records.length &&
+        page.localTotal == first.localTotal &&
+        page.title == first.title &&
+        page.localAnswer == first.localAnswer &&
+        page.period == first.period &&
+        mapEquals(page.metrics, first.metrics);
+  }
+
   Future<void> _load({
     bool generate = false,
     bool autoSend = false,
     String? followUp,
+    int? offset,
   }) async {
     if (_busy || !_active()) return;
-    _scrollUp();
-    if (ref.read(isOfflineProvider)) {
+    final offline = ref.read(isOfflineProvider);
+    if (offset == null || offline) _scrollUp();
+    if (offline) {
       setState(() => _error = 'Для ИИ-отчёта нужно подключение к серверу.');
       return;
     }
@@ -219,14 +252,18 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     final force =
         generate && _refreshPrompt && _preview?.assistant?.cacheable == true;
     setState(() {
-      _refreshPrompt = false;
       _request = token;
       _generating = generate;
       _error = null;
+      _paging = offset != null;
+      if (_paging) return;
+      _refreshPrompt = false;
       _copied = false;
       if (!generate && widget.assistant != null) {
         _preview = null;
         _report = null;
+        _records.clear();
+        _nextOffset = null;
         _history.clear();
         _followUp.clear();
       }
@@ -237,8 +274,14 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         final preview = await api.previewReport(widget.kind, {
           ...widget.selection,
           'assistant': ?task?.toJson(),
+          'offset': ?offset,
         }, token);
         if (token.isCancelled || !_active()) return;
+        if ((preview.localRecords.isNotEmpty ||
+                preview.localAnswer.isNotEmpty) &&
+            !ref.read(permissionStateProvider).canSearchAiRecords) {
+          return _expire();
+        }
         if (task?.format != preview.assistant?.format ||
             task?.question.trim().isEmpty !=
                 preview.assistant?.question.trim().isEmpty ||
@@ -252,7 +295,20 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           );
           return;
         }
+        // Never replace the original snapshot or regenerate a narrative
+        // while loading another page of the local list.
+        if (!_pageMatches(preview, offset)) {
+          setState(() {
+            _needsRefresh = true;
+            _nextOffset = null;
+            _error = 'Данные изменились. Обновите показатели.';
+          });
+          return;
+        }
         setState(() {
+          _records.addAll(preview.localRecords);
+          _nextOffset = preview.nextOffset;
+          if (offset != null) return;
           _preview = preview;
           _report = null;
           _needsRefresh = false;
@@ -292,17 +348,20 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               _history.clear();
             }
             _followUp.clear();
-            _report = report;
+            _report = report.forPreview(_preview!, followUp: followUp != null);
           });
         }
       }
     } catch (error) {
       if (token.isCancelled || !_active()) return;
       final status = error is DioException ? error.response?.statusCode : null;
+      if (status == 403 && widget.kind == 'direct' && _preview == null) {
+        return _expire(IncidentAiReplyService.errorMessage(error));
+      }
       if (status == 401 || status == 403) return _expire();
       if (status == 404 &&
           (widget.analysis != null ||
-              widget.topics.isNotEmpty ||
+              widget.kind == 'direct' ||
               _preview != null)) {
         return _expire('Объект или отчёт недоступен. Выберите его заново.');
       }
@@ -317,8 +376,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         setState(() {
           _frame = null;
           _request = null;
+          _paging = false;
         });
-        _scrollUp();
+        if (offset == null || _error != null) _scrollUp();
       }
     }
   }
@@ -408,51 +468,16 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               ),
               const Divider(height: 1),
               Expanded(
-                child: SingleChildScrollView(
-                  controller: _scroll,
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (_expired)
-                        Text(
-                          _error ?? 'Доступ изменился. Откройте отчёт заново.',
-                        )
-                      else if (_request != null) ...[
-                        if (_frame case final frame?)
-                          GoogleVerificationPane(frame)
-                        else ...[
-                          const LinearProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text(
-                            !_generating
-                                ? 'Собираем показатели…'
-                                : widget.assistant != null
-                                ? 'Pulse AI готовит запрос и получает ответ по показателям в режиме ИИ Google…'
-                                : 'Готовим отчёт в Google через Chromium…',
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
-                        TextButton(
-                          onPressed: _cancel,
-                          child: const Text('Отменить'),
-                        ),
-                      ] else ...[
-                        if (_error case final message?) ...[
-                          Text(
-                            message,
-                            style: TextStyle(color: theme.colorScheme.error),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (_preview case final data?)
-                          ..._content(data, theme)
-                        else
-                          FilledButton(
-                            onPressed: () => _load(),
-                            child: const Text('Повторить'),
-                          ),
-                      ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: CustomScrollView(
+                    controller: _scroll,
+                    slivers: [
+                      const SliverToBoxAdapter(child: SizedBox(height: 20)),
+                      SliverToBoxAdapter(child: _summary(theme)),
+                      if (_frame == null && _records.isNotEmpty)
+                        ..._recordList(theme),
+                      const SliverToBoxAdapter(child: SizedBox(height: 20)),
                     ],
                   ),
                 ),
@@ -463,6 +488,147 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       ),
     );
   }
+
+  Widget _summary(ThemeData theme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_expired)
+          Text(_error ?? 'Доступ изменился. Откройте отчёт заново.')
+        else if (_request != null && !_paging) ...[
+          if (_frame case final frame?)
+            GoogleVerificationPane(frame)
+          else ...[
+            const LinearProgressIndicator(),
+            const SizedBox(height: 16),
+            Text(
+              !_generating
+                  ? 'Собираем показатели…'
+                  : widget.assistant != null
+                  ? 'Pulse AI готовит запрос и получает ответ по показателям в режиме ИИ Google…'
+                  : 'Готовим отчёт в Google через Chromium…',
+              textAlign: TextAlign.center,
+            ),
+          ],
+          TextButton(onPressed: _cancel, child: const Text('Отменить')),
+          if (_frame == null && _preview != null)
+            ..._localAnswer(_preview!, theme),
+        ] else ...[
+          if (_error case final message?) ...[
+            Text(message, style: TextStyle(color: theme.colorScheme.error)),
+            const SizedBox(height: 12),
+          ],
+          if (_preview case final data?)
+            ..._content(data, theme)
+          else
+            FilledButton(
+              onPressed: () => _load(),
+              child: const Text('Повторить'),
+            ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _localAnswer(AiReportPreview data, ThemeData theme) => [
+    if (data.localAnswer.isNotEmpty) ...[
+      const SizedBox(height: 12),
+      Text('По данным организации', style: theme.textTheme.titleSmall),
+      const SizedBox(height: 4),
+      SelectableText(data.localAnswer, style: theme.textTheme.bodyLarge),
+      if (data.localRecords.isNotEmpty)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.arrow_downward, size: 18),
+            label: Text('К записям · ${data.localTotal}'),
+            onPressed: () {
+              final heading = _recordHeading.currentContext;
+              if (heading != null) {
+                Scrollable.ensureVisible(
+                  heading,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOut,
+                );
+              }
+            },
+          ),
+        ),
+    ],
+  ];
+
+  List<Widget> _recordList(ThemeData theme) => [
+    SliverToBoxAdapter(
+      child: Padding(
+        key: _recordHeading,
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Записи из базы · ${_records.length} из ${_preview!.localTotal}',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Список доступен только в приложении. Он не передаётся в Google и не включается в копию ответа и файлы.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    ),
+    // Build only the visible rows even after loading several pages.
+    SliverList.builder(
+      itemCount: _records.length,
+      itemBuilder: (context, index) {
+        final fields = _records[index].entries;
+        return Card(
+          margin: const EdgeInsets.only(bottom: 10),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: SelectableText.rich(
+              TextSpan(
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                children: [
+                  TextSpan(
+                    text:
+                        '${index + 1}. ${fields.first.key} · ${fields.first.value}',
+                    style: theme.textTheme.titleSmall,
+                  ),
+                  for (final field in fields.skip(1)) ...[
+                    TextSpan(
+                      text: '\n${field.key} · ',
+                      style: TextStyle(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    TextSpan(text: field.value),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+    if (_paging)
+      SliverToBoxAdapter(
+        child: Column(
+          children: [
+            const LinearProgressIndicator(),
+            TextButton(onPressed: _cancel, child: const Text('Отменить')),
+          ],
+        ),
+      )
+    else if (_nextOffset case final offset?)
+      SliverToBoxAdapter(
+        child: OutlinedButton(
+          onPressed: _busy ? null : () => _load(offset: offset),
+          child: const Text('Показать ещё'),
+        ),
+      ),
+  ];
 
   List<Widget> _content(AiReportPreview data, ThemeData theme) {
     final report = _report;
@@ -490,7 +656,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       if (widget.scope case final scope?) Text(scope),
       const SizedBox(height: 5),
       Text('Данные на ${data.preparedLabel}', style: small),
-      if (data.assistant case final task?) ...[
+      ..._localAnswer(data, theme),
+      if (data.assistant case final task?
+          when data.localAnswer.isEmpty || (canGenerate && report == null)) ...[
         const SizedBox(height: 12),
         Text(
           (report?.format ?? task.format).label,
@@ -522,10 +690,15 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       if (!data.hasData) ...[
         const Icon(Icons.inbox_outlined, size: 36),
         const SizedBox(height: 12),
-        for (final note in data.displayNotes) Text(note),
+        for (final note in data.displayNotes)
+          if (note != data.localAnswer) Text(note),
         const Text('Данные в Google не передавались.'),
       ] else ...[
         if (report != null) ...[
+          if (data.localAnswer.isNotEmpty) ...[
+            Text('Комментарий Google', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+          ],
           for (final warning in report.warnings)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -580,6 +753,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           const SizedBox(height: 16),
           if (report.continuation != null &&
               canGenerate &&
+              data.localAnswer.isEmpty &&
+              _records.isEmpty &&
               widget.topics.isNotEmpty) ...[
             TextField(
               key: const ValueKey('pulse_follow_up'),
@@ -653,7 +828,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           ),
         ),
         const SizedBox(height: 18),
-        if (canGenerate && (report == null || widget.topics.isEmpty)) ...[
+        if (canGenerate && (report == null || widget.kind != 'direct')) ...[
           Wrap(
             spacing: 8,
             children: [
@@ -667,7 +842,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           ),
           const SizedBox(height: 8),
           Text(
-            data.assistant != null
+            data.localAnswer.isNotEmpty
+                ? 'Google через Chromium получит описание задачи и сводные показатели без списка записей.'
+                : data.assistant != null
                 ? 'Проверьте текст и показатели перед отправкой. Маскировка может пропустить личные данные. '
                       'После подтверждения Pulse обратится '
                       'к режиму ИИ Google через Chromium. Google составит запрос по теме, формату, '

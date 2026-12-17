@@ -28,6 +28,7 @@ class ActionLogService {
       'limit': limit,
       'offset': offset,
       'history_only': true,
+      'include_account_reference': true,
     };
     if (userId != null) queryParams['user_id'] = userId;
     if (entityType != null) queryParams['entity_type'] = entityType;

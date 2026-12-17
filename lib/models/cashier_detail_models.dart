@@ -352,9 +352,11 @@ class CashierOperationItem {
   final int? createdBy;
   final String? createdByName;
   final String? paymentDate;
+  final String? paymentMethod;
   final String? periodFrom;
   final String? periodTo;
   final String? createdAt;
+  final String? clientCreatedAt;
   final String? clientTxId;
   final int? reconcileItemId;
   final bool hasReceiptScan;
@@ -377,9 +379,11 @@ class CashierOperationItem {
     this.createdBy,
     this.createdByName,
     this.paymentDate,
+    this.paymentMethod,
     this.periodFrom,
     this.periodTo,
     this.createdAt,
+    this.clientCreatedAt,
     this.clientTxId,
     this.reconcileItemId,
     this.hasReceiptScan = false,
@@ -406,9 +410,11 @@ class CashierOperationItem {
       createdBy: j['created_by'] != null ? _toInt(j['created_by']) : null,
       createdByName: j['created_by_name']?.toString(),
       paymentDate: j['payment_date']?.toString(),
+      paymentMethod: j['payment_method']?.toString(),
       periodFrom: j['period_from']?.toString(),
       periodTo: j['period_to']?.toString(),
       createdAt: j['created_at']?.toString(),
+      clientCreatedAt: j['client_created_at']?.toString(),
       clientTxId: j['client_tx_id']?.toString(),
       reconcileItemId: recId,
       hasReceiptScan: j['has_receipt_scan'] == true || recId != null,

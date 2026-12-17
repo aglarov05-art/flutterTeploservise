@@ -6,6 +6,12 @@ class AiAnalyticsCatalog {
     : today = DateTime.parse(data['today'] as String),
       assistant = data['assistant'] == true,
       direct = data['direct'] == true,
+      houseCoordinates = data['house_coordinates'] == true,
+      houseCoordinateIntent = data['house_coordinate_intent'] == true,
+      recordSearch = data['record_search'] == true,
+      recordSources = List<String>.unmodifiable(
+        data['record_sources'] as List? ?? const [],
+      ),
       voice = data['voice'] == true,
       function = OrganizationFunction.fromApi(data['organization_function']),
       reports = (data['reports'] as List)
@@ -16,9 +22,69 @@ class AiAnalyticsCatalog {
   final DateTime today;
   final bool assistant;
   final bool direct;
+  final bool houseCoordinates;
+  final bool houseCoordinateIntent;
+  final bool recordSearch;
+  final List<String> recordSources;
   final bool voice;
   final OrganizationFunction function;
   final List<AnalysisType> reports;
+}
+
+enum HouseCoordinateIntent { houseCoordinates, other, clarify }
+
+enum HouseCoordinatesStatus { running, completed, cancelled, failed }
+
+class HouseCoordinatesJob {
+  HouseCoordinatesJob.fromJson(Map<String, dynamic> data)
+    : id = data['id'] as String,
+      status = HouseCoordinatesStatus.values.byName(data['status'] as String),
+      city = data['city'] as String,
+      overwrite = data['overwrite'] as bool,
+      total = data['total'] as int,
+      processed = data['processed'] as int,
+      saved = data['saved'] as int,
+      skipped = data['skipped'] as int,
+      errors = data['errors'] as int,
+      message = data['message'] as String?,
+      lastSaved = switch (data['last_saved']) {
+        {
+          'name': String name,
+          'latitude': num latitude,
+          'longitude': num longitude,
+        } =>
+          (
+            name: name,
+            latitude: latitude.toDouble(),
+            longitude: longitude.toDouble(),
+          ),
+        _ => null,
+      },
+      issues = [
+        for (final item in data['issues'] as List)
+          (name: item['name'] as String, reason: item['reason'] as String),
+      ] {
+    if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id) ||
+        processed > total ||
+        [processed, saved, skipped, errors].any((count) => count < 0)) {
+      throw const FormatException();
+    }
+  }
+
+  final String id;
+  final HouseCoordinatesStatus status;
+  final String city;
+  final bool overwrite;
+  final int total;
+  final int processed;
+  final int saved;
+  final int skipped;
+  final int errors;
+  final String? message;
+  final ({String name, double latitude, double longitude})? lastSaved;
+  final List<({String name, String reason})> issues;
+
+  bool get running => status == HouseCoordinatesStatus.running;
 }
 
 class AnalysisType {

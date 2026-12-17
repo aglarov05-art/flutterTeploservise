@@ -51,6 +51,7 @@ const _incidentText = 'Дом А остался без отопления. Ко�
 class _Api {
   Map<String, dynamic> preview = {..._preview};
   String text = _text;
+  String? responseFormat;
   int? error;
   bool streaming = false;
   Completer<void>? wait;
@@ -93,6 +94,7 @@ class _Api {
       }
       data = {
         'text': text,
+        'format': ?responseFormat,
         'style': o.data['style'],
         'provider': 'google_chromium',
         'warnings': [_warning],
@@ -108,6 +110,8 @@ Future<void> _open(
   bool offline = false,
   bool allowed = true,
   bool incidents = false,
+  String? kind,
+  AssistantTask? assistant,
 }) async {
   tester.view.physicalSize = const Size(340, 620);
   tester.view.devicePixelRatio = 1;
@@ -139,9 +143,14 @@ Future<void> _open(
               child: const Text('Открыть'),
               onPressed: () => showAiReport(
                 context,
-                kind: incidents ? 'month' : 'debt',
+                kind: kind ?? (incidents ? 'month' : 'debt'),
+                assistant: assistant,
                 dateFrom: '2026-03-01',
-                dateTo: incidents ? null : '2026-03-01',
+                dateTo: kind == 'period'
+                    ? '2026-03-15'
+                    : incidents
+                    ? null
+                    : '2026-03-01',
                 scope: incidents
                     ? null
                     : const ReportScope(
@@ -177,6 +186,51 @@ Future<void> _tap(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final (kind, format) in [
+    ('shift', AssistantFormat.report),
+    ('month', AssistantFormat.memo),
+    ('period', AssistantFormat.certificate),
+    ('debt', AssistantFormat.letter),
+  ]) {
+    testWidgets('Поручение Pulse для $kind сохраняет фильтры и формат', (
+      tester,
+    ) async {
+      final task = AssistantTask(
+        'Подготовь документ за выбранный период',
+        format,
+      );
+      final api = _Api()
+        ..preview['assistant'] = task.toJson()
+        ..responseFormat = 'answer';
+      await _open(
+        tester,
+        api,
+        kind: kind,
+        incidents: kind != 'debt',
+        assistant: task,
+      );
+      final preview = api.requests.single;
+      expect(preview.path, '/ai-reports/$kind/preview');
+      expect(preview.data, {
+        'date_from': '2026-03-01',
+        if (kind == 'period') 'date_to': '2026-03-15',
+        if (kind == 'debt') ...{
+          'date_to': '2026-03-01',
+          'location_id': 7,
+          'off_balance': 'exclude',
+        },
+        'assistant': task.toJson(),
+      });
+      await _tap(tester, 'Отправить в Google');
+      final generate = api.generations.single;
+      expect(generate.path, '/ai-reports/$kind/generate');
+      expect(generate.data, {'snapshot': 'opaque', 'style': 'analysis'});
+      expect(find.text(format.label), findsOneWidget);
+      expect(find.text('Ответ'), findsNothing);
+      expect(find.text(_text), findsOneWidget);
+    });
+  }
 
   testWidgets(
     'Названия подставляются на устройстве для таблицы, отчёта и копирования',
@@ -314,6 +368,15 @@ void main() {
         show('По дому Г открыты 2 заявки, а по дому В — 1.'),
         'По дому № 4 (ул. Мира) открыты 2 заявки, а по адресу Ленина, 10 — 1.',
       );
+      expect(
+        show(
+          'По объекту Дом В есть рост. Обращение привязано к объекту «Дом В». '
+          'На объекте Дом В проверьте отопление. По объекту Дом Г данных нет.',
+        ),
+        'По адресу Ленина, 10 есть рост. Обращение привязано к дому по адресу Ленина, 10. '
+        'В доме по адресу Ленина, 10 проверьте отопление. По дому № 4 (ул. Мира) данных нет.',
+      );
+      expect(show('На объекте Дом Я.'), 'На объекте Дом Я.');
       expect(
         show('У домов Г и Е.'),
         'У домов по адресам «ул. Мира, д. 4» и «ул. Мира, д. 8, корп. 2».',

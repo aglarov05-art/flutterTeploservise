@@ -48,6 +48,14 @@ class AiReportPreview {
       localLabels = Map<String, String>.unmodifiable(
         json['local_labels'] as Map? ?? const {},
       ),
+      localAnswer = json['local_answer'] as String? ?? '',
+      localRecords = List.unmodifiable(
+        (json['local_records'] as List? ?? const []).cast<Map>().map(
+          Map<String, String>.unmodifiable,
+        ),
+      ),
+      localTotal = json['local_total'] as int? ?? 0,
+      nextOffset = json['next_offset'] as int?,
       organizationFunction = json['organization_function'] as String?,
       notes = List<String>.unmodifiable(json['notes'] as List),
       hasData = json['has_data'] as bool,
@@ -57,6 +65,12 @@ class AiReportPreview {
     if (hasData &&
         (metrics.isEmpty ||
             (unavailable == null && (snapshot == null || snapshot!.isEmpty)))) {
+      throw const FormatException();
+    }
+    if (localRecords.length > localTotal ||
+        localRecords.any((record) => record.isEmpty) ||
+        (nextOffset != null &&
+            (localRecords.isEmpty || nextOffset! >= localTotal))) {
       throw const FormatException();
     }
   }
@@ -69,6 +83,13 @@ class AiReportPreview {
 
   /// Настоящие названия используются только на устройстве.
   final Map<String, String> localLabels;
+
+  /// Записи из БД показываются отдельно от текста Google. В выгрузки,
+  /// историю уточнений и запросы на генерацию список не включается.
+  final String localAnswer;
+  final List<Map<String, String>> localRecords;
+  final int localTotal;
+  final int? nextOffset;
   final String? organizationFunction;
   final List<String> notes;
   final bool hasData;
@@ -133,6 +154,24 @@ class AiReportResult {
     if (text.trim().isEmpty || json['provider'] != 'google_chromium') {
       throw const FormatException();
     }
+  }
+
+  AiReportResult._withFormat(AiReportResult result, this.format)
+    : text = result.text,
+      continuation = result.continuation,
+      question = result.question,
+      style = result.style,
+      warnings = result.warnings;
+
+  /// Формат согласован с пользователем при предпросмотре. Уточнения
+  /// всегда запрашивают ответ, даже если исходной задачей был документ.
+  AiReportResult forPreview(AiReportPreview preview, {bool followUp = false}) {
+    final selected = followUp
+        ? AssistantFormat.answer
+        : preview.assistant?.format;
+    return selected == format
+        ? this
+        : AiReportResult._withFormat(this, selected);
   }
 
   /// Ответ сервиса до подстановки адресов.

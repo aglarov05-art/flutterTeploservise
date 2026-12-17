@@ -16,7 +16,14 @@ import '../widgets/ai_report_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/pulse_assistant_composer.dart';
+import '../widgets/pulse_house_coordinates.dart';
 import 'reports/report_scope.dart';
+
+bool _canUpdateAllHouses(PermissionSnapshot rights) =>
+    rights.isLoaded &&
+    rights.hasPermission(PermissionKey.savedLocationRead) &&
+    rights.hasPermission(PermissionKey.savedLocationUpdate) &&
+    rights.hasPermission(PermissionKey.scopeAllObjects);
 
 bool canOpenAiAnalytics(
   PermissionSnapshot rights, {
@@ -25,7 +32,9 @@ bool canOpenAiAnalytics(
 }) {
   final has = rights.hasPermission;
   return rights.isLoaded &&
-      (rights.hasReportAccess ||
+      (rights.canSearchAiRecords ||
+          _canUpdateAllHouses(rights) ||
+          rights.hasReportAccess ||
           has(PermissionKey.incidentRead) ||
           has(PermissionKey.meterRead) ||
           has(PermissionKey.actionLogRead) ||
@@ -116,7 +125,16 @@ class AiAnalyticsScreen extends ConsumerWidget {
                         .where((item) => item.allows(rights.hasPermission))
                         .where((item) => data.assistant || !item.forecast)
                         .toList();
-                    if (reports.isEmpty) {
+                    final canSearch =
+                        data.assistant &&
+                        data.direct &&
+                        data.recordSearch &&
+                        rights.canSearchAiRecords;
+                    final canLocate =
+                        data.assistant &&
+                        data.houseCoordinates &&
+                        _canUpdateAllHouses(rights);
+                    if (reports.isEmpty && !canSearch && !canLocate) {
                       return const Center(
                         child: Text('Нет доступных отчётов.'),
                       );
@@ -162,8 +180,12 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
-                                  subtitle: const Text(
-                                    'Задать вопрос, составить отчёт или служебную записку',
+                                  subtitle: Text(
+                                    canLocate && reports.isEmpty && !canSearch
+                                        ? 'Заполнить координаты домов организации'
+                                        : canSearch
+                                        ? 'Найти данные по жильцам, сотрудникам и другим разделам организации'
+                                        : 'Задать вопрос, составить отчёт или служебную записку',
                                   ),
                                   trailing: const Icon(
                                     Icons.chevron_right_rounded,
@@ -171,9 +193,10 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                   onTap: () => _ask(context, data, reports),
                                 ),
                               ),
-                            const Text(
-                              'Выберите отчёт и проверьте показатели перед отправкой в Google.',
-                            ),
+                            if (reports.isNotEmpty)
+                              const Text(
+                                'Выберите отчёт и проверьте показатели перед отправкой в Google.',
+                              ),
                             for (final group in groups.entries) ...[
                               const SizedBox(height: 20),
                               IosSectionHeader(group.key),
@@ -245,6 +268,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
     AiAnalyticsCatalog catalog,
     List<AnalysisType> topics,
   ) {
+    final session = TenantService.sessionGeneration;
     Navigator.push(
       context,
       MaterialPageRoute<void>(
@@ -255,12 +279,37 @@ class AiAnalyticsScreen extends ConsumerWidget {
               // Перезагрузка каталога после смены организации, прав или сессии
               // уничтожает черновик и прерывает активную диктовку.
               if (ref.watch(_catalog).asData?.value != catalog ||
-                  ref.watch(isOfflineProvider)) {
+                  ref.watch(isOfflineProvider) ||
+                  session != TenantService.sessionGeneration) {
                 return const Center(child: Text('Откройте каталог заново.'));
               }
+              final rights = ref.watch(permissionStateProvider);
+              final canLocate =
+                  catalog.houseCoordinates && _canUpdateAllHouses(rights);
               return PulseAssistantComposer(
                 voice: catalog.voice,
                 topics: topics,
+                recordSearch: catalog.recordSearch && rights.canSearchAiRecords,
+                recordSources: catalog.recordSources,
+                onHouseCoordinates: canLocate
+                    ? () => _houseCoordinates(context, catalog)
+                    : null,
+                onHouseCoordinateIntent:
+                    canLocate && catalog.houseCoordinateIntent
+                    ? (question, token) async {
+                        bool active() =>
+                            context.mounted &&
+                            !token.isCancelled &&
+                            session == TenantService.sessionGeneration &&
+                            !ref.read(isOfflineProvider) &&
+                            ref.read(_catalog).asData?.value == catalog;
+                        if (!active()) return null;
+                        final result = await ref
+                            .read(incidentAiReplyServiceProvider)
+                            .houseCoordinateIntent(question, token);
+                        return active() ? result : null;
+                      }
+                    : null,
                 onDirect: catalog.direct
                     ? (items, task, send, token) =>
                           _direct(context, ref, items, task, send, token)
@@ -275,6 +324,31 @@ class AiAnalyticsScreen extends ConsumerWidget {
                     ),
                   ),
                 ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _houseCoordinates(BuildContext context, AiAnalyticsCatalog catalog) {
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Координаты домов')),
+          body: Consumer(
+            builder: (_, ref, _) {
+              if (ref.watch(_catalog).asData?.value != catalog ||
+                  !_canUpdateAllHouses(ref.watch(permissionStateProvider))) {
+                return const Center(child: Text('Откройте каталог заново.'));
+              }
+              if (ref.watch(isOfflineProvider)) {
+                return const Center(child: Text('Нет подключения к серверу.'));
+              }
+              return PulseHouseCoordinates(
+                api: ref.watch(incidentAiReplyServiceProvider),
               );
             },
           ),

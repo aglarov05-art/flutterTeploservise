@@ -1,3 +1,5 @@
+import 'package:intl/intl.dart';
+
 import '../models/action_log_models.dart';
 import '../models/finance_action.dart';
 import '../models/legal_case_models.dart';
@@ -6,9 +8,10 @@ import 'action_log_format.dart';
 import 'money_format.dart';
 
 part 'finance_audit_labels.dart';
+part 'finance_audit_address.dart';
 
-/// Показывает только зафиксированные данные события. Исторический остаток
-/// нельзя вычислять из текущего долга или суммы операции.
+/// Все суммы берём из события. Адрес из текущего справочника показываем
+/// отдельно и только при отсутствии адреса на момент операции.
 class FinanceAudit {
   FinanceAudit(this.log, Map<int, String> users)
     : data = log.changes ?? const {},
@@ -26,6 +29,9 @@ class FinanceAudit {
     pair('recovery_status', 'from_recovery_status', 'to_recovery_status');
     pair('period_change', 'from_period_date', 'to_period_date');
 
+    if (isPaymentRecord) {
+      address = _paymentAddress(data);
+    }
     for (final key in {
       'reason',
       'comment',
@@ -44,6 +50,15 @@ class FinanceAudit {
       'total_debt',
       'value_t1',
       'delta_t1',
+      if (isCash) ...[
+        'client_created_at',
+        'payment_date',
+        'payment_method',
+        'period_date',
+        'period_from',
+        'period_to',
+        'service',
+      ],
       ...data.keys,
     }) {
       final item = data[key];
@@ -69,6 +84,40 @@ class FinanceAudit {
         continue;
       }
       if (_ignore.contains(key) || key.startsWith('_')) continue;
+      if (isPaymentRecord && const {'fio', 'phone', 'email'}.contains(key)) {
+        continue;
+      }
+      if (isPaymentRecord && item is! Map && _addressKeys.contains(key)) {
+        continue;
+      }
+      if (isPaymentRecord && key == 'client_created_at' && item is String) {
+        final time = ActionLogEntry.parseTimestamp(item);
+        if (time != null) {
+          cashierTime = JournalField(
+            _reversal ? 'Время исходной операции на кассе' : 'Время на кассе',
+            DateFormat('dd.MM.yyyy HH:mm:ss').format(time.toLocal()),
+          );
+        }
+        continue;
+      }
+      if (key == 'is_undone' && item == false) continue;
+      if (isCash &&
+          (key == 'period_from' || key == 'period_to') &&
+          item is String) {
+        final from = _text(data['period_from']);
+        final to = _text(data['period_to']);
+        if (from != null && to != null) {
+          fields['payment_period'] = from == to
+              ? _period(from)
+              : '${_period(from)} — ${_period(to)}';
+          continue;
+        }
+      }
+      if (isCash &&
+          item == 0 &&
+          (key == 'overpayment_amount' || key == 'capped_excess')) {
+        continue;
+      }
       if (_markers.contains(key) && item != 'updated') continue;
       if (key == 'period' && data['period_date'] != null) continue;
       if (key == 'omitted_count' && item == 0) continue;
@@ -89,8 +138,13 @@ class FinanceAudit {
       if (key == 'source' && action == 'reload' && _sources.containsKey(item)) {
         continue;
       }
-      if (key == 'amount' && isCash && item is num && !_reversal) continue;
-      if (_label(key) == null && !log.fieldLabels.containsKey(key)) continue;
+      if (key == 'amount' && isCash && _number(item) != null && !_reversal) {
+        continue;
+      }
+      if (_label(key) == null &&
+          !_russian.hasMatch(log.fieldLabels[key] ?? '')) {
+        continue;
+      }
       if (item is Map && !item.keys.any(_pairKeys.contains)) continue;
       fields[key] = item;
     }
@@ -102,13 +156,18 @@ class FinanceAudit {
       labelFor: _label,
       valueFor: _value,
     );
-    final rows =
-        data['operations'] ??
-        data['undone_operations'] ??
-        data['restored_operations'];
+    final saved = data['operations'];
+    final hasOperations = saved is List && saved.isNotEmpty;
+    final rows = hasOperations
+        ? saved
+        : switch (action) {
+            'undo' => data['undone_operations'],
+            'redo' => data['restored_operations'],
+            _ => null,
+          };
     if (rows is List && rows.isNotEmpty) {
       for (final row in rows.whereType<Map>()) {
-        _operation(row);
+        _operation(row, legacyUndo: action == 'undo' && !hasOperations);
       }
     } else if (cashActions.contains(action) ||
         log.entityType == 'cashier_operation') {
@@ -122,12 +181,14 @@ class FinanceAudit {
     }
     // В ранних чеках распределение иногда записано только в явном
     // сообщении кассы. Автоматический текст API может содержать имена полей.
-    final message = _text(data['message']);
-    if (isCash &&
-        details.isEmpty &&
-        message != null &&
-        _meaningfulMessage(message)) {
-      event.context.insert(0, JournalField('Запись кассы', message));
+    final message = _text(
+      data['message'] ?? (data.isNotEmpty ? log.message : null),
+    );
+    if (isCash && details.isEmpty && distribution.isEmpty && message != null) {
+      final text = _cashMessage(message);
+      if (_meaningfulMessage(text)) {
+        event.context.insert(0, JournalField('Запись кассы', text));
+      }
     }
     if (originalNote != null) event.context.insert(0, originalNote!);
   }
@@ -139,6 +200,14 @@ class FinanceAudit {
   final explanations = <JournalField>[];
   JournalField? originalNote;
   final details = <JournalField>[];
+  final distribution = <JournalField>[];
+  PaymentAuditAddress? address;
+  JournalField? cashierTime;
+  bool get isPaymentRecord => const {
+    'payment_document',
+    'cashier_operation',
+    'receipt_reconcile',
+  }.contains(log.entityType);
   bool get _reversal => action == 'undo' || action == 'redo';
   bool get isCash =>
       cashActions.contains(action) &&
@@ -154,14 +223,17 @@ class FinanceAudit {
 
   String get title {
     final message = log.message?.trim() ?? '';
-    if (data.isEmpty && _meaningfulMessage(message)) return message;
+    if (data.isEmpty) {
+      final title = isCash ? _cashMessage(message) : message;
+      if (_meaningfulMessage(title)) return title;
+    }
     if (log.entityType == 'meter_value' &&
         data['superseded_value_id'] != null) {
       return 'Заменены показания за период';
     }
     if (isCash) {
       final verb = _reversal ? _reversalTitle : _actions[action]!;
-      final amount = _number(data['amount']);
+      final amount = _number(data['amount'] ?? data['total_amount']);
       if (amount == null) return verb;
       // При отмене показываем номинал операции, знак изменения виден в проводке.
       return '$verb · ${formatRub(_reversal ? amount.abs() : amount)}';
@@ -241,6 +313,7 @@ class FinanceAudit {
       data['period_date'] ?? data['period'] ?? data['anchor_period'],
     );
     final name =
+        address?.summary ??
         _text(data['_entity_name']) ??
         _text(data['name']) ??
         _text(data['location_name']);
@@ -250,8 +323,8 @@ class FinanceAudit {
     final parts = <String>[
       if (account != null)
         'ЛС № $account'
-      else if (data['account_id'] is int)
-        'ЛС #${data['account_id']}',
+      else if (data['account_id'] is int && name == null)
+        'Счёт в системе №${data['account_id']}',
       if (serial != null)
         'ПУ № $serial'
       else if (name != null &&
@@ -295,6 +368,9 @@ class FinanceAudit {
 
   String? get preview {
     if (event.differences.isNotEmpty) return event.differences.first.summary;
+    if (distribution.isNotEmpty) {
+      return distribution.map((e) => '${e.label} · ${e.value}').join('  •  ');
+    }
     if (details.isNotEmpty && action != 'batch_upsert') {
       return details.first.summary;
     }
@@ -324,6 +400,14 @@ class FinanceAudit {
     }
     if (key == 'total_charged' && action == 'reload') return 'Начислено всего';
     if (key == 'amount' && _reversal) return 'Изменение суммы';
+    if (key == 'is_undone' && action == 'undo') return 'Операция восстановлена';
+    if (key == 'payment_date' &&
+        isCash &&
+        action != 'payment' &&
+        action != 'pay_auto' &&
+        !(_reversal && data['original_operation_type'] == 'payment')) {
+      return _reversal ? 'Дата исходной операции' : 'Дата операции';
+    }
     if (_labels.containsKey(key)) return _labels[key];
     final parts = _serviceField.firstMatch(key);
     if (parts != null) {
@@ -334,17 +418,54 @@ class FinanceAudit {
     return null;
   }
 
-  String _service(String code) {
-    final labels = data['service_labels'];
-    if (labels is Map && _text(labels[code]) != null) {
-      return _text(labels[code])!;
+  static String serviceLabel(String code, {String? label}) {
+    if (label != null && _russian.hasMatch(label)) return label.trim();
+    final key = code.trim().toLowerCase();
+    if (_services.containsKey(key)) return _services[key]!;
+    if (label != null && _services.containsKey(label.toLowerCase())) {
+      return _services[label.toLowerCase()]!;
     }
-    return _services[code] ?? code.replaceAll('_', ' ');
+    return _russian.hasMatch(code) ? code.trim() : 'Дополнительная услуга';
+  }
+
+  String _service(String code, {String? label}) {
+    if (code.contains(',')) {
+      return code.split(',').map((part) => _service(part.trim())).join(', ');
+    }
+    final labels = data['service_labels'];
+    return serviceLabel(
+      code,
+      label: labels is Map ? _text(labels[code]) ?? label : label,
+    );
+  }
+
+  static ({int id, String type})? reversalTarget(String note) {
+    final match = _operationNote.firstMatch(note.trim());
+    if (match == null) return null;
+    final id = int.tryParse(match[2]!);
+    return id == null ? null : (id: id, type: match[3]!);
+  }
+
+  static String noteText(String note) {
+    final match = _operationNote.firstMatch(note.trim());
+    if (match == null) return note;
+    final kind = switch (match[3]) {
+      'payment' || 'pay_auto' => 'оплаты',
+      'recalc' => 'перерасчёта',
+      'correction' => 'корректировки',
+      'charge' => 'начисления',
+      _ => 'операции',
+    };
+    return '${match[1]} $kind №${match[2]}';
   }
 
   String? _value(String key, dynamic raw) {
     if (raw is List || raw is Map || raw is bool) return null;
     final text = raw.toString();
+    if (key == 'note') return noteText(text);
+    if (key == 'reason' && text == 'delete_all_payment_documents') {
+      return 'Удаление всех платёжных документов';
+    }
     if (_periodKeys.contains(key)) return _period(text);
     if (_readingFields.contains(key) && data['resource'] is String) {
       final unit = MeterUiHelper.unitLabel(
@@ -365,10 +486,17 @@ class FinanceAudit {
     return switch (key) {
       'stage' => _stages[text],
       'recovery_status' => _recovery[text],
-      'payment_method' => _methods[text],
+      'payment_method' =>
+        _methods[text.toLowerCase()] ?? _translated(text, 'Другой способ'),
+      'status' when isPaymentRecord =>
+        _statuses[text] ?? _translated(text, 'Статус не распознан'),
       'status' => _statuses[text],
-      'scenario' => _scenarios[text],
-      'source_op' => _sources[text] ?? _actions[text],
+      'scenario' =>
+        _scenarios[text] ?? _translated(text, 'Другой результат сверки'),
+      'source_op' =>
+        _sources[text] ??
+            _actions[text] ??
+            _translated(text, 'Другая операция'),
       'service' || 'service_type' || 'services' => _service(text),
       'notice_type' => _noticeTypes[text],
       'meter_kind' => MeterUiHelper.meterKindLabel(text),
@@ -379,6 +507,7 @@ class FinanceAudit {
         text,
       ),
       'source' when _sources.containsKey(text) => _sources[text],
+      'source' when isPaymentRecord => _translated(text, 'Другой источник'),
       'source' when log.entityType.startsWith('meter') =>
         MeterUiHelper.valueSourceLabel(text),
       'archive_reason' => MeterUiHelper.archiveReasonLabel(text),
@@ -392,10 +521,16 @@ class FinanceAudit {
     };
   }
 
-  void _operation(Map row) {
-    final code = _text(row['service']);
-    final service =
-        _text(row['service_label']) ?? (code == null ? null : _service(code));
+  void _operation(Map row, {bool legacyUndo = false}) {
+    final field = _text(
+      row['field_name'] ?? row['reverted_field'] ?? row['field'],
+    );
+    final parts = field == null ? null : _serviceField.firstMatch(field);
+    final code =
+        _text(row['service']) ?? parts?[2] ?? _text(row['service_label']);
+    final service = code == null
+        ? null
+        : _service(code, label: _text(row['service_label']));
     final id = row['id'] ?? row['operation_id'];
     final suffix = [
       if (action == 'fix_declared_periods' && row['account_number'] != null)
@@ -414,10 +549,6 @@ class FinanceAudit {
       );
       return;
     }
-    final field = _text(
-      row['field_name'] ?? row['reverted_field'] ?? row['field'],
-    );
-    final parts = field == null ? null : _serviceField.firstMatch(field);
     final key = parts == null
         ? field
         : (parts[3] == null ? parts[1] : 'debt_${parts[3]}');
@@ -454,8 +585,23 @@ class FinanceAudit {
       );
     }
     final amount = _number(row['amount']);
-    if (details.length == start && amount != null && !identical(row, data)) {
-      details.add(JournalField(label('Сумма операции'), formatRub(amount)));
+    if (amount != null && !identical(row, data)) {
+      final name = switch (type) {
+        'recalc' => 'Перерасчёт',
+        'charge' => 'Начисление',
+        'correction' => 'Корректировка',
+        'payment' || 'pay_auto' => 'Оплата',
+        _ => 'Сумма операции',
+      };
+      final caption = [
+        if (service == null || name != 'Оплата') name,
+        ?service,
+        if (id is int && details.length == start) '№$id',
+      ].join(' · ');
+      // В undone_operations записана исходная сумма, в operations — изменение.
+      distribution.add(
+        JournalField(caption, formatRub(legacyUndo ? -amount : amount)),
+      );
     }
   }
 
@@ -491,7 +637,7 @@ String? _text(dynamic value) {
 }
 
 num? _number(dynamic raw) {
-  final n = num.tryParse(_text(raw) ?? '');
+  final n = raw is num ? raw : parseMoneyInput(_text(raw) ?? '');
   return n != null && n.isFinite ? n : null;
 }
 
@@ -501,8 +647,19 @@ String _period(String value) => formatPeriodRu(
   RegExp(r'^\d{4}-\d{2}$').hasMatch(value) ? '$value-01' : value,
 );
 
+final _russian = RegExp(r'[А-Яа-яЁё]');
+final _operationNote = RegExp(
+  r'^(Отмена|Восстановление) операции #(\d+) \(([a-z_]+)\)$',
+);
+String _translated(String value, String fallback) =>
+    _russian.hasMatch(value) ? value : fallback;
+String _cashMessage(String text) => text.replaceAllMapped(
+  RegExp(r'[A-Za-z_]+'),
+  (match) => _services[match[0]!] ?? match[0]!,
+);
+
 bool _meaningfulMessage(String text) =>
-    RegExp(r'[А-Яа-яЁё]').hasMatch(text) &&
+    _russian.hasMatch(text) &&
     !RegExp(
-      r'^(Обновление|Изменение|Создание|Удаление)( |$)|[{}]|[a-z]_[a-z]',
+      r'^(Обновление|Изменение|Создание|Удаление)( |$)|[{}]|[a-z]_[a-z]|[a-z]{3,}',
     ).hasMatch(text);

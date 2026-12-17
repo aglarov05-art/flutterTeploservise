@@ -306,6 +306,74 @@ class IncidentAiReplyService {
     return AiAnalyticsCatalog.fromJson(response.data!);
   }
 
+  static const _coordinates = '/ai-reports/house-coordinates';
+
+  Future<HouseCoordinateIntent> houseCoordinateIntent(
+    String question,
+    CancelToken token,
+  ) async {
+    final text = question.trim();
+    if (text.isEmpty || text.runes.length > AssistantTask.limit) {
+      throw const FormatException();
+    }
+    final response = await _dio.post<Map<String, dynamic>>(
+      '$_coordinates/intent',
+      data: {'question': text},
+      // Очередь Pulse допускает ожидание до 20 с перед запросом в Chromium (до 60 с).
+      options: _options()..receiveTimeout = const Duration(seconds: 90),
+      cancelToken: token,
+    );
+    return switch (response.data?['intent']) {
+      'house_coordinates' => HouseCoordinateIntent.houseCoordinates,
+      'other' => HouseCoordinateIntent.other,
+      'clarify' => HouseCoordinateIntent.clarify,
+      _ => throw const FormatException(),
+    };
+  }
+
+  Future<({String defaultCity, HouseCoordinatesJob? job})> houseCoordinates(
+    CancelToken token,
+  ) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      _coordinates,
+      options: _options(),
+      cancelToken: token,
+    );
+    final data = response.data!;
+    if (!data.containsKey('job')) throw const FormatException();
+    final job = data['job'] as Map<String, dynamic>?;
+    return (
+      defaultCity: data['default_city'] as String? ?? '',
+      job: job == null ? null : HouseCoordinatesJob.fromJson(job),
+    );
+  }
+
+  Future<HouseCoordinatesJob> startHouseCoordinates(
+    CancelToken token, {
+    required String city,
+    required bool overwrite,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      _coordinates,
+      data: {'city': city, 'overwrite': overwrite},
+      options: _options(),
+      cancelToken: token,
+    );
+    return HouseCoordinatesJob.fromJson(response.data!['job']);
+  }
+
+  Future<HouseCoordinatesJob> cancelHouseCoordinates(
+    CancelToken token,
+    HouseCoordinatesJob job,
+  ) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '$_coordinates/${job.id}/cancel',
+      options: _options(),
+      cancelToken: token,
+    );
+    return HouseCoordinatesJob.fromJson(response.data!['job']);
+  }
+
   Future<Map<String, dynamic>> analyticsFilters(
     AnalysisType type,
     CancelToken token,
