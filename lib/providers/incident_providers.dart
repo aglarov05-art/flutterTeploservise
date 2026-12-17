@@ -247,6 +247,22 @@ final incidentViewModelsProvider = Provider<AsyncValue<List<IncidentViewModel>>>
   });
 });
 
+String? _journalAddress(IncidentResponse inc) {
+  final names = (inc.affectedHouseDetails ?? const <AffectedHouseDetail>[])
+      .map((house) => house.savedLocation?.name.trim())
+      .nonNulls
+      .where((name) => name.isNotEmpty)
+      .toSet();
+  if (!inc.isGisAppeal) return names.isEmpty ? null : names.join(', ');
+  if (names.length <= 1) return inc.gisAddressWithPremises(house: names.firstOrNull);
+
+  // При нескольких домах нельзя приписывать помещение последнему дому.
+  final address = inc.gisAddressWithPremises();
+  if (address == null) return names.join(', ');
+  names.remove(inc.gisAddress?.trim());
+  return [address, names.join(', ')].join('\n');
+}
+
 IncidentViewModel _createViewModel(
   IncidentResponse inc,
   String? boilerHouseDetail,
@@ -387,17 +403,8 @@ IncidentViewModel _createViewModel(
       ? (List<int>.from(inc.inactiveBoilerNumbers!)..sort())
       : const <int>[];
 
-  // 9. Названия домов
-  String? affectedHousesText;
-  if (inc.affectedHouseDetails != null && inc.affectedHouseDetails!.isNotEmpty) {
-    final names = inc.affectedHouseDetails!
-        .map((h) => h.savedLocation?.name)
-        .where((n) => n != null && n.isNotEmpty)
-        .toList();
-    if (names.isNotEmpty) {
-      affectedHousesText = names.join(', ');
-    }
-  }
+  // 9. Адрес дома и помещение обращения ГИС
+  final affectedHousesText = _journalAddress(inc);
 
   // 10. Описание инцидента
   final rawDescription = inc.description?.trim();
@@ -517,19 +524,14 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
       if (filter.searchQuery.isNotEmpty) {
         final query = filter.searchQuery.trim().toLowerCase();
         if (query.isNotEmpty) {
-          final matchesHouses = inc.affectedHouseDetails?.any(
-                (d) =>
-                    d.savedLocation?.name.toLowerCase().contains(query) ??
-                    false,
-              ) ??
-              false;
           final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
               (inc.description?.toLowerCase().contains(query) ?? false) ||
               (inc.gisAppealNumber?.toLowerCase().contains(query) ?? false) ||
               (inc.gisAddress?.toLowerCase().contains(query) ?? false) ||
               (hasRso &&
                   (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false)) ||
-              matchesHouses ||
+              (inc.isGisAppeal && (inc.gisApplicantName?.toLowerCase().contains(query) ?? false)) ||
+              (_journalAddress(inc)?.toLowerCase().contains(query) ?? false) ||
               inc.id.toString().contains(query);
           if (!matches) return false;
         }

@@ -39,6 +39,12 @@ const List<IncidentCardField> kIncidentCardFields = [
     icon: Icons.schedule,
   ),
   IncidentCardField(
+    key: 'gisApplicant',
+    label: 'Заявитель ГИС ЖКХ',
+    description: 'ФИО или название организации',
+    icon: Icons.person_outline_rounded,
+  ),
+  IncidentCardField(
     key: 'location',
     label: 'Адрес котельной',
     description: 'Адрес под заголовком',
@@ -47,7 +53,7 @@ const List<IncidentCardField> kIncidentCardFields = [
   IncidentCardField(
     key: 'affectedHouses',
     label: 'Дома',
-    description: 'Список затронутых домов',
+    description: 'Адреса домов и номер помещения из ГИС ЖКХ',
     icon: Icons.home_outlined,
   ),
   IncidentCardField(

@@ -366,11 +366,32 @@ class IncidentResponse {
 
   /// ФИО заявителя или название организации (у обращений от ЮЛ ФИО пустое).
   String? get gisApplicantName {
-    final fio = [gisApplicantLastName, gisApplicantFirstName,
-                 gisApplicantMiddleName]
-        .where((p) => p != null && p.isNotEmpty)
+    final fio = [gisApplicantLastName, gisApplicantFirstName, gisApplicantMiddleName]
+        .nonNulls
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
         .join(' ');
-    return fio.isNotEmpty ? fio : gisApplicantOrg;
+    if (fio.isNotEmpty) return fio;
+    final org = gisApplicantOrg?.trim();
+    return org == null || org.isEmpty ? null : org;
+  }
+
+  static final _premises = RegExp(
+    r'(?:^|[,\s])(?:кв(?:артира)?|пом(?:ещение)?)(?=[.\s№\d])\.?\s*№?\s*(.+)$',
+    caseSensitive: false,
+  );
+
+  /// ГИС передаёт дом и помещение отдельно. В некоторых выгрузках
+  /// обозначение квартиры уже есть в адресе или в самом номере.
+  String? gisAddressWithPremises({String? house}) {
+    final address = (house ?? gisAddress)?.trim() ?? '';
+    final number = gisPremisesNumber?.trim() ?? '';
+    if (number.isEmpty) return address.isEmpty ? null : address;
+    final prefixed = _premises.matchAsPrefix(number);
+    final existing = _premises.firstMatch(address)?[1];
+    if (existing?.toLowerCase() == (prefixed?[1] ?? number).toLowerCase()) return address;
+    final label = prefixed == null ? 'пом. $number' : number;
+    return address.isEmpty ? label : '$address, $label';
   }
 
   IncidentResponse({

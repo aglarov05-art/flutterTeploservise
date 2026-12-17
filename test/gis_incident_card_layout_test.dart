@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/activity_providers.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/incident_card_settings.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/screens/incident_list_screen.dart';
 import 'package:teploservice_flutter/screens/incident_detail_screen.dart';
@@ -112,6 +113,38 @@ Future<void> _settle(WidgetTester tester) async {
 }
 
 void main() {
+  test('ГИС сохраняет неполное ФИО и не дублирует номер в адресе', () {
+    final record = IncidentResponse(
+      id: 1,
+      gisAppealGuid: 'test-1',
+      gisApplicantLastName: ' Тестова ',
+      gisApplicantFirstName: ' ',
+      gisAddress: 'Лесная, д. 4, кв. № 001Б',
+      gisPremisesNumber: '001б',
+    );
+    expect(record.gisApplicantName, 'Тестова');
+    expect(record.gisAddressWithPremises(), record.gisAddress);
+    expect(
+      record.gisAddressWithPremises(house: 'Лесная, д. 4'),
+      'Лесная, д. 4, пом. 001б',
+    );
+
+    final noHouse = IncidentResponse(
+      id: 2,
+      gisAppealGuid: 'test-2',
+      gisPremisesNumber: 'пом. 14',
+    );
+    expect(noHouse.gisAddressWithPremises(), 'пом. 14');
+    expect(noHouse.gisApplicantName, isNull);
+    final noNumber = IncidentResponse(
+      id: 3,
+      gisAppealGuid: 'test-3',
+      gisAddress: 'Дом 4',
+      gisPremisesNumber: ' ',
+    );
+    expect(noNumber.gisAddressWithPremises(), 'Дом 4');
+  });
+
   late FakeAdapter api;
   final copied = <String>[];
   Future<void> open(
@@ -331,6 +364,64 @@ void main() {
   }
   for (final size in const [Size(320, 667), Size(1200, 800)]) {
     testWidgets(
+      'Заявитель и помещение видны и доступны для поиска в журнале, $size',
+      (tester) async {
+        const name = 'Тестова Александра Константиновна';
+        const address = 'Учебная, д. 7, пом. 004Б/2';
+        await open(
+          tester,
+          size,
+          useRealFilters: true,
+          record: IncidentResponse.fromJson({
+            'id': 42,
+            'title': 'Освещение',
+            'status': 'open',
+            'gis_appeal_guid': 'test-42',
+            'gis_applicant_last_name': ' Тестова ',
+            'gis_applicant_first_name': 'Александра',
+            'gis_applicant_middle_name': 'Константиновна ',
+            'gis_applicant_org': 'Название организации',
+            'gis_premises_number': ' 004Б/2 ',
+            'gis_address': 'Учебный город, ул. Учебная, д. 7',
+            'affected_house_details': [
+              {
+                'saved_location_id': 7,
+                'saved_location': {
+                  'id': 7,
+                  'name': 'Учебная, д. 7',
+                  'latitude': 1.0,
+                  'longitude': 1.0,
+                },
+              },
+            ],
+          }),
+        );
+        fullText(tester, name);
+        fullText(tester, address);
+        expect(find.text('Название организации'), findsNothing);
+        final search = find.byType(TextField);
+        for (final query in ['нет совпадений', 'тестова', '004б/2']) {
+          await tester.enterText(search, query);
+          await _settle(tester);
+          expect(
+            find.text(name),
+            query == 'нет совпадений' ? findsNothing : findsOneWidget,
+          );
+        }
+        final ref = ProviderScope.containerOf(
+          tester.element(find.byType(IncidentListScreen)),
+        );
+        ref
+            .read(incidentCardSettingsProvider.notifier)
+            .toggle('gisApplicant', false);
+        await _settle(tester);
+        expect(find.text(name), findsNothing);
+        expect(find.text(address), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
       'Закрытое обращение ГИС остаётся в завершённых до подтверждения, $size',
       (tester) async {
         await open(
@@ -344,6 +435,9 @@ void main() {
             'gis_appeal_guid': 'test-42',
             'gis_appeal_date': '2020-12-24T08:30:45+03:00',
             'gis_appeal_status': 'В работе',
+            'gis_applicant_org': 'Тестовая организация',
+            'gis_address': _address,
+            'gis_premises_number': 'ТЕСТ-017',
             'gis_answer_at': '2021-01-04T11:00:00+03:00',
           }),
         );
@@ -360,6 +454,8 @@ void main() {
         await tester.tap(completed);
         await _settle(tester);
         expect(card, findsOneWidget);
+        fullText(tester, 'Тестовая организация');
+        fullText(tester, '$_address, пом. ТЕСТ-017');
         expect(find.text('Закрыт в Teplo4'), findsOneWidget);
         expect(find.text('Просрочено: 1'), findsOneWidget);
         expect(find.text('Ответ просрочен'), findsOneWidget);

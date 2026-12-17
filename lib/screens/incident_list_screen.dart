@@ -369,9 +369,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
 
           final searchWidget = IosSearchBar(
             controller: _searchController,
-            hintText: createBySearch && width < 400
-                ? 'Тип, адрес, № ГИС'
-                : 'Тип, адрес, описание или номер ГИС',
+            hintText: width < 460
+                ? 'ФИО, адрес, № ГИС'
+                : 'ФИО, адрес, помещение, тема или № ГИС',
             height: isDesktopRow ? 42 : 40,
             onChanged: (value) {
               setState(() {});
@@ -1030,6 +1030,21 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final overdue = inc.isOverdue;
     final scheduled = inc.isScheduledLocal;
     final gisBadge = gisJournalBadge(context, inc);
+    final houses = vm.affectedHousesText;
+    final hasHouses = houses != null && houses.isNotEmpty;
+    // У обращения ГИС адрес с помещением уже показан в строке дома.
+    final String location;
+    if (hasRso && inc.boilerHouse != null) {
+      location = 'Котельная: ${inc.boilerHouse!.address}';
+    } else if (inc.isGisAppeal && hasHouses) {
+      location = '';
+    } else if (!hasRso) {
+      location = hasHouses ? '' : 'Управляющая компания';
+    } else if (inc.boilerHouseId != null) {
+      location = 'Неизвестная локация';
+    } else {
+      location = hasHouses ? 'УК · $houses' : 'Без котельной (УК)';
+    }
     return IncidentCard(
       key: ValueKey('incident_card_${inc.id}'),
       margin: margin,
@@ -1037,17 +1052,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       gisAppeal: inc.isGisAppeal ? inc : null,
       fieldVisibility: ref.read(incidentCardSettingsProvider),
       title: inc.title ?? 'Инцидент №${inc.id}',
-      location: hasRso
-          ? (inc.boilerHouse?.address != null
-              ? 'Котельная: ${inc.boilerHouse!.address}'
-              : (inc.boilerHouseId == null
-                  ? (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
-                      ? 'УК · ${vm.affectedHousesText}'
-                      : 'Без котельной (УК)')
-                  : 'Неизвестная локация'))
-          : (vm.affectedHousesText != null && vm.affectedHousesText!.isNotEmpty
-              ? ''
-              : 'Управляющая компания'),
+      location: location,
       timestamp: vm.formattedTimestamp,
       statusText: gisBadge?.$1 ?? (scheduled
           ? 'Запланирован'
@@ -1073,7 +1078,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       isUnsynced: inc.localPendingAck == true,
       isOverdue: overdue,
       boilerHouseDetail: vm.boilerHouseDetail,
-      affectedHousesText: vm.affectedHousesText,
+      affectedHousesText: houses,
       description: vm.descriptionText,
       lastChatMessageText: vm.lastChatMessageText,
       lastChatMessageAuthor: vm.lastChatMessageAuthor,

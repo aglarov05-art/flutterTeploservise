@@ -863,14 +863,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         ),
       );
     }
-    if (inc.gisAddress != null && inc.gisAddress!.isNotEmpty) {
+    if (inc.gisAddressWithPremises() case final address?) {
       rows.add(
         _metadataRow(
           icon: Icons.location_on_rounded,
           label: 'Адрес',
-          value:
-              '${inc.gisAddress}'
-              '${(inc.gisPremisesNumber ?? "").isNotEmpty ? ", пом. ${inc.gisPremisesNumber}" : ""}',
+          value: address,
         ),
       );
     }

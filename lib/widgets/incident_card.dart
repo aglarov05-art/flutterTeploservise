@@ -233,6 +233,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     final rawLocation = widget.boilerHouseDetail ?? widget.location;
     final cleanLoc = _cleanLocation(rawLocation);
     final appeal = widget.gisAppeal;
+    final applicant = _shows('gisApplicant') ? appeal?.gisApplicantName : null;
     final number = appeal?.gisAppealNumber?.trim() ?? '';
     final suffix = ' ($number)';
     final title = appeal != null && number.isNotEmpty &&
@@ -397,6 +398,39 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                           GisAppealDeadline(incident: appeal),
                         ],
 
+                        if (applicant != null) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Icon(Icons.person_outline_rounded, size: 15, color: cs.onSurfaceVariant),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 2,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'Заявитель',
+                                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
+                                    ),
+                                    Text(
+                                      applicant,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        height: 1.24,
+                                        fontWeight: FontWeight.w600,
+                                        color: cs.onSurface,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+
                         // ── Локация и затронутые дома ──
                         if (_shows('location') && cleanLoc.isNotEmpty) ...[
                           const SizedBox(height: 5),
@@ -445,8 +479,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                   widget.affectedHousesText!,
                                   softWrap: true,
                                   style: TextStyle(
-                                    color: cs.onSurface.withAlpha(145),
-                                    fontSize: 12.2,
+                                    color: appeal == null ? cs.onSurface.withAlpha(145) : cs.onSurfaceVariant,
+                                    fontSize: appeal == null ? 12.2 : 13,
                                     height: 1.24,
                                   ),
                                 ),
