@@ -283,6 +283,8 @@ class _IncidentAiReplySheetState
   late final IncidentAiReplyService _api;
   String? _bookmarkKey;
   String? _modeKey;
+  String? _engineKey;
+  IncidentAiEngine? _preferredEngine;
   bool _loadingPreferences = false;
   bool _defaultAiMode = true;
   bool _aiMode = true;
@@ -329,31 +331,40 @@ class _IncidentAiReplySheetState
 
   @override
   void initialize(IncidentAiSettings value) {
-    _engine = value.defaultProvider;
+    _engine = value.initialEngine();
     _tone = whatsapp ? IncidentAiTone.shortResident : value.defaultTone;
-    if (!value.letterSessions) return;
     final identity = ref.read(offlineIdentityProvider);
-    if (identity.user != null) {
+    if (identity.user == null) return;
+    if (value.allowUserOverride) {
+      _engineKey = 'ai_reply_engine_${identity.folder}';
+    }
+    if (value.letterSessions) {
       final source = widget.source;
       final scope = source == null
           ? '${widget.incidentId}_${widget.gis ? "gis" : "chat"}'
           : 'whatsapp_${source.conversationId}_${source.messageId}';
       _bookmarkKey = 'ai_letter_${identity.folder}_$scope';
       _modeKey = 'google_ai_mode_${identity.folder}';
+    }
+    if (_engineKey != null || _bookmarkKey != null) {
       _loadingPreferences = true;
       unawaited(_readPreferences());
     }
   }
 
-  // Режим выбирается для сотрудника на этом сервере, UUID — для конкретного
-  // поля ответа. Текст и история загружаются заново по HTTP.
+  // Сервис и режим общие для инцидентов и WhatsApp сотрудника.
+  // UUID относится к полю ответа, текст и историю загружаем заново.
   Future<void> _readPreferences() async {
     String? id;
+    IncidentAiEngine? preferred;
     var mode = true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      mode = prefs.getBool(_modeKey!) ?? true;
-      id = prefs.getString(_bookmarkKey!);
+      if (_engineKey case final key?) {
+        preferred = IncidentAiEngine.parse(prefs.getString(key));
+      }
+      if (_modeKey case final key?) mode = prefs.getBool(key) ?? true;
+      if (_bookmarkKey case final key?) id = prefs.getString(key);
     } catch (_) {
       // Недоступное хранилище не должно блокировать создание нового письма.
     }
@@ -361,9 +372,33 @@ class _IncidentAiReplySheetState
     if (_session != TenantService.sessionGeneration) return expire();
     setState(() {
       _loadingPreferences = false;
+      _preferredEngine = preferred;
+      _engine = settings!.initialEngine(preferred);
       _defaultAiMode = _aiMode = mode;
       if (id != null && Uuid.isValidUUID(fromString: id)) _recentId = id;
     });
+  }
+
+  Future<void> _selectEngine(IncidentAiEngine engine) async {
+    if (_locked || settings?.allowUserOverride != true) return;
+    setState(() {
+      _reason = null;
+      _preferredEngine = engine;
+      if (_engine == engine) return;
+      _engine = engine;
+      _setDraft();
+    });
+    final key = _engineKey;
+    if (key == null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_session == TenantService.sessionGeneration &&
+          _preferredEngine == engine) {
+        await prefs.setString(key, engine.id);
+      }
+    } catch (_) {
+      // Текущий выбор действует и при недоступном локальном хранилище.
+    }
   }
 
   Future<void> _changeMode(bool value) async {
@@ -456,7 +491,8 @@ class _IncidentAiReplySheetState
   void _setDraft([IncidentAiDraft? draft]) {
     _dictationText = null;
     final letter = draft?.letter;
-    final same = letter != null && _draft?.letter?.id == letter.id;
+    final previousLetter = _draft?.letter;
+    final same = letter != null && previousLetter?.id == letter.id;
     if (!same) {
       _releaseLetter();
       _edits.clear();
@@ -480,11 +516,10 @@ class _IncidentAiReplySheetState
       _reply.value =
           _edits[_version] ?? TextEditingValue(text: letter.history.last.text);
     } else {
-      // Читать сохранённую историю можно и после отключения Google.
-      // Новый черновик должен учитывать текущие настройки организации.
-      if (_pulse && settings?.canUsePulse != true) {
+      // Контекст переписки включается отдельно для каждого нового ответа.
+      if (previousLetter != null && settings != null) {
         _pulse = false;
-        if (settings case final config?) _engine = config.defaultProvider;
+        _engine = settings!.initialEngine(_preferredEngine);
       }
       _aiMode = _defaultAiMode;
       _reply.text = draft == null || draft.hasVariants ? '' : draft.text;
@@ -887,15 +922,14 @@ class _IncidentAiReplySheetState
     key: const ValueKey('incident_ai_google_mode'),
     dense: true,
     contentPadding: EdgeInsets.zero,
-    title: const Text('AI Mode'),
+    title: const Text('Режим ИИ'),
     subtitle: Text(
       [
         if (_draft?.letter != null)
-          'Выбор применяется к следующей правке в Google.'
+          'Выбор применяется к следующей правке в Pulse AI.'
         else if (_aiMode)
-          'При отключении Google использует обычный поиск.',
-        if (!_aiMode)
-          'В обычном поиске Google может не показать «Обзор от ИИ».',
+          'Если отключить режим ИИ, Pulse AI выполнит обычный поиск.',
+        if (!_aiMode) 'При обычном поиске ответ ИИ доступен не всегда.',
       ].join(' '),
     ),
     value: _aiMode,
@@ -992,7 +1026,7 @@ class _IncidentAiReplySheetState
         ),
       const Divider(height: 24),
       if (letter.pulseAssistant)
-        const Text('Pulse AI · правки в режиме ИИ Google')
+        const Text('Pulse AI · правки по переписке')
       else
         _modeSwitch(),
       IncidentAiLetterDialog(
@@ -1058,7 +1092,7 @@ class _IncidentAiReplySheetState
           leading: const Icon(Icons.mic_rounded),
           title: Text('Надиктовать письмо', style: theme.textTheme.titleSmall),
           subtitle: Text(
-            'Деловой ответ · Google AI Mode',
+            'Деловой ответ · Pulse AI',
             style: theme.textTheme.bodySmall,
           ),
           trailing: const Icon(Icons.chevron_right_rounded),
@@ -1088,7 +1122,7 @@ class _IncidentAiReplySheetState
           contentPadding: EdgeInsets.zero,
           title: const Text('Pulse AI по переписке'),
           subtitle: const Text(
-            'В режиме ИИ Google сначала составит промпт, затем подготовит ответ. '
+            'Pulse AI сначала составит запрос, затем подготовит ответ. '
             'В оба запроса войдут указания, вопрос и до шести предыдущих сообщений после маскировки. '
             'Маскировка может пропустить личные данные. Проверьте переписку и указания до передачи.',
           ),
@@ -1109,18 +1143,16 @@ class _IncidentAiReplySheetState
           value: _engine,
           locked: !config.allowUserOverride,
           onUnavailable: (reason) => setState(() => _reason = reason),
-          onSelected: _locked
-              ? null
-              : (engine) => setState(() {
-                  _reason = null;
-                  if (_engine == engine) return;
-                  _engine = engine;
-                  _setDraft();
-                }),
+          onSelected: _locked ? null : _selectEngine,
         ),
         if (!config.allowUserOverride)
           Text(
             'Сервис выбран администратором.',
+            style: theme.textTheme.bodySmall,
+          )
+        else if (_engineKey != null)
+          Text(
+            'Выбор сохранится для инцидентов и WhatsApp на этом устройстве.',
             style: theme.textTheme.bodySmall,
           ),
         if (note != null)
@@ -1179,15 +1211,15 @@ class _IncidentAiReplySheetState
               config.fallbackOrder.contains(IncidentAiEngine.browser)))
         Text(
           googleLetter
-              ? 'Сервер маскирует персональные данные для Google и сохраняет историю ${whatsapp ? "ответа" : "письма"}. Не добавляйте личные данные в указания.'
-              : incidentAiBrowserNotice(maskPii),
+              ? 'Сервер маскирует персональные данные перед передачей внешнему сервису и сохраняет историю ${whatsapp ? "ответа" : "письма"}. Не добавляйте личные данные в указания.'
+              : incidentAiPulseNotice(maskPii),
           style: theme.textTheme.bodySmall?.copyWith(
             color: maskPii ? null : AppTheme.orange(context),
           ),
         ),
       if (config.usesBrowser(_draftEngine))
         Text(
-          'Проверку Google с флажком или картинками можно пройти в этом окне.',
+          'Если Pulse AI запросит проверку, пройдите её в этом окне.',
           style: theme.textTheme.bodySmall,
         ),
       if (busy && (_attempt != null || _restoring))

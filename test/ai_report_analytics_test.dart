@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/models/ai_report.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/screens/ai_analytics_screen.dart';
@@ -11,6 +15,8 @@ import 'package:teploservice_flutter/services/incident_dictation.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
+
+import 'package:teploservice_flutter/widgets/ai_report_sheet.dart';
 
 import 'ai_dictation_fake.dart';
 
@@ -118,7 +124,7 @@ Future<List<RequestOptions>> _open(
                 statusCode: 200,
                 data: {
                   'ai_error_status': generationError,
-                  'detail': 'Сбой генерации.',
+                  'detail': 'Google не подтвердил результаты.',
                 },
               ),
             );
@@ -256,7 +262,202 @@ Future<void> _showRecords(WidgetTester tester) async {
   await _tap(tester, 'К записям · 2');
 }
 
+List<String> _clipboard(WidgetTester tester) {
+  final values = <String>[];
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    SystemChannels.platform,
+    (call) async {
+      if (call.method == 'Clipboard.setData') {
+        values.add(call.arguments['text'] as String);
+      }
+      return null;
+    },
+  );
+  return values;
+}
+
 void main() {
+  testWidgets(
+    'AiReportSheet игнорирует autoSend для поиска и сохраняет его для документа',
+    (tester) async {
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: _records,
+      );
+      for (final format in [AssistantFormat.answer, AssistantFormat.report]) {
+        final closed = showDirectPulse(
+          tester.element(find.byType(AiAnalyticsScreen)),
+          topics: [],
+          task: AssistantTask('Кто обещал заплатить?', format),
+          scope: null,
+          send: true,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
+        if (format == AssistantFormat.answer) {
+          expect(requests, hasLength(2));
+          expect(requests.last.path, '/ai-reports/direct/preview');
+          expect(find.text('Отправить в Pulse AI'), findsOneWidget);
+        } else {
+          expect(requests, hasLength(4));
+          expect(requests.last.data, {
+            'snapshot': 'locked',
+            'style': 'analysis',
+          });
+        }
+        await tester.tap(find.byTooltip('Закрыть'));
+        await tester.pumpAndSettle();
+        await closed;
+      }
+    },
+  );
+
+  testWidgets(
+    'Только подтверждение копирует все страницы. Телефон копируется отдельно',
+    (tester) async {
+      final copied = _clipboard(tester);
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: _records,
+      );
+      await _recordQuestion(tester, 'Просроченные обещания оплаты');
+      await _tap(tester, 'Найти в базе');
+      await _showRecords(tester);
+      expect(find.byTooltip('Позвонить'), findsOneWidget);
+      final phone = find.byTooltip('Скопировать телефон');
+      await tester.ensureVisible(phone);
+      await tester.tap(phone);
+      await tester.pumpAndSettle();
+      expect(copied, ['+7 (000) 000-00-01']);
+      await _tap(tester, 'Скопировать список');
+      expect(find.textContaining('персональные данные'), findsOneWidget);
+      await _tap(tester, 'Отмена');
+      expect(requests, hasLength(2));
+      expect(copied, hasLength(1));
+      await _tap(tester, 'Скопировать список');
+      await _tap(tester, 'Скопировать все записи');
+      expect(requests, hasLength(3));
+      expect(requests.last.path, '/ai-reports/direct/preview');
+      expect(requests.last.data['offset'], 1);
+      expect(copied, hasLength(2));
+      expect(copied.last, contains('Иванов Иван'));
+      expect(copied.last, contains('Петров Пётр'));
+      expect(copied.last, isNot(contains('locked')));
+    },
+  );
+
+  testWidgets(
+    'ADMIN выбирает файл до загрузки страниц. Только подтверждённый CSV передаётся локальному диалогу',
+    (tester) async {
+      final saved = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('miguelruivo.flutter.plugins.filepicker'),
+        (call) async {
+          expect(call.method, 'save');
+          expect(call.arguments['fileName'], endsWith('.csv'));
+          saved.add(utf8.decode(call.arguments['bytes'] as Uint8List));
+          return '/saved.csv';
+        },
+      );
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: _records,
+      );
+      await _recordQuestion(tester, 'Просроченные обещания оплаты');
+      await _tap(tester, 'Найти в базе');
+      await _showRecords(tester);
+      await _tap(tester, 'Экспорт с записями');
+      await _tap(tester, 'Список в PDF');
+      await _tap(tester, 'Отмена');
+      expect(requests, hasLength(2));
+      expect(saved, isEmpty);
+      await _tap(tester, 'Экспорт с записями');
+      await _tap(tester, 'Список в CSV');
+      await _tap(tester, 'Сохранить CSV');
+      expect(requests, hasLength(3));
+      expect(requests.last.path, '/ai-reports/direct/preview');
+      expect(requests.last.data['offset'], 1);
+      expect(saved.single, contains('Иванов Иван'));
+      expect(saved.single, contains('Петров Пётр'));
+    },
+  );
+
+  testWidgets(
+    'Несогласованные страницы не копируются даже после подтверждения',
+    (tester) async {
+      final copied = _clipboard(tester);
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: (offset) => {
+          ..._records(offset),
+          if (offset > 0) 'title': 'Лицевые счета',
+        },
+      );
+      await _recordQuestion(tester, 'Просроченные обещания оплаты');
+      await _tap(tester, 'Найти в базе');
+      await _showRecords(tester);
+      await _tap(tester, 'Скопировать список');
+      await _tap(tester, 'Скопировать все записи');
+      expect(requests, hasLength(3));
+      expect(find.textContaining('Данные изменились'), findsOneWidget);
+      expect(find.text('Скопировать список'), findsNothing);
+      expect(copied, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'После потери прав диалог не может открыть данные или скопировать список',
+    (tester) async {
+      var admin = true;
+      final copied = _clipboard(tester);
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: _records,
+        rights: () => PermissionSnapshot(
+          isAdmin: admin,
+          isLoaded: true,
+          permissions: const {'report.read': true, 'scope.all_objects': true},
+        ),
+      );
+      await _recordQuestion(tester, 'Просроченные обещания оплаты');
+      await _tap(tester, 'Найти в базе');
+      await _showRecords(tester);
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(BottomSheet)),
+        listen: false,
+      );
+      await _tap(tester, 'Скопировать список');
+      admin = false;
+      container.invalidate(permissionStateProvider);
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Скопировать все записи');
+      // Changing permissions refreshes the catalog, but cannot fetch page 2.
+      expect(requests.map((request) => request.path), [
+        '/ai-reports/catalog',
+        '/ai-reports/direct/preview',
+        '/ai-reports/catalog',
+      ]);
+      expect(find.textContaining('Доступ изменился'), findsOneWidget);
+      expect(find.text('Скопировать список'), findsNothing);
+      expect(copied, isEmpty);
+    },
+  );
+
   testWidgets('Директор ищет сведения о людях и ЛС с исходным текстом', (
     tester,
   ) async {
@@ -278,7 +479,7 @@ void main() {
         question,
       );
       await tester.pumpAndSettle();
-      await _tap(tester, 'Найти в базе без Google');
+      await _tap(tester, 'Найти в базе');
       expect(requests.last.path, '/ai-reports/direct/preview');
       expect(requests.last.data, {
         'topics': [],
@@ -323,14 +524,18 @@ void main() {
     );
     const text = 'должники на Вымышленной 15 дай телефоны и суммы';
     await _recordQuestion(tester, text);
-    await _tap(tester, 'Спросить в Google');
+    await _tap(tester, 'Найти в базе');
     expect(requests[1].data, {
       'topics': [],
       'assistant': {'question': text, 'format': 'answer'},
     });
+    expect(requests, hasLength(2));
+    expect(find.text('Найдено две записи.'), findsOneWidget);
+    await _tap(tester, 'Отправить в Pulse AI');
     expect(requests[2].data, {'snapshot': 'locked', 'style': 'analysis'});
     expect(find.text('Найдено две записи.'), findsOneWidget);
-    expect(find.text('Уточнить в Google'), findsNothing);
+    expect(find.text('Pulse AI не подтвердил результаты.'), findsOneWidget);
+    expect(find.text('Уточнить у Pulse AI'), findsNothing);
     await _showRecords(tester);
     for (final (name, number, phone, apartment, amount) in [
       ('Иванов Иван', '100234', '01', '8', '123,10 ₽'),
@@ -389,7 +594,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Жильцы'), findsNothing);
     await _tap(tester, 'Сотрудники');
-    await _tap(tester, 'Найти в базе без Google');
+    await _tap(tester, 'Найти в базе');
     expect(requests, hasLength(2));
     expect(requests.last.data, {
       'topics': [],
@@ -404,7 +609,7 @@ void main() {
       'ЛС 12345',
     );
     await tester.pumpAndSettle();
-    await _tap(tester, 'Найти в базе без Google');
+    await _tap(tester, 'Найти в базе');
     expect(requests, hasLength(3));
     expect(requests.last.data, {
       'topics': [],
@@ -432,12 +637,16 @@ void main() {
           'у меня есть обещавшие заплатить жильцы  кто из них мне не заплатил дай мне их данные';
       await _recordQuestion(tester, question);
       expect(find.textContaining('обещания за всё время'), findsOneWidget);
-      await _tap(tester, 'Спросить в Google');
+      expect(find.text('Спросить Pulse AI'), findsNothing);
+      await _tap(tester, 'Найти в базе');
+      expect(requests, hasLength(2));
+      expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
+      await _tap(tester, 'Отправить в Pulse AI');
       expect(requests, hasLength(3));
       expect(requests[1].data['topics'], isEmpty);
       expect(requests[2].data, {'snapshot': 'locked', 'style': 'analysis'});
       expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
-      expect(find.text('Уточнить в Google'), findsNothing);
+      expect(find.text('Уточнить у Pulse AI'), findsNothing);
       await _showRecords(tester);
       expect(find.textContaining('Иванов Иван'), findsOneWidget);
       expect(find.textContaining('+7 (000) 000-00-01'), findsOneWidget);
@@ -466,7 +675,7 @@ void main() {
   );
 
   testWidgets(
-    'Поиск без темы и доступа к отчётам показывает данные без Google',
+    'Поиск без темы и доступа к отчётам показывает данные без обращения к внешнему сервису',
     (tester) async {
       final requests = await _open(
         tester,
@@ -477,14 +686,15 @@ void main() {
         page: (offset) => {
           ..._records(offset),
           'snapshot': null,
-          'unavailable': 'Браузер выключен',
+          'unavailable': 'Браузер Google недоступен.',
         },
       );
       await _recordQuestion(tester, 'Найди Иванова');
-      await _tap(tester, 'Спросить в Google');
+      await _tap(tester, 'Найти в базе');
       expect(requests, hasLength(2));
       expect(requests.last.data['topics'], isEmpty);
-      expect(find.text('Браузер выключен'), findsOneWidget);
+      expect(find.text('Pulse AI недоступен.'), findsOneWidget);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       expect(find.text('Нет оплаты по двум обещаниям.'), findsOneWidget);
       await _showRecords(tester);
       expect(find.textContaining('Иванов Иван'), findsOneWidget);
@@ -511,11 +721,14 @@ void main() {
       );
       await _recordQuestion(tester, 'Покажи обращения');
       await _tap(tester, 'Поиск по базе');
-      await _tap(tester, 'Спросить в Google');
+      await _tap(tester, 'Найти в базе');
       expect(requests, hasLength(2));
       expect(requests.last.data['topics'], isEmpty);
       expect(find.text('Совпадений по заданным условиям нет.'), findsOneWidget);
-      expect(find.text('Данные в Google не передавались.'), findsOneWidget);
+      expect(
+        find.text('Данные не передавались во внешний сервис ИИ.'),
+        findsOneWidget,
+      );
     },
   );
 
@@ -553,7 +766,7 @@ void main() {
       page: _records,
     );
     await _recordQuestion(tester, 'Кто обещал и не заплатил?');
-    await _tap(tester, 'Спросить в Google');
+    await _tap(tester, 'Спросить Pulse AI');
     expect(requests.last.data['topics'], ['recovery']);
     expect(find.textContaining('Доступ изменился'), findsOneWidget);
     expect(find.textContaining('Нет оплаты по двум обещаниям.'), findsNothing);
@@ -578,7 +791,7 @@ void main() {
       },
     );
     await _recordQuestion(tester, 'Просроченные обещания оплаты');
-    await _tap(tester, 'Найти в базе без Google');
+    await _tap(tester, 'Найти в базе');
     await _showRecords(tester);
     await _tap(tester, 'Показать ещё');
     expect(requests, hasLength(3));
@@ -607,7 +820,7 @@ void main() {
     await _recordQuestion(tester, 'Найди Иванова');
     expect(find.text('Поиск по базе'), findsNothing);
     expect(find.textContaining('Уточните вопрос'), findsOneWidget);
-    await _tap(tester, 'Спросить в Google');
+    await _tap(tester, 'Спросить Pulse AI');
     expect(requests, hasLength(1));
   });
 
@@ -625,7 +838,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(requests, hasLength(1));
-      await _tap(tester, 'Спросить в Google');
+      await _tap(tester, 'Спросить Pulse AI');
       expect(requests[1].path, '/ai-reports/direct/preview');
       expect(
         requests[1].data['topics'],
@@ -642,7 +855,7 @@ void main() {
       await tester.ensureVisible(field);
       await tester.enterText(field, more);
       await tester.pumpAndSettle();
-      await _tap(tester, 'Уточнить в Google');
+      await _tap(tester, 'Уточнить у Pulse AI');
       expect(requests, hasLength(4));
       expect(requests.last.data, {
         'snapshot': 'signed_history',
@@ -655,7 +868,7 @@ void main() {
   );
 
   testWidgets(
-    'Предпросмотр не отправляет данные в Google, выбираются только доступные темы',
+    'Предпросмотр не отправляет данные во внешний сервис, выбираются только доступные темы',
     (tester) async {
       final requests = await _open(
         tester,
@@ -672,7 +885,7 @@ void main() {
       await _tap(tester, 'Сначала посмотреть показатели');
       expect(requests, hasLength(2));
       expect(requests.last.data['topics'], ['meters']);
-      expect(find.text('Отправить в Google'), findsOneWidget);
+      expect(find.text('Отправить в Pulse AI'), findsOneWidget);
     },
   );
 
@@ -705,8 +918,10 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Обновить промпт'), findsNothing);
+      expect(find.text('Текст для Pulse AI'), findsOneWidget);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       expect(requests, hasLength(2));
-      await _tap(tester, 'Отправить в Google');
+      await _tap(tester, 'Отправить в Pulse AI');
       expect(requests.last.path, '/ai-reports/appeals/generate');
       expect(requests.last.data, {'snapshot': 'locked', 'style': 'analysis'});
       expect(find.text('Сохранить PDF'), findsOneWidget);
@@ -750,14 +965,14 @@ void main() {
     await _tap(tester, 'Объект');
     await _tap(tester, 'ул. Летняя, д. 4');
     await _tap(tester, 'Проверить показатели');
-    await _tap(tester, 'Отправить в Google');
+    await _tap(tester, 'Отправить в Pulse AI');
     expect(find.text('Сохранить DOCX'), findsOneWidget);
-    await _tap(tester, 'Отправить в Google');
+    await _tap(tester, 'Отправить в Pulse AI');
     expect(find.textContaining('Объект или отчёт недоступен'), findsOneWidget);
     expect(find.text('Сохранить DOCX'), findsNothing);
     expect(find.text('Сохранить PDF'), findsNothing);
     expect(find.text('Копировать'), findsNothing);
-    expect(find.text('Отправить в Google'), findsNothing);
+    expect(find.text('Отправить в Pulse AI'), findsNothing);
     expect(find.textContaining('сверить показатели'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -779,13 +994,13 @@ void main() {
       expect(requests.last.data['assistant']['format'], 'certificate');
       await _tap(tester, 'Обновить промпт');
       expect(requests, hasLength(2));
-      await _tap(tester, 'Отправить в Google');
+      await _tap(tester, 'Отправить в Pulse AI');
       expect(requests.last.data, {
         'snapshot': 'locked',
         'style': 'analysis',
         'force_regenerate': true,
       });
-      await _tap(tester, 'Отправить в Google');
+      await _tap(tester, 'Отправить в Pulse AI');
       expect(requests.last.data, {'snapshot': 'locked', 'style': 'analysis'});
       final container = ProviderScope.containerOf(
         tester.element(find.text('Сохранить DOCX')),
@@ -898,14 +1113,14 @@ void main() {
         'assistant': {'question': '', 'format': 'report'},
       });
       expect(find.textContaining('Сервер не подтвердил'), findsOneWidget);
-      expect(find.text('Отправить в Google'), findsNothing);
+      expect(find.text('Отправить в Pulse AI'), findsNothing);
       expect(find.text('Сформировать отчёт'), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
 
   testWidgets(
-    'Из реестров открывается месячный отчёт по дому, Google только после подтверждения',
+    'Из реестров открывается месячный отчёт по дому, Pulse AI только после подтверждения',
     (tester) async {
       final r = await _open(tester, dashboard: true);
       await tester.tap(find.byTooltip('ИИ-аналитика'));

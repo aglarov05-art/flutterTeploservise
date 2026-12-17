@@ -150,7 +150,7 @@ class IncidentAiLetterDialog extends StatelessWidget {
         const SizedBox(height: 8),
         Text(
           'При доработке текст из редактора и указания отправляются на сервер. '
-          'Сервер хранит историю и маскирует персональные данные перед передачей в Google.',
+          'Сервер хранит историю и маскирует персональные данные перед передачей внешнему сервису.',
           style: theme.textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
@@ -230,7 +230,7 @@ class _Turn extends StatelessWidget {
             ),
           if (turn.aiMode case final mode?)
             Text(
-              mode ? 'Google · AI Mode' : 'Google · обычный поиск',
+              mode ? 'Pulse AI · режим ИИ' : 'Pulse AI · обычный поиск',
               style: theme.textTheme.bodySmall,
             ),
           if (turn.manuallyEdited)

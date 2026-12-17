@@ -1223,7 +1223,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     icon: Icons.auto_awesome_rounded,
                     iconColor: AppTheme.systemIndigo,
                     keywords: const [
-                      'ии', 'google', 'аналитика', 'сводка руководителя', 'начисления',
+                      'ии', 'поиск', 'аналитика', 'сводка руководителя', 'начисления',
                       'жалобы', 'поверки', 'эффективность', 'рейтинг домов', 'план работ',
                       'pulse ai', 'помощник', 'голос', 'прогноз', 'служебная записка',
                     ],
@@ -1474,7 +1474,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     iconColor: AppTheme.accent(hostContext),
                     keywords: const [
                       'ии', 'обращения', 'инциденты', 'ответы', 'gemini', 'gigachat', 'groq',
-                      'браузер google', 'нейросеть', 'маскировка', 'пдн',
+                      'pulse ai', 'поиск', 'нейросеть', 'маскировка', 'пдн',
                       'whatsapp', 'ватсап', 'вацап', 'диалоги', 'стиль ответа',
                     ],
                     onTap: () => _pushScreen(hostContext, const IncidentAiSettingsScreen()),

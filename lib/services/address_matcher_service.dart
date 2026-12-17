@@ -14,6 +14,11 @@ final addressMatcherServiceProvider = Provider<AddressMatcherService>((ref) {
   return AddressMatcherService(ref.watch(dioProvider));
 });
 
+/// Сервер ответил на запуск, но не подтвердил согласованные условия.
+class PulseScopeNotConfirmed implements Exception {
+  const PulseScopeNotConfirmed();
+}
+
 /// Клиент REST API модуля «Сравнение адресов» (/api/v1/address-matcher).
 class AddressMatcherService {
   final Dio _dio;
@@ -191,6 +196,7 @@ class AddressMatcherService {
     String? customText,
     String? comment,
     bool applyToStreet = false,
+    bool pulseConfirmation = false,
   }) async {
     final resp = await _dio.patch(
       '/address-matcher/sessions/$sessionId/rows/$rowIndex',
@@ -201,6 +207,7 @@ class AddressMatcherService {
         'custom_text': ?customText,
         'comment': ?comment,
         'apply_to_street': applyToStreet,
+        if (pulseConfirmation) 'pulse_confirmation': true,
       },
     );
     return (resp.data as Map).cast<String, dynamic>();
@@ -304,10 +311,36 @@ class AddressMatcherService {
     );
   }
 
+  Map<String, dynamic> _pulseParameters(
+    String scope, int threshold, List<int>? rowIds,
+  ) {
+    if (scope == 'unresolved') {
+      if (rowIds != null) {
+        throw ArgumentError('Для проверки спорных и ненайденных не нужны номера строк');
+      }
+      return {'scope': 'unresolved'};
+    }
+    // Пустая или потерянная выборка не расширяет проверку до реестра.
+    if (rowIds == null) {
+      if (scope != 'below_100' && scope != 'disputed') {
+        throw ArgumentError('Неизвестный режим или отсутствует выборка Pulse AI');
+      }
+      return {'scope': 'below_100', 'pulse_threshold': threshold};
+    }
+    final selected = rowIds.toSet();
+    if (selected.isEmpty || selected.length > maxPulseSelectedRows ||
+        selected.any((i) => i < 0 || i > 2147483647)) {
+      throw ArgumentError('Некорректная выборка строк Pulse AI');
+    }
+    return {'row_ids': selected.toList()};
+  }
+
   Future<EnrichmentEstimate> estimateEnrichment({
     required String sessionId,
-    required String provider, // 'llm' | 'dadata'
-    String scope = 'disputed', // 'disputed' | 'below_100'
+    required String provider, // 'llm' | 'dadata' | 'pulse'
+    String scope = 'disputed', // 'disputed' | 'below_100' | 'selected' | 'unresolved'
+    int pulseThreshold = 100,
+    List<int>? rowIds,
     String dadataMode = 'clean',
     String? llmBaseUrl,
     String? llmModel,
@@ -316,14 +349,19 @@ class AddressMatcherService {
   }) async {
     final resp = await _dio.get(
       '/address-matcher/sessions/$sessionId/enrichment-estimate',
+      options: Options(listFormat: ListFormat.multi),
       queryParameters: {
         'provider': provider,
-        'scope': scope,
-        'dadata_mode': dadataMode,
-        if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
-          'llm_base_url': llmBaseUrl,
-        if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
-        'llm_batch_size': ?llmBatchSize,
+        if (provider == 'pulse')
+          ..._pulseParameters(scope, pulseThreshold, rowIds)
+        else ...{
+          'scope': scope,
+          'dadata_mode': dadataMode,
+          if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
+            'llm_base_url': llmBaseUrl,
+          if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
+          'llm_batch_size': ?llmBatchSize,
+        },
         'max_api_calls': ?maxApiCalls,
       },
     );
@@ -376,6 +414,8 @@ class AddressMatcherService {
     required String sessionId,
     required String provider,
     String scope = 'disputed',
+    int pulseThreshold = 100,
+    List<int>? rowIds,
     String? llmApiKey,
     String? llmBaseUrl,
     String? llmModel,
@@ -385,24 +425,37 @@ class AddressMatcherService {
     String? dadataMode,
     int? maxApiCalls,
   }) async {
-    await _dio.post(
+    final response = await _dio.post(
       '/address-matcher/sessions/$sessionId/enrich',
       data: {
         'provider': provider,
-        'scope': scope,
         'confirmed': true,
-        if (llmApiKey != null && llmApiKey.isNotEmpty) 'llm_api_key': llmApiKey,
-        if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
-          'llm_base_url': llmBaseUrl,
-        if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
-        'llm_batch_size': ?llmBatchSize,
-        if (dadataApiKey != null && dadataApiKey.isNotEmpty)
-          'dadata_api_key': dadataApiKey,
-        'dadata_secret_key': ?dadataSecretKey,
-        'dadata_mode': ?dadataMode,
+        if (provider == 'pulse')
+          ..._pulseParameters(scope, pulseThreshold, rowIds)
+        else ...{
+          'scope': scope,
+          if (llmApiKey != null && llmApiKey.isNotEmpty) 'llm_api_key': llmApiKey,
+          if (llmBaseUrl != null && llmBaseUrl.isNotEmpty)
+            'llm_base_url': llmBaseUrl,
+          if (llmModel != null && llmModel.isNotEmpty) 'llm_model': llmModel,
+          'llm_batch_size': ?llmBatchSize,
+          if (dadataApiKey != null && dadataApiKey.isNotEmpty)
+            'dadata_api_key': dadataApiKey,
+          'dadata_secret_key': ?dadataSecretKey,
+          'dadata_mode': ?dadataMode,
+        },
         'max_api_calls': ?maxApiCalls,
       },
     );
+    if (provider == 'pulse' && scope == 'unresolved') {
+      final ack = response.data;
+      if (ack is! Map ||
+          ack['provider'] != 'pulse' ||
+          ack['scope'] != scope ||
+          ack['row_ids'] != null) {
+        throw const PulseScopeNotConfirmed();
+      }
+    }
   }
 
   Future<ExportSchemaData> getExportSchema(String sessionId) async {
@@ -458,6 +511,7 @@ class AddressMatcherService {
       onReceiveProgress: onReceiveProgress,
     );
     final dir = await getTemporaryDirectory();
+    await dir.create(recursive: true);
     final file = File(p.join(dir.path, res.fileName));
     await file.writeAsBytes(res.bytes);
     return file;
@@ -513,6 +567,7 @@ class AddressMatcherService {
       onReceiveProgress: onReceiveProgress,
     );
     final dir = await getTemporaryDirectory();
+    await dir.create(recursive: true);
     final file = File(p.join(dir.path, res.fileName));
     await file.writeAsBytes(res.bytes);
     return file;

@@ -1,3 +1,4 @@
+import '../utils/pulse_ai.dart';
 import '../utils/safe_filename.dart';
 import 'ai_report_labels.dart';
 
@@ -27,6 +28,7 @@ class AssistantTask {
   }
 
   static const limit = 500;
+  static const standardReport = AssistantTask('', AssistantFormat.report);
   final String question;
   final AssistantFormat format;
   final bool cacheable;
@@ -61,7 +63,7 @@ class AiReportPreview {
       hasData = json['has_data'] as bool,
       preparedAt = DateTime.parse(json['prepared_at'] as String),
       snapshot = json['snapshot'] as String?,
-      unavailable = json['unavailable'] as String? {
+      unavailable = pulseAiStatus(json['unavailable'] as String?) {
     if (hasData &&
         (metrics.isEmpty ||
             (unavailable == null && (snapshot == null || snapshot!.isEmpty)))) {
@@ -84,8 +86,8 @@ class AiReportPreview {
   /// Настоящие названия используются только на устройстве.
   final Map<String, String> localLabels;
 
-  /// Записи из БД показываются отдельно от текста Google. В выгрузки,
-  /// историю уточнений и запросы на генерацию список не включается.
+  /// Записи из БД не входят в обычный экспорт, историю и запросы к Google.
+  /// Выгрузка списка требует отдельного подтверждения администратора.
   final String localAnswer;
   final List<Map<String, String>> localRecords;
   final int localTotal;
@@ -150,7 +152,9 @@ class AiReportResult {
           ? null
           : AssistantFormat.values.byName(json['format'] as String),
       style = AiReportStyle.values.byName(json['style'] as String),
-      warnings = List<String>.unmodifiable(json['warnings'] as List) {
+      warnings = List<String>.unmodifiable(
+        (json['warnings'] as List).cast<String>().map(pulseAiMessage),
+      ) {
     if (text.trim().isEmpty || json['provider'] != 'google_chromium') {
       throw const FormatException();
     }

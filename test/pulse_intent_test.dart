@@ -103,6 +103,25 @@ void main() {
     );
   });
 
+  test('Общий расход по домам не добавляет сводку руководителя', () {
+    const kinds = ['meters', 'executive', 'appeals'];
+    const question =
+        'За октябрь 2026 года подготовь короткий отчёт по расходу тепла по ОДПУ. '
+        'Какие дома показали рост строго больше 20 %? Покажи расход до и после '
+        'у прошедших отбор. Отдельно дай общий расход по всем домам с данными.';
+    expect(predictPulseTopics(question, kinds), ['meters']);
+    expect(predictPulseDirectorTopics(question, kinds), ['meters']);
+    expect(predictPulseTopics(question, ['executive']), isEmpty);
+    expect(predictPulseIntent('Общий расход по всем домам'), isNull);
+    expect(
+      predictPulseTopics(
+        '$question Сводка директора плюс обращения ГИС.',
+        kinds,
+      ),
+      kinds,
+    );
+  });
+
   test('Прогноз относится к перечислению, но не к следующему предложению', () {
     const kinds = ['debt_forecast', 'heat_forecast', 'collection'];
     expect(

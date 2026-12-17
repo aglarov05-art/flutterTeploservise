@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../database/offline_identity.dart';
 import '../models/ai_analytics.dart';
@@ -10,6 +11,7 @@ import '../models/ai_report.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../screens/reports/report_scope.dart';
+import '../services/ai_record_export.dart';
 import '../services/ai_report_export.dart';
 import '../services/file_export_helper.dart';
 import '../services/incident_ai_reply_service.dart';
@@ -129,8 +131,14 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   bool _needsRefresh = false;
   bool _generating = false;
   bool _copied = false;
+  bool _savingRecords = false;
+  bool _closing = false;
 
-  bool get _busy => _request != null || _exporting != null;
+  bool get _busy => _request != null || _exporting != null || _savingRecords;
+  bool get _simpleSearch =>
+      widget.kind == 'direct' &&
+      widget.topics.isEmpty &&
+      widget.assistant?.format == AssistantFormat.answer;
   bool _allowed(PermissionSnapshot rights) {
     if (!rights.isLoaded) return false;
     if (_records.isNotEmpty && !rights.canSearchAiRecords) return false;
@@ -181,7 +189,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   }
 
   bool _active() {
-    if (!mounted || _expired) return false;
+    if (!mounted || _expired || _closing) return false;
     if (_session != TenantService.sessionGeneration ||
         !_allowed(ref.read(permissionStateProvider))) {
       _expire();
@@ -208,6 +216,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   }
 
   void _close() {
+    _closing = true;
     _request?.cancel();
     Navigator.pop(context);
   }
@@ -240,7 +249,13 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     String? followUp,
     int? offset,
   }) async {
-    if (_busy || !_active()) return;
+    // The list export reuses the same checked, cancellable pagination path.
+    if (_request != null ||
+        _exporting != null ||
+        (_savingRecords && offset == null) ||
+        !_active()) {
+      return;
+    }
     final offline = ref.read(isOfflineProvider);
     if (offset == null || offline) _scrollUp();
     if (offline) {
@@ -314,6 +329,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           _needsRefresh = false;
         });
         if (!autoSend ||
+            _simpleSearch ||
             !preview.hasData ||
             preview.snapshot == null ||
             preview.unavailable != null) {
@@ -392,6 +408,117 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       if (_active()) setState(() => _copied = true);
     } catch (_) {
       if (_active()) setState(() => _error = 'Не удалось скопировать текст.');
+    }
+  }
+
+  bool _canSaveRecords() =>
+      _active() &&
+      ModalRoute.isCurrentOf(context) == true &&
+      !_needsRefresh &&
+      _records.isNotEmpty &&
+      ref.read(permissionStateProvider).canSearchAiRecords;
+
+  void _notify(String message) {
+    if (!_active()) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _saveRecords([AiRecordFile? format]) async {
+    if (_busy || !_canSaveRecords()) return;
+    final preview = _preview!;
+    final copy = format == null;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          copy
+              ? 'Скопировать весь список?'
+              : 'Сохранить список в ${format.label}?',
+        ),
+        content: Text(
+          'Будут загружены все страницы. Всего записей — ${preview.localTotal}. '
+          'Список может содержать персональные данные. '
+          '${copy ? 'Другие приложения могут получить доступ к буферу обмена.' : 'Выберите защищённую папку на устройстве.'} '
+          'Данные не отправляются во внешний сервис ИИ.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              copy ? 'Скопировать все записи' : 'Сохранить ${format.label}',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true ||
+        _busy ||
+        !_canSaveRecords() ||
+        _preview != preview) {
+      return;
+    }
+    setState(() {
+      _savingRecords = true;
+      _error = null;
+    });
+    try {
+      while (_nextOffset != null) {
+        final offset = _nextOffset!;
+        await _load(offset: offset);
+        // A cancelled, inconsistent, or failed page must never produce a partial file.
+        if (!_canSaveRecords() || _records.length <= offset) return;
+      }
+      final list = AiRecordExport(preview, _records);
+      if (copy) {
+        await Clipboard.setData(ClipboardData(text: list.clipboard()));
+        _notify('Скопировано записей — ${preview.localTotal}');
+      } else {
+        final bytes = format == AiRecordFile.pdf
+            ? await list.pdf()
+            : list.csv();
+        if (!_canSaveRecords()) return;
+        if (await format.save(bytes)) {
+          _notify('Список сохранён в ${format.label}');
+        }
+      }
+    } catch (_) {
+      _notify(
+        copy
+            ? 'Не удалось скопировать список.'
+            : 'Не удалось сохранить список.',
+      );
+    } finally {
+      if (mounted) setState(() => _savingRecords = false);
+    }
+  }
+
+  Future<void> _phoneAction(String number, {required bool call}) async {
+    if (!_active() || !ref.read(permissionStateProvider).canSearchAiRecords) {
+      return;
+    }
+    try {
+      if (call) {
+        final normalized = number.replaceAll(RegExp(r'[\s().-]'), '');
+        if (!RegExp(r'^\+?\d{3,15}$').hasMatch(normalized) ||
+            !await launchUrl(Uri(scheme: 'tel', path: normalized))) {
+          _notify('Не удалось открыть приложение для звонка.');
+        }
+      } else {
+        await Clipboard.setData(ClipboardData(text: number));
+        _notify('Телефон скопирован');
+      }
+    } catch (_) {
+      _notify(
+        call
+            ? 'Не удалось открыть приложение для звонка.'
+            : 'Не удалось скопировать телефон.',
+      );
     }
   }
 
@@ -505,8 +632,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               !_generating
                   ? 'Собираем показатели…'
                   : widget.assistant != null
-                  ? 'Pulse AI готовит запрос и получает ответ по показателям в режиме ИИ Google…'
-                  : 'Готовим отчёт в Google через Chromium…',
+                  ? 'Pulse AI анализирует показатели и готовит ответ…'
+                  : 'Pulse AI готовит отчёт…',
               textAlign: TextAlign.center,
             ),
           ],
@@ -571,9 +698,46 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Список доступен только в приложении. Он не передаётся в Google и не включается в копию ответа и файлы.',
+              'Список не передаётся во внешний сервис ИИ. Записи не попадут в обычную копию ответа и документы.',
               style: theme.textTheme.bodySmall,
             ),
+            if (_savingRecords) ...[
+              const SizedBox(height: 8),
+              const LinearProgressIndicator(),
+              if (_paging)
+                TextButton(onPressed: _cancel, child: const Text('Отменить'))
+              else
+                const Text('Готовим список…'),
+            ] else if (!_needsRefresh &&
+                ref.read(permissionStateProvider).canSearchAiRecords)
+              Wrap(
+                spacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _saveRecords(),
+                    icon: const Icon(Icons.copy_rounded, size: 18),
+                    label: const Text('Скопировать список'),
+                  ),
+                  MenuAnchor(
+                    menuChildren: [
+                      for (final format in AiRecordFile.values)
+                        MenuItemButton(
+                          onPressed: () => _saveRecords(format),
+                          child: Text('Список в ${format.label}'),
+                        ),
+                    ],
+                    builder: (_, controller, _) => OutlinedButton.icon(
+                      onPressed: _busy
+                          ? null
+                          : () => controller.isOpen
+                                ? controller.close()
+                                : controller.open(),
+                      icon: const Icon(Icons.file_download_outlined, size: 18),
+                      label: const Text('Экспорт с записями'),
+                    ),
+                  ),
+                ],
+              ),
           ],
         ),
       ),
@@ -583,36 +747,70 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       itemCount: _records.length,
       itemBuilder: (context, index) {
         final fields = _records[index].entries;
+        final phones = fields
+            .where(
+              (field) =>
+                  (field.key.startsWith('Телефон') ||
+                      field.key == 'Аварийная служба') &&
+                  field.value.contains(RegExp(r'\d{2}')),
+            )
+            .toList();
         return Card(
           margin: const EdgeInsets.only(bottom: 10),
           child: Padding(
             padding: const EdgeInsets.all(14),
-            child: SelectableText.rich(
-              TextSpan(
-                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                children: [
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SelectableText.rich(
                   TextSpan(
-                    text:
-                        '${index + 1}. ${fields.first.key} · ${fields.first.value}',
-                    style: theme.textTheme.titleSmall,
-                  ),
-                  for (final field in fields.skip(1)) ...[
-                    TextSpan(
-                      text: '\n${field.key} · ',
-                      style: TextStyle(
-                        color: theme.colorScheme.onSurfaceVariant,
+                    style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                    children: [
+                      TextSpan(
+                        text:
+                            '${index + 1}. ${fields.first.key} · ${fields.first.value}',
+                        style: theme.textTheme.titleSmall,
                       ),
-                    ),
-                    TextSpan(text: field.value),
-                  ],
-                ],
-              ),
+                      for (final field in fields.skip(1)) ...[
+                        TextSpan(
+                          text: '\n${field.key} · ',
+                          style: TextStyle(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        TextSpan(text: field.value),
+                      ],
+                    ],
+                  ),
+                ),
+                for (final phone in phones)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          phone.key,
+                          style: theme.textTheme.labelMedium,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Скопировать телефон',
+                        icon: const Icon(Icons.copy_rounded),
+                        onPressed: () => _phoneAction(phone.value, call: false),
+                      ),
+                      IconButton(
+                        tooltip: 'Позвонить',
+                        icon: const Icon(Icons.phone_outlined),
+                        onPressed: () => _phoneAction(phone.value, call: true),
+                      ),
+                    ],
+                  ),
+              ],
             ),
           ),
         );
       },
     ),
-    if (_paging)
+    if (_paging && !_savingRecords)
       SliverToBoxAdapter(
         child: Column(
           children: [
@@ -641,6 +839,25 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     final sharedData = data.organizationFunction == 'uk'
         ? 'обезличенные данные об инцидентах, их типах, управляющих компаниях и домах'
         : 'обезличенные данные об авариях, котельных и домах, а также категории причин';
+    if (_simpleSearch && report == null && data.hasData) {
+      return [
+        Text(data.displayTitle, style: theme.textTheme.titleLarge),
+        Text('${data.period} · ${data.preparedLabel}', style: small),
+        ..._localAnswer(data, theme),
+        if (canGenerate && data.unavailable == null) ...[
+          Text(
+            'Pulse AI передаст во внешний сервис только обезличенную сводку, без текста поиска и списка записей.',
+            style: small,
+          ),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _load(generate: true),
+            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+            label: const Text('Отправить в Pulse AI'),
+          ),
+        ] else if (data.unavailable case final message?)
+          Text(message, style: small),
+      ];
+    }
     return [
       Text(
         data.displayTitle,
@@ -680,7 +897,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               ],
             ),
           Text(
-            _history.isNotEmpty ? 'Уточнение' : 'Текст для Google',
+            _history.isNotEmpty ? 'Уточнение' : 'Текст для Pulse AI',
             style: small,
           ),
           SelectableText(report?.question ?? task.question),
@@ -692,11 +909,11 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         const SizedBox(height: 12),
         for (final note in data.displayNotes)
           if (note != data.localAnswer) Text(note),
-        const Text('Данные в Google не передавались.'),
+        const Text('Данные не передавались во внешний сервис ИИ.'),
       ] else ...[
         if (report != null) ...[
           if (data.localAnswer.isNotEmpty) ...[
-            Text('Комментарий Google', style: theme.textTheme.titleSmall),
+            Text('Комментарий Pulse AI', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
           ],
           for (final warning in report.warnings)
@@ -713,7 +930,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           ),
           const SizedBox(height: 10),
           Text(
-            'Google · ${report.style.label}. Сверьте выводы с исходными показателями.',
+            'Pulse AI · ${report.style.label}. Сверьте выводы с исходными показателями.',
             style: small,
           ),
           if (data.localLabels.isNotEmpty)
@@ -780,7 +997,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
                         _load(generate: true, followUp: value.text.trim());
                       },
                 icon: const Icon(Icons.send_outlined),
-                label: const Text('Уточнить в Google'),
+                label: const Text('Уточнить у Pulse AI'),
               ),
             ),
             const SizedBox(height: 12),
@@ -843,24 +1060,24 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           const SizedBox(height: 8),
           Text(
             data.localAnswer.isNotEmpty
-                ? 'Google через Chromium получит описание задачи и сводные показатели без списка записей.'
+                ? 'Pulse AI передаст во внешний сервис описание задачи и сводные показатели без списка записей.'
                 : data.assistant != null
                 ? 'Проверьте текст и показатели перед отправкой. Маскировка может пропустить личные данные. '
-                      'После подтверждения Pulse обратится '
-                      'к режиму ИИ Google через Chromium. Google составит запрос по теме, формату, '
+                      'После подтверждения Pulse AI обратится к внешнему сервису. '
+                      'Он составит запрос по теме, формату, '
                       'типу организации и вашему вопросу, если он задан. '
                       '${data.assistant!.cacheable ? 'Pulse может повторно использовать сохранённый промпт. ' : ''}'
-                      'Затем Google получит период, сводные '
+                      'Затем сервис получит период, сводные '
                       'показатели и пояснения для ответа. Названия объектов Pulse подставит на устройстве.'
                 : widget.analysis != null
-                ? 'После подтверждения сервер передаст в режим ИИ Google через Chromium период, '
+                ? 'После подтверждения Pulse AI передаст во внешний сервис период, '
                       'сводные показатели и пояснения. ФИО, адреса, номера счетов и тексты обращений '
                       'в запрос не входят. Pulse подставляет названия и адреса на устройстве.'
                 : widget.kind == 'debt'
-                ? 'По нажатию кнопки сервер передаст в режим ИИ Google через Chromium период, '
+                ? 'По нажатию кнопки Pulse AI передаст во внешний сервис период, '
                       'сводные показатели и пояснения к ним. ФИО, адреса, номера лицевых счетов '
                       'и тексты обращений в запрос не входят.'
-                : 'По нажатию кнопки сервер передаст в режим ИИ Google через Chromium '
+                : 'По нажатию кнопки Pulse AI передаст во внешний сервис '
                       'период, $sharedData. '
                       'Названия объектов, адреса, ФИО и тексты обращений в запрос не входят. '
                       'Pulse подставляет названия и адреса на устройстве.',
@@ -871,7 +1088,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               contentPadding: EdgeInsets.zero,
               title: const Text('Обновить промпт'),
               subtitle: const Text(
-                'При следующей отправке Google заново составит промпт вместо сохранённого.',
+                'При следующей отправке Pulse AI заново составит промпт.',
               ),
               value: _refreshPrompt,
               onChanged: _busy
@@ -884,15 +1101,14 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             icon: const Icon(Icons.auto_awesome_rounded, size: 18),
             label: Text(
               data.assistant != null
-                  ? 'Отправить в Google'
+                  ? 'Отправить в Pulse AI'
                   : report == null
                   ? 'Сформировать отчёт'
                   : 'Сформировать заново',
             ),
           ),
         ] else if (!canGenerate) ...[
-          if (!_needsRefresh)
-            Text(data.unavailable ?? 'Браузер Google недоступен.'),
+          if (!_needsRefresh) Text(data.unavailable ?? 'Pulse AI недоступен.'),
           const SizedBox(height: 8),
           OutlinedButton(
             onPressed: _busy ? null : () => _load(),

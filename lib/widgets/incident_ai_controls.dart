@@ -11,9 +11,9 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 
-String incidentAiBrowserNotice(bool maskPii) => maskPii
-    ? '«Браузер Google» передаёт запрос в поиск Google.'
-    : '«Браузер Google» передаёт запрос в поиск Google без маскировки персональных данных.';
+String incidentAiPulseNotice(bool maskPii) => maskPii
+    ? 'Поиск Pulse AI передаёт запрос внешнему сервису.'
+    : 'Поиск Pulse AI передаёт запрос внешнему сервису без маскировки персональных данных.';
 
 const incidentAiGroqNotice =
     'Groq использует текущий прокси WhatsApp вашей организации.';

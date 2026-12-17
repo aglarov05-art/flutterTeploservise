@@ -498,8 +498,10 @@ class MatcherSessionInfo {
   final Map<String, dynamic> config;
   final MatcherStats stats;
   final String enrichmentStatus; // idle | running | completed | partial
-  final String enrichmentProvider; // '' | llm | dadata
-  final String enrichmentScope; // disputed | below_100
+  final String enrichmentProvider; // '' | llm | dadata | pulse
+  final String enrichmentScope; // disputed | below_100 | selected | unresolved
+  final int pulseThreshold;
+  final List<int>? pulseRowIds;
   final String? enrichmentWarning;
   final int enrichedDone;
   final int enrichedRemaining;
@@ -520,6 +522,8 @@ class MatcherSessionInfo {
     this.enrichmentStatus = 'idle',
     this.enrichmentProvider = '',
     this.enrichmentScope = 'disputed',
+    this.pulseThreshold = 100,
+    this.pulseRowIds,
     this.enrichmentWarning,
     this.enrichedDone = 0,
     this.enrichedRemaining = 0,
@@ -581,6 +585,8 @@ class MatcherSessionInfo {
         enrichmentStatus: json['enrichment_status'] as String? ?? 'idle',
         enrichmentProvider: json['enrichment_provider'] as String? ?? '',
         enrichmentScope: json['enrichment_scope'] as String? ?? 'disputed',
+        pulseThreshold: (json['pulse_threshold'] as num?)?.toInt() ?? 100,
+        pulseRowIds: (json['pulse_row_ids'] as List?)?.cast<int>(),
         enrichmentWarning: json['enrichment_warning'] as String?,
         enrichedDone: (json['enriched_done'] as num?)?.toInt() ?? 0,
         enrichedRemaining: (json['enriched_remaining'] as num?)?.toInt() ?? 0,
@@ -630,6 +636,80 @@ class MatcherCandidate {
       );
 }
 
+/// Рекомендация Pulse не меняет выбранную пользователем запись.
+class MatcherPulseResult {
+  final String reason;
+  final bool checked;
+  final bool? browserChecked;
+  final bool hasError;
+  final String statusRu;
+  final String houseVerdict;
+  final String aiComment;
+  final String unitComment;
+  final String commentSource;
+  final String suggestedAddress;
+  final int? bestCandidateId;
+  final String bestCandidateRaw;
+
+  const MatcherPulseResult({
+    required this.reason,
+    required this.checked,
+    this.browserChecked,
+    this.hasError = false,
+    this.statusRu = '',
+    this.houseVerdict = '',
+    this.aiComment = '',
+    this.unitComment = '',
+    this.commentSource = '',
+    this.suggestedAddress = '',
+    this.bestCandidateId,
+    this.bestCandidateRaw = '',
+  });
+
+  static MatcherPulseResult? fromRow(Map<String, dynamic> row) {
+    // Явный null означает, что сервер уже отозвал подсказку.
+    final result =
+        row.containsKey('pulse_result') ? row['pulse_result'] : row['llm_result'];
+    if (result is! Map ||
+        result['provider'] != 'pulse' ||
+        result['checked'] is! bool) {
+      return null;
+    }
+    String field(String key) => result[key]?.toString().trim() ?? '';
+    final checked = result['checked'] == true;
+    final error = result['error'];
+    final browserChecked = result['browser_checked'] as bool?;
+    final verdict = field('house_verdict').toUpperCase();
+    final status =
+        result['verdict_conflict'] == true ? 'Неясно' : field('status_ru');
+    return MatcherPulseResult(
+      reason: field('reason_ru'),
+      checked: checked,
+      browserChecked: browserChecked,
+      hasError: error == true || (error is String && error.trim().isNotEmpty),
+      statusRu: status.isNotEmpty
+          ? status
+          : switch (verdict) {
+              'ДА' => 'Подтверждён',
+              'НЕТ' => 'Не подтверждён',
+              'НЕЯСНО' => 'Неясно',
+              _ when !checked => 'Не проверялось',
+              _ when browserChecked == false => 'Локально',
+              _ => '',
+            },
+      houseVerdict: verdict,
+      aiComment: field('ai_comment'),
+      unitComment: field('unit_comment'),
+      commentSource: field('comment_source'),
+      suggestedAddress: field('suggested_address'),
+      bestCandidateId: checked ? int.tryParse(field('best_candidate_id')) : null,
+      bestCandidateRaw: field('best_candidate_raw'),
+    );
+  }
+}
+
+typedef PulseSuggestion = ({int refIndex, String address, int? rank});
+
 class MatcherRowItem {
   final int rowIndex;
   final String? updatedAt;
@@ -641,6 +721,7 @@ class MatcherRowItem {
   final double margin;
   final bool autoBlocked;
   final String? llmRelation;
+  final MatcherPulseResult? pulseResult;
   final String computedStatus;
   final int? autoRefIndex;
   final String? autoRefRaw;
@@ -667,6 +748,7 @@ class MatcherRowItem {
     required this.margin,
     required this.autoBlocked,
     this.llmRelation,
+    this.pulseResult,
     required this.computedStatus,
     this.autoRefIndex,
     this.autoRefRaw,
@@ -687,6 +769,34 @@ class MatcherRowItem {
       (manualAction != null && manualAction!.isNotEmpty) ||
       (manualStatus != null && manualStatus!.isNotEmpty);
 
+  PulseSuggestion? get pulseSuggestion {
+    final result = pulseResult;
+    final id = result?.bestCandidateId;
+    if (result == null ||
+        !result.checked ||
+        result.hasError ||
+        result.browserChecked == false ||
+        (result.statusRu.isNotEmpty && result.statusRu != 'Подтверждён') ||
+        (result.houseVerdict.isNotEmpty && result.houseVerdict != 'ДА') ||
+        id == null ||
+        id < 0 ||
+        hasManualOverride ||
+        effectiveRefIndex != null ||
+        (effectiveStatus != 'DISPUTED' && effectiveStatus != 'NOT_FOUND')) {
+      return null;
+    }
+    final index = topCandidates.indexWhere((c) => c.refIndex == id);
+    final candidate = index < 0 ? null : topCandidates[index];
+    // auto_blocked запрещает автоматическую привязку. Подсказка при
+    // переименовании улицы требует отдельного ручного подтверждения.
+    if (candidate != null && candidate.collisionCount > 0) return null;
+    final raw = result.bestCandidateRaw.isNotEmpty
+        ? result.bestCandidateRaw
+        : candidate?.refRaw.trim() ?? '';
+    if (raw.isEmpty) return null;
+    return (refIndex: id, address: raw, rank: index < 0 ? null : index + 1);
+  }
+
   factory MatcherRowItem.fromJson(Map<String, dynamic> json) => MatcherRowItem(
         rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
         updatedAt: json['updated_at']?.toString(),
@@ -701,7 +811,11 @@ class MatcherRowItem {
             .toList(),
         margin: (json['margin'] as num?)?.toDouble() ?? 0,
         autoBlocked: json['auto_blocked'] as bool? ?? false,
-        llmRelation: json['llm_relation'] as String?,
+        llmRelation: json['llm_result'] is Map &&
+                json['llm_result']['provider'] == 'pulse'
+            ? null
+            : json['llm_relation'] as String?,
+        pulseResult: MatcherPulseResult.fromRow(json),
         computedStatus: json['computed_status'] as String? ?? 'NOT_FOUND',
         autoRefIndex: (json['auto_ref_index'] as num?)?.toInt(),
         autoRefRaw: json['auto_ref_raw'] as String?,
@@ -853,14 +967,24 @@ class MatcherUnmatchedReferencePage {
       );
 }
 
+// Каждый row_ids передаётся отдельным параметром URL при расчёте сметы.
+const maxPulseSelectedRows = 300;
+
 class EnrichmentEstimate {
   final String provider;
   final String scope;
+  final int? pulseThreshold;
+  final int? selectedCount;
+  final List<int>? rowIds;
   final int grayZoneTotal;
   final int cachedCount;
   final int uncachedCount;
+  final int alreadyChecked;
+  final int localOnlyCount;
   final int batchSize;
   final int estimatedRequests;
+  final int estimatedMinutesMin;
+  final int estimatedMinutesMax;
   final double estimatedCostRub;
   final int maxApiCalls;
   final bool exceedsLimit;
@@ -868,11 +992,18 @@ class EnrichmentEstimate {
   const EnrichmentEstimate({
     required this.provider,
     this.scope = 'disputed',
+    this.pulseThreshold,
+    this.selectedCount,
+    this.rowIds,
     required this.grayZoneTotal,
     required this.cachedCount,
     required this.uncachedCount,
+    this.alreadyChecked = 0,
+    this.localOnlyCount = 0,
     required this.batchSize,
     required this.estimatedRequests,
+    this.estimatedMinutesMin = 0,
+    this.estimatedMinutesMax = 0,
     required this.estimatedCostRub,
     required this.maxApiCalls,
     required this.exceedsLimit,
@@ -882,11 +1013,20 @@ class EnrichmentEstimate {
       EnrichmentEstimate(
         provider: json['provider'] as String? ?? 'llm',
         scope: json['scope'] as String? ?? 'disputed',
+        pulseThreshold: (json['pulse_threshold'] as num?)?.toInt(),
+        selectedCount: json['selected_count'] as int?,
+        rowIds: (json['row_ids'] as List?)?.cast<int>(),
         grayZoneTotal: (json['gray_zone_total'] as num?)?.toInt() ?? 0,
         cachedCount: (json['cached_count'] as num?)?.toInt() ?? 0,
         uncachedCount: (json['uncached_count'] as num?)?.toInt() ?? 0,
+        alreadyChecked: (json['already_checked'] as num?)?.toInt() ?? 0,
+        localOnlyCount: (json['local_only_count'] as num?)?.toInt() ?? 0,
         batchSize: (json['batch_size'] as num?)?.toInt() ?? 1,
         estimatedRequests: (json['estimated_requests'] as num?)?.toInt() ?? 0,
+        estimatedMinutesMin:
+            (json['estimated_minutes_min'] as num?)?.toInt() ?? 0,
+        estimatedMinutesMax:
+            (json['estimated_minutes_max'] as num?)?.toInt() ?? 0,
         estimatedCostRub:
             (json['estimated_cost_rub'] as num?)?.toDouble() ?? 0.0,
         maxApiCalls: (json['max_api_calls'] as num?)?.toInt() ?? 200,
@@ -1091,6 +1231,30 @@ class ExportSchemaData {
 
   bool get hasReferenceIdentifiers =>
       referenceColumns.any((c) => c.isIdentifier);
+
+  static const pulseColumnKeys = {
+    'pulse_status',
+    'pulse_suggestion',
+    'pulse_comment',
+    'unit_comment',
+  };
+
+  bool get hasPulseColumns =>
+      resultColumns.any((column) => pulseColumnKeys.contains(column.key));
+
+  /// В пресете с ID оставляем также пояснение оператора в столбце reason.
+  /// Если сервер ещё не знает о Pulse, сохраняем прежний состав пресета.
+  List<String> get linkResultKeys {
+    final keys = {
+      'matched_address',
+      'status',
+      if (hasPulseColumns) 'reason',
+      ...pulseColumnKeys,
+    };
+    final available = resultColumns.map((column) => column.key);
+    final selected = available.where(keys.contains).toList();
+    return selected.isEmpty ? available.toList() : selected;
+  }
 
   factory ExportSchemaData.fromJson(Map<String, dynamic> json) =>
       ExportSchemaData(

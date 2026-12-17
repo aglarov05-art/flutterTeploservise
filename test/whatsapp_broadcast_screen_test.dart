@@ -1604,7 +1604,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('для всей организации'), findsOneWidget);
       expect(find.textContaining('Только на новые сообщения'), findsOneWidget);
-      expect(find.textContaining('два запроса в Google через Chromium'), findsOneWidget);
+      expect(find.textContaining('Pulse AI отправляет два запроса во внешний сервис'), findsOneWidget);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       expect(find.textContaining('Маскировка может пропустить'), findsOneWidget);
       expect(find.textContaining('суммы, номера счетов или личные данные'), findsOneWidget);
       expect(find.textContaining('без проверки оператором'), findsOneWidget);
@@ -1624,12 +1625,15 @@ void main() {
       expect(find.text('Pulse AI в личных чатах'), findsOneWidget);
       expect(find.textContaining('включены по умолчанию'), findsOneWidget);
       expect(find.text('Готов к новым обращениям'), findsOneWidget);
-      statusText = 'Браузер недоступен. Отвечает встроенный бот.';
-      await tester.tap(find.text('Диалоги'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
-      expect(find.text(statusText), findsOneWidget);
-      expect(find.text('Готов к новым обращениям'), findsNothing);
+      for (final name in ['Браузер', 'Chromium']) {
+        statusText = '$name недоступен. Отвечает встроенный бот.';
+        await tester.tap(find.text('Диалоги'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+        expect(find.text('Pulse AI недоступен. Отвечает встроенный бот.'), findsOneWidget);
+        expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
+        expect(find.text('Готов к новым обращениям'), findsNothing);
+      }
       await tester.tap(toggle);
       await tester.pumpAndSettle();
       expect(writes, hasLength(2));
@@ -2070,7 +2074,7 @@ void main() {
                 (1, 'replied', 'Устаревшее решение'),
                 (3, 'skipped', 'Оператор уже ответил'),
                 (2, 'pending', 'Вопрос в очереди'),
-                (4, 'failed', 'Служба недоступна'),
+                (4, 'failed', 'Очередь Chromium занята'),
                 (5, 'replied', 'Отправлена справка'),
                 (6, 'replied', 'Прямой ответ на упоминание'),
               ])
@@ -2286,7 +2290,8 @@ void main() {
       await tester.tap(find.byKey(const Key('wa_group_sheet_pulse_switch')));
       await tester.pumpAndSettle();
       expect(find.textContaining('Группа «Чат дома ул. Ленина 15»'), findsOneWidget);
-      expect(find.textContaining('Google получает сообщения с условными номерами'), findsWidgets);
+      expect(find.textContaining('Pulse AI передаёт во внешний сервис сообщения с условными номерами'), findsOneWidget);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       expect(find.textContaining('без имён и телефонов'), findsOneWidget);
       expect(find.textContaining('Маскировка может пропустить'), findsOneWidget);
       expect(find.textContaining('заменяет номера на @упоминания в WhatsApp'), findsOneWidget);
@@ -2320,7 +2325,7 @@ void main() {
       expect(find.textContaining('Ответил — Прямой ответ на упоминание'), findsOneWidget);
       expect(find.textContaining('Пропустил — Оператор уже ответил'), findsOneWidget);
       expect(find.textContaining('В работе — Вопрос в очереди'), findsOneWidget);
-      expect(find.textContaining('Ошибка — Служба недоступна'), findsOneWidget);
+      expect(find.textContaining('Ошибка — Очередь Pulse AI занята'), findsOneWidget);
       expect(find.text('Ожидают обработки: 2'), findsOneWidget);
       expect(find.textContaining('Следующая проверка:'), findsOneWidget);
       expect(lastPatchedGroup!.keys.where((k) => k.startsWith('pulse_')),
@@ -2383,7 +2388,7 @@ void main() {
       ('dry_run', 'Тестовый режим без отправки'),
       ('bot_paused', 'Бот на паузе'),
       ('no_access', 'Нет прав'),
-      ('browser_off', 'Chromium недоступен'),
+      ('browser_off', 'Недоступен'),
       ('due', 'Час завершён, ожидается обработка'),
       ('processing', 'Подготовка ответа'),
       ('queued', 'Ответ в очереди на отправку'),
@@ -2414,13 +2419,32 @@ void main() {
     }
   });
 
+  testWidgets('WhatsApp отображает старые статусы поиска как Pulse AI', (tester) async {
+    final group = WhatsappGroupChatItem.fromJson({
+      'id': 42,
+      'monitoring_enabled': true,
+      'pulse_hourly_enabled': false,
+      'pulse_hourly_automatic': true,
+      'pulse_hourly_status': 'browser_off',
+      'pulse_hourly_status_text': 'Chromium недоступен. На вопросы отвечает бот.',
+      'pulse_hourly_error': 'Браузер Google не настроен.',
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: WhatsappGroupPulseStatus(group: group)),
+    ));
+    expect(find.text('Авто · ожидает Pulse AI'), findsOneWidget);
+    expect(find.text('Pulse AI недоступен. На вопросы отвечает бот.'), findsOneWidget);
+    expect(find.text('Pulse AI не настроен.'), findsOneWidget);
+    expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
+  });
+
   testWidgets('WhatsApp Pulse AI — журнал и @номера на экране 320 px', (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     const group = {'id': 42, 'subject': 'Длинное название тестовой группы дома'};
-    const resident = '@12025550101 — Вопрос от участника';
+    const resident = '@12025550101 — Как открыть карту Google?';
     const reply = '@12025550101 — Где именно возникла проблема?\n'
         '@12025550102 — Уточните, когда это произошло.';
     var status = 'queued';
@@ -2549,7 +2573,7 @@ void main() {
         expect(tester.widget<SwitchListTile>(pulse).onChanged, isNull);
         await tester.tap(monitor);
         await tester.pumpAndSettle();
-        expect(find.textContaining('когда бот работает и доступен Chromium'), findsOneWidget);
+        expect(find.textContaining('когда бот включён и доступен Pulse AI'), findsOneWidget);
         expect(find.byKey(const Key('wa_group_monitor_only')), findsOneWidget);
         await tester.tap(find.byKey(const Key('wa_group_pulse_confirm')));
         await tester.pumpAndSettle();

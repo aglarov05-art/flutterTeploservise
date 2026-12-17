@@ -195,7 +195,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
                               ),
                             if (reports.isNotEmpty)
                               const Text(
-                                'Выберите отчёт и проверьте показатели перед отправкой в Google.',
+                                'Выберите отчёт и проверьте показатели перед отправкой в Pulse AI.',
                               ),
                             for (final group in groups.entries) ...[
                               const SizedBox(height: 20),
@@ -808,7 +808,7 @@ class _SelectionState extends ConsumerState<_Selection> {
                       ref.watch(isOfflineProvider)
                           ? 'Требуется подключение к серверу.'
                           : widget.assistant != null
-                          ? 'Сервер Pulse подготовит показатели и текст запроса для проверки. Google пока ничего не получит.'
+                          ? 'Сервер Pulse подготовит показатели и текст запроса для проверки. На этом шаге данные останутся в Pulse.'
                           : 'На этом шаге данные останутся в Pulse.',
                       style: Theme.of(context).textTheme.bodySmall,
                       textAlign: TextAlign.center,

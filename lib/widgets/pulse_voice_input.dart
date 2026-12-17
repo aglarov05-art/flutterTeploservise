@@ -116,7 +116,7 @@ class _PulseVoiceInputState extends ConsumerState<PulseVoiceInput> {
           title: const Text('Распознать запись на сервере Pulse?'),
           content: Text(
             '$source отправится на сервер организации для распознавания. '
-            'Запись не передаётся в Google. Проверьте текст перед отправкой вопроса.',
+            'Запись не передаётся во внешний сервис поиска. Проверьте текст перед отправкой вопроса.',
           ),
           actions: [
             TextButton(

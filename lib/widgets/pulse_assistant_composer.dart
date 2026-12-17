@@ -111,7 +111,7 @@ class _PulseAssistantComposerState
           widget.onHouseCoordinates!();
         case HouseCoordinateIntent.other:
           _intentMessage =
-              'Похоже, это другое поручение. Google не распознал запрос на заполнение координат домов.';
+              'Pulse AI не распознал запрос на заполнение координат домов.';
         case HouseCoordinateIntent.clarify:
           _intentMessage =
               'Уточните, хотите ли вы отметить на карте все дома организации и записать их местоположение в карточки.';
@@ -257,6 +257,7 @@ class _PulseAssistantComposerState
     final topics = widget.topics.where((e) => kinds.contains(e.kind)).toList();
     final search =
         canSearch && (searchOnly || (_chosen == null && topics.isEmpty));
+    final localAnswer = search && format == AssistantFormat.answer;
     final promises =
         canSearch &&
         (source == 'Обещания оплаты' ||
@@ -352,7 +353,7 @@ class _PulseAssistantComposerState
               if (offerIntent) ...[
                 const SizedBox(height: 12),
                 if (_checkingIntent) ...[
-                  const Text('Google разбирает поручение…'),
+                  const Text('Pulse AI разбирает поручение…'),
                   OutlinedButton.icon(
                     onPressed: _cancelIntent,
                     icon: const Icon(Icons.cancel_outlined),
@@ -364,11 +365,11 @@ class _PulseAssistantComposerState
                         ? null
                         : () => _understand(question),
                     icon: const Icon(Icons.auto_awesome_outlined),
-                    label: const Text('Понять поручение через Google'),
+                    label: const Text('Понять поручение с Pulse AI'),
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Pulse отправит фразу после маскировки в режим ИИ Google через Chromium, '
+                    'Pulse AI отправит фразу после маскировки во внешний сервис, '
                     'чтобы понять, нужно ли заполнить координаты домов. '
                     'Уберите личные данные перед отправкой. Карточки останутся без изменений.',
                     style: theme.bodySmall,
@@ -395,6 +396,7 @@ class _PulseAssistantComposerState
               else if (direct) ...[
                 if (!searchOnly)
                   ExpansionTile(
+                    key: const ValueKey('pulse_topic_selector'),
                     tilePadding: EdgeInsets.zero,
                     title: Text(
                       search && question.isNotEmpty
@@ -509,9 +511,11 @@ class _PulseAssistantComposerState
               ],
               if (!coordinates && direct) ...[
                 Text(
-                  search
-                      ? 'По кнопке «Спросить в Google» Pulse передаст в Google через Chromium только описание задачи и сводку. Текст поиска и сами записи останутся в Pulse.'
-                      : 'По кнопке «Спросить в Google» Pulse передаст вопрос после маскировки и сводные показатели в режим ИИ Google через Chromium.',
+                  localAnswer
+                      ? 'Поиск выполняется в базе организации. После поиска можно отдельно отправить во внешний сервис только обезличенную сводку.'
+                      : search
+                      ? 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут только описание задачи и сводка. Текст поиска и сами записи останутся в Pulse.'
+                      : 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут вопрос после маскировки и сводные показатели.',
                   style: theme.bodySmall,
                 ),
                 const SizedBox(height: 8),
@@ -520,29 +524,36 @@ class _PulseAssistantComposerState
                       ? () => _ask(
                           topics,
                           AssistantTask(requestText, format),
-                          true,
-                        )
-                      : null,
-                  icon: const Icon(Icons.auto_awesome_rounded),
-                  label: const Text('Спросить в Google'),
-                ),
-                OutlinedButton.icon(
-                  onPressed: ask
-                      ? () => _ask(
-                          topics,
-                          AssistantTask(requestText, format),
-                          false,
+                          !localAnswer,
                         )
                       : null,
                   icon: Icon(
-                    search || promises ? Icons.search : Icons.preview_outlined,
+                    localAnswer ? Icons.search : Icons.auto_awesome_rounded,
                   ),
                   label: Text(
-                    search || promises
-                        ? 'Найти в базе без Google'
-                        : 'Сначала посмотреть показатели',
+                    localAnswer ? 'Найти в базе' : 'Спросить Pulse AI',
                   ),
                 ),
+                if (!localAnswer)
+                  OutlinedButton.icon(
+                    onPressed: ask
+                        ? () => _ask(
+                            topics,
+                            AssistantTask(requestText, format),
+                            false,
+                          )
+                        : null,
+                    icon: Icon(
+                      search || promises
+                          ? Icons.search
+                          : Icons.preview_outlined,
+                    ),
+                    label: Text(
+                      search || promises
+                          ? 'Найти в базе'
+                          : 'Сначала посмотреть показатели',
+                    ),
+                  ),
                 if (_active != null &&
                     !_checkingIntent &&
                     topics.any((t) => t.requiresObject))
@@ -563,7 +574,7 @@ class _PulseAssistantComposerState
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'В Google запрос уйдёт только после проверки показателей и вашего подтверждения.',
+                  'Pulse AI передаст запрос во внешний сервис только после проверки показателей и вашего подтверждения.',
                   textAlign: TextAlign.center,
                   style: theme.bodySmall,
                 ),

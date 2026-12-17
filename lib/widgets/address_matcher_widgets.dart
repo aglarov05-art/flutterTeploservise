@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../models/address_matcher_models.dart';
 import '../utils/app_theme.dart';
+import 'address_matcher_pulse.dart';
 import '../widgets/ios_ui.dart';
 import 'review_common_widgets.dart';
 
@@ -12,6 +13,11 @@ import 'review_common_widgets.dart';
 /// для модуля «Сравнение адресов».
 class AddressMatcherLabels {
   AddressMatcherLabels._();
+
+  /// Дробные оценки должны оставаться по ту же сторону выбранного порога.
+  static String score(double value) => value == value.truncateToDouble()
+      ? '${value.toInt()}%'
+      : '${value.toString().replaceFirst('.', ',')}%';
 
   static String statusLabel(String status) => switch (status) {
         'AUTO' => 'Совпало автоматически',
@@ -60,6 +66,7 @@ class AddressMatcherLabels {
         'indexing' => 'Подготавливаем справочник...',
         'scoring' || 'matching' => 'Ищем совпадения...',
         'llm' => 'Уточняем спорные адреса через ИИ...',
+        'pulse' => 'Pulse AI проверяет адреса…',
         'dadata' => 'Проверяем адреса через DaData...',
         'saving' => 'Сохраняем результаты...',
         'done' => 'Готово!',
@@ -124,7 +131,7 @@ class AddressStatusBadge extends StatelessWidget {
         ? AddressMatcherLabels.statusShortLabel(status)
         : AddressMatcherLabels.statusLabel(status);
     final text = confidence != null && confidence! > 0
-        ? '$label · ${confidence!.toStringAsFixed(0)}%'
+        ? '$label · ${AddressMatcherLabels.score(confidence!)}'
         : label;
 
     return ReviewStatusBadge(
@@ -699,6 +706,7 @@ typedef QuickEditAddressDrawer = QuickEditRowPanel;
 class QuickEditRowPanel extends StatefulWidget {
   final MatcherRowItem item;
   final VoidCallback onClose;
+  final Future<void> Function()? onAcceptPulse;
   final Future<void> Function({
     required String action,
     int? refIndex,
@@ -722,6 +730,7 @@ class QuickEditRowPanel extends StatefulWidget {
     required this.item,
     required this.onClose,
     required this.onSaveAction,
+    this.onAcceptPulse,
     required this.onRequery,
     required this.onSearchReference,
     this.streetPeersCount = 0,
@@ -1009,6 +1018,13 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   const SizedBox(height: 6),
                   LlmRelationChip(relation: item.llmRelation!),
                 ],
+                if (item.pulseResult != null)
+                  PulseAddressAdvice(
+                    item: item,
+                    onAccept: _busy || widget.onAcceptPulse == null
+                        ? null
+                        : () => _runAction(widget.onAcceptPulse!),
+                  ),
               ],
             ),
           ),
@@ -1585,7 +1601,7 @@ class _QuickEditRowPanelState extends State<QuickEditRowPanel> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  '${cand.score.toStringAsFixed(0)}%',
+                  AddressMatcherLabels.score(cand.score),
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 12.5,

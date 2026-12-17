@@ -338,7 +338,7 @@ void main() {
   });
 
   testWidgets(
-    'Pulse AI по переписке создаёт только черновик в режиме ИИ Google',
+    'Pulse AI по переписке создаёт только черновик в режиме ИИ',
     (tester) async {
       final api = _Api()
         ..letterSessions = true
@@ -370,8 +370,8 @@ void main() {
         'force_regenerate': false,
       });
       expect(find.text('Ответ №1'), findsOneWidget);
-      expect(find.text('AI Mode'), findsNothing);
-      expect(find.text('Pulse AI · правки в режиме ИИ Google'), findsOneWidget);
+      expect(find.text('Режим ИИ'), findsNothing);
+      expect(find.text('Pulse AI · правки по переписке'), findsOneWidget);
       expect(_text(tester), isEmpty);
       await _tap(tester, _accept);
       expect(_text(tester), 'Ответ №1');
@@ -393,31 +393,66 @@ void main() {
     expect(api.aiCalls.last.data['provider'], isNull);
   });
 
-  for (final blocked in ['policy', 'offline']) {
+  testWidgets('Личный выбор сервиса сохраняется и учитывает запрет организации', (
+    tester,
+  ) async {
+    final api = _Api()..letterSessions = true;
+    await _open(tester, api);
+    bool selected(String label) =>
+        tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, label)).selected;
+
+    await _tap(tester, _button);
+    expect(selected('Pulse AI'), isTrue);
+    await _tap(tester, 'Groq');
+    await _tap(tester, 'Отмена');
+
+    api.allowOverride = false;
+    await _tap(tester, _button);
+    expect(selected('GigaChat'), isTrue);
+    await _tap(tester, 'Отмена');
+
+    api.allowOverride = true;
+    await _tap(tester, _button);
+    expect(selected('Groq'), isTrue);
+    await _tap(tester, 'Сформировать');
+    expect(api.aiCalls.last.data['provider'], 'groq');
+    expect(api.sessionCalls, isEmpty);
+    expect(api.sent, isEmpty);
+  });
+
+  for (final scenario in ['policy', 'offline', 'preferred']) {
     testWidgets(
-      'История Pulse не мешает создать новый черновик без Google ($blocked)',
+      'История Pulse не меняет сервис для нового черновика ($scenario)',
       (tester) async {
         final api = _Api()
           ..letterSessions = true
           ..pulseAssistant = true;
         await _open(tester, api);
         await _tap(tester, _button);
+        if (scenario == 'preferred') await _tap(tester, 'Groq');
         await _tap(tester, 'Pulse AI по переписке');
         await _tap(tester, 'Сформировать');
         await _tap(tester, 'Отмена');
-        api.allowOverride = blocked != 'policy';
-        api.browserEnabled = blocked != 'offline';
+        api.allowOverride = scenario != 'policy';
+        api.browserEnabled = scenario != 'offline';
         await _tap(tester, _button);
         await _tap(tester, 'Продолжить диалог с ИИ');
         expect(find.text('Ответ №1'), findsOneWidget);
         await _tap(tester, 'Новый черновик');
-        expect(find.text('Pulse AI по переписке'), findsNothing);
+        expect(
+          find.text('Pulse AI по переписке'),
+          scenario == 'preferred' ? findsOneWidget : findsNothing,
+        );
         expect(find.text('Сервис ИИ'), findsOneWidget);
         await _tap(tester, 'Сформировать');
         expect(api.aiCalls.last.path, _generate);
         expect(
           api.aiCalls.last.data['provider'],
-          api.allowOverride ? 'gigachat' : null,
+          switch (scenario) {
+            'preferred' => 'groq',
+            'offline' => 'gigachat',
+            _ => null,
+          },
         );
         expect(api.aiCalls.last.data.containsKey('pulse_assistant'), isFalse);
         expect(find.text(_answer), findsOneWidget);
@@ -471,7 +506,7 @@ void main() {
           ..letterSessions = true;
         await _open(tester, api, dictation: speech);
         await _tap(tester, _button);
-        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Режим ИИ');
         expect(speech.starts, 0);
         await start(tester, instruction);
         expect(speech.starts, 1);
@@ -547,7 +582,7 @@ void main() {
           ..letterSessions = true;
         await _open(tester, api, dictation: speech);
         await _tap(tester, _button);
-        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Режим ИИ');
         await _tap(tester, 'Сформировать');
         await _tap(tester, 'Надиктовать правки');
         expect(speech.starts, 1);
@@ -615,14 +650,18 @@ void main() {
   });
 
   testWidgets(
-    'WhatsApp и Google на 320 px: две правки, смена режима, восстановление и откат без отправки',
+    'WhatsApp и Pulse AI на 320 px: две правки, смена режима, восстановление и откат без отправки',
     (tester) async {
       final api = _Api()..letterSessions = true;
       await _open(tester, api);
       await _tap(tester, _button);
-      expect(find.text('AI Mode'), findsNothing);
-      await _tap(tester, 'Браузер Google');
-      expect(find.text('AI Mode'), findsOneWidget);
+      final pulse = find.widgetWithText(ChoiceChip, 'Pulse AI');
+      expect(tester.widget<ChoiceChip>(pulse).selected, isTrue);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
+      await _tap(tester, 'GigaChat');
+      expect(find.text('Режим ИИ'), findsNothing);
+      await _tap(tester, 'Pulse AI');
+      expect(find.text('Режим ИИ'), findsOneWidget);
       await tester.enterText(
         find.byKey(const Key('wa_dialog_ai_instruction')),
         ' Уточнить тип ',
@@ -641,7 +680,7 @@ void main() {
 
       const manual = 'Уточните тип прибора учёта.';
       await tester.enterText(find.byKey(_draftField), manual);
-      await _tap(tester, 'AI Mode');
+      await _tap(tester, 'Режим ИИ');
       await _tap(tester, _suggestion);
       expect(api.sessionCalls.last.data, {
         'ai_mode': false,
@@ -651,7 +690,7 @@ void main() {
       });
       expect(find.text('Ответ №2'), findsOneWidget);
       expect(find.textContaining('С учётом ручных правок'), findsOneWidget);
-      await _tap(tester, 'AI Mode');
+      await _tap(tester, 'Режим ИИ');
       await tester.enterText(
         find.byKey(const Key('incident_ai_refine_instruction')),
         'Сократи ответ',
@@ -884,6 +923,7 @@ void main() {
       await _open(tester, api);
       await tester.enterText(find.byKey(_field), 'Здравствуйте!');
       await _tap(tester, _button);
+      await _tap(tester, 'GigaChat');
       await _tap(tester, 'Сформировать');
       final insert = find.widgetWithText(FilledButton, 'Вставить');
       expect(tester.widget<FilledButton>(insert).onPressed, isNull);
@@ -960,7 +1000,7 @@ void main() {
   );
 
   testWidgets(
-    'Новый вопрос прерывает генерацию и проверку Google в открытом чате',
+    'Новый вопрос прерывает генерацию и проверку Pulse AI в открытом чате',
     (tester) async {
       final api = _Api()
         ..wait = Completer<void>()
@@ -1004,7 +1044,7 @@ void main() {
       api.wait!.complete();
       await _settle(tester);
       expect(api.cancelled, isTrue);
-      expect(find.text('Проверка Google'), findsNothing);
+      expect(find.text('Проверка Pulse AI'), findsNothing);
       expect(api.sent, isEmpty);
       expect(
         find.textContaining('Сообщение жильца изменилось'),

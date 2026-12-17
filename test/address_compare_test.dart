@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -173,6 +174,18 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   final List<String> undoCalls = [];
   final List<String> uploadCalls = [];
   final List<String> estimateCalls = [];
+  final List<int> pulseEstimates = [];
+  final List<String> pulseStarts = [];
+  final List<String> estimatedScopes = [];
+  int? unresolvedPending;
+  final List<List<int>?> estimatedRowIds = [];
+  final List<List<int>?> startedRowIds = [];
+  Future<void>? pendingSearch;
+  final List<String> itemLoads = [];
+  final List<String> pulseConfirmations = [];
+  void Function()? onPulseConfirm;
+  void Function()? onCancel;
+  MatcherSessionInfo? liveStatus;
   final List<Map<String, String?>> llmTestCalls = [];
   final List<String> exportSchemaCalls = [];
   final List<String> attachServerDbCalls = [];
@@ -255,13 +268,17 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     int limit = 50,
     bool groupByStreet = false,
   }) async {
+    itemLoads.add(status);
     Iterable<MatcherRowItem> filtered = items;
-    if (status == 'MODERATION' || status == 'DISPUTED') {
+    if (status == 'PULSE_SUGGESTIONS') {
+      filtered = filtered.where((e) => e.pulseSuggestion != null);
+    } else if (status == 'MODERATION' || status == 'DISPUTED') {
       filtered = filtered.where((e) => e.effectiveStatus == 'DISPUTED');
     } else if (status != 'all') {
       filtered = filtered.where((e) => e.effectiveStatus == status);
     }
     if (query.trim().isNotEmpty) {
+      if (pendingSearch != null) await pendingSearch;
       final q = query.trim().toLowerCase();
       filtered = filtered.where(
         (e) =>
@@ -347,8 +364,13 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     String? customText,
     String? comment,
     bool applyToStreet = false,
+    bool pulseConfirmation = false,
   }) async {
     patchCalls.add('$rowIndex:$action:$refIndex:$customText');
+    if (pulseConfirmation) {
+      pulseConfirmations.add('$rowIndex:$refIndex:$applyToStreet:$ifUnmodifiedSince');
+      onPulseConfirm?.call();
+    }
     final orig = items.firstWhere(
       (e) => e.rowIndex == rowIndex,
       orElse: () => items.first,
@@ -505,7 +527,11 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   }
 
   @override
+  Future<void> cancelSession(String sessionId) async => onCancel?.call();
+
+  @override
   Future<MatcherSessionInfo> getSessionStatus(String sessionId) async {
+    if (liveStatus != null) return liveStatus!;
     final mode = sessionId.contains('houses') ? 'houses' : 'apartments';
     return MatcherSessionInfo(
       sessionId: sessionId,
@@ -527,6 +553,8 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     required String sessionId,
     required String provider,
     String scope = 'disputed',
+    int pulseThreshold = 100,
+    List<int>? rowIds,
     String dadataMode = 'clean',
     String? llmBaseUrl,
     String? llmModel,
@@ -534,10 +562,18 @@ class _FakeAddressMatcherService extends AddressMatcherService {
     int? maxApiCalls,
   }) async {
     estimateCalls.add('$sessionId:$provider');
+    if (provider == 'pulse') pulseEstimates.add(pulseThreshold);
+    estimatedScopes.add(scope);
+    estimatedRowIds.add(rowIds);
     return EnrichmentEstimate(
       provider: provider,
-      scope: scope,
-      grayZoneTotal: scope == 'below_100' ? 120 : 80,
+      scope: rowIds == null ? scope : 'selected',
+      selectedCount: rowIds?.length,
+      rowIds: rowIds,
+      pulseThreshold: provider == 'pulse' ? pulseThreshold : null,
+      grayZoneTotal: scope == 'unresolved'
+          ? unresolvedPending!
+          : rowIds?.length ?? (scope == 'below_100' ? 120 : 80),
       cachedCount: 0,
       uncachedCount: scope == 'below_100' ? 120 : 80,
       batchSize: 5,
@@ -546,6 +582,26 @@ class _FakeAddressMatcherService extends AddressMatcherService {
       maxApiCalls: 200,
       exceedsLimit: false,
     );
+  }
+
+  @override
+  Future<void> startEnrichment({
+    required String sessionId,
+    required String provider,
+    String scope = 'disputed',
+    int pulseThreshold = 100,
+    List<int>? rowIds,
+    String? llmApiKey,
+    String? llmBaseUrl,
+    String? llmModel,
+    int? llmBatchSize,
+    String? dadataApiKey,
+    String? dadataSecretKey,
+    String? dadataMode,
+    int? maxApiCalls,
+  }) async {
+    startedRowIds.add(rowIds);
+    pulseStarts.add('$sessionId:$provider:$scope:$pulseThreshold');
   }
 
   @override
@@ -1847,6 +1903,669 @@ void main() {
     );
   });
 
+  Future<void> openPulseSession(
+    WidgetTester tester,
+    _FakeAddressMatcherService service, {
+    Size size = const Size(1280, 1260),
+  }) async {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        addressMatcherServiceProvider.overrideWithValue(service),
+        secureStorageServiceProvider.overrideWithValue(_InMemorySecureStorage()),
+      ],
+      child: MaterialApp(
+        theme: AppTheme.darkTheme,
+        home: AddressCompareScreen(
+          initialSessionId: 'pulse-check',
+          fileSaveOverride: (file, name) async => '/tmp/$name',
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+  }
+
+  for (final conflict in [false, true]) {
+    testWidgets('Pulse AI подтверждает только выбранную строку и обновляет '
+        'подсказки на тот же ЛС, конфликт = $conflict', (tester) async {
+      const source = 'ул. Калинина, 15, кв. 8';
+      const candidate = 'пр-кт Имама Шамиля, 15, кв. 8';
+      const pulse = {
+        'provider': 'pulse',
+        'checked': true,
+        'browser_checked': true,
+        'house_verdict': 'ДА',
+        'status_ru': 'Подтверждён',
+        'ai_comment': 'Старое название улицы заменили на новое.',
+        'comment_source': 'google',
+        'unit_comment': 'Квартира 8 совпала точно.',
+        'best_candidate_id': 0,
+        'best_candidate_raw': candidate,
+      };
+      final session = MatcherSessionInfo.fromJson({
+        'session_id': 'pulse-check',
+        'source_meta': {'entity_type': 'accounts'},
+        'config': {'match_mode': 'apartments'},
+        'status': 'completed',
+        'stats': {'total': 2, 'not_found': 2},
+        'enrichment_status': 'completed',
+        'enrichment_provider': 'pulse',
+        'enriched_done': 2,
+      });
+      MatcherRowItem row(int index, {bool available = true}) =>
+          MatcherRowItem.fromJson({
+            'row_index': index,
+            'raw_address': source,
+            'updated_at': '2026-12-01T10:00:00Z',
+            'effective_status': 'NOT_FOUND',
+            'auto_blocked': true,
+            'top_candidates': [
+              {'ref_index': 8, 'ref_raw': 'Другая улица, 15'},
+            ],
+            'pulse_result': {
+              ...pulse,
+              if (!available) ...{
+                'best_candidate_id': null,
+                'unit_comment': 'Лицевой счёт уже занят.',
+              },
+            },
+          });
+      final service = _FakeAddressMatcherService(
+        sessions: [session],
+        items: [row(3), row(4)],
+      );
+      service.onPulseConfirm = () {
+        service.items[0] = conflict
+            ? row(3, available: false)
+            : MatcherRowItem.fromJson({
+                'row_index': 3,
+                'raw_address': source,
+                'effective_status': 'MANUAL',
+                'effective_ref_index': 0,
+                'effective_ref_raw': candidate,
+                'manual_status': 'MANUAL',
+                'manual_comment': 'Сверено по выписке.',
+                'pulse_result': {
+                  ...pulse,
+                  'best_candidate_id': null,
+                  'best_candidate_raw': null,
+                  'suggested_address': candidate,
+                },
+              });
+        service.items[1] = row(4, available: false);
+        if (conflict) {
+          final options = RequestOptions(path: '/rows/3');
+          throw DioException.badResponse(
+            statusCode: 409,
+            requestOptions: options,
+            response: Response(
+              requestOptions: options,
+              statusCode: 409,
+              data: {'detail': 'Счёт уже занят'},
+            ),
+          );
+        }
+      };
+      await openPulseSession(tester, service);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pulse_suggestions')));
+      await tester.pumpAndSettle();
+      expect(find.text('Подсказки Pulse AI (2)'), findsOneWidget);
+      expect(find.byType(Checkbox), findsNothing);
+      expect(find.text('Принять лучший вариант'), findsNothing);
+      expect(find.text(candidate), findsNWidgets(2));
+      expect(find.text('Принять подсказку'), findsNWidgets(2));
+      final accept = find.byKey(const ValueKey('pulse_accept_3'));
+      await tester.ensureVisible(accept);
+      await tester.pumpAndSettle();
+      await tester.tap(accept);
+      await tester.pumpAndSettle();
+      for (final address in [
+        source,
+        candidate,
+        'Дом (Google) · ${pulse['ai_comment']}',
+        'Помещение · ${pulse['unit_comment']}',
+      ]) {
+        expect(find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.text(address),
+        ), findsOneWidget);
+      }
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(service.patchCalls, isEmpty);
+      service.itemLoads.clear();
+      await tester.tap(accept);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pulse_confirm')));
+      await tester.pumpAndSettle();
+      expect(service.patchCalls, ['3:PICK_REFERENCE:0:null']);
+      expect(service.pulseConfirmations, ['3:0:false:2026-12-01T10:00:00Z']);
+      expect(service.bulkCalls, isEmpty);
+      expect(service.itemLoads, containsAll(['PULSE_SUGGESTIONS', 'MODERATION']));
+      expect(find.text('Подсказки Pulse AI (0)'), findsOneWidget);
+      expect(find.text('Принять подсказку'), findsNothing);
+      expect(find.text(candidate), findsNothing);
+      if (conflict) {
+        expect(find.textContaining('Счёт уже занят'), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('pulse_suggestions')));
+      await tester.pumpAndSettle();
+      expect(find.text('Принять подсказку'), findsNothing);
+      expect(find.text('Pulse AI · Подтверждён'), findsNWidgets(2));
+      expect(find.text('Дом (Google) · ${pulse['ai_comment']}'), findsNWidgets(2));
+      expect(find.text('Помещение · Лицевой счёт уже занят.'),
+          findsNWidgets(conflict ? 2 : 1));
+      if (!conflict) {
+        expect(find.text('Ранее Pulse AI предлагал адрес · $candidate'), findsOneWidget);
+        expect(find.text('Помещение · ${pulse['unit_comment']}'), findsOneWidget);
+        expect(find.text('Примечание: Сверено по выписке.'), findsOneWidget);
+      } else {
+        expect(find.textContaining('Ранее Pulse AI'), findsNothing);
+      }
+    });
+  }
+
+  testWidgets('Карточка показывает причину проверки дома, конфликт помещения '
+      'и примечание оператора', (tester) async {
+    final service = _FakeAddressMatcherService(
+      sessions: [
+        MatcherSessionInfo.fromJson({
+          'session_id': 'pulse-check',
+          'status': 'completed',
+          'config': {'match_mode': 'apartments'},
+          'stats': {'total': 1, 'disputed_remaining': 1},
+        }),
+      ],
+      items: [
+        MatcherRowItem.fromJson({
+          'row_index': 1,
+          'raw_address': 'ул. Юсупова, 12, кв. 2',
+          'effective_status': 'DISPUTED',
+          'manual_comment': 'Сверить по выписке.',
+          'pulse_result': {
+            'provider': 'pulse',
+            'checked': true,
+            'browser_checked': true,
+            'status_ru': 'Подтверждён',
+            'house_verdict': 'ДА',
+            'ai_comment': 'Дом 12 расположен на улице, а не в проезде.',
+            'unit_comment': 'В файле кв. 2, в эталоне нежилое пом. 2.',
+          },
+        }),
+      ],
+    );
+    await openPulseSession(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Карточки'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pulse AI · Подтверждён'), findsOneWidget);
+    expect(find.text('Дом · Дом 12 расположен на улице, а не в проезде.'),
+        findsOneWidget);
+    expect(find.text('Помещение · В файле кв. 2, в эталоне нежилое пом. 2.'),
+        findsOneWidget);
+    expect(find.text('Примечание: Сверить по выписке.'), findsOneWidget);
+    expect(find.text('Принять подсказку'), findsNothing);
+  });
+
+  testWidgets('На телефоне Pulse AI подтверждает второй вариант из панели '
+      'редактирования, занятый ЛС исчезает при конфликте', (tester) async {
+    final service = _FakeAddressMatcherService(
+      sessions: [
+        MatcherSessionInfo.fromJson({
+          'session_id': 'pulse-check',
+          'status': 'completed',
+          'stats': {'total': 1, 'disputed_remaining': 1},
+        }),
+      ],
+      items: [
+        MatcherRowItem.fromJson({
+          'row_index': 1,
+          'raw_address': 'ул. Калинина, 15, кв. 8',
+          'effective_status': 'DISPUTED',
+          'top_candidates': [
+            {'ref_index': 4, 'ref_raw': 'ул. Калинина, 15А'},
+            {'ref_index': 5, 'ref_raw': 'пр-кт Имама Шамиля, 15, кв. 8'},
+          ],
+          'pulse_result': {
+            'provider': 'pulse',
+            'checked': true,
+            'best_candidate_id': 5,
+          },
+        }),
+      ],
+    );
+    service.onPulseConfirm = () {
+      service.items.clear();
+      final options = RequestOptions(path: '/rows/1');
+      throw DioException.badResponse(
+        statusCode: 409,
+        requestOptions: options,
+        response: Response(
+          requestOptions: options,
+          statusCode: 409,
+          data: {'detail': 'Счёт уже занят'},
+        ),
+      );
+    };
+    await openPulseSession(tester, service, size: const Size(360, 800));
+    await tester.pumpAndSettle();
+    expect(find.text('Принять'), findsNothing);
+    expect(find.text('Pulse AI предлагает вариант № 2'), findsOneWidget);
+    final edit = find.byTooltip('Редактировать');
+    await tester.ensureVisible(edit);
+    await tester.pumpAndSettle();
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    final accept = find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.text('Принять подсказку'),
+    );
+    await tester.ensureVisible(accept);
+    await tester.pumpAndSettle();
+    await tester.tap(accept);
+    // У панели активен индикатор до закрытия диалога.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.byKey(const ValueKey('pulse_confirm')));
+    await tester.pumpAndSettle();
+    expect(service.patchCalls, ['1:PICK_REFERENCE:5:null']);
+    expect(service.pulseConfirmations, ['1:5:false:null']);
+    expect(find.text('Принять подсказку'), findsNothing);
+    expect(find.textContaining('Счёт уже занят'), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+  });
+
+  for (final includeHidden in [false, true]) {
+    testWidgets('Pulse AI по галочкам включает совпадение 100%, '
+        'скрытая строка с согласия = $includeHidden', (tester) async {
+      final session = MatcherSessionInfo.fromJson({
+        'session_id': 'pulse-check',
+        'status': 'completed',
+        'stats': {'total': 2, 'auto': 2},
+      });
+      final service = _FakeAddressMatcherService(
+        sessions: [session],
+        items: [
+          for (final id in [0, 7])
+            MatcherRowItem.fromJson({
+              'row_index': id,
+              'effective_status': 'AUTO',
+              'raw_address': 'Ленина, дом ${id + 1}',
+              'confidence': 100,
+            }),
+        ],
+      );
+      await openPulseSession(tester, service);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox).first);
+      await tester.pumpAndSettle();
+      expect(find.text('Выбрано: 2'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Поиск по адресу...'),
+        'дом 1',
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Ленина, дом 8'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('open_pulse_check')));
+      await tester.pumpAndSettle();
+      expect(service.estimatedRowIds, [[0]]);
+      expect(service.startedRowIds, isEmpty);
+      expect(find.text('Только отмеченные строки (2)'), findsOneWidget);
+      expect(find.textContaining('Порог не применяется'), findsOneWidget);
+      expect(find.textContaining('скрытые отмеченные строки (1)'), findsOneWidget);
+      if (includeHidden) {
+        await tester.tap(find.byKey(const ValueKey('pulse_include_hidden')));
+        await tester.pumpAndSettle();
+      }
+      final expected = includeHidden ? [0, 7] : [0];
+      expect(service.estimatedRowIds.last, expected);
+      await tester.tap(find.byKey(const ValueKey('pulse_start')));
+      await tester.pumpAndSettle();
+      expect(service.startedRowIds, [expected]);
+      expect(service.patchCalls, isEmpty);
+      expect(service.bulkCalls, isEmpty);
+    });
+  }
+
+  for (final view in ['Карточки', 'По улицам']) {
+    testWidgets('Pulse AI скрывает отметки таблицы в режиме «$view»',
+        (tester) async {
+      final items = [
+        for (final id in [0, 7])
+          MatcherRowItem.fromJson({
+            'row_index': id,
+            'effective_status': 'DISPUTED',
+            'raw_address': 'Ленина, дом ${id + 1}',
+          }),
+      ];
+      final service = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo.fromJson({
+            'session_id': 'pulse-check',
+            'status': 'completed',
+            'stats': {'total': 2, 'disputed_remaining': 2},
+          }),
+        ],
+        items: items,
+        streetGroups: [
+          MatcherStreetGroup(
+            groupKey: 'ленина',
+            srcStreet: 'Ленина',
+            refStreet: 'ул. Ленина',
+            count: 2,
+            hasConflicts: false,
+            recommendedRowIds: const [0, 7],
+            items: items,
+          ),
+        ],
+      );
+      await openPulseSession(tester, service);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox).last);
+      await tester.pumpAndSettle();
+      expect(find.text('Выбрано: 1'), findsOneWidget);
+      await tester.tap(find.text(view));
+      await tester.pumpAndSettle();
+      if (view == 'По улицам') {
+        expect(find.text('Отмечено: 2 из 2'), findsOneWidget);
+      }
+      await tester.tap(find.byKey(const ValueKey('open_pulse_check')));
+      await tester.pumpAndSettle();
+      final start = find.byKey(const ValueKey('pulse_start'));
+      expect(service.estimatedRowIds, isEmpty);
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+      expect(find.textContaining('скрытые отмеченные строки (1)'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pulse_include_hidden')));
+      await tester.pumpAndSettle();
+      expect(service.estimatedRowIds.single, [7]);
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      expect(service.startedRowIds.single, [7]);
+    });
+  }
+
+  testWidgets('Pulse AI не считает старые отметки видимыми при загрузке '
+      'и после сбоя поиска', (tester) async {
+    final search = Completer<void>();
+    final service = _FakeAddressMatcherService(
+      sessions: [
+        MatcherSessionInfo.fromJson({
+          'session_id': 'pulse-check',
+          'status': 'completed',
+          'stats': {'total': 2, 'auto': 2},
+        }),
+      ],
+      items: [
+        for (final id in [0, 7])
+          MatcherRowItem.fromJson({
+            'row_index': id,
+            'effective_status': 'AUTO',
+            'raw_address': 'Ленина, дом ${id + 1}',
+          }),
+      ],
+    )..pendingSearch = search.future;
+    await openPulseSession(tester, service);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(Checkbox).first);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Поиск по адресу...'),
+      'дом 8',
+    );
+    await tester.pump();
+    final open = find.byKey(const ValueKey('open_pulse_check'));
+    final start = find.byKey(const ValueKey('pulse_start'));
+    for (final loading in [true, false]) {
+      await tester.tap(open);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.textContaining('скрытые отмеченные строки (2)'), findsOneWidget);
+      expect(tester.widget<FilledButton>(start).onPressed, isNull);
+      expect(service.estimatedRowIds, isEmpty);
+      if (loading) search.completeError(StateError('Ошибка загрузки'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(find.text('Ленина, дом 1'), findsNothing);
+    }
+    service.pendingSearch = null;
+    await tester.tap(find.textContaining('Не удалось получить строки таблицы'));
+    await tester.pumpAndSettle();
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(service.estimatedRowIds.single, [7]);
+    expect(service.startedRowIds, isEmpty);
+  });
+
+  testWidgets('Продолжение прерванной выборки не запускает проверку всего реестра',
+      (tester) async {
+    final service = _FakeAddressMatcherService(sessions: [
+      MatcherSessionInfo.fromJson({
+        'session_id': 'pulse-check',
+        'status': 'completed',
+        'stats': {'total': 10, 'auto': 10},
+        'enrichment_provider': 'pulse',
+        'enrichment_scope': 'selected',
+        'enrichment_status': 'partial',
+        'pulse_row_ids': [0, 7],
+        'enriched_done': 1,
+        'enriched_remaining': 1,
+      }),
+    ]);
+    await openPulseSession(tester, service);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Pulse AI · отмеченные строки'), findsOneWidget);
+    expect(find.textContaining('сходство ниже'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('resume_enrichment_btn')));
+    await tester.pumpAndSettle();
+    final start = find.byKey(const ValueKey('pulse_start'));
+    expect(tester.widget<FilledButton>(start).onPressed, isNull);
+    expect(service.estimatedRowIds, isEmpty);
+    expect(find.byKey(const ValueKey('pulse_threshold')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('pulse_include_hidden')));
+    await tester.pumpAndSettle();
+    expect(service.estimatedRowIds.single, [0, 7]);
+    await tester.tap(start);
+    await tester.pumpAndSettle();
+    expect(service.startedRowIds.single, [0, 7]);
+  });
+
+  for (final resume in [false, true]) {
+    testWidgets('Pulse AI по всем спорным и ненайденным во всей сессии, '
+        'продолжение = $resume', (tester) async {
+      final disputed = resume ? 18 : 29;
+      final missing = resume ? 10 : 52;
+      final done = resume ? 4 : 0;
+      final pending = disputed + missing - done;
+      final data = {
+        'session_id': 'pulse-check',
+        'status': 'completed',
+        'stats': {
+          'total': resume ? 150 : 297,
+          'disputed_remaining': disputed,
+          'not_found': missing,
+        },
+        'pulse_threshold': 42,
+        'enrichment_provider': 'pulse',
+        'enrichment_scope': 'unresolved',
+      };
+      final service = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo.fromJson({
+            ...data,
+            if (resume) ...{
+              'enrichment_status': 'partial',
+              'enriched_done': done,
+              'enriched_remaining': pending,
+            },
+          }),
+        ],
+        items: [
+          MatcherRowItem.fromJson({
+            'row_index': 0,
+            'raw_address': 'Ленина, дом 1',
+            'effective_status': 'DISPUTED',
+          }),
+        ],
+      )..unresolvedPending = pending
+       ..liveStatus = MatcherSessionInfo.fromJson({
+         ...data,
+         'enrichment_status': 'completed',
+         'enriched_done': disputed + missing,
+       });
+      await openPulseSession(tester, service);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(Checkbox).first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Поиск по адресу...'),
+        'Ленина',
+      );
+      await tester.pumpAndSettle();
+      final key = resume ? 'resume_enrichment_btn' : 'open_pulse_check';
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+      if (resume) {
+        expect(find.textContaining('Продолжить проверку спорных'), findsOneWidget);
+        expect(service.estimatedScopes, ['unresolved']);
+      } else {
+        expect(service.estimatedRowIds.single, [0]);
+        await tester.tap(find.text('Спорные и ненайденные'));
+        await tester.pumpAndSettle();
+        expect(service.estimatedScopes.last, 'unresolved');
+      }
+      expect(service.estimatedRowIds.last, isNull);
+      expect(find.byKey(const ValueKey('pulse_threshold')), findsNothing);
+      expect(find.text('Спорные — $disputed · Не найдено — $missing'), findsOneWidget);
+      expect(find.text('К проверке по всему реестру — $pending'), findsOneWidget);
+      expect(service.pulseStarts, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('pulse_start')));
+      await tester.pumpAndSettle();
+      expect(service.startedRowIds.single, isNull);
+      expect(service.pulseStarts.single, 'pulse-check:pulse:unresolved:42');
+      expect(find.textContaining('Pulse AI · спорные и ненайденные'), findsOneWidget);
+      expect(find.textContaining('сходство ниже 42%'), findsNothing);
+    });
+  }
+
+  testWidgets('Прерывание Pulse AI и продолжение после повторного открытия '
+      'сохраняют порог и требуют нового подтверждения', (tester) async {
+    final running = {
+      'session_id': 'pulse-check',
+      'status': 'running',
+      'stage': 'pulse',
+      'stats': {'total': 5, 'not_found': 5},
+      'enrichment_provider': 'pulse',
+      'enrichment_status': 'running',
+      'enrichment_scope': 'below_100',
+      'enriched_done': 2,
+      'enriched_remaining': 3,
+      'pulse_threshold': 89,
+    };
+    final paused = MatcherSessionInfo.fromJson({
+      ...running,
+      'status': 'completed',
+      'stage': 'done',
+      'enrichment_status': 'partial',
+      'enrichment_warning': 'Проверка остановлена пользователем',
+    });
+    final session = MatcherSessionInfo.fromJson(running);
+    final service = _FakeAddressMatcherService(sessions: [session])
+      ..liveStatus = session;
+    service.onCancel = () => service.liveStatus = paused;
+    await openPulseSession(tester, service);
+    final cancel = find.widgetWithText(TextButton, 'Отменить').first;
+    await tester.ensureVisible(cancel);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    final resume = find.byKey(const ValueKey('resume_enrichment_btn'));
+    expect(resume, findsOneWidget);
+    expect(find.textContaining('Проверено 2 из 5'), findsOneWidget);
+    expect(service.pulseStarts, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    final reopened = _FakeAddressMatcherService(sessions: [paused]);
+    await openPulseSession(tester, reopened);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(resume);
+    await tester.pumpAndSettle();
+    await tester.tap(resume);
+    await tester.pumpAndSettle();
+    expect(reopened.pulseEstimates, [89]);
+    expect(reopened.pulseStarts, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('pulse_start')));
+    await tester.pumpAndSettle();
+    expect(reopened.pulseStarts, ['pulse-check:pulse:below_100:89']);
+  });
+
+  for (final resume in [false, true]) {
+    testWidgets('Проверка с Pulse AI без ключей, продолжение = $resume',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final session = MatcherSessionInfo.fromJson({
+        'session_id': 'pulse-check',
+        'source_meta': {'label': 'ЛС'},
+        'reference_meta': {'label': 'МКД'},
+        'config': {'match_mode': resume ? 'apartments' : 'houses'},
+        'status': 'completed',
+        'stats': {'total': 4, 'not_found': 4},
+        if (resume) ...{
+          'enrichment_status': 'partial',
+          'enrichment_provider': 'pulse',
+          'enrichment_scope': 'below_100',
+          'enriched_done': 1,
+          'enriched_remaining': 3,
+          'pulse_threshold': 72,
+        },
+      });
+      final service = _FakeAddressMatcherService(sessions: [session]);
+      await tester.pumpWidget(ProviderScope(
+        overrides: [
+          addressMatcherServiceProvider.overrideWithValue(service),
+          secureStorageServiceProvider.overrideWithValue(_InMemorySecureStorage()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: const AddressCompareScreen(),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final tile = find.text('ЛС → МКД');
+      await tester.ensureVisible(tile);
+      await tester.pumpAndSettle();
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      final open = find.byKey(ValueKey(resume ? 'resume_enrichment_btn' : 'open_pulse_check'));
+      await tester.ensureVisible(open);
+      await tester.pumpAndSettle();
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      expect(find.text('Проверка адресов с Pulse AI'), findsOneWidget);
+      expect(find.textContaining('в режиме ИИ Google'), findsOneWidget);
+      expect(service.pulseEstimates, [resume ? 72 : 100]);
+      await tester.tap(find.text('Отмена'));
+      await tester.pumpAndSettle();
+      expect(service.pulseStarts, isEmpty);
+      await tester.tap(open);
+      await tester.pumpAndSettle();
+      if (!resume) {
+        await tester.enterText(find.byKey(const ValueKey('pulse_threshold')), '85');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+      }
+      expect(service.pulseEstimates.last, resume ? 72 : 85);
+      await tester.tap(find.byKey(const ValueKey('pulse_start')));
+      await tester.pumpAndSettle();
+      expect(service.pulseStarts, ['pulse-check:pulse:below_100:${resume ? 72 : 85}']);
+    });
+  }
+
   testWidgets(
       'Отказоустойчивость UI: предупреждение для файла > 60 МБ без отправки и баннер частичного обогащения с кнопкой «Продолжить оставшиеся»',
       (tester) async {
@@ -1961,6 +2680,205 @@ void main() {
       findsNothing,
     );
   });
+
+  testWidgets('При неоднозначном названии улицы доступны комментарий '
+      'и ручная проверка без быстрого принятия подсказки', (tester) async {
+    const comment = 'Нужны имя и тип улицы. Есть два разных дома.';
+    final service = _FakeAddressMatcherService(
+      sessions: [
+        MatcherSessionInfo.fromJson({
+          'session_id': 'pulse-check',
+          'status': 'completed',
+          'stats': {'total': 1, 'disputed_remaining': 1},
+        }),
+      ],
+      items: [
+        MatcherRowItem.fromJson({
+          'raw_address': 'Гамзатова 1',
+          'effective_status': 'DISPUTED',
+          'top_candidates': [
+            {'ref_index': 0, 'ref_raw': 'пр-кт Расула Гамзатова 1'},
+          ],
+          'pulse_result': {
+            'provider': 'pulse',
+            'checked': true,
+            'browser_checked': true,
+            'house_verdict': 'ДА',
+            'status_ru': 'Неясно',
+            'ai_comment': comment,
+            'best_candidate_id': 0,
+          },
+        }),
+      ],
+    );
+    await openPulseSession(tester, service);
+    await tester.pumpAndSettle();
+    expect(find.text('Pulse AI · Неясно'), findsOneWidget);
+    expect(find.text('Дом · $comment'), findsOneWidget);
+    expect(find.text('Принять подсказку'), findsNothing);
+    expect(find.text('Принять'), findsNothing);
+    expect(find.byTooltip('Редактировать'), findsOneWidget);
+    expect(service.patchCalls, isEmpty);
+  });
+
+  testWidgets('Сокращение по ГАР видно в результатах Pulse AI, '
+      'кнопка отчёта одна даже при полностью автоматической сверке', (tester) async {
+    const reason = 'Сокращение проспекта подтверждено по ГАР.';
+    const comment = '«Шамиля» соответствует проспекту Имама Шамиля.';
+    final service = _FakeAddressMatcherService(
+      sessions: [
+        MatcherSessionInfo.fromJson({
+          'session_id': 'pulse-check',
+          'status': 'completed',
+          'stats': {'total': 1, 'auto': 1},
+        }),
+      ],
+      items: [
+        MatcherRowItem.fromJson({
+          'row_index': 0,
+          'raw_address': 'Шамиля 103А',
+          'effective_status': 'AUTO',
+          'effective_ref_index': 0,
+          'effective_ref_raw': 'пр-кт Имама Шамиля, д. 103А',
+          'reason': reason,
+          'top_candidates': [
+            {'ref_index': 0, 'matched_via': 'gar_alias'},
+          ],
+          'pulse_result': {
+            'provider': 'pulse',
+            'checked': false,
+            'browser_checked': false,
+            'status_ru': 'Локально',
+            'ai_comment': comment,
+            'comment_source': 'local',
+            'unit_comment': 'Сверка по домам.',
+          },
+        }),
+      ],
+    );
+    await openPulseSession(tester, service);
+    await tester.pumpAndSettle();
+    expect(find.text('Pulse AI · Локально'), findsOneWidget);
+    expect(find.text('Дом (локально) · $comment'), findsOneWidget);
+    expect(find.text(reason), findsOneWidget);
+    expect(find.text('Помещение · Сверка по домам.'), findsOneWidget);
+    expect(find.text('Принять подсказку'), findsNothing);
+    expect(find.text('Настроить и скачать Excel'), findsOneWidget);
+    expect(find.text('Перейти к скачиванию'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('pulse_report')));
+    await tester.pumpAndSettle();
+    expect(service.exportSchemaCalls, ['pulse-check']);
+    expect(find.byKey(const ValueKey('download_excel_btn')), findsOneWidget);
+  });
+
+  for (final withIds in [false, true]) {
+    testWidgets('Выгрузка Pulse AI сохраняет колонки по умолчанию и позволяет '
+        'скрывать их по одной, с ID = $withIds', (tester) async {
+      const pulseFields = {
+        'pulse_status': 'Статус Pulse AI',
+        'pulse_suggestion': 'Предложенный адрес Pulse AI',
+        'pulse_comment': 'Комментарий Pulse AI',
+        'unit_comment': 'Комментарий по помещению',
+      };
+      const values = {
+        'status': 'Спорный',
+        'reason': 'Нужна выписка по этому помещению.',
+        'pulse_status': 'Подтверждён',
+        'pulse_suggestion': 'г. Махачкала, ул. Гоголя, д. 4, кв. 110Б',
+        'pulse_comment': 'Дом найден по полному названию улицы. '
+            'В исходном реестре записано сокращённое название.',
+        'unit_comment': 'Номера 110-б и 110Б совпадают после нормализации.',
+      };
+      final schema = ExportSchemaData.fromJson({
+        'session_id': 'pulse-check',
+        'total_rows': 1,
+        'source_columns': [{'key': 'Адрес'}],
+        'result_columns': [
+          {'key': 'matched_address', 'label': 'Сопоставленный адрес'},
+          {'key': 'status', 'label': 'Статус'},
+          {'key': 'confidence', 'label': 'Уверенность'},
+          {'key': 'reason', 'label': 'Пояснение'},
+          for (final entry in pulseFields.entries)
+            {'key': entry.key, 'label': entry.value},
+        ],
+        'reference_columns': [
+          if (withIds) {'key': 'ID дома', 'is_identifier': true},
+        ],
+        'preview_rows': [
+          {
+            'effective_status': 'DISPUTED',
+            'source_values': {'Адрес': 'Гоголя, 4, 110-б'},
+            'result_values': values,
+          },
+        ],
+      });
+      final service = _FakeAddressMatcherService(
+        sessions: [
+          MatcherSessionInfo.fromJson({
+            'session_id': 'pulse-check',
+            'status': 'completed',
+            'stats': {'total': 1, 'disputed_remaining': 1},
+            'enrichment_provider': 'pulse',
+            'enrichment_status': withIds ? 'completed' : 'partial',
+            'enriched_done': 1,
+            'enriched_remaining': withIds ? 0 : 1,
+          }),
+        ],
+        exportSchemaOverride: schema,
+      );
+      await openPulseSession(tester, service);
+      await tester.pumpAndSettle();
+      expect(find.text('Настроить и скачать Excel'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('pulse_report')));
+      await tester.pumpAndSettle();
+      expect(service.exportSchemaCalls, ['pulse-check']);
+      final preview = find.byKey(const ValueKey('export_live_preview_table'));
+      Finder previewValue(String text) =>
+          find.descendant(of: preview, matching: find.text(text));
+      for (final field in pulseFields.values) {
+        expect(previewValue(field), findsOneWidget);
+      }
+      for (final value in values.values) {
+        expect(previewValue(value), findsOneWidget);
+      }
+      expect(tester.widget<Text>(previewValue(values['pulse_comment']!)).maxLines,
+          isNull);
+      await tester.tap(find.byKey(const ValueKey('export_advanced_columns_toggle')));
+      await tester.pumpAndSettle();
+      for (final key in pulseFields.keys) {
+        final toggle = find.byKey(ValueKey('export_res_chip_$key'));
+        await tester.ensureVisible(toggle);
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilterChip>(toggle).selected, isTrue);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(previewValue(values[key]!), findsNothing);
+        if (key != 'pulse_suggestion') {
+          await tester.tap(toggle);
+          await tester.pumpAndSettle();
+          expect(previewValue(values[key]!), findsOneWidget);
+        }
+      }
+      final download = find.byKey(const ValueKey('download_excel_btn'));
+      await tester.ensureVisible(download);
+      await tester.pumpAndSettle();
+      await tester.tap(download);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('со статусом «Спорный»'), findsOneWidget);
+      expect(find.textContaining('«Пропущено»'), findsNothing);
+      await tester.tap(find.text('Скачать как есть'));
+      await tester.pumpAndSettle();
+      expect(service.exportConfigCalls.single.toJson()['result_columns'], [
+        'matched_address',
+        'status',
+        if (!withIds) 'confidence',
+        'reason',
+        'pulse_status',
+        'pulse_comment',
+        'unit_comment',
+      ]);
+    });
+  }
 
   testWidgets(
       'Шаг 3: 3 пресета, поля эталона с примерами, живое мини-превью и POST /export.xlsx',

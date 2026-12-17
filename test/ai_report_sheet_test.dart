@@ -222,7 +222,7 @@ void main() {
         },
         'assistant': task.toJson(),
       });
-      await _tap(tester, 'Отправить в Google');
+      await _tap(tester, 'Отправить в Pulse AI');
       final generate = api.generations.single;
       expect(generate.path, '/ai-reports/$kind/generate');
       expect(generate.data, {'snapshot': 'opaque', 'style': 'analysis'});
@@ -491,7 +491,7 @@ void main() {
   }
 
   testWidgets(
-    'Проверка Google привязана к запросу, отмена не показывает поздний результат',
+    'Проверка Pulse AI привязана к запросу, отмена не показывает поздний результат',
     (tester) async {
       final api = _Api()..wait = Completer<void>();
       await _open(tester, api);
@@ -580,6 +580,9 @@ void main() {
         expect(api.requests, isEmpty);
       }
       expect(api.generations, isEmpty);
+      if (mode == 'disabled') {
+        expect(find.text('Pulse AI отключён'), findsOneWidget);
+      }
       expect(find.text('Сформировать отчёт'), findsNothing);
     });
   }

@@ -190,14 +190,15 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                     )
                   else ...[
                     Text(
-                      'Сервис и модель ИИ общие для всех сотрудников организации. '
+                      'Для инцидентов и WhatsApp действуют общие настройки ИИ. '
                       'Для ответов в WhatsApp действует отдельная инструкция. '
-                      'ИИ-отчёты используют только браузер Google. Если смена сервиса запрещена, '
-                      'для отчётов выберите браузер Google по умолчанию.',
+                      'Если смена сервиса разрешена, по умолчанию выбран Pulse AI. '
+                      'Приложение запоминает выбор сотрудника на этом устройстве. '
+                      'Если смена запрещена, для ИИ-отчётов выберите Pulse AI по умолчанию.',
                       style: theme.textTheme.bodySmall,
                     ),
                     const SizedBox(height: 12),
-                    _section('Сервис по умолчанию', [
+                    _section('Сервис организации по умолчанию', [
                       IncidentAiEnginePicker(
                         settings: config,
                         value: _default,
@@ -229,7 +230,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                         _providerRow(config, engine, _order.indexOf(engine)),
                       const SizedBox(height: 8),
                       Text(
-                        incidentAiBrowserNotice(_mask),
+                        incidentAiPulseNotice(_mask),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: _mask ? null : AppTheme.orange(context),
                         ),

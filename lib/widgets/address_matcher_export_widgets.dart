@@ -870,17 +870,20 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
     final refWord = (schema.isServerDbReference || schema.serverDbAttached)
         ? 'базы сервера'
         : 'второго файла';
-    return switch (widget.activePreset) {
+    final hint = switch (widget.activePreset) {
       ExportPreset.linkWithIds => schema.identifierCount > 0
-          ? 'Ваш файл + найденный адрес и статус + ключевые ID и коды из $refWord.'
+          ? 'К адресам и статусам добавим ID и коды из $refWord.'
           : 'Ключевых ID-столбцов пока нет — подтяните поля из базы сервера ниже или выберите столбцы вручную.',
       ExportPreset.standard =>
-        'Ваш файл и 5 итоговых столбцов сверки (без дополнительных полей $refWord).',
+        'Ваш файл и все итоговые столбцы сверки.',
       ExportPreset.allData =>
-        'Полное объединение: все столбцы вашего файла, итоги сверки и все поля $refWord.',
+        'Все столбцы вашего файла, итоги сверки и все поля $refWord.',
       null =>
         'Собственный набор столбцов — проверьте состав таблицы в предпросмотре ниже.',
     };
+    if (!schema.hasPulseColumns || widget.activePreset == null) return hint;
+    return '$hint Статус и адрес Pulse AI, комментарии по дому и помещению '
+        'можно скрыть в дополнительных настройках.';
   }
 
   Widget _referenceFieldChip({
@@ -1121,6 +1124,9 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
                               _previewDataCell(
                                 value: _cellValue(row, col),
                                 onSurface: onSurface,
+                                wrap: col.group == ExportColumnGroup.result &&
+                                    (col.key == 'reason' ||
+                                        ExportSchemaData.pulseColumnKeys.contains(col.key)),
                               ),
                           ],
                         ),
@@ -1213,6 +1219,7 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
   Widget _previewDataCell({
     required String value,
     required Color onSurface,
+    required bool wrap,
   }) {
     final trimmed = value.trim();
     return Container(
@@ -1220,8 +1227,8 @@ class _ExportColumnsConfiguratorState extends State<ExportColumnsConfigurator> {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
       child: Text(
         trimmed.isEmpty ? '—' : trimmed,
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
+        maxLines: wrap ? null : 2,
+        overflow: wrap ? TextOverflow.visible : TextOverflow.ellipsis,
         style: TextStyle(
           fontSize: 12,
           color: trimmed.isEmpty ? onSurface.withAlpha(85) : onSurface,

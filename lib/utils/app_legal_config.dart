@@ -16,6 +16,8 @@ class AppLegalConfig {
   /// Замените домен/путь при переносе на финальный публичный сайт.
   static const String privacyPolicyUrl = 'https://standart.teploservis05.ru/privacy';
 
+  static const String searchPrivacyUrl = 'https://policies.google.com/privacy?hl=ru';
+
   /// Публичная HTTPS-страница технической поддержки (Guideline 1.5).
   static const String supportUrl = 'https://standart.teploservis05.ru/support';
 

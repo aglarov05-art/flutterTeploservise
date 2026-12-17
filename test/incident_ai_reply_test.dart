@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/incident_ai_letter_diff.dart';
+import 'package:teploservice_flutter/models/incident_ai_reply.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
@@ -19,6 +20,7 @@ import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/gis_executor_service.dart';
+import 'package:teploservice_flutter/services/incident_ai_reply_service.dart';
 import 'package:teploservice_flutter/services/incident_dictation.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -463,6 +465,59 @@ final _refreshedFrame = {
 };
 
 void main() {
+  test('Pulse AI заменяет старое название только в служебных сообщениях', () {
+    final settings = IncidentAiSettings.fromJson({..._settings});
+    const text = 'Проверьте адрес в Google Картах.';
+    final draft = IncidentAiDraft.fromJson({
+      'provider_used': 'google_chromium',
+      'model_used': 'google.com AI',
+      'draft_text': text,
+      'warnings': ['В ответе Google нет данных.'],
+    });
+    expect(draft.previewLabel(settings), 'Pulse AI');
+    expect(draft.text, text);
+    expect(draft.warnings, ['В ответе Pulse AI нет данных.']);
+
+    final request = RequestOptions(path: '/incidents/21/ai-draft-reply');
+    final error = DioException(
+      requestOptions: request,
+      response: Response(
+        requestOptions: request,
+        statusCode: 409,
+        data: {
+          'detail':
+              'Нет доступа к браузеру Google. Проверьте подключение Chromium.',
+        },
+      ),
+    );
+    expect(
+      IncidentAiReplyService.errorMessage(error),
+      'Нет доступа к Pulse AI. Проверьте подключение Pulse AI.',
+    );
+  });
+
+  test(
+    'Недоступный личный сервис не мешает выбору Pulse AI и не меняет настройки организации',
+    () {
+      final api = _Api.google()..settings['default_provider'] = 'auto';
+      api.settings['providers'] = [
+        for (final item in api.settings['providers'] as List)
+          if (item['id'] != 'groq') item,
+      ];
+      final settings = IncidentAiSettings.fromJson(api.settings);
+      expect(
+        settings.initialEngine(IncidentAiEngine.groq),
+        IncidentAiEngine.browser,
+      );
+      expect(
+        settings.initialEngine(IncidentAiEngine.auto),
+        IncidentAiEngine.auto,
+      );
+      expect(settings.toJson()['default_provider'], 'auto');
+      expect(settings.toJson()['fallback_order'], _settings['fallback_order']);
+    },
+  );
+
   group('Письмо с ИИ', () {
     final editor = _key('incident_ai_reply_text');
     final refine = _key('incident_ai_refine_instruction');
@@ -871,7 +926,7 @@ void main() {
     });
 
     testWidgets(
-      'AI Mode сохраняется по сотруднику, переключается без потери текста и учитывается при повторе',
+      'Режим ИИ сохраняется по сотруднику, переключается без потери текста и учитывается при повторе',
       (tester) async {
         final api = _LetterApi()..timeout = true;
         await _open(tester, server: api, width: 320);
@@ -881,16 +936,19 @@ void main() {
         await _tap(tester, 'Сформировать');
         final create = api.requests.last;
         expect(create.data, containsPair('ai_mode', true));
-        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Режим ИИ');
         expect(enabled(), isFalse);
-        expect(find.textContaining('Обзор от ИИ'), findsOneWidget);
+        expect(
+          find.textContaining('ответ ИИ доступен не всегда'),
+          findsOneWidget,
+        );
         await _tap(tester, 'Сформировать');
         expect(api.requests.last.data, containsPair('ai_mode', false));
         expect(
           api.requests.last.headers[_requestId],
           isNot(create.headers[_requestId]),
         );
-        expect(find.text('Google · обычный поиск'), findsOneWidget);
+        expect(find.text('Pulse AI · обычный поиск'), findsOneWidget);
         expect(find.textContaining('к следующей правке'), findsOneWidget);
         await tester.enterText(editor, 'Сохраняем письмо');
         await tester.enterText(refine, 'Сохраняем указания');
@@ -898,7 +956,7 @@ void main() {
         await _tap(tester, 'Доработать');
         final previous = api.requests.last;
         expect(previous.data, containsPair('ai_mode', false));
-        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Режим ИИ');
         expect(body(tester), 'Сохраняем письмо');
         expect(
           tester.widget<TextField>(refine).controller!.text,
@@ -910,8 +968,8 @@ void main() {
           isNot(previous.headers[_requestId]),
         );
         expect(api.requests.last.data, containsPair('ai_mode', true));
-        expect(find.text('Google · AI Mode'), findsOneWidget);
-        await _tap(tester, 'AI Mode');
+        expect(find.text('Pulse AI · режим ИИ'), findsOneWidget);
+        await _tap(tester, 'Режим ИИ');
         await _tap(tester, 'Отмена');
         final prefs = await SharedPreferences.getInstance();
         expect(prefs.getBool('google_ai_mode_server_7_1'), isFalse);
@@ -937,7 +995,7 @@ void main() {
         await _open(tester, server: api);
         await _tap(tester, _openLabel);
         expect(mode, findsOneWidget);
-        await _tap(tester, 'AI Mode');
+        await _tap(tester, 'Режим ИИ');
         await _tap(tester, 'Groq');
         expect(mode, findsNothing);
         await _tap(tester, 'Сформировать');
@@ -946,6 +1004,12 @@ void main() {
         expect(api.requests.last.headers, isNot(contains('X-AI-Wait')));
         await _tap(tester, 'Отмена');
         await _tap(tester, _openLabel);
+        expect(
+          tester.widget<ChoiceChip>(_key('incident_ai_engine_groq')).selected,
+          isTrue,
+        );
+        expect(mode, findsNothing);
+        await _tap(tester, 'Авто');
         expect(tester.widget<SwitchListTile>(mode).value, isFalse);
         await _tap(tester, 'Сформировать');
         expect(api.requests.last.data, containsPair('provider', 'auto'));
@@ -1200,7 +1264,7 @@ void main() {
     );
 
     testWidgets(
-      'Проверка Google при доработке использует идентификатор нового запроса',
+      'Проверка Pulse AI при доработке использует идентификатор нового запроса',
       (tester) async {
         final api = _LetterApi();
         await _open(tester, server: api);
@@ -1213,7 +1277,7 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
         await pumpVerificationUntil(
           tester,
-          () => find.text('Проверка Google').evaluate().isNotEmpty,
+          () => find.text('Проверка Pulse AI').evaluate().isNotEmpty,
         );
         final request = api.requests.firstWhere(
           (r) => r.path == '$_letter/refine',
@@ -1226,7 +1290,7 @@ void main() {
         api.wait!.complete();
         await _settle(tester);
         expect(body(tester), 'Письмо №2');
-        expect(find.text('Проверка Google'), findsNothing);
+        expect(find.text('Проверка Pulse AI'), findsNothing);
         await _tap(tester, 'Отмена');
       },
     );
@@ -1266,7 +1330,10 @@ void main() {
           ..settings['fallback_order'] = ['groq', 'google_chromium']
           ..fallback = true;
         await _open(tester, server: api);
-        await _insert(tester);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Авто');
+        await _tap(tester, 'Сформировать');
+        await _tap(tester, 'Вставить');
         expect(api.requests.last.path, _letters);
         expect(_text(tester), _draft);
         expect(api.history, isEmpty);
@@ -1353,7 +1420,7 @@ void main() {
   );
 
   testWidgets(
-    'Проверка Google обновляет картинку без пустого кадра и переноса нажатия',
+    'Проверка Pulse AI обновляет картинку без пустого кадра и переноса нажатия',
     (tester) async {
       final api = _Api.google();
       await _open(tester, server: api);
@@ -1476,7 +1543,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 600));
       await pumpVerificationUntil(
         tester,
-        () => find.text('Проверка Google').evaluate().isEmpty,
+        () => find.text('Проверка Pulse AI').evaluate().isEmpty,
       );
       expect(find.text('Вставить'), findsNothing);
       api.wait!.complete();
@@ -1536,7 +1603,7 @@ void main() {
     );
   }
 
-  testWidgets('«Выйти» закрывает проверку Google и прерывает оба запроса', (
+  testWidgets('«Выйти» закрывает проверку Pulse AI и прерывает оба запроса', (
     tester,
   ) async {
     final api = _Api.google()
@@ -1552,7 +1619,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await pumpVerificationUntil(
       tester,
-      () => find.text('Проверка Google').evaluate().isNotEmpty,
+      () => find.text('Проверка Pulse AI').evaluate().isNotEmpty,
     );
     api.waitVerification = Completer<void>();
     await tester.pump(const Duration(seconds: 1));
@@ -1568,7 +1635,7 @@ void main() {
     await tester.pump(const Duration(seconds: 2));
     await _settle(tester);
     expect(api.requests, hasLength(4));
-    expect(find.text('Проверка Google'), findsNothing);
+    expect(find.text('Проверка Pulse AI'), findsNothing);
     expect(_text(tester), _initialText);
   });
 
@@ -1580,7 +1647,7 @@ void main() {
       await _startPending(tester, api);
       await tester.pump(const Duration(seconds: 1));
       expect(api.requests, hasLength(3));
-      expect(find.text('Проверка Google'), findsNothing);
+      expect(find.text('Проверка Pulse AI'), findsNothing);
       await tester.pump(const Duration(milliseconds: 1500));
       final image = _key('incident_ai_verification_image');
       await pumpVerificationUntil(
@@ -1591,7 +1658,7 @@ void main() {
       await tester.tap(image);
       await pumpVerificationUntil(
         tester,
-        () => find.text('Проверка Google').evaluate().isEmpty,
+        () => find.text('Проверка Pulse AI').evaluate().isEmpty,
       );
       await tester.pump(const Duration(seconds: 4));
       expect(api.requests.skip(2).map((r) => (r.data as Map)['action']), [
@@ -1632,7 +1699,7 @@ void main() {
       expect(api.requests, hasLength(4));
       api.wait!.complete();
       await _settle(tester);
-      expect(find.text('Проверка Google'), findsNothing);
+      expect(find.text('Проверка Pulse AI'), findsNothing);
       expect(find.text(_draft), findsOneWidget);
       expect(api.requests.last.cancelToken?.isCancelled, isTrue);
     },
@@ -1641,7 +1708,9 @@ void main() {
   testWidgets(
     'Авто не запрашивает проверку, если Google идёт третьим или дальше',
     (tester) async {
-      final api = _Api.google()..settings['default_provider'] = 'auto';
+      final api = _Api.google()
+        ..settings['default_provider'] = 'auto'
+        ..settings['allow_user_override'] = false;
       await _open(tester, server: api);
       await _startPending(tester, api);
       await tester.pump(const Duration(seconds: 3));
@@ -1670,7 +1739,7 @@ void main() {
       api.wait!.complete();
       await _settle(tester);
       expect(find.text(_draft), findsOneWidget);
-      expect(find.text('Проверка Google'), findsNothing);
+      expect(find.text('Проверка Pulse AI'), findsNothing);
     },
   );
 
@@ -1698,10 +1767,10 @@ void main() {
         tester
             .widgetList<IncidentAiDot>(find.byType(IncidentAiDot))
             .map((e) => e.available),
-        [true, true, true, true, false],
+        [false, true, true, true, true],
       );
-      await _tap(tester, 'Браузер Google');
-      expect(find.text(_unavailable), findsOneWidget);
+      await _tap(tester, 'Pulse AI');
+      expect(find.text('Pulse AI отключён администратором'), findsOneWidget);
       expect(
         tester.widget<ChoiceChip>(_key('incident_ai_engine_auto')).selected,
         isTrue,
@@ -2007,7 +2076,7 @@ void main() {
   });
 
   testWidgets(
-    'Полноэкранный чат, браузер Google и ручная правка без отправки',
+    'Полноэкранный чат, Pulse AI по умолчанию и ручная правка без отправки',
     (tester) async {
       final api = _Api();
       api.settings['providers'] = [
@@ -2026,7 +2095,7 @@ void main() {
         page: const IncidentChatScreen(incidentId: 21),
       );
       await _tap(tester, _openLabel);
-      await _tap(tester, 'Браузер Google');
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       expect(
         tester
             .widget<ChoiceChip>(_key('incident_ai_engine_google_chromium'))
@@ -2041,10 +2110,7 @@ void main() {
       );
       await _tap(tester, 'Вставить');
       expect(_text(tester), 'Проверим сведения.');
-      expect(
-        find.textContaining('Черновик готов (Браузер Google)'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Черновик готов (Pulse AI)'), findsOneWidget);
       await tester.enterText(find.byType(TextField), _initialText);
       await _settle(tester);
       expect(_text(tester), _initialText);
@@ -2606,7 +2672,9 @@ void main() {
         rights: _permission.copyWith(isAdmin: true),
         page: const IncidentAiSettingsScreen(),
       );
-      expect(find.text(_unavailable), findsOneWidget);
+      expect(find.text('Pulse AI отключён администратором'), findsOneWidget);
+      expect(find.text('4. Pulse AI'), findsOneWidget);
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       await _tap(tester, 'GigaChat');
       final up = _key('incident_ai_move_gigachat_-1');
       await tester.ensureVisible(up);
@@ -2638,7 +2706,7 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining('поиск Google без маскировки'),
+        find.textContaining('внешнему сервису без маскировки'),
         findsOneWidget,
       );
       await _tap(tester, 'Разрешить сотрудникам менять провайдер');
@@ -2705,7 +2773,7 @@ void main() {
       await _tap(tester, _openLabel);
       expect(find.textContaining('нет доступных сервисов'), findsOneWidget);
       expect(
-        find.textContaining('передаёт запрос в поиск Google'),
+        find.textContaining('Поиск Pulse AI передаёт запрос внешнему сервису'),
         findsOneWidget,
       );
       expect(
@@ -2719,7 +2787,7 @@ void main() {
       expect(api.requests, hasLength(1));
       await _tap(tester, 'Gemini 3.8');
       expect(
-        find.textContaining('передаёт запрос в поиск Google'),
+        find.textContaining('Поиск Pulse AI передаёт запрос внешнему сервису'),
         findsNothing,
       );
       await _tap(tester, 'Сформировать');

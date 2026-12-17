@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import '../models/ai_report.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
@@ -947,6 +948,10 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
       await showAiReport(
         context,
         kind: 'debt',
+        // Keep the original report available beyond the Pulse two-year limit.
+        assistant: (end.year - start.year) * 12 + end.month - start.month < 24
+            ? AssistantTask.standardReport
+            : null,
         dateFrom: month(start),
         dateTo: month(end),
         scope: _scope,

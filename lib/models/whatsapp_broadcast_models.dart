@@ -1,6 +1,8 @@
 /// Модели модуля WhatsApp-рассылки абонентам.
 library;
 
+import '../utils/pulse_ai.dart';
+
 double _toDouble(dynamic v) {
   if (v == null) return 0.0;
   if (v is num) return v.toDouble();
@@ -1132,7 +1134,7 @@ class WhatsappBotSummary {
         pulseDmAutomatic: j['pulse_dm_automatic'] is bool
             ? j['pulse_dm_automatic'] as bool
             : null,
-        pulseDmStatusText: j['pulse_dm_status_text']?.toString().trim(),
+        pulseDmStatusText: pulseAiStatus(j['pulse_dm_status_text']?.toString()),
         gisPolicyVersion: int.tryParse('${j['gis_policy_version']}'),
         allowGisOwnerMatchWithoutConsent:
             j['allow_gis_owner_match_without_consent'] == true,
@@ -1190,7 +1192,9 @@ class WhatsappDialogMessage {
         intent: j['intent']?.toString(),
         deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
         scheduledSendAt: j['scheduled_send_at']?.toString(),
-        errorMessage: j['error_message']?.toString(),
+        errorMessage: j['sender_type'] == 'bot'
+            ? pulseAiStatus(j['error_message']?.toString())
+            : j['error_message']?.toString(),
         createdAt: j['created_at']?.toString(),
       );
 }
@@ -1357,7 +1361,7 @@ class WhatsappGroupDecision {
         WhatsappGroupDecision(
           DateTime.tryParse('${item['at']}'),
           item['outcome']?.toString() ?? '',
-          item['reason']?.toString().trim() ?? '',
+          pulseAiStatus(item['reason']?.toString()) ?? '',
         ),
     ];
     items.sort((a, b) => (b.at?.millisecondsSinceEpoch ?? 0)
@@ -1462,9 +1466,9 @@ class WhatsappGroupChatItem {
         pulseHourlyAutomatic: j['pulse_hourly_automatic'] is bool
             ? j['pulse_hourly_automatic'] as bool
             : null,
-        pulseHourlyError: j['pulse_hourly_error']?.toString().trim(),
+        pulseHourlyError: pulseAiStatus(j['pulse_hourly_error']?.toString()),
         pulseHourlyStatus: j['pulse_hourly_status']?.toString().trim(),
-        pulseHourlyStatusText: j['pulse_hourly_status_text']?.toString().trim(),
+        pulseHourlyStatusText: pulseAiStatus(j['pulse_hourly_status_text']?.toString()),
         pulseHourlyNextAt: DateTime.tryParse('${j['pulse_hourly_next_at']}'),
         pulseHourlyLastAt: DateTime.tryParse('${j['pulse_hourly_last_at']}'),
         pulseHourlyPendingCount: j['pulse_hourly_pending_count'] == null
@@ -1587,7 +1591,9 @@ class WhatsappGroupMessageItem {
         text: (j['text'] ?? '').toString(),
         classification: (j['classification'] ?? 'normal').toString(),
         deliveryStatus: (j['delivery_status'] ?? 'received').toString(),
-        errorMessage: j['error_message']?.toString(),
+        errorMessage: j['sender_type'] == 'bot'
+            ? pulseAiStatus(j['error_message']?.toString())
+            : j['error_message']?.toString(),
         createdAt: j['created_at']?.toString(),
       );
 }

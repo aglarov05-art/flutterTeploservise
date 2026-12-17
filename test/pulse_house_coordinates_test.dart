@@ -16,7 +16,7 @@ import 'ai_dictation_fake.dart';
 
 const _path = '/ai-reports/house-coordinates';
 const _intent = '$_path/intent';
-const _understand = 'Понять поручение через Google';
+const _understand = 'Понять поручение с Pulse AI';
 const _freeText =
     'Хочу, чтобы все наши многоэтажки появились на карте там, где они стоят';
 const _command = 'Заполни координаты всех домов организации через 2ГИС';
@@ -194,7 +194,7 @@ Future<void> _open(
 
 void main() {
   testWidgets(
-    'Произвольная фраза уходит только по кнопке, Google может лишь открыть настройки',
+    'Произвольная фраза уходит только по кнопке, Pulse AI может лишь открыть настройки',
     (tester) async {
       final server = _Server()..city = 'Каспийск';
       await _open(tester, server);
@@ -216,6 +216,8 @@ void main() {
       ]);
       final request = server.requests[1];
       expect(request.data, {'question': _freeText});
+      expect(request.receiveTimeout, const Duration(seconds: 165));
+      expect(request.headers, isNot(contains('X-AI-Wait')));
       expect(request.extra[offlineBypassExtraKey], isTrue);
       expect(request.extra[offlineNoStoreExtraKey], isTrue);
       expect(request.extra[offlineSkipFallbackExtraKey], isTrue);
@@ -249,7 +251,7 @@ void main() {
     expect(find.textContaining('Уточните, хотите ли вы'), findsNothing);
     server.intent = 'other';
     await _tap(tester, _understand);
-    expect(find.textContaining('Похоже, это другое поручение'), findsOneWidget);
+    expect(find.textContaining('Pulse AI не распознал запрос'), findsOneWidget);
     expect(find.text(_start), findsNothing);
     expect(server.requests, hasLength(3));
     expect(server.writes, isEmpty);
@@ -264,7 +266,7 @@ void main() {
       expect(find.text(_understand), findsOneWidget);
       await _tap(tester, 'Поиск по базе');
       expect(find.text(_understand), findsNothing);
-      expect(find.text('Найти в базе без Google'), findsOneWidget);
+      expect(find.text('Найти в базе'), findsOneWidget);
       await _tap(tester, 'Автоподбор');
       await _tap(tester, 'Автоподбор по вопросу · до трёх доступных тем');
       await _tap(tester, 'Дома');
@@ -375,12 +377,23 @@ void main() {
         _command,
       );
       await tester.pumpAndSettle();
-      expect(find.text('Спросить в Google'), findsNothing);
+      expect(find.text('Спросить Pulse AI'), findsNothing);
       expect(server.requests, hasLength(1));
       await _tap(tester, 'Настроить поиск координат');
       expect(server.requests.last.path, _path);
       expect(server.writes, isEmpty);
-      expect(find.textContaining('ИИ Google через Chromium'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'Pulse AI передаст во внешний сервис только адреса домов',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
+      expect(find.textContaining('проверит, один ли это дом'), findsOneWidget);
+      expect(
+        find.textContaining('При сомнениях координаты не изменятся'),
+        findsOneWidget,
+      );
       expect(find.textContaining('не более чем на 30 м'), findsOneWidget);
       expect(find.textContaining('API 2ГИС'), findsOneWidget);
       expect(find.textContaining('Только дома без координат'), findsOneWidget);
@@ -438,7 +451,7 @@ void main() {
     final server = _Server()..hasReports = false;
     await _open(tester, server);
     expect(find.text('Координаты домов'), findsOneWidget);
-    expect(find.text('Спросить в Google'), findsNothing);
+    expect(find.text('Спросить Pulse AI'), findsNothing);
     expect(find.text('Уточнить параметры'), findsNothing);
     await _tap(tester, 'Настроить поиск координат');
     expect(server.writes, isEmpty);

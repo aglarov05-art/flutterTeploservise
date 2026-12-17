@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../models/address_matcher_models.dart';
 import '../utils/app_theme.dart';
+import 'address_matcher_pulse.dart';
 import 'address_matcher_widgets.dart';
 import 'ios_ui.dart';
 
@@ -10,19 +11,23 @@ import 'ios_ui.dart';
 class ResultsRowTile extends StatelessWidget {
   final MatcherRowItem item;
   final bool selected;
+  final bool showSelection;
   final bool activeInDrawer;
   final ValueChanged<bool> onToggleSelect;
   final VoidCallback onOpenEdit;
   final VoidCallback? onQuickAcceptTop1;
+  final VoidCallback? onAcceptPulse;
 
   const ResultsRowTile({
     super.key,
     required this.item,
     required this.selected,
+    this.showSelection = true,
     required this.activeInDrawer,
     required this.onToggleSelect,
     required this.onOpenEdit,
     this.onQuickAcceptTop1,
+    this.onAcceptPulse,
   });
 
   @override
@@ -44,6 +49,9 @@ class ResultsRowTile extends StatelessWidget {
       children: [
         if (item.effectiveStatus == 'DISPUTED' &&
             topCand != null &&
+            item.pulseSuggestion == null &&
+            item.pulseResult?.statusRu != 'Неясно' &&
+            (item.pulseResult == null || topCand.collisionCount == 0) &&
             onQuickAcceptTop1 != null)
           Padding(
             padding: const EdgeInsets.only(right: 4),
@@ -89,15 +97,17 @@ class ResultsRowTile extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child: Checkbox(
-                  visualDensity: VisualDensity.compact,
-                  value: selected,
-                  onChanged: (v) => onToggleSelect(v == true),
+              if (showSelection) ...[
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Checkbox(
+                    visualDensity: VisualDensity.compact,
+                    value: selected,
+                    onChanged: (v) => onToggleSelect(v == true),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 4),
+                const SizedBox(width: 4),
+              ],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -266,8 +276,6 @@ class ResultsRowTile extends StatelessWidget {
                       const SizedBox(height: 3),
                       Text(
                         'Примечание: ${item.manualComment}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 11.5,
                           fontStyle: FontStyle.italic,
@@ -275,7 +283,9 @@ class ResultsRowTile extends StatelessWidget {
                         ),
                       ),
                     ] else if (reasonHuman.isNotEmpty &&
-                        item.effectiveStatus != 'AUTO') ...[
+                        (item.effectiveStatus != 'AUTO' ||
+                            topCand?.matchedVia == 'gar_alias') &&
+                        reasonHuman != item.pulseResult?.aiComment) ...[
                       const SizedBox(height: 3),
                       Text(
                         reasonHuman,
@@ -287,6 +297,12 @@ class ResultsRowTile extends StatelessWidget {
                         ),
                       ),
                     ],
+                    if (item.pulseResult != null)
+                      PulseAddressAdvice(
+                        item: item,
+                        compact: true,
+                        onAccept: onAcceptPulse,
+                      ),
                     if (compact) ...[
                       const SizedBox(height: 4),
                       actions,
@@ -322,6 +338,7 @@ class ModerationCardView extends StatefulWidget {
   final VoidCallback onNotFound;
   final VoidCallback onSkip;
   final VoidCallback onOpenManualEdit;
+  final VoidCallback? onAcceptPulse;
 
   const ModerationCardView({
     super.key,
@@ -339,6 +356,7 @@ class ModerationCardView extends StatefulWidget {
     required this.onNotFound,
     required this.onSkip,
     required this.onOpenManualEdit,
+    this.onAcceptPulse,
   });
 
   @override
@@ -414,7 +432,13 @@ class _ModerationCardViewState extends State<ModerationCardView> {
                       height: 1.3,
                     ),
                   ),
-                  if (reasonHuman.isNotEmpty) ...[
+                  if (item.manualComment.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Примечание: ${item.manualComment}',
+                      style: TextStyle(color: accent, fontSize: 13),
+                    ),
+                  ] else if (reasonHuman.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
                       reasonHuman,
@@ -430,6 +454,11 @@ class _ModerationCardViewState extends State<ModerationCardView> {
                     const SizedBox(height: 8),
                     LlmRelationChip(relation: item.llmRelation!),
                   ],
+                  if (item.pulseResult != null)
+                    PulseAddressAdvice(
+                      item: item,
+                      onAccept: widget.onAcceptPulse,
+                    ),
                 ],
               ),
             ),
@@ -671,7 +700,7 @@ class _ModerationCardViewState extends State<ModerationCardView> {
                 child: Column(
                   children: [
                     Text(
-                      '${cand.score.toStringAsFixed(0)}%',
+                      AddressMatcherLabels.score(cand.score),
                       style: TextStyle(
                         color: scoreColor,
                         fontWeight: FontWeight.w800,
@@ -872,9 +901,15 @@ class StreetGroupCard extends StatelessWidget {
         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
       ),
       subtitle: top == null
-          ? Text(
-              AddressMatcherLabels.humanizeReason(it.reason),
-              style: const TextStyle(fontSize: 12),
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  AddressMatcherLabels.humanizeReason(it.reason),
+                  style: const TextStyle(fontSize: 12),
+                ),
+                if (it.pulseResult != null) PulseAddressAdvice(item: it),
+              ],
             )
           : Padding(
               padding: const EdgeInsets.only(top: 3),
@@ -899,6 +934,7 @@ class StreetGroupCard extends StatelessWidget {
                         subtleMatches: true,
                       ),
                     ),
+                  if (it.pulseResult != null) PulseAddressAdvice(item: it),
                 ],
               ),
             ),
@@ -907,7 +943,7 @@ class StreetGroupCard extends StatelessWidget {
         children: [
           if (top != null)
             Text(
-              '${top.score.toStringAsFixed(0)}%',
+              AddressMatcherLabels.score(top.score),
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 12.5,

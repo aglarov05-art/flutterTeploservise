@@ -22,6 +22,7 @@ import '../utils/constants.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/address_matcher_export_widgets.dart';
+import '../widgets/address_matcher_pulse.dart';
 import '../widgets/address_matcher_review_widgets.dart';
 import '../widgets/address_matcher_setup_widgets.dart';
 import '../widgets/address_matcher_widgets.dart';
@@ -81,6 +82,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   bool _starting = false;
   String? _rerunningSessionId;
   bool _dismissedPartialBanner = false;
+  bool _launchingPulse = false;
 
   MatcherSideState _source = const MatcherSideState(kind: 'upload');
   MatcherSideState _reference = const MatcherSideState(kind: 'server_db');
@@ -155,17 +157,22 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   static const int _resultsPageSize = 150;
   final ScrollController _resultsScrollCtrl = ScrollController();
   String _resultsFilter = 'DISPUTED';
+  static const _pulseFilter = 'PULSE_SUGGESTIONS';
+  bool get _pulseOnly => _resultsFilter == _pulseFilter;
+  String? _resultsListError;
   String _resultsQuery = '';
   int _resultsPage = 0;
   final TextEditingController _resultsSearchCtrl = TextEditingController();
   List<MatcherRowItem> _resultsItems = [];
   int _resultsTotal = 0;
   bool _loadingResults = false;
+  int _resultsRevision = 0;
   List<MatcherUnmatchedReferenceItem> _unmatchedRefItems = [];
   int _unmatchedRefTotal = 0;
   bool _loadingUnmatchedRef = false;
   final Set<int> _selectedRowIds = {};
   MatcherRowItem? _quickEditItem;
+  VoidCallback? _refreshQuickEditSheet;
 
   /// Режим просмотра на Шаге 2: 'table' | 'card' | 'groups'.
   String _reviewViewMode = 'table';
@@ -174,6 +181,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   final Map<String, Set<int>> _groupCheckedIds = {};
   int _moderationIndex = 0;
   bool _loadingModeration = false;
+  int _moderationRevision = 0;
   bool _submittingDecision = false;
   bool _applyToStreet = false;
   final TextEditingController _manualRefSearchCtrl = TextEditingController();
@@ -238,6 +246,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     e.action == RealtimeAction.reload));
         if (hasActiveSessionUpdate && _triggerActiveSessionPoll != null) {
           _triggerActiveSessionPoll!();
+        } else if (hasActiveSessionUpdate &&
+            !_submittingDecision &&
+            !_launchingPulse &&
+            _session?.isCompleted == true &&
+            (_pulseOnly || _hasPulseSuggestions)) {
+          // Другой оператор мог занять рекомендованный лицевой счёт.
+          _beginPollingSession(activeId);
         } else {
           _refreshRecentSessions();
         }
@@ -784,6 +799,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         if (!mounted) return;
         transientErrors = 0;
         setState(() {
+          if (_session?.sessionId != info.sessionId) _selectedRowIds.clear();
           _session = info;
           final cfg = info.config;
           if (cfg['auto_threshold'] is num) {
@@ -1012,7 +1028,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (sid == null) return;
     try {
       await ref.read(addressMatcherServiceProvider).cancelSession(sid);
+      if (!mounted || _session?.sessionId != sid) return;
       _showSnack('Останавливаем проверку...');
+      _triggerActiveSessionPoll?.call();
     } catch (e) {
       _showSnack('Не удалось остановить: ${_errText(e)}', isError: true);
     }
@@ -1042,6 +1060,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Future<void> _loadResultsItems() async {
     final sid = _session?.sessionId;
     if (sid == null) return;
+    final revision = ++_resultsRevision;
     if (_resultsFilter == 'UNMATCHED_REF') {
       await _loadUnmatchedReferenceItems();
       return;
@@ -1055,14 +1074,48 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             offset: _resultsPage * _resultsPageSize,
             limit: _resultsPageSize,
           );
-      if (!mounted) return;
+      if (!mounted ||
+          _session?.sessionId != sid ||
+          revision != _resultsRevision) {
+        return;
+      }
+      if (_pulseOnly &&
+          _resultsPage > 0 &&
+          _resultsPage * _resultsPageSize >= page.total) {
+        _resultsPage = page.total == 0 ? 0 : (page.total - 1) ~/ _resultsPageSize;
+        await _loadResultsItems();
+        return;
+      }
       setState(() {
-        _resultsItems = page.items;
+        _resultsListError = null;
+        _resultsItems = _pulseOnly
+            ? page.items.where((item) => item.pulseSuggestion != null).toList()
+            : page.items;
         _resultsTotal = page.total;
+        final current = _quickEditItem;
+        if (current != null && current.pulseSuggestion != null) {
+          _quickEditItem = _resultsItems
+              .where((it) => it.rowIndex == current.rowIndex)
+              .firstOrNull;
+        }
         _loadingResults = false;
       });
-    } catch (_) {
-      if (mounted) setState(() => _loadingResults = false);
+      _refreshQuickEditSheet?.call();
+    } catch (e) {
+      if (!mounted ||
+          _session?.sessionId != sid ||
+          revision != _resultsRevision) {
+        return;
+      }
+      setState(() {
+        _loadingResults = false;
+        if (_quickEditItem?.pulseSuggestion != null) _quickEditItem = null;
+        // Строки прошлого запроса не должны считаться видимыми при новой выборке.
+        _resultsItems = [];
+        _resultsTotal = 0;
+        _resultsListError = _errText(e);
+      });
+      _refreshQuickEditSheet?.call();
     }
   }
 
@@ -1307,6 +1360,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Future<void> _loadModerationQueue() async {
     final sid = _session?.sessionId;
     if (sid == null) return;
+    final revision = ++_moderationRevision;
     setState(() => _loadingModeration = true);
     try {
       final page = await ref.read(addressMatcherServiceProvider).getItems(
@@ -1316,7 +1370,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             limit: 500,
             groupByStreet: true,
           );
-      if (!mounted) return;
+      if (!mounted ||
+          _session?.sessionId != sid ||
+          revision != _moderationRevision) {
+        return;
+      }
       setState(() {
         _moderationQueue = page.items;
         _streetGroups = page.streetGroups;
@@ -1333,7 +1391,18 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _manualRefSearchCtrl.clear();
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingModeration = false);
+      if (!mounted ||
+          _session?.sessionId != sid ||
+          revision != _moderationRevision) {
+        return;
+      }
+      setState(() {
+        _loadingModeration = false;
+        if (_moderationQueue.any((it) => it.pulseSuggestion != null)) {
+          _moderationQueue = [];
+          _streetGroups = [];
+        }
+      });
     }
   }
 
@@ -1397,14 +1466,32 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             controller: scrollCtrl,
             padding: const EdgeInsets.all(14),
             child: StatefulBuilder(
-              builder: (_, setModalState) {
-                final cur = _quickEditItem ?? item;
+              builder: (modalCtx, setModalState) {
+                _refreshQuickEditSheet = () {
+                  if (modalCtx.mounted) setModalState(() {});
+                };
+                final cur = _quickEditItem;
+                if (cur == null) {
+                  return ListTile(
+                    title: const Text('Список изменился. Откройте строку заново.'),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(sheetCtx),
+                    ),
+                  );
+                }
                 final idx = _resultsItems
                     .indexWhere((e) => e.rowIndex == cur.rowIndex);
                 return QuickEditRowPanel(
                   item: cur,
                   streetPeersCount: _streetPeersCountFor(cur),
                   onClose: () => Navigator.pop(sheetCtx),
+                  onAcceptPulse: _pulseActionFor(
+                    cur,
+                    closeSheet: () {
+                      if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                    },
+                  ),
                   onPrev: idx > 0
                       ? () {
                           _navigateQuickEdit(-1);
@@ -1451,9 +1538,52 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           ),
         ),
       ).whenComplete(() {
+        _refreshQuickEditSheet = null;
         if (mounted) setState(() => _quickEditItem = null);
       });
     }
+  }
+
+  bool get _hasPulseSuggestions =>
+      _quickEditItem?.pulseSuggestion != null ||
+      _resultsItems.any((item) => item.pulseSuggestion != null) ||
+      _moderationQueue.any((item) => item.pulseSuggestion != null);
+
+  Future<void> Function()? _pulseActionFor(
+    MatcherRowItem item, {
+    VoidCallback? closeSheet,
+  }) {
+    final session = _session;
+    final suggestion = item.pulseSuggestion;
+    if (session == null ||
+        !session.isCompleted ||
+        suggestion == null ||
+        _submittingDecision ||
+        _launchingPulse) {
+      return null;
+    }
+    return () async {
+      if (!await confirmPulseAddress(context, item, suggestion) ||
+          !mounted ||
+          _session?.sessionId != session.sessionId ||
+          _session?.isCompleted != true ||
+          _submittingDecision ||
+          _launchingPulse) {
+        return;
+      }
+      closeSheet?.call();
+      setState(() => _submittingDecision = true);
+      try {
+        await _handleQuickEditSave(
+          item: item,
+          action: 'PICK_REFERENCE',
+          refIndex: suggestion.refIndex,
+          pulseConfirmation: true,
+        );
+      } finally {
+        if (mounted) setState(() => _submittingDecision = false);
+      }
+    };
   }
 
   Future<void> _handleQuickEditSave({
@@ -1463,6 +1593,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     String? customText,
     String? comment,
     bool applyToStreet = false,
+    bool pulseConfirmation = false,
   }) async {
     final sid = _session?.sessionId;
     if (sid == null) return;
@@ -1476,6 +1607,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             customText: customText,
             comment: comment,
             applyToStreet: applyToStreet,
+            pulseConfirmation: pulseConfirmation,
           );
       if (!mounted || sid != _session?.sessionId) return;
       final newStats = MatcherStats.fromJson(
@@ -1508,10 +1640,21 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         _showSnack(msg, showUndo: action != 'COMMENT_ONLY');
       }
       // Выбранный счёт мог быть занят другой строкой или освободиться.
-      if (autoCnt > 0 || ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
-        await _loadResultsItems();
+      if (pulseConfirmation) {
+        _selectedRowIds.remove(item.rowIndex);
+        _exportSchema = null;
+        if (_pulseOnly && _quickEditItem?.rowIndex == item.rowIndex) {
+          _quickEditItem = null;
+        }
       }
-      await _loadModerationQueue();
+      await Future.wait([
+        if (pulseConfirmation ||
+            _hasPulseSuggestions ||
+            autoCnt > 0 ||
+            ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1)
+          _loadResultsItems(),
+        _loadModerationQueue(),
+      ]);
 
       // Если закрыли спорную строку в Split View — мягко переводим фокус
       // на следующую спорную без сброса скролла
@@ -1560,7 +1703,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               (resp['item'] as Map).cast<String, dynamic>()),
         );
       }
-      if (((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
+      if (_hasPulseSuggestions ||
+          ((resp['updated_row_ids'] as List?)?.length ?? 0) > 1) {
         await _loadResultsItems();
       }
       await _loadModerationQueue();
@@ -1731,6 +1875,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         enrichmentStatus: _session!.enrichmentStatus,
         enrichmentProvider: _session!.enrichmentProvider,
         enrichmentScope: _session!.enrichmentScope,
+        pulseThreshold: _session!.pulseThreshold,
+        pulseRowIds: _session!.pulseRowIds,
         enrichmentWarning: _session!.enrichmentWarning,
         enrichedDone: _session!.enrichedDone,
         enrichedRemaining: _session!.enrichedRemaining,
@@ -2107,6 +2253,85 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   // ── Подтверждение запуска ИИ / DaData (без жаргона Cost Guard) ───────────
+
+  Future<void> _openPulseCheck({String? resumeScope}) async {
+    final sess = _session;
+    if (sess == null || !sess.isCompleted || _launchingPulse) return;
+    final service = ref.read(addressMatcherServiceProvider);
+    final sid = sess.sessionId;
+    // Смета и запуск используют один снимок галочек, даже если список обновился.
+    final resumeSelection = resumeScope == 'selected';
+    final marked = resumeSelection ? sess.pulseRowIds?.toSet() : _selectedRowIds;
+    if (marked == null || (resumeSelection && marked.isEmpty)) return;
+    final selected = List<int>.unmodifiable(marked.toList()..sort());
+    final visible = {
+      if (!_loadingResults &&
+          _reviewViewMode == 'table' &&
+          !_pulseOnly &&
+          _resultsFilter != 'UNMATCHED_REF')
+        for (final item in _resultsItems) item.rowIndex,
+    };
+    final visibleSelected = List<int>.unmodifiable(
+      selected.where(visible.contains),
+    );
+    final launch = await showDialog<PulseAddressLaunch>(
+      context: context,
+      builder: (context) => PulseAddressDialog(
+        initialThreshold: sess.pulseThreshold,
+        selectedRowIds: selected,
+        visibleSelectedRowIds: visibleSelected,
+        resumeScope: resumeScope,
+        stats: sess.stats,
+        estimate: (scope, value, rowIds) => service.estimateEnrichment(
+          sessionId: sid,
+          provider: 'pulse',
+          scope: scope,
+          pulseThreshold: value,
+          rowIds: rowIds,
+        ),
+        errorText: _errText,
+      ),
+    );
+    if (launch == null ||
+        !mounted ||
+        _session?.sessionId != sid ||
+        _session?.isCompleted != true ||
+        _launchingPulse) {
+      return;
+    }
+    setState(() => _launchingPulse = true);
+    try {
+      await service.startEnrichment(
+        sessionId: sid,
+        provider: 'pulse',
+        scope: launch.scope,
+        pulseThreshold: launch.threshold,
+        rowIds: launch.rowIds,
+        maxApiCalls: launch.maxApiCalls,
+      );
+      if (!mounted || _session?.sessionId != sid) return;
+      setState(() {
+        _dismissedPartialBanner = true;
+        _quickEditItem = null;
+        _exportSchema = null;
+      });
+      _beginPollingSession(sid);
+    } on PulseScopeNotConfirmed {
+      if (!mounted || _session?.sessionId != sid) return;
+      _showSnack(
+        'Сервер не подтвердил режим проверки Pulse AI. Обновляем состояние сверки.',
+        isError: true,
+      );
+      // Запрос уже отправлен. Проверяем состояние без повторного запуска.
+      _beginPollingSession(sid);
+    } catch (e) {
+      if (mounted) {
+        _showSnack('Pulse AI не запустился. ${_errText(e)}', isError: true);
+      }
+    } finally {
+      if (mounted) setState(() => _launchingPulse = false);
+    }
+  }
 
   Future<void> _openAiOrDaDataPicker({String? initialScope}) async {
     final hasLlm = _llmKeySavedLocally || _llmServerConfigured;
@@ -2557,8 +2782,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (sess == null || !sess.isCompleted) return;
     if (_loadingExportSchema && !forceReload) return;
 
-    final isNewSession =
-        _exportSchemaSessionId != sess.sessionId || _exportSchema == null;
+    // После выбора подсказки обновляем данные предпросмотра, сохраняя
+    // столбцы, которые пользователь включил или скрыл в этой сессии.
+    final isNewSession = _exportSchemaSessionId != sess.sessionId;
     setState(() {
       _loadingExportSchema = true;
       _exportSchemaError = null;
@@ -2632,11 +2858,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     switch (preset) {
       case ExportPreset.linkWithIds:
         _exportSourceCols = allSrc;
-        final linkRes = <String>[
-          for (final k in const ['matched_address', 'status'])
-            if (allRes.contains(k)) k,
-        ];
-        _exportResultCols = linkRes.isNotEmpty ? linkRes : allRes;
+        _exportResultCols = schema.linkResultKeys;
         _exportRefCols = idRef.isNotEmpty ? idRef : allRef;
       case ExportPreset.standard:
         _exportSourceCols = allSrc;
@@ -2657,15 +2879,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final allRes = schema.resultColumns.map((c) => c.key).toList();
     final allRef = schema.referenceColumns.map((c) => c.key).toList();
     final idRef = schema.identifierReferenceColumns.map((c) => c.key).toList();
-    final linkRes = <String>[
-      for (final k in const ['matched_address', 'status'])
-        if (allRes.contains(k)) k,
-    ];
-    final effLinkRes = linkRes.isNotEmpty ? linkRes : allRes;
     final effLinkRef = idRef.isNotEmpty ? idRef : allRef;
 
     if (sameSet(_exportSourceCols, allSrc) &&
-        sameSet(_exportResultCols, effLinkRes) &&
+        sameSet(_exportResultCols, schema.linkResultKeys) &&
         sameSet(_exportRefCols, effLinkRef)) {
       return ExportPreset.linkWithIds;
     }
@@ -2704,14 +2921,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     if (sess == null || !sess.isCompleted) return;
 
     final rem = sess.stats.disputedRemaining;
-    if (rem > 0) {
+    if (rem > 0 && _exportSelectedStatuses.contains('DISPUTED')) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Остались непроверенные адреса'),
           content: Text(
-            'Осталось $rem спорных адресов. Скачать файл как есть '
-            '(они попадут в отчёт со статусом «Пропущено»)?',
+            'В отчёте останутся адреса со статусом «Спорный» ($rem). '
+            'Скачать файл без их ручной проверки?',
           ),
           actions: [
             TextButton(
@@ -3560,9 +3777,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Widget _buildPartialEnrichmentBanner(MatcherSessionInfo sess) {
     final orange = AppTheme.orange(context);
     final warn = (sess.enrichmentWarning ?? '').trim();
+    final pulse = sess.enrichmentProvider == 'pulse';
+    final selected = pulse && sess.enrichmentScope == 'selected';
     final reasonText = warn.isNotEmpty
         ? warn
-        : 'закончились токены / дневной лимит DaData';
+        : pulse
+            ? 'Проверка прервана.'
+            : 'закончились токены / дневной лимит DaData';
     final total = sess.enrichedTotal > 0
         ? sess.enrichedTotal
         : (sess.enrichedDone + sess.enrichedRemaining);
@@ -3581,8 +3802,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Проверено ${sess.enrichedDone} из $total спорных строк. '
-                  'Остановлено: $reasonText. Уже найденные ответы сохранены.',
+                  pulse
+                      ? '${_pulseScopeLabel(sess)}. Проверено ${sess.enrichedDone} из $total. '
+                          'Полученные ответы сохранены. $reasonText'
+                      : 'Проверено ${sess.enrichedDone} из $total спорных строк. '
+                          'Остановлено: $reasonText. Уже найденные ответы сохранены.',
                   style: const TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: 13.5,
@@ -3597,7 +3821,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             spacing: 8,
             runSpacing: 8,
             children: [
-              if (sess.enrichedRemaining > 0)
+              if (selected && sess.enrichedRemaining > 0 &&
+                  sess.pulseRowIds?.isNotEmpty != true)
+                const Text('Для повторной проверки отметьте нужные строки в таблице и запустите Pulse AI.')
+              else if (sess.enrichedRemaining > 0)
                 FilledButton.icon(
                   key: const ValueKey('resume_enrichment_btn'),
                   style: FilledButton.styleFrom(
@@ -3605,7 +3832,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () {
-                    if (sess.enrichmentProvider == 'llm' ||
+                    if (pulse) {
+                      _openPulseCheck(resumeScope: sess.enrichmentScope);
+                    } else if (sess.enrichmentProvider == 'llm' ||
                         sess.enrichmentProvider == 'dadata') {
                       _openLaunchConfirmDialog(
                         sess.enrichmentProvider,
@@ -3625,7 +3854,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 onPressed: () {
                   setState(() {
                     _dismissedPartialBanner = true;
-                    _resultsFilter = 'DISPUTED';
+                    _resultsFilter = pulse && sess.stats.disputedRemaining == 0
+                        ? 'all'
+                        : 'DISPUTED';
                     _resultsPage = 0;
                   });
                   _loadResultsItems();
@@ -3639,6 +3870,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       ),
     );
   }
+
+  String _pulseScopeLabel(MatcherSessionInfo sess) =>
+      switch (sess.enrichmentScope) {
+        'selected' => 'Pulse AI · отмеченные строки',
+        'unresolved' => 'Pulse AI · спорные и ненайденные',
+        _ => 'Pulse AI · сходство ниже ${sess.pulseThreshold}%',
+      };
 
   Widget _buildRecentSessionTile(
     MatcherSessionInfo s,
@@ -3891,6 +4129,15 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final st = sess.stats;
     final width = MediaQuery.sizeOf(context).width;
     final isWide = width >= 960;
+    final showPulseFilter = _pulseOnly ||
+        _hasPulseSuggestions ||
+        (sess.enrichmentProvider == 'pulse' && sess.enrichedDone > 0);
+    final showReadyBanner = sess.isCompleted &&
+        st.disputedRemaining == 0 &&
+        !(_pulseOnly && (_loadingResults || _resultsTotal > 0)) &&
+        !_hasPulseSuggestions;
+    final showPulseReport = sess.isCompleted &&
+        (showPulseFilter || _resultsItems.any((row) => row.pulseResult != null));
     final green = AppTheme.green(context);
     final accent = AppTheme.accent(context);
     final showSplitDrawer = isWide &&
@@ -3923,6 +4170,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                   _buildRunningBanner(sess),
                   const SizedBox(height: 12),
                 ],
+                if (sess.isCompleted &&
+                    sess.enrichmentProvider == 'pulse' &&
+                    sess.enrichmentStatus == 'completed' &&
+                    sess.enrichedDone > 0) ...[
+                  Text(
+                    '${_pulseScopeLabel(sess)}. '
+                    'Проверено адресов — ${sess.enrichedDone}. В Excel можно включить комментарии к каждому адресу.',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                ],
 
                 if (sess.isCompleted && !sess.isGisReconciliation) ...[
                   _buildStep2MatchModeBar(sess, accent),
@@ -3938,7 +4196,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 ],
 
                 // Зелёный баннер готовности, когда все спорные разобраны
-                if (sess.isCompleted && st.disputedRemaining == 0) ...[
+                if (showReadyBanner) ...[
                   IosGlassCard(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 14, vertical: 12),
@@ -3967,13 +4225,18 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                           ],
                         ),
                         FilledButton.icon(
+                          key: showPulseReport
+                              ? const ValueKey('pulse_report')
+                              : null,
                           style: FilledButton.styleFrom(
                             backgroundColor: green,
                             foregroundColor: Colors.white,
                           ),
                           onPressed: () => _setCurrentStep(2),
                           icon: const Icon(Icons.download_rounded, size: 17),
-                          label: const Text('Перейти к скачиванию'),
+                          label: Text(showPulseReport
+                              ? 'Настроить и скачать Excel'
+                              : 'Перейти к скачиванию'),
                         ),
                       ],
                     ),
@@ -4025,7 +4288,33 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                     const Icon(Icons.redo_rounded, size: 16),
                                 label: const Text('Повторить'),
                               ),
-                              if ((st.disputedRemaining > 0 ||
+                              if (sess.isCompleted)
+                                FilledButton.tonalIcon(
+                                  key: const ValueKey('open_pulse_check'),
+                                  style: FilledButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed:
+                                      _launchingPulse ? null : _openPulseCheck,
+                                  icon: const Icon(Icons.auto_awesome_rounded,
+                                      size: 16),
+                                  label: Text(_launchingPulse
+                                      ? 'Запускаем Pulse AI…'
+                                      : 'Проверить с Pulse AI'),
+                                ),
+                              if (showPulseReport && !showReadyBanner)
+                                OutlinedButton.icon(
+                                  key: const ValueKey('pulse_report'),
+                                  style: OutlinedButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  onPressed: () => _setCurrentStep(2),
+                                  icon: const Icon(Icons.download_rounded,
+                                      size: 16),
+                                  label: const Text('Настроить и скачать Excel'),
+                                ),
+                              if (sess.isCompleted &&
+                                  (st.disputedRemaining > 0 ||
                                       st.autoImperfect > 0 ||
                                       st.notFound > 0) &&
                                   _hasAnyIntegrationConfigured)
@@ -4056,6 +4345,33 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                         scrollDirection: Axis.horizontal,
                         child: Row(
                           children: [
+                            if (showPulseFilter)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 6),
+                                child: ChoiceChip(
+                                  key: const ValueKey('pulse_suggestions'),
+                                  selected: _pulseOnly,
+                                  selectedColor: accent.withAlpha(38),
+                                  avatar: const Icon(Icons.auto_awesome, size: 15),
+                                  label: Text(
+                                    _pulseOnly && !_loadingResults && _resultsListError == null
+                                        ? 'Подсказки Pulse AI ($_resultsTotal)'
+                                        : 'Подсказки Pulse AI',
+                                  ),
+                                  onSelected: (active) {
+                                    setState(() {
+                                      _resultsFilter = active ? _pulseFilter : 'all';
+                                      _resultsPage = 0;
+                                      _resultsQuery = '';
+                                      _resultsSearchCtrl.clear();
+                                      _selectedRowIds.clear();
+                                      _quickEditItem = null;
+                                      _reviewViewMode = 'table';
+                                    });
+                                    _loadResultsItems();
+                                  },
+                                ),
+                              ),
                             _filterPill(
                               key: 'DISPUTED',
                               label: 'Нужно проверить',
@@ -4197,12 +4513,18 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                             ],
                             selected: {_reviewViewMode},
                             onSelectionChanged: (s) {
+                              final exitPulse = _pulseOnly && s.first != 'table';
                               setState(() {
                                 _reviewViewMode = s.first;
+                                if (exitPulse) {
+                                  _resultsFilter = 'DISPUTED';
+                                  _resultsPage = 0;
+                                }
                                 if (_reviewViewMode != 'table') {
                                   _quickEditItem = null;
                                 }
                               });
+                              if (exitPulse) _loadResultsItems();
                               if (_reviewViewMode == 'card') {
                                 _workspaceFocusNode.requestFocus();
                               }
@@ -4314,6 +4636,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     return QuickEditRowPanel(
                       item: cur,
                       streetPeersCount: _streetPeersCountFor(cur),
+                      onAcceptPulse: _pulseActionFor(cur),
                       onClose: () => setState(() => _quickEditItem = null),
                       onPrev: idx > 0 ? () => _navigateQuickEdit(-1) : null,
                       onNext: idx >= 0 && idx < _resultsItems.length - 1
@@ -4590,7 +4913,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Массовые действия (показываются только при выделении строк)
-        if (_selectedRowIds.isNotEmpty) ...[
+        if (!_pulseOnly && _selectedRowIds.isNotEmpty) ...[
           IosGlassCard(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             tintColor: AppTheme.accent(context),
@@ -4640,14 +4963,26 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
             padding: EdgeInsets.all(32),
             child: Center(child: CircularProgressIndicator()),
           )
+        else if (_resultsListError != null)
+          TextButton.icon(
+            onPressed: _loadResultsItems,
+            icon: const Icon(Icons.refresh),
+            label: Text(
+              'Не удалось получить ${_pulseOnly ? 'подсказки' : 'строки таблицы'}. '
+              '$_resultsListError Повторить',
+            ),
+          )
         else if (_resultsItems.isEmpty)
           IosGlassCard(
             padding: const EdgeInsets.all(28),
             child: Center(
               child: Text(
-                _resultsFilter == 'DISPUTED'
-                    ? 'В списке «Нужно проверить» нет оставшихся адресов'
-                    : 'Ничего не найдено по текущему фильтру',
+                switch (_resultsFilter) {
+                  _pulseFilter when _resultsQuery.isEmpty =>
+                    'Нет подсказок Pulse AI, ожидающих подтверждения',
+                  'DISPUTED' => 'В списке «Нужно проверить» нет оставшихся адресов',
+                  _ => 'Ничего не найдено по текущему фильтру',
+                },
                 style: TextStyle(
                   fontSize: 14,
                   color: Theme.of(context).colorScheme.onSurface.withAlpha(165),
@@ -4665,23 +5000,26 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                   child: Row(
                     children: [
-                      Checkbox(
-                        visualDensity: VisualDensity.compact,
-                        value: allVisibleSelected,
-                        onChanged: (checked) {
-                          setState(() {
-                            if (checked == true) {
-                              _selectedRowIds.addAll(allVisibleIds);
-                            } else {
-                              _selectedRowIds.removeAll(allVisibleIds);
-                            }
-                          });
-                        },
-                      ),
+                      if (!_pulseOnly)
+                        Checkbox(
+                          visualDensity: VisualDensity.compact,
+                          value: allVisibleSelected,
+                          onChanged: (checked) {
+                            setState(() {
+                              if (checked == true) {
+                                _selectedRowIds.addAll(allVisibleIds);
+                              } else {
+                                _selectedRowIds.removeAll(allVisibleIds);
+                              }
+                            });
+                          },
+                        ),
                       const SizedBox(width: 4),
                       Expanded(
                         child: Text(
-                          'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
+                          _pulseOnly
+                              ? 'Показано ${_resultsItems.length} из $_resultsTotal. Подтвердите каждую привязку отдельно.'
+                              : 'Показано ${_resultsItems.length} из $_resultsTotal · клик по строке открывает правку',
                           style: TextStyle(
                             fontSize: 12,
                             color: Theme.of(context)
@@ -4698,6 +5036,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 for (int i = 0; i < _resultsItems.length; i++) ...[
                   ResultsRowTile(
                     item: _resultsItems[i],
+                    showSelection: !_pulseOnly,
                     selected: _selectedRowIds.contains(_resultsItems[i].rowIndex),
                     activeInDrawer:
                         _quickEditItem?.rowIndex == _resultsItems[i].rowIndex,
@@ -4711,8 +5050,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       });
                     },
                     onOpenEdit: () => _openQuickEdit(_resultsItems[i]),
+                    onAcceptPulse: _pulseActionFor(_resultsItems[i]),
                     onQuickAcceptTop1:
-                        _resultsItems[i].effectiveStatus == 'DISPUTED' &&
+                        !_pulseOnly &&
+                                _resultsItems[i].effectiveStatus == 'DISPUTED' &&
                                 _resultsItems[i].topCandidates.isNotEmpty
                             ? () => _handleQuickEditSave(
                                   item: _resultsItems[i],
@@ -4791,6 +5132,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       onNotFound: () => _submitDecision(item: current, action: 'not_found'),
       onSkip: () => _submitDecision(item: current, action: 'skip'),
       onOpenManualEdit: () => _openQuickEdit(current),
+      onAcceptPulse: _pulseActionFor(current),
     );
   }
 

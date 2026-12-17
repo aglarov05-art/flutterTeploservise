@@ -413,7 +413,7 @@ void main() {
 
       await tester.pumpWidget(buildSettingsApp());
       await tester.pumpAndSettle();
-      for (final query in ['WhatsApp', 'ватсап', 'вацап', 'ответы', 'инциденты']) {
+      for (final query in ['Pulse AI', 'WhatsApp', 'ватсап', 'вацап', 'ответы', 'инциденты']) {
         await tester.enterText(find.byType(TextField), query);
         await tester.pumpAndSettle();
         expect(find.text('Ответы с ИИ', findRichText: true), findsWidgets, reason: query);

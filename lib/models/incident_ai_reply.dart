@@ -1,17 +1,19 @@
 import 'package:uuid/uuid.dart';
 
+import '../utils/pulse_ai.dart';
+
 enum IncidentAiEngine {
+  browser('google_chromium', pulseAiName),
   auto('auto', 'Авто'),
   gemini('gemini_api', 'Gemini 3.8'),
   gigaChat('gigachat', 'GigaChat'),
-  groq('groq', 'Groq'),
-  browser('google_chromium', 'Браузер Google');
+  groq('groq', 'Groq');
 
   const IncidentAiEngine(this.id, this.title);
   final String id;
   final String title;
 
-  static const engines = [gemini, gigaChat, groq, browser];
+  static const engines = [browser, gemini, gigaChat, groq];
 
   static IncidentAiEngine? parse(Object? value) =>
       values.where((engine) => engine.id == value).firstOrNull;
@@ -39,12 +41,15 @@ class IncidentAiAvailability {
   final String model;
   final String? reason;
 
-  factory IncidentAiAvailability.fromJson(Map json) => IncidentAiAvailability(
-    label: (json['label'] as String?)?.trim() ?? '',
-    available: json['available'] == true,
-    model: (json['model'] as String?)?.trim() ?? '',
-    reason: (json['reason'] as String?)?.trim(),
-  );
+  factory IncidentAiAvailability.fromJson(Map json) {
+    final pulse = json['id'] == IncidentAiEngine.browser.id;
+    return IncidentAiAvailability(
+      label: pulse ? pulseAiName : (json['label'] as String?)?.trim() ?? '',
+      available: json['available'] == true,
+      model: pulse ? '' : (json['model'] as String?)?.trim() ?? '',
+      reason: pulseAiStatus(json['reason'] as String?),
+    );
+  }
 }
 
 class IncidentAiSettings {
@@ -134,6 +139,15 @@ class IncidentAiSettings {
   Iterable<IncidentAiEngine> get autoCandidates =>
       fallbackOrder.where(available).take(2);
 
+  // Настройка организации остаётся неизменной. Личный выбор применяется
+  // только к новым черновикам и только при разрешённой смене сервиса.
+  IncidentAiEngine initialEngine([IncidentAiEngine? preferred]) {
+    if (!allowUserOverride) return defaultProvider;
+    if (preferred != null && available(preferred)) return preferred;
+    if (available(IncidentAiEngine.browser)) return IncidentAiEngine.browser;
+    return defaultProvider;
+  }
+
   bool usesBrowser(IncidentAiEngine engine) =>
       engine == IncidentAiEngine.browser ||
       (engine == IncidentAiEngine.auto &&
@@ -212,6 +226,7 @@ class IncidentAiLetterVersion {
       currentLetterText = json['current_letter_text'] as String?,
       warnings = (json['warnings'] as List? ?? [])
           .whereType<String>()
+          .map(pulseAiMessage)
           .toList() {
     if (text.trim().isEmpty) throw const FormatException();
   }
@@ -282,6 +297,7 @@ class IncidentAiDraft {
       piiMaskedCount = json['pii_masked_count'] as int? ?? 0,
       warnings = (json['warnings'] as List? ?? [])
           .whereType<String>()
+          .map(pulseAiMessage)
           .toList() {
     if (text.isEmpty) throw const FormatException();
   }
@@ -290,7 +306,7 @@ class IncidentAiDraft {
 
   String providerLabel(IncidentAiSettings settings) {
     final engine = IncidentAiEngine.parse(providerUsed);
-    if (engine == null) return providerUsed;
+    if (engine == null) return pulseAiMessage(providerUsed);
     final label = settings.providers[engine]?.label;
     return label != null && label.isNotEmpty
         ? label

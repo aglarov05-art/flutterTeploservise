@@ -34,6 +34,9 @@ final _consumption = RegExp(
   r'расход|потреб|гкал|теплоэнерг|(?:рост|вырос|увелич)\S*\s+тепл[ао](?![а-я])|'
   r'тепл[ао]\s+(?:вырос|увелич)',
 );
+final _usageTotal = RegExp(
+  r'\s+(?:расход|объем|итог\s+по\s+(?:расходу|потреблению|(?:всем\s+)?домам))(?![а-я])',
+);
 final _heat = RegExp(r'тепл|отоплен|гкал');
 final _resources = RegExp(r'газ|топлив|затрат|ресурс|себестоимост');
 final _appeals = RegExp(r'обращен|жалоб|заяв(?:ок|к)');
@@ -235,6 +238,11 @@ String? _classify(String text, bool maintenance) {
   for (final match in _words.allMatches(text)) {
     final word = match[0]!;
     if (word.length < 3) continue;
+    // В «общий расход» слово «общий» обозначает сумму. Оставляем
+    // остальные признаки, включая явно запрошенную сводку руководителя.
+    if (word == 'общий' && _usageTotal.matchAsPrefix(text, match.end) != null) {
+      continue;
+    }
     final prefix = word.substring(0, min(word.length, _prefix));
     final stem = _shortStems.where(word.startsWith).firstOrNull;
     final key =

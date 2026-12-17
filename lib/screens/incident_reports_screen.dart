@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart' show Intl;
 
 import '../database/offline_identity.dart';
+import '../models/ai_report.dart';
 import '../models/api_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/permission_key.dart';
@@ -431,9 +432,14 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     final start = range.start;
     final end = range.end;
     final month = _isFullMonth(range);
+    DateTime day(DateTime d) => DateTime.utc(d.year, d.month, d.day);
     await showAiReport(
       context,
       kind: month ? 'month' : 'period',
+      // Pulse accepts at most 731 days between the range boundaries.
+      assistant: day(end).difference(day(start)).inDays <= 731
+          ? AssistantTask.standardReport
+          : null,
       dateFrom: start.toIso8601String().substring(0, 10),
       dateTo: month ? null : end.toIso8601String().substring(0, 10),
       status: _statusFilter,
@@ -753,7 +759,12 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
       );
 
   Future<void> _aiShift(String date) {
-    return showAiReport(context, kind: 'shift', dateFrom: date);
+    return showAiReport(
+      context,
+      kind: 'shift',
+      dateFrom: date,
+      assistant: AssistantTask.standardReport,
+    );
   }
 
   // В карточках доступны только последние 14 смен.

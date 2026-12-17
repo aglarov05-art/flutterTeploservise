@@ -98,18 +98,18 @@ class _GoogleVerificationPaneState extends State<GoogleVerificationPane> {
         Semantics(
           header: true,
           liveRegion: true,
-          child: Text('Проверка Google', style: text.titleMedium),
+          child: Text('Проверка Pulse AI', style: text.titleMedium),
         ),
         const SizedBox(height: 4),
         Text(
           'Выполните задание на изображении. Время ограничено. '
-          'Вход в аккаунт Google не требуется.',
+          'Входить в аккаунт не нужно.',
           style: text.bodySmall,
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 12),
         if (_failed)
-          const Text('Не удалось показать задание Google.')
+          const Text('Не удалось показать задание для проверки.')
         else
           Center(
             child: ConstrainedBox(

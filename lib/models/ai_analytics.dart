@@ -1,3 +1,4 @@
+import '../utils/pulse_ai.dart';
 import 'organization_models.dart';
 
 /// Метаданные выдаёт сервер с учётом прав текущей организации.
@@ -46,7 +47,7 @@ class HouseCoordinatesJob {
       saved = data['saved'] as int,
       skipped = data['skipped'] as int,
       errors = data['errors'] as int,
-      message = data['message'] as String?,
+      message = pulseAiStatus(data['message'] as String?),
       lastSaved = switch (data['last_saved']) {
         {
           'name': String name,
@@ -62,7 +63,10 @@ class HouseCoordinatesJob {
       },
       issues = [
         for (final item in data['issues'] as List)
-          (name: item['name'] as String, reason: item['reason'] as String),
+          (
+            name: item['name'] as String,
+            reason: pulseAiMessage(item['reason'] as String),
+          ),
       ] {
     if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id) ||
         processed > total ||

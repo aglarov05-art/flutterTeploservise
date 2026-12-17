@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/incident_ai_reply.dart';
+import '../utils/pulse_ai.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'retry_interceptor.dart';
@@ -319,8 +320,8 @@ class IncidentAiReplyService {
     final response = await _dio.post<Map<String, dynamic>>(
       '$_coordinates/intent',
       data: {'question': text},
-      // Очередь Pulse допускает ожидание до 20 с перед запросом в Chromium (до 60 с).
-      options: _options()..receiveTimeout = const Duration(seconds: 90),
+      // 90 с в очереди, до 60 с в Chromium и 15 с на передачу и проверку прав.
+      options: _options()..receiveTimeout = const Duration(seconds: 165),
       cancelToken: token,
     );
     return switch (response.data?['intent']) {
@@ -527,7 +528,7 @@ class IncidentAiReplyService {
     if (detail is String &&
         detail.trim().isNotEmpty &&
         !detail.startsWith('permission_denied')) {
-      return detail.trim();
+      return pulseAiMessage(detail.trim());
     }
     if (code == 'permission_denied' || response?.statusCode == 403) {
       return 'Недостаточно прав для этого действия.';

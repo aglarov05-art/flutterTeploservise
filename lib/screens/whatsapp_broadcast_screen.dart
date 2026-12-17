@@ -19,6 +19,7 @@ import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/money_format.dart';
 import '../utils/network_errors.dart';
+import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
@@ -437,13 +438,13 @@ class _WhatsappBroadcastScreenState
           content: const Text(
             'Pulse AI отвечает на свободные вопросы в активных личных чатах. '
             'Только на новые сообщения после включения.\n\n'
-            'Сервер делает два запроса в Google через Chromium. Для контекста '
+            'Для подготовки ответа Pulse AI отправляет два запроса во внешний сервис. Для контекста '
             'используются последние реплики, тема обращения и справочные данные УК. '
             'Маскировка может пропустить личные данные в тексте.\n\n'
             'ИИ не должен раскрывать в ответе суммы, номера счетов или личные данные. '
             'Ответ уйдёт автоматически без проверки оператором. ИИ может ошибаться. '
             'При сбое ответит встроенный бот. Ручные черновики работают отдельно.\n\n'
-            'Нужно разрешение на передачу переписки в Google и автоматическую отправку.',
+            'Нужно разрешение на передачу переписки во внешний сервис и автоматическую отправку ответов.',
           ),
           actions: [
             TextButton(
@@ -486,7 +487,7 @@ class _WhatsappBroadcastScreenState
       if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
       unawaited(_loadBotSummarySilent());
       _toast(
-        _formatWaNetworkError(e, prefix: 'Не удалось изменить автоответы Pulse AI'),
+        pulseAiMessage(_formatWaNetworkError(e, prefix: 'Не удалось изменить автоответы Pulse AI')),
         AppTheme.red(context),
       );
     } finally {
@@ -4154,7 +4155,7 @@ class _WhatsappBroadcastScreenState
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            _formatWaNetworkError(e, prefix: 'Не удалось обновить группу'),
+            pulseAiMessage(_formatWaNetworkError(e, prefix: 'Не удалось обновить группу')),
           ),
           backgroundColor: AppTheme.red(context),
         ),
@@ -4206,7 +4207,7 @@ class _WhatsappBroadcastScreenState
     final allItems = page?.items ?? const <WhatsappGroupChatItem>[];
     final hasPulse = allItems.any((g) => g.pulseHourlyEnabled != null);
     final defaultHint = allItems.any((g) => g.pulseHourlyAutomatic != null)
-        ? 'При мониторинге Pulse AI включён по умолчанию, если бот работает и доступен Chromium. '
+        ? 'При мониторинге автоответы включены по умолчанию, если бот работает и доступен Pulse AI. '
         : '';
     final canTogglePulse = canCreate && hasPulse && !ref.watch(isOfflineProvider);
     final pulseCount = allItems.where((g) => g.monitoringEnabled && g.pulseHourlyEnabled == true).length;
@@ -4645,12 +4646,10 @@ class _WhatsappBroadcastScreenState
         !_togglingBot && !_togglingPulseDm && !ref.watch(isOfflineProvider);
     final dmHint = sum.pulseDmAutomatic == false && sum.pulseDmEnabled == false
         ? 'Выключено вручную. Автоматически не включится.'
-        : 'Автоответы включены по умолчанию, если бот работает и доступен Chromium.';
+        : 'Автоответы включены по умолчанию, если бот работает и доступен Pulse AI.';
     final dmReason = sum.pulseDmStatusText ?? '';
     final dmStatus = switch (sum) {
       WhatsappBotSummary(pulseDmWaiting: true, botEnabled: false) => 'Авто · бот на паузе',
-      WhatsappBotSummary(pulseDmWaiting: true) when dmReason.contains('Chromium') =>
-        'Авто · ожидает Chromium',
       WhatsappBotSummary(pulseDmWaiting: true) =>
         dmReason.isEmpty ? 'Авто · ожидает запуска' : 'Авто · $dmReason',
       _ when dmReason.isNotEmpty => dmReason,
@@ -4741,7 +4740,7 @@ class _WhatsappBroadcastScreenState
                       child: const Text('Отключить автозапуск Pulse AI'),
                     ),
                   Text(
-                    '$dmHint В режиме Pulse AI свободные вопросы обрабатываются через Google. '
+                    '$dmHint Для ответов на свободные вопросы Pulse AI использует внешний сервис. '
                     'Ручные черновики работают отдельно.',
                     style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
                   ),

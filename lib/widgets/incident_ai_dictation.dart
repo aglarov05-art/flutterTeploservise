@@ -418,7 +418,7 @@ class _IncidentAiDictationState extends ConsumerState<IncidentAiDictation> {
           const SizedBox(height: 6),
           Text(
             'Речь распознаёт служба ${AppPlatform.isWeb ? 'браузера' : 'устройства'}, в том числе через интернет. '
-            'Не диктуйте личные данные. Сервер сохраняет историю и маскирует данные перед передачей текста в Google.',
+            'Не диктуйте личные данные. Сервер сохраняет историю и маскирует данные перед передачей текста внешнему сервису.',
             style: theme.textTheme.bodySmall,
           ),
           const SizedBox(height: 12),

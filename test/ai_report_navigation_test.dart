@@ -11,6 +11,8 @@ import 'package:teploservice_flutter/services/incident_report_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 
+const _assistant = {'format': 'report', 'question': ''};
+
 Future<List<RequestOptions>> _open(
   WidgetTester tester,
   Widget screen, {
@@ -43,6 +45,7 @@ Future<List<RequestOptions>> _open(
           requests.add(options);
           data = {
             'title': 'Предпросмотр',
+            'assistant': ?options.data['assistant'],
             'period': 'Выбранный период',
             'metrics': {'Всего': '5'},
             'notes': [],
@@ -115,7 +118,8 @@ void main() {
         final request = requests.single;
         expect(request.method, 'POST');
         expect(request.path, '/ai-reports/$kind/preview');
-        expect(request.data, body);
+        expect(request.data, {...body, 'assistant': _assistant});
+        expect(find.text('Отправить в Pulse AI'), findsOneWidget);
         requests.clear();
         await tester.binding.handlePopRoute();
         await tester.pumpAndSettle();
@@ -161,7 +165,11 @@ void main() {
       Navigator.pop(tester.element(calendar), DateTime(2024, 12, 31));
       await tester.pumpAndSettle();
       expect(requests.single.path, '/ai-reports/shift/preview');
-      expect(requests.single.data, {'date_from': '2024-12-31'});
+      expect(find.text('Отправить в Pulse AI'), findsOneWidget);
+      expect(requests.single.data, {
+        'assistant': _assistant,
+        'date_from': '2024-12-31',
+      });
       expect(tester.takeException(), isNull);
     },
   );
@@ -184,7 +192,9 @@ void main() {
     await _tap(tester, 'Диапазон');
     await _tap(tester, 'ИИ-аналитика долгов');
     expect(requests.single.path, '/ai-reports/debt/preview');
+    expect(find.text('Отправить в Pulse AI'), findsOneWidget);
     expect(requests.single.data, {
+      'assistant': _assistant,
       'date_from': '2025-01-01',
       'date_to': '2025-12-01',
       'location_id': 42,
@@ -193,32 +203,55 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Поддерживаются диапазон больше года и отдельный месяц', (
+    tester,
+  ) async {
+    final requests = await _open(
+      tester,
+      const ReportsScreen(),
+      size: const Size(900, 600),
+      firstPeriod: '2024-12-01',
+    );
+    await _tap(tester, 'Диапазон');
+    await _tap(tester, 'ИИ-аналитика долгов');
+    expect(find.text('Отправить в Pulse AI'), findsOneWidget);
+    expect(requests.single.data, {
+      'assistant': _assistant,
+      'date_from': '2024-12-01',
+      'date_to': '2025-12-01',
+      'off_balance': 'exclude',
+    });
+    requests.clear();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Один месяц');
+    await _tap(tester, 'ИИ-аналитика долгов');
+    expect(find.text('Отправить в Pulse AI'), findsOneWidget);
+    expect(requests.single.data, {
+      'assistant': _assistant,
+      'date_from': '2025-12-01',
+      'date_to': '2025-12-01',
+      'off_balance': 'exclude',
+    });
+  });
+
   testWidgets(
-    'Поддерживаются диапазон больше года и отдельный месяц',
+    'Длинный период за пределами Pulse сохраняет режим обычного отчёта',
     (tester) async {
       final requests = await _open(
         tester,
         const ReportsScreen(),
         size: const Size(900, 600),
-        firstPeriod: '2024-12-01',
+        firstPeriod: '2023-12-01',
       );
       await _tap(tester, 'Диапазон');
       await _tap(tester, 'ИИ-аналитика долгов');
       expect(requests.single.data, {
-        'date_from': '2024-12-01',
+        'date_from': '2023-12-01',
         'date_to': '2025-12-01',
         'off_balance': 'exclude',
       });
-      requests.clear();
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      await _tap(tester, 'Один месяц');
-      await _tap(tester, 'ИИ-аналитика долгов');
-      expect(requests.single.data, {
-        'date_from': '2025-12-01',
-        'date_to': '2025-12-01',
-        'off_balance': 'exclude',
-      });
+      expect(find.text('Сформировать отчёт'), findsOneWidget);
     },
   );
 }

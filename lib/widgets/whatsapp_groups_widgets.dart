@@ -8,6 +8,7 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/whatsapp_broadcast_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
 
@@ -22,9 +23,9 @@ Future<bool?> confirmWhatsappGroupPulse(
   bool startingMonitoring = false,
 }) {
   final notice = startingMonitoring
-      ? 'Pulse AI начнёт отвечать автоматически, когда бот работает и доступен Chromium. '
-          'Выбор «Только мониторинг» отключит ответы через Google даже после '
-          'восстановления браузера.\n\n'
+      ? 'Автоответы начнут работать, когда бот включён и доступен Pulse AI. '
+          'Если выбрать «Только мониторинг», ответы Pulse AI останутся выключенными '
+          'и после восстановления сервиса.\n\n'
       : '';
   return showDialog<bool>(
     context: context,
@@ -38,14 +39,14 @@ Future<bool?> confirmWhatsappGroupPulse(
         'На @упоминание бота или прямой вопрос бот отвечает '
         'сразу. Для остальных вопросов бот автоматически публикует один общий '
         'ответ раз в час.\n\n'
-        'Google получает сообщения с условными номерами, без имён и телефонов. '
+        'Pulse AI передаёт во внешний сервис сообщения с условными номерами, без имён и телефонов. '
         'Маскировка может пропустить личные данные. Сервер заменяет номера на '
         '@упоминания в WhatsApp. Участники группы могут увидеть телефоны друг '
         'друга. Строки с неподтверждённым адресатом или небезопасным ответом '
         'пропускаются.\n\n'
         'Публикация автоматическая, без проверки сотрудником. ИИ может ошибаться. '
         'Модерация, инциденты и срочные обращения идут отдельно.\n\n'
-        'Нужно разрешение на передачу переписки в Google и автопубликацию.',
+        'Нужно разрешение на передачу переписки во внешний сервис и автопубликацию.',
       ),
       actions: [
         TextButton(
@@ -98,8 +99,8 @@ class WhatsappGroupPulseStatus extends StatelessWidget {
       'dry_run' => 'Тестовый режим без отправки',
       'bot_paused' => 'Бот на паузе',
       'no_access' => 'Нет прав',
-      'browser_off' when g.pulseHourlyWaiting => 'ожидает Chromium',
-      'browser_off' => 'Chromium недоступен',
+      'browser_off' when g.pulseHourlyWaiting => 'ожидает Pulse AI',
+      'browser_off' => 'Недоступен',
       'collecting' => 'Работает · сбор сообщений за час',
       'due' => 'Час завершён, ожидается обработка',
       'processing' => 'Подготовка ответа',
@@ -122,7 +123,7 @@ class WhatsappGroupPulseStatus extends StatelessWidget {
     final count = g.pulseHourlyPendingCount;
     final details = [
       if (g.pulseHourlyAutomatic == true)
-        'Автоматический режим. Нужны мониторинг, работающий бот и доступный Chromium.'
+        'Для автоответов нужны мониторинг, работающий бот и доступ к Pulse AI.'
       else if (g.pulseHourlyAutomatic == false && g.pulseHourlyEnabled == false)
         'Выключено вручную. Автоматически не включится.',
       if (explanation.isNotEmpty) explanation,
@@ -333,7 +334,7 @@ class _WhatsappGroupSettingsSheetState
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Не удалось сохранить настройки: $e';
+        _error = 'Не удалось сохранить настройки: ${pulseAiMessage(e.toString())}';
       });
     }
   }
@@ -536,7 +537,7 @@ class _WhatsappGroupSettingsSheetState
                                   !_monitoringEnabled
                                       ? 'Сначала включите мониторинг группы 24/7.'
                                       : _pulseAutomatic
-                                          ? 'Автоматически при работающем боте и доступном Chromium.'
+                                          ? 'Автоматически, когда бот включён и доступен Pulse AI.'
                                           : 'Настройка действует только для этой группы.',
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
