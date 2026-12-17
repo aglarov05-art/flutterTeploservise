@@ -1,6 +1,6 @@
 [Setup]
 AppName=Pulse
-AppVersion=5.1.9
+AppVersion=5.1.10
 DefaultDirName={autopf}\Pulse
 DefaultGroupName=Pulse
 OutputDir=installer

@@ -2,7 +2,7 @@ name: teploservice_flutter
 description: "A new Flutter project."
 publish_to: 'none'
 
-version: 5.1.9+5001009
+version: 5.1.10+5001010
 
 environment:
   sdk: ^3.11.0
@@ -110,7 +110,7 @@ msix_config:
   publisher_display_name: "ShAglarov"
   identity_name: "ShAglarov.Pulse"
   publisher: "CN=7256F9B6-2A6A-4C62-AEFE-DDE0611409E3"
-  msix_version: "5.1.9.0"
+  msix_version: "5.1.10.0"
   logo_path: "assets/icon/app_icon.png"
   capabilities: "internetClient, pushNotification, microphone" # pushNotification is critical
   store: true
