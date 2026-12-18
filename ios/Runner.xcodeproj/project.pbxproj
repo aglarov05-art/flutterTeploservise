@@ -290,7 +290,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin";
+			shellScript = "set -e\n/bin/sh \"$FLUTTER_ROOT/packages/flutter_tools/bin/xcode_backend.sh\" embed_and_thin\nif [ \"${CODE_SIGNING_ALLOWED:-YES}\" != \"NO\" ] && [ -n \"${EXPANDED_CODE_SIGN_IDENTITY:-}\" ] && [ \"$EXPANDED_CODE_SIGN_IDENTITY\" != \"-\" ]; then\n  for fw in \"${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}\"/*.framework; do\n    [ -d \"$fw\" ] || continue\n    case \"$(basename \"$fw\")\" in\n      App.framework|Flutter.framework) continue ;;\n    esac\n    /usr/bin/codesign --force --sign \"$EXPANDED_CODE_SIGN_IDENTITY\" --preserve-metadata=identifier -- \"$fw\"\n  done\n  rm -rf \"${TARGET_BUILD_DIR}/${WRAPPER_NAME}/_CodeSignature\"\nfi\n";
 		};
 		4A9841EC7E1555422D708D1E /* [CP] Check Pods Manifest.lock */ = {
 			isa = PBXShellScriptBuildPhase;
