@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:drift/native.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -1081,6 +1082,93 @@ void main() {
         expect(captured!.savedSegment.material, PipeMaterial.steelWelded);
         expect(captured!.savedSegment.insulationType, InsulationType.ppuPe);
         expect(captured!.savedSegment.manualLengthM, 152.0);
+      },
+    );
+
+    testWidgets(
+      'PipeSegmentSheet: быстрый выбор типовой трубы прокручивается мышкой (drag) и колёсиком',
+      (tester) async {
+        tester.view.physicalSize = const Size(520, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const draft = PipeSegmentModel(
+          localUuid: 'seg-preset-mouse-scroll',
+          startNodeLocalUuid: 'n1',
+          endNodeLocalUuid: 'n2',
+          coordinates: [LatLng(42.9800, 47.5000), LatLng(42.98135, 47.5000)],
+          calculatedLengthM: 150.0,
+          isDraft: true,
+        );
+
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: PipeSegmentSheet(
+                  segment: draft,
+                  canWrite: true,
+                  isNewSegment: true,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final presetsFinder = find.byKey(const ValueKey('pipe_sheet_quick_presets'));
+        final presetsWidget = tester.widget<SingleChildScrollView>(presetsFinder);
+        final ctrl = presetsWidget.controller!;
+        expect(ctrl.position.maxScrollExtent, greaterThan(50));
+        expect(ctrl.offset, 0.0);
+
+        final presetsCenter = tester.getCenter(presetsFinder);
+
+        // 1. Прокрутка удержанием левой кнопки мыши (drag)
+        final mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          buttons: kPrimaryMouseButton,
+        );
+        await mouse.addPointer(location: presetsCenter);
+        await tester.pump();
+        await mouse.down(presetsCenter);
+        await tester.pump();
+        for (var i = 0; i < 6; i++) {
+          await mouse.moveBy(const Offset(-25, 0));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await mouse.up();
+        await tester.pumpAndSettle();
+        final afterDrag = ctrl.offset;
+        expect(afterDrag, greaterThan(40));
+
+        // 2. Прокрутка вертикальным колёсиком мыши → сдвигается горизонтальная лента,
+        //    а родительский вертикальный ListView шторки не уезжает вниз.
+        final parentScrollable = tester.state<ScrollableState>(
+          find.ancestor(of: presetsFinder, matching: find.byType(Scrollable)).first,
+        );
+        expect(parentScrollable.position.pixels, 0.0);
+
+        final wheel = TestPointer(2, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(wheel.hover(presetsCenter));
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, 160)));
+        await tester.pumpAndSettle();
+        final afterWheelDown = ctrl.offset;
+        expect(afterWheelDown, greaterThan(afterDrag));
+        expect(parentScrollable.position.pixels, 0.0);
+
+        // Колёсико вверх возвращает ленту влево
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, -100)));
+        await tester.pumpAndSettle();
+        expect(ctrl.offset, lessThan(afterWheelDown));
+
+        // Докручиваем колёсиком до правого края и кликаем по последнему шаблону «ГВС Ду80 ППУ-ОЦ»
+        await tester.sendEventToBinding(wheel.scroll(const Offset(0, 1200)));
+        await tester.pumpAndSettle();
+        expect(ctrl.offset, closeTo(ctrl.position.maxScrollExtent, 1.0));
+        await tester.tap(find.byKey(const ValueKey('preset_dhw_80')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Готово: Ду80 • ППУ-ОЦ'), findsOneWidget);
       },
     );
 

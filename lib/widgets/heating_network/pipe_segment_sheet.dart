@@ -7,6 +7,7 @@
 ///    раскопки, баланс, фото шурфов/вскрытий и история порывов за 3 года).
 library;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1397,11 +1398,13 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                     // Готовые типовые шаблоны труб РСО (заполнение в 1 нажатие без ручного перебора!)
                     if (widget.canWrite) ...[
                       const _SectionTitle('Быстрый выбор типовой трубы (1 нажатие)'),
-                      SingleChildScrollView(
-                        key: const ValueKey('pipe_sheet_quick_presets'),
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
+                      _HorizontalMouseScroll(
+                        builder: (context, scrollController) => SingleChildScrollView(
+                          key: const ValueKey('pipe_sheet_quick_presets'),
+                          controller: scrollController,
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
                             _QuickSegmentPresetChip(
                               key: const ValueKey('preset_trunk_200'),
                               label: 'Магистраль Ду200 ППУ-ПЭ',
@@ -1490,6 +1493,7 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                             ),
                           ],
                         ),
+                      ),
                       ),
                       const SizedBox(height: 10),
                     ],
@@ -2323,28 +2327,31 @@ class _PipeSegmentSheetState extends ConsumerState<PipeSegmentSheet>
                         else if (_photos.isNotEmpty)
                           SizedBox(
                             height: 86,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: _photos.length,
-                              separatorBuilder: (_, _) => const SizedBox(width: 8),
-                              itemBuilder: (ctx, i) {
-                                final ph = _photos[i];
-                                return ClipRRect(
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: Image.network(
-                                    ph.thumbnailUrl ?? ph.url,
-                                    width: 86,
-                                    height: 86,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => Container(
+                            child: _HorizontalMouseScroll(
+                              builder: (context, scrollController) => ListView.separated(
+                                controller: scrollController,
+                                scrollDirection: Axis.horizontal,
+                                itemCount: _photos.length,
+                                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                                itemBuilder: (ctx, i) {
+                                  final ph = _photos[i];
+                                  return ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Image.network(
+                                      ph.thumbnailUrl ?? ph.url,
                                       width: 86,
                                       height: 86,
-                                      color: Colors.grey.shade300,
-                                      child: const Icon(Icons.broken_image_outlined),
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) => Container(
+                                        width: 86,
+                                        height: 86,
+                                        color: Colors.grey.shade300,
+                                        child: const Icon(Icons.broken_image_outlined),
+                                      ),
                                     ),
-                                  ),
-                                );
-                              },
+                                  );
+                                },
+                              ),
                             ),
                           ),
                       ],
@@ -2612,6 +2619,66 @@ class _SectionTitle extends StatelessWidget {
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _HorizontalMouseScroll extends StatefulWidget {
+  final Widget Function(BuildContext context, ScrollController controller) builder;
+
+  const _HorizontalMouseScroll({required this.builder});
+
+  @override
+  State<_HorizontalMouseScroll> createState() => _HorizontalMouseScrollState();
+}
+
+class _HorizontalMouseScrollState extends State<_HorizontalMouseScroll> {
+  static const _dragDevices = <PointerDeviceKind>{
+    PointerDeviceKind.touch,
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+  };
+
+  final ScrollController _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_controller.hasClients) return;
+    // Горизонтальный свайп трекпадом / Shift+колесо (dx != 0) уже обрабатывает
+    // внутренний горизонтальный Scrollable.
+    if (event.scrollDelta.dx != 0) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
+    final pos = _controller.position;
+    if (pos.maxScrollExtent <= pos.minScrollExtent) return;
+    final preview = (pos.pixels + dy).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((preview - pos.pixels).abs() < 0.5) return;
+
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      if (!mounted || !_controller.hasClients) return;
+      final current = _controller.position;
+      final next = (current.pixels + dy).clamp(current.minScrollExtent, current.maxScrollExtent);
+      if ((next - current.pixels).abs() >= 0.5) {
+        _controller.jumpTo(next);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      onPointerSignal: _onPointerSignal,
+      child: ScrollConfiguration(
+        behavior: ScrollConfiguration.of(context).copyWith(dragDevices: _dragDevices),
+        child: widget.builder(context, _controller),
       ),
     );
   }
