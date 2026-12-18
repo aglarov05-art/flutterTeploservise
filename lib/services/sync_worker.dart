@@ -88,6 +88,7 @@ class SyncWorker {
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
+  final DateTime Function() _now;
 
   /// Не сетевая ошибка (500, сбой разбора), повторяющаяся раз за разом, —
   /// после стольких попыток изменение уходит в 'failed', а не крутится
@@ -125,6 +126,7 @@ class SyncWorker {
     required Dio dio,
     required bool Function() isServerUnreachable,
     Future<bool> Function()? probeServer,
+    DateTime Function() now = DateTime.now,
   })  : _repository = repository,
         _incidentService = incidentService,
         _boilerHouseService = boilerHouseService,
@@ -135,7 +137,8 @@ class SyncWorker {
         _equipmentService = equipmentService,
         _cacheStore = cacheStore,
         _dio = dio,
-        _isServerUnreachable = isServerUnreachable;
+        _isServerUnreachable = isServerUnreachable,
+        _now = now;
 
   Stream<SyncActivity> get activity => _activityController.stream;
 
@@ -211,7 +214,7 @@ class SyncWorker {
       if (_disposed) return 0;
       do {
         _rerunRequested = false;
-        final now = DateTime.now();
+        final now = _now();
         final due = (await _repository.getPendingChanges())
             .where((c) => ignoreSchedule || _isDue(c, now))
             .toList();
@@ -313,7 +316,7 @@ class SyncWorker {
   }
 
   Future<_Outcome> _processChange(PendingChangeDb change) async {
-    final attemptAt = DateTime.now();
+    final attemptAt = _now();
     try {
       if (change.entityType != 'heating_network_batch') {
         await _repository.updatePendingStatus(change.id, 'syncing', attemptedAt: attemptAt);

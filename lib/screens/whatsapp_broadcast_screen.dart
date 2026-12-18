@@ -6651,13 +6651,12 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   late final TextEditingController _greetingCtrl;
 
   static const String _defaultCollectDossierTemplate =
-      'В рамках планового обновления реестра собственников и сверки лицевых счетов '
-      'в системе ГИС ЖКХ просим уточнить недостающие данные по вашей квартире '
-      '({{address_with_apt}}, Л/С *{{account_number}}*):\n'
-      '{{missing_dossier_fields}}\n\n'
-      'Можно написать прямо сюда в ответ одним или несколькими сообщениями — '
-      'мы сразу внесём данные в карточку вашего лицевого счёта.\n'
-      'С уважением,\n*{{org_name}}*';
+      'Управляющая компания проводит плановую сверку данных лицевых счетов. '
+      'Для сверки сведений обратитесь лично в офис управляющей компании. '
+      'Пожалуйста, не отправляйте документы и персональные данные в этот чат.';
+  static const String _collectDossierGreeting =
+      'Здравствуйте! Это управляющая компания. '
+      'Подскажите, вы собственник помещения, по которому мы с вами связываемся?';
 
   static const List<(String, String)> _collectFieldOptions = <(String, String)>[
     ('birth_date', 'Дата рождения'),
@@ -6857,14 +6856,18 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
   void _switchPurpose(String nextPurpose) {
     if (_campaignPurpose == nextPurpose) return;
     setState(() {
+      final wasCollecting = _campaignPurpose == 'collect_dossier';
       _campaignPurpose = nextPurpose;
       if (nextPurpose == 'collect_dossier') {
+        _greetingCtrl.text = _collectDossierGreeting;
         _titleCtrl.text = 'Актуализация данных лицевых счетов';
         _msgCtrl.text = _defaultCollectDossierTemplate;
       } else if (nextPurpose == 'announcement') {
+        if (wasCollecting) _greetingCtrl.text = _defaultGreeting;
         _titleCtrl.text = 'Информационное объявление';
         _msgCtrl.text = _templates.last.$2;
       } else {
+        if (wasCollecting) _greetingCtrl.text = _defaultGreeting;
         _titleCtrl.text = widget.initialTitle;
         _msgCtrl.text = _templates.first.$2;
       }
@@ -7380,7 +7383,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                                 const SizedBox(width: 6),
                                 const Expanded(
                                   child: Text(
-                                    'Скрытный сбор данных (без упоминания суда)',
+                                    'Сверка данных в офисе УК',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w700,
@@ -7391,7 +7394,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              'Бот запрашивает только недостающие поля под видом сверки ГИС ЖКХ и автоматически заполняет досье собственника — данные сразу попадут в судебный приказ.',
+                              'Рассылка направляет жильцов в офис управляющей компании. В WhatsApp бот не просит присылать документы или персональные данные.',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 color: cs.onSurface.withAlpha(170),
@@ -7492,10 +7495,12 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                         for (final (name, body) in _templates)
                           ActionChip(
                             label: Text(name, style: const TextStyle(fontSize: 12)),
-                            onPressed: () {
-                              _msgCtrl.text = body;
-                              _loadPreview();
-                            },
+                            onPressed: _campaignPurpose == 'collect_dossier'
+                                ? null
+                                : () {
+                                    _msgCtrl.text = body;
+                                    _loadPreview();
+                                  },
                           ),
                       ],
                     ),
@@ -7504,12 +7509,15 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                     TextField(
                       key: const Key('wa_campaign_message_input'),
                       controller: _msgCtrl,
+                      readOnly: _campaignPurpose == 'collect_dossier',
                       maxLines: 10,
                       minLines: 4,
                       onChanged: (_) => _onTemplateChanged(),
                       decoration: InputDecoration(
                         labelText: 'Основное сообщение',
-                        helperText: '*жирный*, {Вариант 1|Вариант 2}',
+                        helperText: _campaignPurpose == 'collect_dossier'
+                            ? 'Стандартный текст для сверки в офисе'
+                            : '*жирный*, {Вариант 1|Вариант 2}',
                         helperMaxLines: 3,
                         alignLabelWithHint: true,
                         border: OutlineInputBorder(
@@ -7531,7 +7539,9 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               '$caption $token',
                               style: const TextStyle(fontSize: 11.5),
                             ),
-                            onPressed: () => _insertVar(token),
+                            onPressed: _campaignPurpose == 'collect_dossier'
+                                ? null
+                                : () => _insertVar(token),
                           ),
                       ],
                     ),
@@ -7657,6 +7667,7 @@ class _WhatsappComposerSheetState extends State<_WhatsappComposerSheet> {
                               TextField(
                                 key: const Key('wa_greeting_input'),
                                 controller: _greetingCtrl,
+                                readOnly: _campaignPurpose == 'collect_dossier',
                                 maxLines: 5,
                                 minLines: 3,
                                 onChanged: (_) => _onTemplateChanged(),

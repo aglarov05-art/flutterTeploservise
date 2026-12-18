@@ -30,6 +30,7 @@ void main() {
     repo = SyncRepository(db);
     server = FakeAdapter();
     final dio = fakeDio(server);
+    final fixedNow = DateTime(2026, 12, 18, 12, 0, 0);
     worker = SyncWorker(
       repository: repo,
       incidentService: IncidentService(dio, repo, DeviceIdService(SecureStorageService())),
@@ -41,6 +42,7 @@ void main() {
       dio: dio,
       isServerUnreachable: () => false,
       probeServer: () async => true,
+      now: () => fixedNow,
     );
   });
 

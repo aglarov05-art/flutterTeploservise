@@ -136,8 +136,11 @@ jobs:
           unset ANDROID_KEYSTORE_BASE64
           test -s "$ANDROID_KEYSTORE_PATH"
           sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          # Не передаём --no-pub: pubspec.lock уже проверен на шаге выше,
+          # а с --no-pub Flutter пропускает regeneratePlatformSpecificTooling(releaseMode: true)
+          # и оставляет dev_dependency плагины (integration_test) в GeneratedPluginRegistrant.java.
           for attempt in 1 2 3; do
-            if flutter build apk --release --no-pub --dart-define-from-file="$signing_dir/firebase.json"; then
+            if flutter build apk --release --dart-define-from-file="$signing_dir/firebase.json"; then
               python3 tool/android_release.py verify --sdk "$sdk" --pubspec pubspec.yaml build/app/outputs/flutter-apk/app-release.apk
               exit 0
             fi
@@ -161,7 +164,7 @@ jobs:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
         run: |
           flutter config --enable-windows-desktop
-          flutter build windows --release --no-pub
+          flutter build windows --release
 
       - name: Compile Windows Installer
         if: matrix.platform == 'windows'

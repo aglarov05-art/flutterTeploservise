@@ -1965,31 +1965,31 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('+2 ном.'), findsOneWidget);
 
-      // 3. Открываем конструктор рассылки -> миссия «Сбор данных (досье)» -> защита от слова «суд» -> запуск с доп. номерами
+      // 3. Открываем конструктор рассылки -> миссия «Сбор данных (досье)» -> фиксированный шаблон без ПДн -> запуск с доп. номерами
       await tester.tap(find.byKey(const Key('wa_send_safe_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('wa_purpose_collect_dossier')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('wa_collect_field_snils')), findsOneWidget);
 
-      // Вводим запрещённое слово «для суда» -> красный баннер и кнопка запуска заблокирована
+      // В режиме сверки в офисе шаблон фиксирован (readOnly) — текст про суд ввести нельзя
+      final msgField = tester.widget<TextField>(
+        find.byKey(const Key('wa_campaign_message_input')),
+      );
+      expect(msgField.readOnly, isTrue);
+      expect(
+        msgField.controller?.text,
+        contains('не отправляйте документы и персональные данные'),
+      );
       await tester.enterText(
         find.byKey(const Key('wa_campaign_message_input')),
         'Пришлите паспорт для суда по вашему долгу',
       );
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('wa_collect_court_warning_banner')), findsOneWidget);
-      final blockedBtn = tester.widget<FilledButton>(
-        find.byKey(const Key('wa_launch_campaign_btn')),
+      expect(
+        msgField.controller?.text,
+        isNot(contains('для суда')),
       );
-      expect(blockedBtn.onPressed, isNull);
-
-      // Заменяем на чистый нейтральный текст -> предупреждение исчезает, включаем доп. номера и запускаем
-      await tester.enterText(
-        find.byKey(const Key('wa_campaign_message_input')),
-        'Проводим сверку карточки Л/С в ГИС ЖКХ. Подскажите:\n{{missing_dossier_fields}}',
-      );
-      await tester.pumpAndSettle();
       expect(find.byKey(const Key('wa_collect_court_warning_banner')), findsNothing);
 
       final composerList = find.descendant(

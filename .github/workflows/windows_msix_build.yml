@@ -50,7 +50,7 @@ jobs:
       - name: Build Windows Release
         env:
           CMAKE_POLICY_VERSION_MINIMUM: '3.5'
-        run: flutter build windows --release --no-pub
+        run: flutter build windows --release
 
       - name: Create MSIX package
         run: dart run msix:create --install-certificate false --build-windows false
