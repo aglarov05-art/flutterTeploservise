@@ -1214,21 +1214,27 @@ class DataSyncService {
       }
     }
 
+    Future<bool> fetchNetworkOrClear(HeatingNetworkService service) async {
+      if (!permissions.hasPermission(PermissionKey.heatingNetworkRead)) return true;
+      try {
+        await pool.run(() => service.fetchFullNetwork(forceRefresh: true));
+        return false;
+      } on DioException catch (e) {
+        // /heating-network/full — коллекционный эндпоинт (пустой граф = 200 []).
+        // 404/410 здесь означают временную недоступность маршрута, а не удаление графа.
+        if (e.response?.statusCode != 403) rethrow;
+        return true;
+      }
+    }
+
     Future<void> refreshNetwork() async {
       _syncRepo.invalidateSnapshot('heating_network');
       final service = _ref.read(heatingNetworkServiceProvider);
       service.invalidateCache();
-      var clear = !permissions.hasPermission(PermissionKey.heatingNetworkRead);
-      if (!clear) {
-        try {
-          await pool.run(() async {
-            await service.fetchFullNetwork(forceRefresh: true);
-          });
-        } on DioException catch (e) {
-          if (!_unavailable(e)) rethrow;
-          clear = true;
-        }
-      }
+      // Держим `clear` неизменяемым (`final`): при мутации captured-`bool`
+      // внутри `try/await/catch` dart2js (Dart 3.11) не обновляет SSA-регистр
+      // на ветке успешного `try`, и `if (clear)` в Web очищает граф после 200.
+      final clear = await fetchNetworkOrClear(service);
       if (clear) {
         await _syncRepo.upsertServerNetworkGraph(const [], const [], reconcileMissing: true);
       }

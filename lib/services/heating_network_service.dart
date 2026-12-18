@@ -40,6 +40,11 @@ class HeatingNetworkService {
 
   void invalidateCache() => _fullFetchFlight.invalidate();
 
+  void _invalidateSnapshotAndCache() {
+    _syncRepository.invalidateSnapshot('heating_network');
+    invalidateCache();
+  }
+
   Future<String?> _getDeviceId() async {
     try {
       return await _deviceIdService?.getDeviceId();
@@ -175,6 +180,7 @@ class HeatingNetworkService {
     final result = NetworkBatchSyncResult.fromJson(
       Map<String, dynamic>.from(resp.data as Map),
     );
+    _invalidateSnapshotAndCache();
     await _syncRepository.reconcileBatchSyncResult(
       result,
       sentNodes: {for (final node in nodes) node.localUuid: node.updatedAt},
@@ -182,7 +188,6 @@ class HeatingNetworkService {
       deletedNodeUuids: deletedNodeUuids,
       deletedSegmentUuids: deletedSegmentUuids,
     );
-    invalidateCache();
     return result;
   }
 
@@ -206,8 +211,8 @@ class HeatingNetworkService {
       options: opts,
     );
     final updated = NetworkNodeModel.fromJson(Map<String, dynamic>.from(resp.data as Map));
+    _invalidateSnapshotAndCache();
     await _syncRepository.upsertSingleServerNetworkNode(updated);
-    invalidateCache();
     return updated;
   }
 
@@ -231,8 +236,8 @@ class HeatingNetworkService {
       options: opts,
     );
     final updated = PipeSegmentModel.fromJson(Map<String, dynamic>.from(resp.data as Map));
+    _invalidateSnapshotAndCache();
     await _syncRepository.upsertSingleServerPipeSegment(updated);
-    invalidateCache();
     return updated;
   }
 
@@ -272,13 +277,13 @@ class HeatingNetworkService {
         .map((e) => NetworkNodeModel.fromJson(Map<String, dynamic>.from(e)))
         .toList();
 
+    _invalidateSnapshotAndCache();
     await _syncRepository.applyServerSplitResult(
       deletedSegmentId: segmentId,
       createdNodes: createdNodes,
       createdSegments: createdSegments,
       updatedEndpointNodes: updatedEndpointNodes,
     );
-    invalidateCache();
     return (createdNodes: createdNodes, createdSegments: createdSegments);
   }
 
