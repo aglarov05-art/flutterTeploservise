@@ -201,12 +201,15 @@ abstract class IncidentAiState<T extends ConsumerStatefulWidget>
       settings = result;
       initialize(result);
     },
+    describeError: IncidentAiReplyService.providerSettingsErrorMessage,
   );
 
   Future<void> request<R>(
     Future<R> Function(IncidentAiReplyService api, CancelToken token) execute,
-    void Function(R) accept,
-  ) async {
+    void Function(R) accept, {
+    String Function(Object error) describeError =
+        IncidentAiReplyService.errorMessage,
+  }) async {
     if (_expired || busy) return;
     if (_session != TenantService.sessionGeneration ||
         !allowed(ref.read(permissionStateProvider))) {
@@ -241,7 +244,7 @@ abstract class IncidentAiState<T extends ConsumerStatefulWidget>
         }
       }
       if (mounted && !token.isCancelled) {
-        setState(() => error = IncidentAiReplyService.errorMessage(e));
+        setState(() => error = describeError(e));
       }
     } finally {
       if (mounted && !token.isCancelled) setState(() => _request = null);

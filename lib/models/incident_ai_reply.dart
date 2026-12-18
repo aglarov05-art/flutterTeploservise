@@ -237,13 +237,25 @@ class IncidentAiLetter {
   final bool? aiMode;
   final bool pulseAssistant;
   final List<IncidentAiLetterVersion> history;
+  final bool? _canRefine;
+  final bool canRefineParagraph;
+  final bool _localModel;
   final IncidentAiEngine provider;
   final IncidentAiTone tone;
+
+  // Older backends identify a manual-only starter by both its local model
+  // and its fixed origin instruction. Other local drafts can still be refined.
+  bool get canRefine =>
+      _canRefine ??
+      !(_localModel && history.first.instruction == 'Ручная подготовка ответа');
 
   IncidentAiLetter.fromJson(Map<String, dynamic> json)
     : id = json['session_id'] as String,
       aiMode = json['ai_mode'] as bool?,
       pulseAssistant = json['pulse_assistant'] == true,
+      _canRefine = json['can_refine'] as bool?,
+      canRefineParagraph = json['can_refine_paragraph'] == true,
+      _localModel = json['model_used'] == 'pulse-v2-local',
       history = (json['history'] as List)
           .cast<Map>()
           .map(IncidentAiLetterVersion.fromJson)

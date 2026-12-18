@@ -64,11 +64,29 @@ class IncidentAiReplyService {
     CancelToken cancelToken, {
     bool whatsapp = false,
   }) async {
-    final response = await _dio.get<Map<String, dynamic>>(
-      whatsapp ? '/whatsapp/ai/providers' : '/incidents/ai/providers',
-      options: _options(),
-      cancelToken: cancelToken,
-    );
+    final path = whatsapp
+        ? '/whatsapp/ai/providers'
+        : '/incidents/ai/providers';
+    Future<Response<Map<String, dynamic>>> fetch() =>
+        _dio.get<Map<String, dynamic>>(
+          path,
+          options: _options()
+            ..connectTimeout = const Duration(seconds: 10)
+            ..receiveTimeout = const Duration(seconds: 10),
+          cancelToken: cancelToken,
+        );
+
+    final Response<Map<String, dynamic>> response;
+    try {
+      response = await fetch();
+    } on DioException catch (error) {
+      // The settings endpoint is read-only. Do not retry generation, access
+      // errors, cancellation, or decoding an invalid settings response.
+      if (cancelToken.isCancelled || !_retryableProviderSettings(error)) {
+        rethrow;
+      }
+      return IncidentAiSettings.fromJson((await fetch()).data!);
+    }
     return IncidentAiSettings.fromJson(response.data!);
   }
 
@@ -203,12 +221,20 @@ class IncidentAiReplyService {
     required IncidentAiLetter letter,
     required String instruction,
     required String currentLetterText,
+    int? paragraphIndex,
     required bool aiMode,
     required String requestId,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
-    if (letter.pulseAssistant && !aiMode) throw const FormatException();
+    if ((letter.pulseAssistant && !aiMode) ||
+        (paragraphIndex != null &&
+            (!letter.canRefine ||
+                !letter.canRefineParagraph ||
+                !aiMode ||
+                paragraphIndex < 1))) {
+      throw const FormatException();
+    }
     final draft = await _generate(
       target,
       endpoint: 'ai-letter/sessions/${letter.id}/refine',
@@ -217,6 +243,7 @@ class IncidentAiReplyService {
         'ai_mode': aiMode,
         'instruction': instruction.trim(),
         'current_letter_text': currentLetterText,
+        'paragraph_index': ?paragraphIndex,
         'expected_version': letter.history.last.version,
       },
       cancelToken: cancelToken,
@@ -518,6 +545,26 @@ class IncidentAiReplyService {
       error.response?.statusCode == 409 &&
       (error.requestOptions.path.endsWith('/ai-draft-reply') ||
           _errorCode(error.response) == 'whatsapp_message_changed');
+
+  static bool _providerSettingsTimeout(DioException error) =>
+      error.type == DioExceptionType.connectionTimeout ||
+      error.type == DioExceptionType.receiveTimeout ||
+      error.type == DioExceptionType.sendTimeout ||
+      error.response?.statusCode == 408 ||
+      error.response?.statusCode == 504;
+
+  static bool _retryableProviderSettings(DioException error) =>
+      _providerSettingsTimeout(error) ||
+      error.type == DioExceptionType.connectionError ||
+      error.response?.statusCode == 502 ||
+      error.response?.statusCode == 503;
+
+  static String providerSettingsErrorMessage(Object error) {
+    if (error is DioException && _providerSettingsTimeout(error)) {
+      return 'Не удалось загрузить настройки ИИ: сервер не ответил вовремя.';
+    }
+    return 'Не удалось загрузить настройки ИИ. ${errorMessage(error)}';
+  }
 
   static String errorMessage(Object error) {
     if (error is! DioException) return 'Некорректный ответ сервера.';

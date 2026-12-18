@@ -118,6 +118,12 @@ class _Api implements HttpClientAdapter {
   Map<String, Object>? verification = fakeGoogleFrame;
   Completer<void>? waitVerification;
   bool timeoutVerification = false;
+  int providerTimeouts = 0;
+  bool providerForbidden = false;
+  Iterable<RequestOptions> get providerCalls => requests.where(
+    (r) => r.method == 'GET' && r.path == '/incidents/ai/providers',
+  );
+
   bool failDraft = false;
   bool rejectKey = false;
   final groqKeyWrites = <int>[];
@@ -144,6 +150,14 @@ class _Api implements HttpClientAdapter {
           },
         );
     if (options.method == 'GET' && options.path == '/incidents/ai/providers') {
+      if (providerForbidden) return json({}, 403);
+      if (providerTimeouts > 0) {
+        providerTimeouts--;
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.receiveTimeout,
+        );
+      }
       return json(settings);
     }
     if (options.method == 'POST' && options.path == _verification) {
@@ -241,6 +255,10 @@ class _LetterApi extends _Api {
   }
 
   bool timeout = false;
+  bool manualStarter = false;
+  bool? canRefine;
+  bool? canRefineParagraph;
+  String? firstLetterText;
   final history = <Map<String, dynamic>>[];
 
   @override
@@ -286,11 +304,14 @@ class _LetterApi extends _Api {
       history.add({
         'version': n,
         'ai_mode': body['ai_mode'],
-        'instruction':
-            body['instruction'] ??
-            body['director_notes'] ??
-            body['extra_instruction'],
-        'letter_text': 'Письмо №$n',
+        'instruction': manualStarter
+            ? 'Ручная подготовка ответа'
+            : body['instruction'] ??
+                  body['director_notes'] ??
+                  body['extra_instruction'],
+        'letter_text': n == 1 && firstLetterText != null
+            ? firstLetterText!
+            : 'Письмо №$n',
         'ai_comment': 'Комментарий №$n',
         'suggested_actions': [_suggestion, 'Короче'],
         'raw_fallback': n == 2,
@@ -309,6 +330,10 @@ class _LetterApi extends _Api {
       'provider_used': 'google_chromium',
       'tone': 'official',
       'history': history,
+      if (manualStarter) 'model_used': 'pulse-v2-local',
+      if (canRefine != null) 'can_refine': canRefine,
+      if (canRefineParagraph != null)
+        'can_refine_paragraph': canRefineParagraph,
       ...history.last,
     });
   }
@@ -465,6 +490,170 @@ final _refreshedFrame = {
 };
 
 void main() {
+  testWidgets('Настройки повторяют GET один раз после таймаута', (
+    tester,
+  ) async {
+    final api = _Api()..providerTimeouts = 1;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    expect(api.providerCalls, hasLength(2));
+    expect(find.text('Сформировать'), findsOneWidget);
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+  });
+
+  testWidgets(
+    'Два таймаута настроек дают отдельное сообщение и ручной повтор',
+    (tester) async {
+      final api = _Api()..providerTimeouts = 2;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      expect(api.providerCalls, hasLength(2));
+      expect(
+        find.text(
+          'Не удалось загрузить настройки ИИ: сервер не ответил вовремя.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Сформировать'), findsNothing);
+      await _tap(tester, 'Повторить');
+      expect(api.providerCalls, hasLength(3));
+      expect(find.text('Сформировать'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    },
+  );
+
+  testWidgets('Запрет чтения настроек не повторяется автоматически', (
+    tester,
+  ) async {
+    final api = _Api()..providerForbidden = true;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    expect(api.providerCalls, hasLength(1));
+    expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+  });
+
+  for (final legacy in [true, false]) {
+    testWidgets(
+      'Ручную заготовку можно править, но не отправлять ИИ ($legacy)',
+      (tester) async {
+        final api = _LetterApi()
+          ..manualStarter = legacy
+          ..canRefine = legacy ? null : false;
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        expect(find.textContaining('только для ручной правки'), findsOneWidget);
+        expect(find.text('Комментарий №1'), findsOneWidget);
+        expect(find.text('Надиктовать правки'), findsNothing);
+        expect(find.text('Доработать'), findsNothing);
+        expect(find.text('Короче'), findsNothing);
+        expect(find.text('Новый черновик'), findsOneWidget);
+        await tester.enterText(
+          _key('incident_ai_reply_text'),
+          'Ответ, подготовленный сотрудником',
+        );
+        await _tap(tester, _accept);
+        expect(_text(tester), 'Ответ, подготовленный сотрудником');
+        expect(api.requests.where((r) => r.path.endsWith('/refine')), isEmpty);
+      },
+    );
+  }
+
+  const scopedLetter =
+      'Уважаемый заявитель!\r\n \r\n'
+      'Первый абзац.\n\n\n'
+      'Второй абзац.\n\n'
+      'С уважением,\nДиректор';
+  final scope = _key('incident_ai_refine_scope');
+
+  Future<void> chooseScope(WidgetTester tester, String label) async {
+    await tester.ensureVisible(scope);
+    await _settle(tester);
+    await tester.tap(scope);
+    await _settle(tester);
+    expect(find.text('1. Уважаемый заявитель!'), findsNothing);
+    expect(find.text('4. С уважением, Директор'), findsNothing);
+    await tester.tap(find.text(label).last);
+    await _settle(tester);
+  }
+
+  testWidgets('Точечная правка передаёт номер абзаца полного письма', (
+    tester,
+  ) async {
+    final api = _LetterApi()
+      ..canRefineParagraph = true
+      ..firstLetterText = scopedLetter;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    await chooseScope(tester, '3. Второй абзац.');
+    expect(
+      find.textContaining('изменит только выбранный абзац'),
+      findsOneWidget,
+    );
+    api.timeout = true;
+    await _tap(tester, 'Короче');
+    final firstAttempt = api.requests.last;
+    expect(firstAttempt.path, '$_letter/refine');
+    expect(firstAttempt.data['paragraph_index'], 3);
+    expect(firstAttempt.data['current_letter_text'], scopedLetter);
+    await _tap(tester, 'Повторить');
+    final retry = api.requests.last;
+    expect(retry.data['paragraph_index'], 3);
+    expect(retry.headers[_requestId], firstAttempt.headers[_requestId]);
+    expect(find.text('Всё письмо'), findsOneWidget);
+    await _tap(tester, _accept);
+  });
+
+  testWidgets(
+    'Изменение текста не превращает выбранный абзац в правку письма',
+    (tester) async {
+      final api = _LetterApi()
+        ..canRefineParagraph = true
+        ..firstLetterText = scopedLetter;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      await chooseScope(tester, '3. Второй абзац.');
+      final edited = scopedLetter.replaceFirst(
+        'Первый абзац.',
+        'Вставленный абзац.\n\nПервый абзац.',
+      );
+      await tester.enterText(_key('incident_ai_reply_text'), edited);
+      await _settle(tester);
+      expect(
+        find.textContaining('Выберите нужный абзац заново'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<ActionChip>(find.widgetWithText(ActionChip, 'Короче'))
+            .onPressed,
+        isNull,
+      );
+      expect(api.requests.where((r) => r.path.endsWith('/refine')), isEmpty);
+      await chooseScope(tester, '4. Второй абзац.');
+      await _tap(tester, 'Короче');
+      expect(api.requests.last.data['paragraph_index'], 4);
+      expect(api.requests.last.data['current_letter_text'], edited);
+      await _tap(tester, _accept);
+    },
+  );
+
+  testWidgets('Старый сервер получает правку письма без нового поля', (
+    tester,
+  ) async {
+    final api = _LetterApi()..firstLetterText = scopedLetter;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    expect(scope, findsNothing);
+    await _tap(tester, 'Короче');
+    expect(api.requests.last.path, '$_letter/refine');
+    expect(api.requests.last.data, isNot(contains('paragraph_index')));
+    await _tap(tester, _accept);
+  });
+
   test('Pulse AI заменяет старое название только в служебных сообщениях', () {
     final settings = IncidentAiSettings.fromJson({..._settings});
     const text = 'Проверьте адрес в Google Картах.';
@@ -1177,6 +1366,10 @@ void main() {
       await _tap(tester, _openLabel);
       await _tap(tester, 'Сформировать');
       final generation = api.requests.last;
+      expect(
+        api.requests.where((r) => r.method == 'POST' && r.path == _letters),
+        hasLength(1),
+      );
       await _tap(tester, 'Повторить');
       expect(
         api.requests.last.headers[_requestId],
@@ -1821,7 +2014,10 @@ void main() {
       );
       expect(api.requests.map((r) => r.method), ['GET', 'POST', 'POST']);
       for (final request in api.requests) {
-        expect(request.receiveTimeout, const Duration(seconds: 70));
+        expect(
+          request.receiveTimeout,
+          Duration(seconds: request.method == 'GET' ? 10 : 70),
+        );
         expect(request.headers, isNot(contains('X-AI-Wait')));
         expect(request.headers['Cache-Control'], 'no-store');
         expect(request.extra[offlineNoStoreExtraKey], isTrue);

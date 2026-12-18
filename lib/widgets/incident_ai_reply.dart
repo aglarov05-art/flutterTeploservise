@@ -295,6 +295,17 @@ class _IncidentAiReplySheetState
   int? _version;
   bool _restoring = false;
   ({Record input, String id})? _attempt;
+  ({int index, String text})? _paragraphTarget;
+
+  bool get _paragraphStale =>
+      _paragraphTarget != null && _paragraphTarget!.text != _reply.text;
+
+  bool _canTargetParagraph(IncidentAiLetter letter) =>
+      !whatsapp &&
+      widget.gis &&
+      _aiMode &&
+      letter.canRefine &&
+      letter.canRefineParagraph;
   IncidentAiVerificationFrame? _verification;
   String? _reason;
   String? _dictationText;
@@ -490,6 +501,7 @@ class _IncidentAiReplySheetState
 
   void _setDraft([IncidentAiDraft? draft]) {
     _dictationText = null;
+    _paragraphTarget = null;
     final letter = draft?.letter;
     final previousLetter = _draft?.letter;
     final same = letter != null && previousLetter?.id == letter.id;
@@ -533,6 +545,7 @@ class _IncidentAiReplySheetState
     setState(() {
       _edits[_version!] = _reply.value.copyWith(composing: TextRange.empty);
       _version = next;
+      _paragraphTarget = null;
       _reply.value =
           _edits[next] ??
           TextEditingValue(text: _draft!.letter!.history[next - 1].text);
@@ -585,7 +598,11 @@ class _IncidentAiReplySheetState
   }
 
   void _openDictation() {
-    if (_locked || !showIncidentDictation) return;
+    if (_locked ||
+        !showIncidentDictation ||
+        _draft?.letter?.canRefine == false) {
+      return;
+    }
     FocusScope.of(context).unfocus();
     setState(() {
       error = null;
@@ -639,7 +656,14 @@ class _IncidentAiReplySheetState
     final letter = _draft?.letter;
     final text = _reply.text;
     final prompt = instruction.trim();
-    if (_locked || letter == null || prompt.isEmpty || _tooLong(text)) return;
+    if (_locked ||
+        letter == null ||
+        !letter.canRefine ||
+        _paragraphStale ||
+        prompt.isEmpty ||
+        _tooLong(text)) {
+      return;
+    }
     if (prompt.runes.length > 1000 ||
         text.trim().isEmpty ||
         text.runes.length > 34000) {
@@ -652,6 +676,9 @@ class _IncidentAiReplySheetState
       );
       return;
     }
+    final paragraph = _canTargetParagraph(letter)
+        ? _paragraphTarget?.index
+        : null;
     FocusScope.of(context).unfocus();
     _restoring = false;
     _followUp.text = prompt;
@@ -661,6 +688,7 @@ class _IncidentAiReplySheetState
       text,
       prompt,
       _aiMode,
+      paragraph,
     ));
     await request<IncidentAiDraft>(
       (api, token) => api.refineLetter(
@@ -668,6 +696,7 @@ class _IncidentAiReplySheetState
         letter: letter,
         instruction: prompt,
         currentLetterText: text,
+        paragraphIndex: paragraph,
         aiMode: _aiMode,
         requestId: id,
         cancelToken: token,
@@ -933,7 +962,68 @@ class _IncidentAiReplySheetState
       ].join(' '),
     ),
     value: _aiMode,
-    onChanged: _locked ? null : _changeMode,
+    onChanged: _locked || _paragraphTarget != null ? null : _changeMode,
+  );
+
+  // Keep the full editor index even though obvious letter envelope blocks
+  // are not shown as choices. The server independently validates the body.
+  static final _paragraphBreak = RegExp(r'\r?\n[ \t]*\r?\n');
+  static final _letterEnvelope = RegExp(
+    r'^(?:адресат:|уважаем[а-яё]+ |здравствуйте[!,]|с уважением[,!])',
+    caseSensitive: false,
+  );
+
+  Widget _paragraphPicker() => ValueListenableBuilder(
+    valueListenable: _reply,
+    builder: (context, value, _) {
+      final blocks = value.text
+          .split(_paragraphBreak)
+          .map((text) => text.trim())
+          .where((text) => text.isNotEmpty)
+          .indexed
+          .where((entry) => !_letterEnvelope.hasMatch(entry.$2));
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DropdownButton<int>(
+            key: const ValueKey('incident_ai_refine_scope'),
+            isExpanded: true,
+            value: _paragraphStale ? null : _paragraphTarget?.index ?? 0,
+            hint: const Text('Выберите область правки заново'),
+            items: [
+              const DropdownMenuItem(value: 0, child: Text('Всё письмо')),
+              for (final (index, text) in blocks)
+                DropdownMenuItem(
+                  value: index + 1,
+                  child: Text(
+                    '${index + 1}. ${text.replaceAll(RegExp(r'\s+'), ' ')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: _locked
+                ? null
+                : (index) {
+                    if (index == null) return;
+                    setState(() {
+                      _paragraphTarget = index == 0
+                          ? null
+                          : (index: index, text: value.text);
+                      _attempt = null;
+                      error = null;
+                    });
+                  },
+          ),
+          if (_paragraphStale)
+            const Text('Текст изменился. Выберите нужный абзац заново.')
+          else if (_paragraphTarget != null)
+            const Text(
+              'ИИ изменит только выбранный абзац. Остальной текст сохранится.',
+            ),
+        ],
+      );
+    },
   );
 
   List<Widget> _letterForm(ThemeData theme, IncidentAiLetter letter) {
@@ -1025,21 +1115,33 @@ class _IncidentAiReplySheetState
           ],
         ),
       const Divider(height: 24),
-      if (letter.pulseAssistant)
-        const Text('Pulse AI · правки по переписке')
-      else
-        _modeSwitch(),
-      IncidentAiLetterDialog(
-        letter: letter,
-        selected: selected,
-        instruction: _followUp,
-        onRefine: _refine,
-        onDictate: showIncidentDictation ? _openDictation : null,
-        recording: _recording,
-        onRecording: _onRecording,
-        busy: busy,
-        retry: error != null && _attempt != null,
-      ),
+      if (letter.canRefine) ...[
+        if (letter.pulseAssistant)
+          const Text('Pulse AI · правки по переписке')
+        else
+          _modeSwitch(),
+        if (_canTargetParagraph(letter)) _paragraphPicker(),
+        ValueListenableBuilder(
+          valueListenable: _reply,
+          builder: (_, _, _) => IncidentAiLetterDialog(
+            letter: letter,
+            selected: selected,
+            instruction: _followUp,
+            onRefine: _refine,
+            onDictate: showIncidentDictation ? _openDictation : null,
+            recording: _recording,
+            onRecording: _onRecording,
+            busy: busy || _paragraphStale,
+            retry: error != null && _attempt != null,
+          ),
+        ),
+      ] else ...[
+        const Text(
+          'Эта заготовка доступна только для ручной правки. '
+          'Чтобы снова попробовать ИИ, создайте новый черновик.',
+        ),
+        if (selected.comment.isNotEmpty) Text(selected.comment),
+      ],
       if (busy) ...[
         Text(
           _restoring
