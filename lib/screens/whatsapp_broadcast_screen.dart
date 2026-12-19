@@ -8,8 +8,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/permission_key.dart';
+import '../models/pulse_review.dart';
 import '../providers/connectivity_provider.dart';
+import '../services/pulse_review_service.dart';
 import '../services/whatsapp_drafts.dart';
+import 'pulse_review_queue_screen.dart';
 import 'whatsapp_draft_editor.dart';
 import '../models/whatsapp_broadcast_models.dart';
 import '../services/permission_service.dart';
@@ -158,6 +161,8 @@ class _WhatsappBroadcastScreenState
 
   final _sessionGeneration = TenantService.sessionGeneration;
   final _gisPolicy = ValueNotifier<_GisPolicy>((enabled: false, version: null));
+  PulseReviewSummary? _pulseReviewSummary;
+  int _versionPulseSummary = 0;
 
   // GET настроек и список диалогов могут прийти уже после успешного PATCH.
   void _acceptBotSummary(WhatsappBotSummary next) {
@@ -232,7 +237,8 @@ class _WhatsappBroadcastScreenState
     subscribeRealtime(
       const {
         'whatsapp_campaign', 'whatsapp_dialog', 'whatsapp_group',
-        'whatsapp_settings', 'whatsapp_proxy', 'account', 'payment_document',
+        'whatsapp_settings', 'whatsapp_proxy', 'pulse_review', 'pulse_reviews',
+        'account', 'payment_document',
         'saved_location', 'management_company', 'boiler_house',
       },
       readsFromServer: true,
@@ -240,6 +246,9 @@ class _WhatsappBroadcastScreenState
         bool changed(String kind) => events.any((e) => e.matchesEntity(kind));
         final campaign = changed('whatsapp_campaign');
         final settings = changed('whatsapp_settings') || changed('whatsapp_proxy');
+        if (changed('pulse_review') || changed('pulse_reviews')) {
+          _loadPulseReviewSummarySilent();
+        }
         if (settings) _loadSessionStatus(silent: true);
         if (changed('saved_location') || changed('management_company') ||
             changed('boiler_house')) {
@@ -295,7 +304,134 @@ class _WhatsappBroadcastScreenState
       _loadRecipients(),
       _loadCampaigns(silent: true),
       _loadBotSummarySilent(),
+      _loadPulseReviewSummarySilent(),
     ]);
+  }
+
+  Future<void> _loadPulseReviewSummarySilent() async {
+    if (!mounted ||
+        _sessionGeneration != TenantService.sessionGeneration ||
+        ref.read(isOfflineProvider)) {
+      return;
+    }
+    if (!ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementRead)) {
+      return;
+    }
+    final version = ++_versionPulseSummary;
+    try {
+      final summary = await ref.read(pulseReviewServiceProvider).fetchSummary();
+      if (!mounted ||
+          version != _versionPulseSummary ||
+          _sessionGeneration != TenantService.sessionGeneration) {
+        return;
+      }
+      setState(() => _pulseReviewSummary = summary);
+    } catch (_) {
+      if (!mounted || version != _versionPulseSummary) return;
+      if (_pulseReviewSummary != null) {
+        setState(() => _pulseReviewSummary = null);
+      }
+    }
+  }
+
+  Future<void> _openPulseReviewQueue() async {
+    int? openConversationId;
+    int? openGroupChatId;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (routeContext) => PulseReviewQueueScreen(
+          onOpenConversation: (conversationId) {
+            openConversationId = conversationId;
+            Navigator.of(routeContext).pop();
+          },
+          onOpenGroupChat: (groupChatId) {
+            openGroupChatId = groupChatId;
+            Navigator.of(routeContext).pop();
+          },
+        ),
+      ),
+    );
+    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) {
+      return;
+    }
+    _loadPulseReviewSummarySilent();
+    if (openConversationId != null) {
+      await _openConversationFromReview(openConversationId!);
+    } else if (openGroupChatId != null) {
+      await _openGroupChatFromReview(openGroupChatId!);
+    }
+  }
+
+  Future<void> _openConversationFromReview(int conversationId) async {
+    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) {
+      return;
+    }
+    setState(() => _activeTab = 'dialogs');
+    _syncDialogsPolling(true);
+    WhatsappDialogItem? existing;
+    for (final item in _dialogsPage?.items ?? const <WhatsappDialogItem>[]) {
+      if (item.id == conversationId) {
+        existing = item;
+        break;
+      }
+    }
+    final canCreate = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => WhatsappDialogChatSheet(
+        ref: ref,
+        conversationId: conversationId,
+        initialDialog: existing,
+        canCreate: canCreate,
+        onChanged: () {
+          _loadDialogs(silent: true);
+          _loadRecipients(silent: true);
+          _loadPulseReviewSummarySilent();
+        },
+      ),
+    );
+    if (mounted) _loadDialogs(silent: true);
+  }
+
+  Future<void> _openGroupChatFromReview(int groupChatId) async {
+    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) {
+      return;
+    }
+    setState(() {
+      _activeTab = 'dialogs';
+      _groupsExpanded = true;
+    });
+    _syncDialogsPolling(true);
+    if (_groupsPage == null && !ref.read(isOfflineProvider)) {
+      await _loadGroupsSilent();
+    }
+    if (!mounted || _sessionGeneration != TenantService.sessionGeneration) {
+      return;
+    }
+    WhatsappGroupChatItem? matched;
+    for (final item in _groupsPage?.items ?? const <WhatsappGroupChatItem>[]) {
+      if (item.id == groupChatId) {
+        matched = item;
+        break;
+      }
+    }
+    final group =
+        matched ??
+        WhatsappGroupChatItem(
+          id: groupChatId,
+          groupJid: '',
+          subject: 'Группа #$groupChatId',
+        );
+    final canCreate = ref
+        .read(permissionStateProvider)
+        .hasPermission(PermissionKey.announcementCreate);
+    await _openGroupActivitySheet(group, canCreate: canCreate);
   }
 
   int _versionBotSummarySilent = 0;
@@ -1643,12 +1779,34 @@ class _WhatsappBroadcastScreenState
               const SizedBox(width: 16),
             ],
           ],
+          if (perms.hasPermission(PermissionKey.announcementRead)) ...[
+            Badge(
+              isLabelVisible: (_pulseReviewSummary?.openCount ?? 0) > 0,
+              label: Text('${_pulseReviewSummary?.openCount ?? 0}'),
+              backgroundColor: _pulseReviewSummary?.hasUrgent == true
+                  ? const Color(0xFFD92D20)
+                  : AppTheme.orange(context),
+              child: IosCircleIconButton(
+                key: const Key('wa_pulse_review_queue_btn'),
+                icon: Icons.fact_check_outlined,
+                iconColor: _pulseReviewSummary?.hasUrgent == true
+                    ? const Color(0xFFD92D20)
+                    : null,
+                tooltip: (_pulseReviewSummary?.openCount ?? 0) > 0
+                    ? 'Очередь Pulse AI (${_pulseReviewSummary!.openCount})'
+                    : 'Очередь Pulse AI',
+                onPressed: _openPulseReviewQueue,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
           IosCircleIconButton(
             key: const Key('wa_refresh_btn'),
             icon: Icons.refresh_rounded,
             tooltip: 'Обновить',
             onPressed: () {
               _loadSessionStatus(silent: true);
+              _loadPulseReviewSummarySilent();
               if (_activeTab == 'recipients') {
                 _loadRecipients();
               } else if (_activeTab == 'dialogs') {

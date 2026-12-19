@@ -108,6 +108,7 @@ Set<String> realtimeHttpPrefixes(String type) {
     'custom_report_preset' => const {'/payment-documents/reports/presets'},
     'operation_job' => const {'/operation-jobs'},
     'whatsapp_proxy' => const {'/whatsapp/proxy', '/whatsapp/session'},
+    'pulse_review' => const {'/whatsapp/pulse/reviews'},
     _ => const {},
   };
 }
@@ -123,6 +124,7 @@ String? realtimePointScope(String collection) => switch (collection) {
   'telemetry_event' => 'boiler_telemetry_alert',
   'whatsapp_conversation' => 'whatsapp_dialog',
   'boiler_equipment' => 'boiler_equipment_unit',
+  'pulse_reviews' => 'pulse_review',
   _ => collection,
 };
 

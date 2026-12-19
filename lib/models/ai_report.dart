@@ -152,10 +152,17 @@ class AiReportResult {
           ? null
           : AssistantFormat.values.byName(json['format'] as String),
       style = AiReportStyle.values.byName(json['style'] as String),
+      provider = json['provider'] is String ? json['provider'] as String : '',
+      resultSource =
+          json['result_source'] as String? ??
+          (json['provider'] == 'local' ? 'local_fallback' : 'ai'),
+      analysisAvailable =
+          json['analysis_available'] as bool? ?? (json['provider'] != 'local'),
       warnings = List<String>.unmodifiable(
         (json['warnings'] as List).cast<String>().map(pulseAiMessage),
       ) {
-    if (text.trim().isEmpty || json['provider'] != 'google_chromium') {
+    if (text.trim().isEmpty ||
+        (provider != 'google_chromium' && provider != 'local')) {
       throw const FormatException();
     }
   }
@@ -165,6 +172,9 @@ class AiReportResult {
       continuation = result.continuation,
       question = result.question,
       style = result.style,
+      provider = result.provider,
+      resultSource = result.resultSource,
+      analysisAvailable = result.analysisAvailable,
       warnings = result.warnings;
 
   /// Формат согласован с пользователем при предпросмотре. Уточнения
@@ -178,13 +188,28 @@ class AiReportResult {
         : AiReportResult._withFormat(this, selected);
   }
 
+  static const _localFallbackNote =
+      'Текстовый анализ ИИ недоступен. Показаны локальные показатели отчёта.';
+  static final _localFallbackPattern = RegExp(
+    r'локальн\w*\s+показател|без\s+(?:текстового\s+)?анализа\s+ии|анализ\w*\s+(?:ии\s+)?недоступ',
+    caseSensitive: false,
+  );
+
   /// Ответ сервиса до подстановки адресов.
   final String text;
   final String? continuation;
   final String? question;
   final AssistantFormat? format;
   final AiReportStyle style;
+  final String provider;
+  final String resultSource;
+  final bool analysisAvailable;
   final List<String> warnings;
+
+  bool get isLocalFallback =>
+      provider == 'local' ||
+      resultSource == 'local_fallback' ||
+      !analysisAvailable;
 
   String displayText(AiReportPreview preview) =>
       restoreReportLabels(text, preview.localLabels);
@@ -206,14 +231,22 @@ class AiReportResult {
     );
   }
 
-  String forClipboard(AiReportPreview preview, String? scope) => [
-    preview.displayTitle,
-    preview.period,
-    ?scope,
-    if ((format ?? preview.assistant?.format) == AssistantFormat.answer)
-      question ?? preview.assistant!.question,
-    '',
-    displayText(preview),
-    if (warnings.isNotEmpty) ...['', ...warnings],
-  ].join('\n');
+  String forClipboard(AiReportPreview preview, String? scope) {
+    final body = displayText(preview);
+    final includeLocalNote =
+        isLocalFallback &&
+        !_localFallbackPattern.hasMatch(body) &&
+        !warnings.any(_localFallbackPattern.hasMatch);
+    final footer = [if (includeLocalNote) _localFallbackNote, ...warnings];
+    return [
+      preview.displayTitle,
+      preview.period,
+      ?scope,
+      if ((format ?? preview.assistant?.format) == AssistantFormat.answer)
+        question ?? preview.assistant!.question,
+      '',
+      body,
+      if (footer.isNotEmpty) ...['', ...footer],
+    ].join('\n');
+  }
 }

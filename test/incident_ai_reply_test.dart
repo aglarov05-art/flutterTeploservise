@@ -119,6 +119,8 @@ class _Api implements HttpClientAdapter {
   Completer<void>? waitVerification;
   bool timeoutVerification = false;
   int providerTimeouts = 0;
+  int providerConnectionErrors = 0;
+  bool draftTimeout = false;
   bool providerForbidden = false;
   Iterable<RequestOptions> get providerCalls => requests.where(
     (r) => r.method == 'GET' && r.path == '/incidents/ai/providers',
@@ -156,6 +158,13 @@ class _Api implements HttpClientAdapter {
         throw DioException(
           requestOptions: options,
           type: DioExceptionType.receiveTimeout,
+        );
+      }
+      if (providerConnectionErrors > 0) {
+        providerConnectionErrors--;
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.connectionError,
         );
       }
       return json(settings);
@@ -206,6 +215,13 @@ class _Api implements HttpClientAdapter {
     if (wait != null) {
       cancel?.then((_) => cancelled = true);
       await wait!.future;
+    }
+    if (draftTimeout) {
+      draftTimeout = false;
+      throw DioException(
+        requestOptions: options,
+        type: DioExceptionType.receiveTimeout,
+      );
     }
     if (failDraft) {
       return json({
@@ -502,7 +518,19 @@ void main() {
   });
 
   testWidgets(
-    'Два таймаута настроек дают отдельное сообщение и ручной повтор',
+    'Настройки повторяют GET один раз после сетевой ошибки без запуска генерации',
+    (tester) async {
+      final api = _Api()..providerConnectionErrors = 1;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      expect(api.providerCalls, hasLength(2));
+      expect(find.text('Сформировать'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Два таймаута настроек дают отдельное сообщение этапа настроек и ручной повтор',
     (tester) async {
       final api = _Api()..providerTimeouts = 2;
       await _open(tester, server: api);
@@ -510,15 +538,37 @@ void main() {
       expect(api.providerCalls, hasLength(2));
       expect(
         find.text(
-          'Не удалось загрузить настройки ИИ: сервер не ответил вовремя.',
+          'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.',
         ),
         findsOneWidget,
       );
+      expect(find.textContaining('Сервис не успел ответить'), findsNothing);
       expect(find.text('Сформировать'), findsNothing);
-      await _tap(tester, 'Повторить');
+      await _tap(tester, 'Повторить загрузку настроек');
       expect(api.providerCalls, hasLength(3));
       expect(find.text('Сформировать'), findsOneWidget);
       expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Таймаут генерации никогда не повторяется автоматически и отличается от ошибки настроек',
+    (tester) async {
+      final api = _Api()..draftTimeout = true;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(
+        api.requests.where(
+          (r) => r.method == 'POST' && r.path == '/incidents/21/ai-draft-reply',
+        ),
+        hasLength(1),
+      );
+      expect(
+        find.text('Сервис не успел ответить. Попробуйте ещё раз.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Генерация ещё не запускалась'), findsNothing);
     },
   );
 
@@ -545,9 +595,11 @@ void main() {
         expect(find.textContaining('только для ручной правки'), findsOneWidget);
         expect(find.text('Комментарий №1'), findsOneWidget);
         expect(find.text('Надиктовать правки'), findsNothing);
+        expect(_key('incident_ai_refine_instruction'), findsNothing);
         expect(find.text('Доработать'), findsNothing);
         expect(find.text('Короче'), findsNothing);
         expect(find.text('Новый черновик'), findsOneWidget);
+        expect(find.text('Создать новый черновик с ИИ'), findsOneWidget);
         await tester.enterText(
           _key('incident_ai_reply_text'),
           'Ответ, подготовленный сотрудником',
@@ -558,6 +610,21 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'Кнопка «Создать новый черновик с ИИ» в ручной заготовке возвращает на форму генерации',
+    (tester) async {
+      final api = _LetterApi()..canRefine = false;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(find.text('Надиктовать правки'), findsNothing);
+      expect(find.text('Создать новый черновик с ИИ'), findsOneWidget);
+      await _tap(tester, 'Создать новый черновик с ИИ');
+      expect(find.text('Сформировать'), findsOneWidget);
+      expect(api.requests.where((r) => r.path.endsWith('/refine')), isEmpty);
+    },
+  );
 
   const scopedLetter =
       'Уважаемый заявитель!\r\n \r\n'
@@ -653,6 +720,108 @@ void main() {
     expect(api.requests.last.data, isNot(contains('paragraph_index')));
     await _tap(tester, _accept);
   });
+
+  test('IncidentAiLetter.requiresAiMode активен для Pulse WhatsApp и ГИС Pulse v2', () {
+    IncidentAiLetter build({
+      bool pulseAssistant = false,
+      bool canRefineParagraph = false,
+    }) => IncidentAiLetter.fromJson({
+      'session_id': _sessionId,
+      'version': 1,
+      'ai_mode': true,
+      'pulse_assistant': pulseAssistant,
+      'can_refine_paragraph': canRefineParagraph,
+      'provider': 'google_chromium',
+      'provider_used': 'google_chromium',
+      'tone': 'official',
+      'letter_text': 'Текст письма.',
+      'history': [
+        {'version': 1, 'ai_mode': true, 'letter_text': 'Текст письма.'},
+      ],
+    });
+
+    expect(build().requiresAiMode, isFalse);
+    expect(build(pulseAssistant: true).requiresAiMode, isTrue);
+    expect(build(canRefineParagraph: true).requiresAiMode, isTrue);
+    expect(
+      build(pulseAssistant: true, canRefineParagraph: true).requiresAiMode,
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'ГИС Pulse v2 скрывает переключатель режима ИИ при «Всё письмо» и всегда шлёт ai_mode=true',
+    (tester) async {
+      final api = _LetterApi()
+        ..canRefineParagraph = true
+        ..firstLetterText = scopedLetter;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      // Отключаем режим ИИ до генерации, чтобы убедиться, что для ГИС Pulse v2
+      // правка всего письма всё равно фиксирует ai_mode=true.
+      await _tap(tester, 'Режим ИИ');
+      await _tap(tester, 'Сформировать');
+      expect(find.text('Всё письмо'), findsOneWidget);
+      expect(_key('incident_ai_google_mode'), findsNothing);
+      expect(find.text('Pulse AI · правки в режиме ИИ'), findsOneWidget);
+      await _tap(tester, 'Короче');
+      final refineRequest = api.requests.last;
+      expect(refineRequest.path, '$_letter/refine');
+      expect(refineRequest.data['ai_mode'], isTrue);
+      expect(refineRequest.data, isNot(contains('paragraph_index')));
+      await _tap(tester, _accept);
+    },
+  );
+
+  testWidgets(
+    'Выбор абзаца исключает контактные и адресные футеры УК и сохраняет индексы',
+    (tester) async {
+      const letterWithContacts =
+          'Адресат: Жильцу\n\n'
+          'Уважаемый заявитель!\n\n'
+          'Первый содержательный абзац.\n\n'
+          'Второй содержательный абзац.\n\n'
+          'Телефон аварийной службы: +7 (495) 000-00-01\n\n'
+          'Телефон офиса УК: +7 (495) 000-00-02\n\n'
+          'Адрес офиса УК: г. Москва, ул. Примерная, д. 1\n\n'
+          'С уважением,\nДиректор';
+      final api = _LetterApi()
+        ..canRefineParagraph = true
+        ..firstLetterText = letterWithContacts;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      await tester.ensureVisible(scope);
+      await _settle(tester);
+      await tester.tap(scope);
+      await _settle(tester);
+      expect(find.text('1. Адресат: Жильцу'), findsNothing);
+      expect(find.text('2. Уважаемый заявитель!'), findsNothing);
+      expect(
+        find.text('5. Телефон аварийной службы: +7 (495) 000-00-01'),
+        findsNothing,
+      );
+      expect(
+        find.text('6. Телефон офиса УК: +7 (495) 000-00-02'),
+        findsNothing,
+      );
+      expect(
+        find.text('7. Адрес офиса УК: г. Москва, ул. Примерная, д. 1'),
+        findsNothing,
+      );
+      expect(find.text('8. С уважением, Директор'), findsNothing);
+      expect(find.text('3. Первый содержательный абзац.'), findsWidgets);
+      expect(find.text('4. Второй содержательный абзац.'), findsWidgets);
+      await tester.tap(find.text('4. Второй содержательный абзац.').last);
+      await _settle(tester);
+      await _tap(tester, 'Короче');
+      final refineRequest = api.requests.last;
+      expect(refineRequest.path, '$_letter/refine');
+      expect(refineRequest.data['paragraph_index'], 4);
+      expect(refineRequest.data['ai_mode'], isTrue);
+      await _tap(tester, _accept);
+    },
+  );
 
   test('Pulse AI заменяет старое название только в служебных сообщениях', () {
     final settings = IncidentAiSettings.fromJson({..._settings});

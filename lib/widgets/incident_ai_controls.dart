@@ -261,9 +261,19 @@ abstract class IncidentAiState<T extends ConsumerStatefulWidget>
     if (busy) return const Center(child: CircularProgressIndicator());
     return Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(error ?? 'Не удалось загрузить настройки ИИ.'),
-        TextButton(onPressed: _load, child: const Text('Повторить')),
+        Text(
+          error ??
+              'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.',
+        ),
+        const SizedBox(height: 8),
+        TextButton.icon(
+          key: const ValueKey('incident_ai_retry_settings'),
+          onPressed: _load,
+          icon: const Icon(Icons.refresh_rounded, size: 18),
+          label: const Text('Повторить загрузку настроек'),
+        ),
       ],
     );
   }

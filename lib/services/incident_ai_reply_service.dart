@@ -561,9 +561,9 @@ class IncidentAiReplyService {
 
   static String providerSettingsErrorMessage(Object error) {
     if (error is DioException && _providerSettingsTimeout(error)) {
-      return 'Не удалось загрузить настройки ИИ: сервер не ответил вовремя.';
+      return 'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.';
     }
-    return 'Не удалось загрузить настройки ИИ. ${errorMessage(error)}';
+    return 'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась. ${errorMessage(error)}';
   }
 
   static String errorMessage(Object error) {

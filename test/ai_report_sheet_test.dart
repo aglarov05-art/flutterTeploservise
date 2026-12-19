@@ -52,6 +52,10 @@ class _Api {
   Map<String, dynamic> preview = {..._preview};
   String text = _text;
   String? responseFormat;
+  String provider = 'google_chromium';
+  String? resultSource;
+  bool? analysisAvailable;
+  List<String> warnings = [_warning];
   int? error;
   bool streaming = false;
   Completer<void>? wait;
@@ -96,8 +100,10 @@ class _Api {
         'text': text,
         'format': ?responseFormat,
         'style': o.data['style'],
-        'provider': 'google_chromium',
-        'warnings': [_warning],
+        'provider': provider,
+        if (resultSource != null) 'result_source': resultSource,
+        if (analysisAvailable != null) 'analysis_available': analysisAvailable,
+        'warnings': warnings,
       };
     }
     handler.resolve(Response(requestOptions: o, data: data, statusCode: 200));
@@ -723,4 +729,108 @@ void main() {
       greaterThan(2),
     );
   });
+
+  testWidgets(
+    'Локальный fallback не приписывается Pulse AI в UI и буфере обмена',
+    (tester) async {
+      final api = _Api()
+        ..provider = 'local'
+        ..resultSource = 'local_fallback'
+        ..analysisAvailable = false
+        ..text = 'Валовой долг на конец — 2 750 345,19 ₽.'
+        ..warnings = <String>[];
+      await _open(tester, api);
+      await _tap(tester, 'Сформировать отчёт');
+      expect(find.text('Локальные показатели отчёта'), findsOneWidget);
+      expect(
+        find.text(
+          'Текстовый анализ ИИ недоступен. Показаны проверенные локальные показатели.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Комментарий Pulse AI'), findsNothing);
+      expect(find.textContaining('Pulse AI ·'), findsNothing);
+
+      String? copied;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      await _tap(tester, 'Копировать');
+      expect(
+        copied,
+        contains(
+          'Текстовый анализ ИИ недоступен. Показаны локальные показатели отчёта.',
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'Локальный fallback при наличии local_answer не показывает заголовок «Комментарий Pulse AI»',
+    (tester) async {
+      final api = _Api()
+        ..preview = {..._preview, 'local_answer': 'Найдено 2 записи по долгам.'}
+        ..provider = 'local'
+        ..text = 'Сводные показатели: Валовой долг — 2 750 345,19 ₽.'
+        ..warnings = <String>[];
+      tester.view.physicalSize = const Size(340, 620);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final dio = Dio()
+        ..interceptors.add(InterceptorsWrapper(onRequest: api.handle));
+      addTearDown(dio.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            dioProvider.overrideWithValue(dio),
+            isOfflineProvider.overrideWithValue(false),
+            permissionStateProvider.overrideWithBuild(
+              (_, _) => const PermissionSnapshot(
+                isLoaded: true,
+                isAdmin: true,
+                permissions: {
+                  'analytics.read': true,
+                  'scope.all_objects': true,
+                },
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  child: const Text('Открыть'),
+                  onPressed: () => showAiReport(
+                    context,
+                    kind: 'debt',
+                    dateFrom: '2026-03-01',
+                    dateTo: '2026-03-01',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Открыть'));
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Сформировать отчёт');
+      expect(find.text('Локальные показатели отчёта'), findsOneWidget);
+      expect(
+        find.text(
+          'Текстовый анализ ИИ недоступен. Показаны проверенные локальные показатели.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Комментарий Pulse AI'), findsNothing);
+      expect(find.textContaining('Pulse AI ·'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
 }

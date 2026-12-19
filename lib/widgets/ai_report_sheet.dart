@@ -912,8 +912,13 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         const Text('Данные не передавались во внешний сервис ИИ.'),
       ] else ...[
         if (report != null) ...[
-          if (data.localAnswer.isNotEmpty) ...[
-            Text('Комментарий Pulse AI', style: theme.textTheme.titleSmall),
+          if (report.isLocalFallback || data.localAnswer.isNotEmpty) ...[
+            Text(
+              report.isLocalFallback
+                  ? 'Локальные показатели отчёта'
+                  : 'Комментарий Pulse AI',
+              style: theme.textTheme.titleSmall,
+            ),
             const SizedBox(height: 4),
           ],
           for (final warning in report.warnings)
@@ -930,7 +935,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           ),
           const SizedBox(height: 10),
           Text(
-            'Pulse AI · ${report.style.label}. Сверьте выводы с исходными показателями.',
+            report.isLocalFallback
+                ? 'Текстовый анализ ИИ недоступен. Показаны проверенные локальные показатели.'
+                : 'Pulse AI · ${report.style.label}. Сверьте выводы с исходными показателями.',
             style: small,
           ),
           if (data.localLabels.isNotEmpty)
@@ -968,7 +975,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             ],
           ),
           const SizedBox(height: 16),
-          if (report.continuation != null &&
+          if (!report.isLocalFallback &&
+              report.continuation != null &&
               canGenerate &&
               data.localAnswer.isEmpty &&
               _records.isEmpty &&

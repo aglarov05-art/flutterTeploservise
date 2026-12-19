@@ -303,7 +303,7 @@ class _IncidentAiReplySheetState
   bool _canTargetParagraph(IncidentAiLetter letter) =>
       !whatsapp &&
       widget.gis &&
-      _aiMode &&
+      (_aiMode || letter.requiresAiMode) &&
       letter.canRefine &&
       letter.canRefineParagraph;
   IncidentAiVerificationFrame? _verification;
@@ -415,6 +415,7 @@ class _IncidentAiReplySheetState
   Future<void> _changeMode(bool value) async {
     if (busy ||
         _loadingPreferences ||
+        _draft?.letter?.requiresAiMode == true ||
         _session != TenantService.sessionGeneration) {
       return;
     }
@@ -520,7 +521,9 @@ class _IncidentAiReplySheetState
           ? letter.provider
           : settings!.defaultProvider;
       _tone = letter.tone;
-      _aiMode = letter.aiMode ?? letter.history.last.aiMode ?? _aiMode;
+      _aiMode = letter.requiresAiMode
+          ? true
+          : (letter.aiMode ?? letter.history.last.aiMode ?? _aiMode);
       if (_recentId != letter.id) {
         _recentId = letter.id;
         unawaited(_writeBookmark(letter.id));
@@ -623,6 +626,10 @@ class _IncidentAiReplySheetState
       return;
     }
     if (_draft?.letter != null) {
+      if (!_draft!.letter!.canRefine) {
+        setState(() => _dictationText = null);
+        return;
+      }
       // Тот же маршрут, версия и ручные правки, что и при вводе с клавиатуры.
       setState(() {
         _dictationText = null;
@@ -676,6 +683,7 @@ class _IncidentAiReplySheetState
       );
       return;
     }
+    final effectiveAiMode = letter.requiresAiMode ? true : _aiMode;
     final paragraph = _canTargetParagraph(letter)
         ? _paragraphTarget?.index
         : null;
@@ -687,7 +695,7 @@ class _IncidentAiReplySheetState
       letter.history.last.version,
       text,
       prompt,
-      _aiMode,
+      effectiveAiMode,
       paragraph,
     ));
     await request<IncidentAiDraft>(
@@ -697,7 +705,7 @@ class _IncidentAiReplySheetState
         instruction: prompt,
         currentLetterText: text,
         paragraphIndex: paragraph,
-        aiMode: _aiMode,
+        aiMode: effectiveAiMode,
         requestId: id,
         cancelToken: token,
         onVerification: _showVerification,
@@ -947,29 +955,38 @@ class _IncidentAiReplySheetState
     );
   }
 
-  Widget _modeSwitch() => SwitchListTile.adaptive(
-    key: const ValueKey('incident_ai_google_mode'),
-    dense: true,
-    contentPadding: EdgeInsets.zero,
-    title: const Text('Режим ИИ'),
-    subtitle: Text(
-      [
-        if (_draft?.letter != null)
-          'Выбор применяется к следующей правке в Pulse AI.'
-        else if (_aiMode)
-          'Если отключить режим ИИ, Pulse AI выполнит обычный поиск.',
-        if (!_aiMode) 'При обычном поиске ответ ИИ доступен не всегда.',
-      ].join(' '),
-    ),
-    value: _aiMode,
-    onChanged: _locked || _paragraphTarget != null ? null : _changeMode,
-  );
+  Widget _modeSwitch() {
+    final requiresAiMode = _draft?.letter?.requiresAiMode == true;
+    return SwitchListTile.adaptive(
+      key: const ValueKey('incident_ai_google_mode'),
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      title: const Text('Режим ИИ'),
+      subtitle: Text(
+        requiresAiMode
+            ? 'Для правок в этом режиме Pulse AI всегда используется режим ИИ.'
+            : [
+                if (_draft?.letter != null)
+                  'Выбор применяется к следующей правке в Pulse AI.'
+                else if (_aiMode)
+                  'Если отключить режим ИИ, Pulse AI выполнит обычный поиск.',
+                if (!_aiMode)
+                  'При обычном поиске ответ ИИ доступен не всегда.',
+              ].join(' '),
+      ),
+      value: requiresAiMode ? true : _aiMode,
+      onChanged: _locked || _paragraphTarget != null || requiresAiMode
+          ? null
+          : _changeMode,
+    );
+  }
 
   // Keep the full editor index even though obvious letter envelope blocks
   // are not shown as choices. The server independently validates the body.
   static final _paragraphBreak = RegExp(r'\r?\n[ \t]*\r?\n');
   static final _letterEnvelope = RegExp(
-    r'^(?:адресат:|уважаем[а-яё]+ |здравствуйте[!,]|с уважением[,!])',
+    r'^(?:адресат:|уважаем[а-яё]+ |здравствуйте[!,]|с уважением[,!]|'
+    r'телефон\s+аварийной\s+службы:|телефон\s+офиса\s+ук:|адрес\s+офиса\s+ук:)',
     caseSensitive: false,
   );
 
@@ -1116,8 +1133,12 @@ class _IncidentAiReplySheetState
         ),
       const Divider(height: 24),
       if (letter.canRefine) ...[
-        if (letter.pulseAssistant)
-          const Text('Pulse AI · правки по переписке')
+        if (letter.requiresAiMode)
+          Text(
+            letter.pulseAssistant
+                ? 'Pulse AI · правки по переписке'
+                : 'Pulse AI · правки в режиме ИИ',
+          )
         else
           _modeSwitch(),
         if (_canTargetParagraph(letter)) _paragraphPicker(),
@@ -1140,7 +1161,17 @@ class _IncidentAiReplySheetState
           'Эта заготовка доступна только для ручной правки. '
           'Чтобы снова попробовать ИИ, создайте новый черновик.',
         ),
-        if (selected.comment.isNotEmpty) Text(selected.comment),
+        if (selected.comment.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(selected.comment),
+        ],
+        const SizedBox(height: 10),
+        FilledButton.tonalIcon(
+          key: const ValueKey('incident_ai_new_draft_from_manual'),
+          onPressed: _locked ? null : () => setState(_setDraft),
+          icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+          label: const Text('Создать новый черновик с ИИ'),
+        ),
       ],
       if (busy) ...[
         Text(

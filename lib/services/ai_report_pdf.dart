@@ -6,6 +6,15 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../models/ai_report.dart';
 
+String aiReportPdfHeader(AiReportPreview preview, AiReportResult report) =>
+    report.isLocalFallback
+    ? 'Pulse  /  ${preview.assistant?.format.label ?? 'Отчёт'}  /  Локальные показатели'
+    : 'Pulse  /  ${preview.assistant?.format.label ?? 'ИИ-отчёт'}  /  ${report.style.label}';
+
+String aiReportPdfFooter(AiReportResult report) => report.isLocalFallback
+    ? 'Показаны локальные показатели без анализа ИИ. Сверьте данные.'
+    : 'Текст составлен ИИ. Сверьте выводы с показателями.';
+
 /// Export locally. Neither the scope label nor the document leaves the device
 /// until the employee selects a destination in the system dialog.
 Future<Uint8List> buildAiReportPdf(
@@ -53,7 +62,7 @@ Future<Uint8List> buildAiReportPdf(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  'Pulse  /  ${preview.assistant?.format.label ?? 'ИИ-отчёт'}  /  ${report.style.label}',
+                  aiReportPdfHeader(preview, report),
                   style: pw.TextStyle(font: bold, color: blue),
                 ),
                 pw.Text('Данные на ${preview.preparedLabel}', style: meta),
@@ -72,7 +81,7 @@ Future<Uint8List> buildAiReportPdf(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           children: [
             pw.Text(
-              'Текст составлен ИИ. Сверьте выводы с показателями.',
+              aiReportPdfFooter(report),
               style: meta,
             ),
             pw.Text('${ctx.pageNumber} / ${ctx.pagesCount}', style: meta),

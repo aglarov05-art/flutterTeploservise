@@ -51,7 +51,9 @@ Iterable<_Paragraph> _content(
   yield (_Style.note, 'Данные на ${data.preparedLabel}');
   yield (
     _Style.note,
-    'Проект подготовлен ИИ. Сверьте текст с исходными показателями.',
+    report.isLocalFallback
+        ? 'Показаны локальные показатели без текстового анализа ИИ. Сверьте данные.'
+        : 'Проект подготовлен ИИ. Сверьте текст с исходными показателями.',
   );
   for (final warning in report.warnings) {
     yield (_Style.warning, warning);

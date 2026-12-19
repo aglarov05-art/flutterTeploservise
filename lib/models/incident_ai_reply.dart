@@ -249,6 +249,8 @@ class IncidentAiLetter {
       _canRefine ??
       !(_localModel && history.first.instruction == 'Ручная подготовка ответа');
 
+  bool get requiresAiMode => pulseAssistant || canRefineParagraph;
+
   IncidentAiLetter.fromJson(Map<String, dynamic> json)
     : id = json['session_id'] as String,
       aiMode = json['ai_mode'] as bool?,
