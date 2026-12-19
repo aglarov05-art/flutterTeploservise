@@ -95,11 +95,13 @@ Future<_Row?> _benefitSummary(
     var source = 'payment_document';
     if (charge <= 0.005) {
       charge = 0;
+      final monthNum =
+          int.tryParse(month.split('-').last) ?? DateTime.now().month;
       for (final key in keys) {
         if (key == 'extra') continue;
         final tariff =
             tariffs[(account['location_id'], key)] ?? tariffs[(null, key)];
-        final rate = number(tariff?['rate']);
+        final rate = resolveTariffRate(tariff, monthNum);
         if (rate <= 0) continue;
         charge += switch (tariff?['unit']) {
           'per_person' => rate * residents,

@@ -3,6 +3,7 @@ import 'package:drift/drift.dart' show Variable;
 
 import '../models/permission_key.dart';
 import '../repositories/offline_outbox_repository.dart';
+import '../utils/tariff_rates.dart';
 import 'offline_cache_store.dart';
 
 typedef _Row = Map<String, dynamic>;
@@ -99,7 +100,7 @@ class OfflineBilling {
         };
         final value = copyPrevious
             ? amount(doc?['charged_$s'])
-            : amount(t?['rate']) * units;
+            : resolveTariffRate(t, month.month) * units;
         if (value > 0) total += (value * 100).round();
       }
     }

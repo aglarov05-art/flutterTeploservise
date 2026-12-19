@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:convert';
 import 'package:drift/drift.dart' show Variable;
+import '../utils/tariff_rates.dart';
 import 'offline_cache_store.dart';
 import 'local_incident_reports.dart';
 

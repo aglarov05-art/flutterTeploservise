@@ -192,7 +192,7 @@ const _labels = {
   'deleted_xls_details': 'Удалено строк оплаты из Excel', 'resynced_documents': 'Пересчитано документов',
   'accounts_count': 'Лицевых счетов', 'accounts_affected': 'Затронуто ЛС', 'affected_accounts': 'Затронуто ЛС',
   'accounts_processed': 'Обработано ЛС', 'months_created': 'Создано документов', 'total_debt_distributed': 'Распределено долга',
-  'rate_source': 'Источник тарифа', 'max_months': 'Максимум месяцев', 'rate': 'Ставка', 'unit': 'Единица расчёта',
+  'rate_source': 'Источник тарифа', 'max_months': 'Максимум месяцев', 'rate': 'Ставка', 'monthly_rates': 'Помесячные ставки', 'unit': 'Единица расчёта',
   'effective_from': 'Действует с', 'effective_to': 'Действует до', 'discount_percent': 'Скидка (%)',
   'amount_total': 'Сумма субсидии', 'period_start': 'Начало периода', 'period_end': 'Конец периода',
   'target_type': 'Область применения', 'additional_data': 'Дополнительные данные', 'private_details': 'Закрытые сведения',

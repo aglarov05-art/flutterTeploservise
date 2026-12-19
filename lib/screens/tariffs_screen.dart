@@ -6,6 +6,7 @@ import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
 import '../utils/offline_write.dart';
+import '../utils/tariff_rates.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -343,7 +344,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       BuildContext context, Map<String, dynamic> t, Color color) {
     final cs = Theme.of(context).colorScheme;
     final isActive = t['is_active'] == true;
-    final rate = asDoubleOrNull(t['rate']) ?? 0;
+    final monthly = parseMonthlyRates(t['monthly_rates']);
+    final headline = formatTariffHeadline(t);
     final unitLabel = unitLabels[t['unit']] ?? t['unit'] ?? '';
     final locationName = t['location_name'] ?? 'Все дома';
     final effectiveFrom = t['effective_from'] ?? '';
@@ -380,7 +382,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                     runSpacing: 4,
                     children: [
                       Text(
-                        '${rate.toStringAsFixed(2)} ₽',
+                        headline,
                         style: TextStyle(
                           fontSize: 17.5,
                           fontWeight: FontWeight.w700,
@@ -391,6 +393,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                         ),
                       ),
                       IosStatusPill(label: unitLabel, color: color),
+                      if (monthly != null)
+                        IosStatusPill(
+                          label: 'По месяцам (${monthly.length})',
+                          color: AppTheme.systemIndigo,
+                        ),
                       if (!isActive)
                         IosStatusPill(label: 'Неактивен', color: red),
                     ],
@@ -435,6 +442,39 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       ),
                     ],
                   ),
+                  if (monthly != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Wrap(
+                        spacing: 5,
+                        runSpacing: 4,
+                        children: [
+                          for (final item in sortedMonthlyRateEntries(monthly))
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: color.withAlpha(24),
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: color.withAlpha(65),
+                                  width: 0.6,
+                                ),
+                              ),
+                              child: Text(
+                                '${item.label} ${formatTariffRateCompact(item.rate)}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: cs.onSurface.withAlpha(210),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   if (note != null && note.toString().isNotEmpty)
                     Padding(
                       padding: const EdgeInsets.only(top: 4),
@@ -505,11 +545,23 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     final isNew = existing == null;
     String selectedService = (existing?['service'] as String?) ?? 'heating';
     String selectedUnit = (existing?['unit'] as String?) ?? 'per_sqm';
+    final initialMonthly = parseMonthlyRates(existing?['monthly_rates']);
+    bool useMonthly = initialMonthly != null;
+    String? monthlyError;
+
     final rateCtrl = TextEditingController(
       text: existing != null
           ? asDoubleOrNull(existing['rate'])?.toString() ?? ''
           : '',
     );
+    final monthCtrls = <int, TextEditingController>{
+      for (var m = 1; m <= 12; m++)
+        m: TextEditingController(
+          text: initialMonthly?[m] != null
+              ? formatTariffRateCompact(initialMonthly![m]!)
+              : '',
+        ),
+    };
     final noteCtrl = TextEditingController(text: existing?['note'] ?? '');
     final fromCtrl = TextEditingController(
       text:
@@ -524,17 +576,46 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         (selectedLocationId == null ? 'Все дома' : 'Дом №$selectedLocationId');
     final formKey = GlobalKey<FormState>();
 
+    Map<int, double> collectMonthlyRates() {
+      final out = <int, double>{};
+      for (var m = 1; m <= 12; m++) {
+        final txt = monthCtrls[m]!.text.trim();
+        if (txt.isEmpty) continue;
+        final v = billingDecimal(txt);
+        if (v != null && v > 0) out[m] = v;
+      }
+      return out;
+    }
+
     bool saving = false;
-    Future<void> save(BuildContext ctx, LiveConflictController guard) async {
+    Future<void> save(
+      BuildContext ctx,
+      StateSetter setDialogState,
+      LiveConflictController guard,
+    ) async {
       if (!validateBillingForm(formKey)) return;
-      final rate = billingDecimal(rateCtrl.text)!;
 
       final body = <String, dynamic>{
-        'rate': rate,
         'unit': selectedUnit,
         'effective_from': fromCtrl.text,
         'note': noteCtrl.text.isEmpty ? null : noteCtrl.text,
       };
+      if (useMonthly) {
+        final rates = collectMonthlyRates();
+        if (rates.isEmpty) {
+          setDialogState(() {
+            monthlyError = 'Укажите ставку больше 0 хотя бы для одного месяца';
+          });
+          return;
+        }
+        body['monthly_rates'] = serializeMonthlyRates(rates);
+        body['rate'] = meanMonthlyRate(rates);
+      } else {
+        body['rate'] = billingDecimal(rateCtrl.text)!;
+        if (!isNew) {
+          body['monthly_rates'] = null;
+        }
+      }
       if (!isNew || toCtrl.text.isNotEmpty) {
         body['effective_to'] = toCtrl.text.isEmpty ? null : toCtrl.text;
       }
@@ -578,7 +659,13 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
     }
 
     await showControlledDialog<bool>(
-      controllers: [rateCtrl, noteCtrl, fromCtrl, toCtrl],
+      controllers: [
+        rateCtrl,
+        noteCtrl,
+        fromCtrl,
+        toCtrl,
+        ...monthCtrls.values,
+      ],
       context: context,
       builder: (ctx) => LiveBillingForm(
         entity: 'tariff',
@@ -590,9 +677,24 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           'effective_from': fromCtrl,
           'effective_to': toCtrl,
         },
-        selection: () => {'unit': selectedUnit},
+        selection: () => {
+          'unit': selectedUnit,
+          'monthly_rates': useMonthly
+              ? serializeMonthlyRates(collectMonthlyRates())
+              : null,
+        },
         applySelection: (values) {
           if (values['unit'] != null) selectedUnit = values['unit'];
+          if (values.containsKey('monthly_rates')) {
+            final parsed = parseMonthlyRates(values['monthly_rates']);
+            useMonthly = parsed != null;
+            for (var m = 1; m <= 12; m++) {
+              final next = parsed?[m] != null
+                  ? formatTariffRateCompact(parsed![m]!)
+                  : '';
+              if (monthCtrls[m]!.text != next) monthCtrls[m]!.text = next;
+            }
+          }
         },
         builder: (ctx, setDialogState, guard) => AlertDialog(
           insetPadding: const EdgeInsets.symmetric(
@@ -601,7 +703,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
           ),
           title: Text(isNew ? 'Новый тариф' : 'Редактирование тарифа'),
           content: SizedBox(
-            width: 480,
+            width: 500,
             child: SingleChildScrollView(
               child: Form(
                 key: formKey,
@@ -678,23 +780,147 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       ),
                       const SizedBox(height: 14),
                     ],
-                    TextFormField(
-                      controller: rateCtrl,
-                      validator: (v) => (billingDecimal(v) ?? 0) > 0
-                          ? null
-                          : 'Введите ставку больше 0',
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Ставка (₽)',
-                        errorMaxLines: 3,
-                        isDense: true,
-                        prefixIcon: Icon(Icons.payments_rounded, size: 19),
-                        hintText: '0.00',
-                        suffixText: '₽',
+                    SizedBox(
+                      width: double.infinity,
+                      child: SegmentedButton<bool>(
+                        showSelectedIcon: false,
+                        segments: const [
+                          ButtonSegment<bool>(
+                            value: false,
+                            label: Text('Единая ставка'),
+                            icon: Icon(Icons.payments_rounded, size: 16),
+                          ),
+                          ButtonSegment<bool>(
+                            value: true,
+                            label: Text('По месяцам'),
+                            icon: Icon(Icons.calendar_month_rounded, size: 16),
+                          ),
+                        ],
+                        selected: {useMonthly},
+                        onSelectionChanged: (sel) => setDialogState(() {
+                          useMonthly = sel.first;
+                          monthlyError = null;
+                        }),
                       ),
                     ),
+                    const SizedBox(height: 14),
+                    if (!useMonthly)
+                      TextFormField(
+                        controller: rateCtrl,
+                        validator: (v) => (billingDecimal(v) ?? 0) > 0
+                            ? null
+                            : 'Введите ставку больше 0',
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(
+                          labelText: 'Ставка (₽)',
+                          errorMaxLines: 3,
+                          isDense: true,
+                          prefixIcon: Icon(Icons.payments_rounded, size: 19),
+                          hintText: '0.00',
+                          suffixText: '₽',
+                        ),
+                      )
+                    else
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Пустое поле — не начисляется в этот месяц',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: Theme.of(ctx)
+                                        .colorScheme
+                                        .onSurface
+                                        .withAlpha(155),
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                ),
+                                onPressed: () => setDialogState(() {
+                                  for (final c in monthCtrls.values) {
+                                    c.clear();
+                                  }
+                                  monthlyError = null;
+                                }),
+                                child: const Text('Очистить'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          LayoutBuilder(
+                            builder: (gridCtx, constraints) {
+                              final cols = constraints.maxWidth >= 360 ? 3 : 2;
+                              const gap = 8.0;
+                              final cellWidth =
+                                  (constraints.maxWidth - gap * (cols - 1)) /
+                                      cols;
+                              return Wrap(
+                                spacing: gap,
+                                runSpacing: 10,
+                                children: [
+                                  for (var m = 1; m <= 12; m++)
+                                    SizedBox(
+                                      width: cellWidth,
+                                      child: TextFormField(
+                                        key: ValueKey('tariff_month_$m'),
+                                        controller: monthCtrls[m],
+                                        onChanged: (_) {
+                                          if (monthlyError != null) {
+                                            setDialogState(
+                                              () => monthlyError = null,
+                                            );
+                                          }
+                                        },
+                                        validator: (v) {
+                                          final t = v?.trim() ?? '';
+                                          if (t.isEmpty) return null;
+                                          final parsed = billingDecimal(t);
+                                          if (parsed == null) {
+                                            return 'Число ≥ 0';
+                                          }
+                                          return null;
+                                        },
+                                        keyboardType:
+                                            const TextInputType.numberWithOptions(
+                                          decimal: true,
+                                        ),
+                                        decoration: InputDecoration(
+                                          labelText:
+                                              tariffMonthShortNames[m - 1],
+                                          isDense: true,
+                                          hintText: '—',
+                                          suffixText: '₽',
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                          if (monthlyError != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                monthlyError!,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: AppTheme.red(ctx),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     const SizedBox(height: 14),
                     DropdownButtonFormField<String>(
                       initialValue: selectedUnit,
@@ -844,7 +1070,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                   : () async {
                       setDialogState(() => saving = true);
                       try {
-                        await save(ctx, guard);
+                        await save(ctx, setDialogState, guard);
                       } finally {
                         if (ctx.mounted) setDialogState(() => saving = false);
                       }
