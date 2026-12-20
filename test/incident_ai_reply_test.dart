@@ -15,10 +15,12 @@ import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/incident_ai_settings_screen.dart';
 import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/chat_read_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/gis_executor_service.dart';
 import 'package:teploservice_flutter/services/incident_ai_reply_service.dart';
 import 'package:teploservice_flutter/services/incident_dictation.dart';
@@ -278,6 +280,11 @@ class _LetterApi extends _Api {
   String? fallbackFrom;
   bool? canRefine;
   bool? canRefineParagraph;
+  bool? returnedMarkDone;
+  bool? returnedAutoSend;
+  bool conflict = false;
+  Iterable<RequestOptions> get updates =>
+      requests.where((r) => r.method == 'PUT' && r.path == '/incidents/21');
   String? firstLetterText;
   final history = <Map<String, dynamic>>[];
 
@@ -287,7 +294,8 @@ class _LetterApi extends _Api {
     Stream<List<int>>? requestStream,
     Future<void>? cancel,
   ) async {
-    if (!options.path.startsWith(_letters)) {
+    final saving = options.path == '/incidents/21' && options.method == 'PUT';
+    if (!saving && !options.path.startsWith(_letters)) {
       return super.fetch(options, requestStream, cancel);
     }
     requests.add(options);
@@ -299,6 +307,24 @@ class _LetterApi extends _Api {
             Headers.contentTypeHeader: ['application/json'],
           },
         );
+    if (saving) {
+      if (conflict) {
+        return json({
+          'code': 'version_conflict',
+          'updated_at': '2026-12-14T00:30:00Z',
+          'current_entity': {'gis_answer_text': 'Правка другого сотрудника'},
+        }, 409);
+      }
+      final body = options.data as Map;
+      return json({
+        'id': 21,
+        'gis_appeal_guid': 'test',
+        'gis_answer_text': body['gis_answer_text'],
+        'gis_answer_mark_done': returnedMarkDone ?? body['gis_answer_mark_done'],
+        'gis_answer_auto_send': returnedAutoSend ?? body['gis_answer_auto_send'],
+        'updated_at': '2026-12-14T01:00:00Z',
+      });
+    }
     if (options.path == '$_letter/close' && options.method == 'POST') {
       return ResponseBody.fromString('', 204);
     }
@@ -379,32 +405,21 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-class _DraftSave extends Fake implements IncidentService {
-  final updates = <IncidentUpdate>[];
-  bool confirmsDraft = true;
+class _Device extends Fake implements DeviceIdService {}
 
+class _LocalStore extends Fake implements SyncRepository {
   @override
-  Future<IncidentResponse> updateIncident(
-    int id,
-    IncidentUpdate update, {
-    String? ifUnmodifiedSince,
-    String? idempotencyKey,
-  }) async {
-    updates.add(update);
-    return IncidentResponse(
-      id: id,
-      gisAppealGuid: 'test',
-      gisAnswerText: update.gisAnswerText,
-      gisAnswerMarkDone: update.gisAnswerMarkDone,
-      gisAnswerAutoSend: confirmsDraft ? update.gisAnswerAutoSend : true,
-    );
-  }
+  Future<void> upsertIncidents(
+    List<IncidentResponse> incidents, {
+    bool reconcileLastComments = false,
+  }) async {}
 }
 
 Future<_Api> _open(
   WidgetTester tester, {
   _Api? server,
-  _DraftSave? draftSave,
+  bool? markDone,
+  bool? autoSend,
   IncidentDictation? dictation,
   Widget? page,
   PermissionSnapshot rights = _permission,
@@ -431,8 +446,10 @@ Future<_Api> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
-        if (draftSave != null)
-          incidentServiceProvider.overrideWithValue(draftSave),
+        if (api is _LetterApi)
+          incidentServiceProvider.overrideWithValue(
+            IncidentService(dio, _LocalStore(), _Device()),
+          ),
         if (dictation != null)
           incidentDictationProvider.overrideWithValue(dictation),
         isOfflineProvider.overrideWithValue(offline),
@@ -461,6 +478,8 @@ Future<_Api> _open(
                     id: 21,
                     gisAppealGuid: 'test',
                     gisAnswerText: text,
+                    gisAnswerMarkDone: markDone,
+                    gisAnswerAutoSend: autoSend,
                     updatedAt: '2026-12-14T00:00:00Z',
                   ),
                 ),
@@ -776,15 +795,23 @@ void main() {
     expect(find.textContaining('Недостаточно прав'), findsOneWidget);
   });
 
-  testWidgets('Черновик ГИС остаётся редактируемым без отправки и закрытия', (tester) async {
+  const markDoneLabel = 'Отметить обращение исполненным';
+  const autoSendLabel = 'Отправить ответ заявителю автоматически';
+  SwitchListTile option(WidgetTester tester, String label) =>
+      tester.widget<SwitchListTile>(find.widgetWithText(SwitchListTile, label));
+
+  testWidgets('ГИС применяет отметку исполнения только по кнопке сохранения', (tester) async {
     final api = _LetterApi()
       ..draftOnly = true
       ..canRefine = false;
-    final save = _DraftSave();
-    await _open(tester, server: api, draftSave: save, width: 320);
+    await _open(tester, server: api, width: 320);
+    expect(option(tester, markDoneLabel).value, isTrue);
     await _tap(tester, _openLabel);
     await _tap(tester, 'Сформировать');
     final generation = api.requests.singleWhere((r) => r.path == _letters);
+    expect(api.updates, isEmpty);
+    expect(generation.data.containsKey('gis_answer_mark_done'), isFalse);
+    expect(generation.data.containsKey('gis_answer_auto_send'), isFalse);
     expect(generation.data['provider'], 'google_chromium');
     expect(generation.data['ai_mode'], isTrue);
     expect(generation.receiveTimeout, Duration.zero);
@@ -794,39 +821,122 @@ void main() {
     await _tap(tester, _accept);
     expect(_text(tester), 'Правка сотрудника');
     expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
-    expect(save.updates, isEmpty);
-    for (final label in [
-      'Отметить обращение исполненным',
-      'Отправить ответ заявителю автоматически',
-    ]) {
-      final tile = tester.widget<SwitchListTile>(
-        find.widgetWithText(SwitchListTile, label),
-      );
-      expect(tile.value, isFalse);
-      expect(tile.onChanged, isNull);
+    expect(api.updates, isEmpty);
+    for (final label in [markDoneLabel, autoSendLabel]) {
+      expect(option(tester, label).value, isTrue);
+      expect(option(tester, label).onChanged, isNotNull);
     }
-    save.confirmsDraft = false;
-    await _tap(tester, 'Сохранить черновик');
-    expect(find.textContaining('Сервер не подтвердил отключение'), findsOneWidget);
-    expect(_autoSend(tester), isFalse);
-    final body = save.updates.single.toJson();
-    expect(body['gis_answer_draft_only'], isTrue);
-    expect(body['gis_answer_auto_send'], isFalse);
-    expect(body['gis_answer_mark_done'], isFalse);
-    expect(body['gis_answer_text'], 'Правка сотрудника');
-    expect(IncidentUpdate.fromJson(body).gisAnswerDraftOnly, isTrue);
-    save.confirmsDraft = true;
-    await _tap(tester, 'Сохранить черновик');
-    expect(_autoSend(tester), isFalse);
-    expect(find.text('Сохранить черновик'), findsNothing);
-    await _tap(tester, 'Отметить обращение исполненным');
+    await tester.enterText(find.byType(TextField).first, 'Правка в карточке');
+    expect(api.updates, isEmpty);
     await _tap(tester, 'Сохранить ответ');
-    final confirm = save.updates.last.toJson();
-    expect(confirm['gis_answer_text'], 'Правка сотрудника');
-    expect(confirm['gis_answer_mark_done'], isTrue);
-    expect(confirm['gis_answer_auto_send'], isFalse);
-    expect(confirm['gis_answer_draft_only'], isFalse);
+    final put = api.updates.single;
+    expect(put.headers['If-Unmodified-Since'], '2026-12-14T00:00:00Z');
+    final body = put.data as Map<String, dynamic>;
+    expect(body['gis_answer_draft_only'], isFalse);
+    expect(body['gis_answer_auto_send'], isTrue);
+    expect(body['gis_answer_mark_done'], isTrue);
+    expect(body['gis_answer_text'], 'Правка в карточке');
+    expect(IncidentUpdate.fromJson(body).gisAnswerDraftOnly, isFalse);
+    expect(find.text('Проверьте неполный ответ №1'), findsNothing);
+    expect(option(tester, markDoneLabel).value, isTrue);
+    expect(api.requests.map((r) => r.path), [
+      '/incidents/ai/providers',
+      _letters,
+      '$_letter/close',
+      '/incidents/21',
+    ]);
     expect(tester.takeException(), isNull);
+  });
+
+  for (final (initialDone, initialAuto, changeBefore, changeAfter) in [
+    (false, true, false, false),
+    (true, false, false, false),
+    (true, true, true, false),
+    (true, true, false, true),
+    (true, true, true, true),
+  ]) {
+    testWidgets(
+      'ГИС сохраняет независимый выбор исполнения и отправки '
+      '($initialDone, $initialAuto, $changeBefore, $changeAfter)',
+      (tester) async {
+        final api = _LetterApi()..draftOnly = true;
+        await _open(tester, server: api, markDone: initialDone, autoSend: initialAuto);
+        if (changeBefore) await _tap(tester, markDoneLabel);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        await _tap(tester, _accept);
+        final expectedDone = changeBefore ? !initialDone : initialDone;
+        final expectedAuto = changeAfter ? !initialAuto : initialAuto;
+        expect(option(tester, markDoneLabel).value, expectedDone);
+        expect(_autoSend(tester), initialAuto);
+        if (changeAfter) await _tap(tester, autoSendLabel);
+        expect(api.updates, isEmpty);
+        await _tap(tester, 'Сохранить ответ');
+        final body = api.updates.single.data;
+        expect(body['gis_answer_mark_done'], expectedDone);
+        expect(body['gis_answer_auto_send'], expectedAuto);
+        expect(body['gis_answer_draft_only'], isFalse);
+        expect(option(tester, markDoneLabel).value, expectedDone);
+        expect(_autoSend(tester), expectedAuto);
+      },
+    );
+  }
+
+  testWidgets('Ответ сервера не сбрасывает выбор сотрудника без подтверждения', (
+    tester,
+  ) async {
+    final api = _LetterApi()
+      ..draftOnly = true
+      ..returnedMarkDone = false;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    await _tap(tester, _accept);
+    await _tap(tester, 'Сохранить ответ');
+    expect(find.textContaining('Сервер не подтвердил параметры'), findsOneWidget);
+    expect(option(tester, markDoneLabel).value, isTrue);
+    expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
+    api.returnedMarkDone = null;
+    api.returnedAutoSend = true;
+    await _tap(tester, markDoneLabel);
+    await _tap(tester, autoSendLabel);
+    await _tap(tester, 'Сохранить ответ');
+    expect(find.textContaining('Сервер не подтвердил параметры'), findsOneWidget);
+    expect(option(tester, markDoneLabel).value, isFalse);
+    expect(_autoSend(tester), isFalse);
+    expect(api.updates.last.data['gis_answer_mark_done'], isFalse);
+    api.returnedAutoSend = null;
+    await _tap(tester, 'Сохранить ответ');
+    expect(find.text('Проверьте неполный ответ №1'), findsNothing);
+    expect(api.updates, hasLength(3));
+  });
+
+  testWidgets('При конфликте 409 ГИС сохраняет введённый текст и блокирует повтор', (
+    tester,
+  ) async {
+    final api = _LetterApi()
+      ..draftOnly = true
+      ..conflict = true;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    await _tap(tester, _accept);
+    await _tap(tester, markDoneLabel);
+    await _tap(tester, 'Сохранить ответ');
+    expect(api.updates, hasLength(1));
+    expect(_text(tester), 'Письмо №1');
+    expect(option(tester, markDoneLabel).value, isFalse);
+    expect(find.text('Оставить мой ввод'), findsOneWidget);
+    final save = find.widgetWithText(FilledButton, 'Сохранить ответ');
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    api.conflict = false;
+    await _tap(tester, 'Оставить мой ввод');
+    await _tap(tester, 'Сохранить ответ');
+    expect(api.updates, hasLength(2));
+    final retry = api.updates.last;
+    expect(retry.headers['If-Unmodified-Since'], '2026-12-14T00:30:00Z');
+    expect(retry.data['gis_answer_mark_done'], isFalse);
+    expect(retry.data['gis_answer_text'], 'Письмо №1');
   });
 
   testWidgets('Отмена вставки сохраняет настройки, история возвращает предупреждение', (tester) async {
@@ -844,7 +954,9 @@ void main() {
     await _tap(tester, 'Добавить ниже');
     expect(_text(tester), '$_initialText\n\nПисьмо №1');
     expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
-    expect(_autoSend(tester), isFalse);
+    expect(_autoSend(tester), isTrue);
+    expect(option(tester, markDoneLabel).value, isTrue);
+    expect(api.updates, isEmpty);
     expect(api.requests.where((r) => r.path == _letters), hasLength(1));
   });
 
@@ -1167,7 +1279,8 @@ void main() {
       expect(api.requests.where((r) => r.path.endsWith('/refine')), hasLength(1));
       await _tap(tester, _accept);
       expect(_text(tester), 'Сотрудник поправил текст');
-      expect(_autoSend(tester), isFalse);
+      expect(_autoSend(tester), isTrue);
+      expect(option(tester, markDoneLabel).value, isTrue);
     });
 
     group('Диктовка', () {
