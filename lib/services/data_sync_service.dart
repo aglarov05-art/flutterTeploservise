@@ -605,6 +605,9 @@ class DataSyncService {
       case 'backup':
         await _invalidateHttp('/backups');
         break;
+      case 'pulse_query':
+        // Аудит выгрузки не меняет записи. Результаты поиска не кэшируются.
+        break;
       case 'session_event':
         await _invalidateHttp('/users');
         await _invalidateHttp('/activity-monitor');

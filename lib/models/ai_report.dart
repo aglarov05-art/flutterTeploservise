@@ -1,6 +1,7 @@
 import '../utils/pulse_ai.dart';
 import '../utils/safe_filename.dart';
 import 'ai_report_labels.dart';
+import 'pulse_query_result.dart';
 
 enum AssistantFormat {
   answer('Ответ'),
@@ -15,11 +16,16 @@ enum AssistantFormat {
 }
 
 class AssistantTask {
-  const AssistantTask(this.question, this.format) : cacheable = false;
+  const AssistantTask(
+    this.question,
+    this.format, {
+    this.view = PulseQueryView.auto,
+  }) : cacheable = false;
 
   AssistantTask.fromJson(Map json)
     : question = json['question'] as String,
       cacheable = json['cacheable'] == true,
+      view = PulseQueryView.values.byName(json['view'] as String? ?? 'auto'),
       format = AssistantFormat.values.byName(json['format'] as String) {
     if (question.runes.length > limit ||
         (format == AssistantFormat.answer && question.trim().isEmpty)) {
@@ -32,8 +38,13 @@ class AssistantTask {
   final String question;
   final AssistantFormat format;
   final bool cacheable;
+  final PulseQueryView view;
 
-  Map<String, String> toJson() => {'question': question, 'format': format.name};
+  Map<String, String> toJson() => {
+    'question': question,
+    'format': format.name,
+    if (view != PulseQueryView.auto) 'view': view.name,
+  };
 }
 
 /// A read-only server snapshot. Only its encrypted token is sent back to
@@ -50,6 +61,9 @@ class AiReportPreview {
       localLabels = Map<String, String>.unmodifiable(
         json['local_labels'] as Map? ?? const {},
       ),
+      queryResult = json['local_result'] == null
+          ? null
+          : PulseQueryResult.fromJson(json['local_result'] as Map),
       localAnswer = json['local_answer'] as String? ?? '',
       localRecords = List.unmodifiable(
         (json['local_records'] as List? ?? const []).cast<Map>().map(
@@ -68,6 +82,13 @@ class AiReportPreview {
         (metrics.isEmpty ||
             (unavailable == null && (snapshot == null || snapshot!.isEmpty)))) {
       throw const FormatException();
+    }
+    if (queryResult case final query?) {
+      if (localAnswer.trim().isEmpty ||
+          localTotal != 0 ||
+          (hasData && (query.clarify != null || query.rows.isEmpty))) {
+        throw const FormatException();
+      }
     }
     if (localRecords.length > localTotal ||
         localRecords.any((record) => record.isEmpty) ||
@@ -89,6 +110,7 @@ class AiReportPreview {
   /// Записи из БД не входят в обычный экспорт, историю и запросы к Google.
   /// Выгрузка списка требует отдельного подтверждения администратора.
   final String localAnswer;
+  final PulseQueryResult? queryResult;
   final List<Map<String, String>> localRecords;
   final int localTotal;
   final int? nextOffset;
@@ -206,8 +228,11 @@ class AiReportResult {
   final bool analysisAvailable;
   final List<String> warnings;
 
+  bool get isQueryDocument =>
+      provider == 'local' && resultSource == 'local' && analysisAvailable;
+
   bool get isLocalFallback =>
-      provider == 'local' ||
+      (provider == 'local' && !isQueryDocument) ||
       resultSource == 'local_fallback' ||
       !analysisAvailable;
 
@@ -233,6 +258,7 @@ class AiReportResult {
 
   String forClipboard(AiReportPreview preview, String? scope) {
     final body = displayText(preview);
+    if (isQueryDocument) return [body, ...warnings].join('\n');
     final includeLocalNote =
         isLocalFallback &&
         !_localFallbackPattern.hasMatch(body) &&

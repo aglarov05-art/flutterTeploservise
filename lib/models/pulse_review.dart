@@ -70,6 +70,56 @@ class PulseReviewMilestone {
   }
 }
 
+enum HazardResult {
+  inspection('not_confirmed', 'Проверили на месте, угроза не подтвердилась'),
+  repair('eliminated', 'Устранили неисправность и проверили результат'),
+  isolation('secured', 'Изолировали опасный участок и проверили защиту'),
+  evacuation('people_safe', 'Людей вывели из опасной зоны и проверили их безопасность');
+
+  const HazardResult(this.outcome, this.label);
+  final String outcome;
+  final String label;
+}
+
+class PulseHazard {
+  PulseHazard.fromJson(Map<String, dynamic> data)
+      : id = data['id'] as int,
+        sourceId = data['source_id'] as int,
+        ordinal = data['ordinal'] as int,
+        revision = data['revision'] as int,
+        state = data['state'] as String,
+        mechanism = data['mechanism'] as String,
+        choices = List.unmodifiable((data['choices'] as List)
+            .map((key) => HazardResult.values.byName(key as String))) {
+    if (id < 1 || revision < 1 || sourceId < 1 || ordinal < 1 ||
+        (!isOpen && !HazardResult.values.any((v) => v.outcome == state)) ||
+        isOpen != choices.isNotEmpty) {
+      throw const FormatException('Invalid safety event');
+    }
+  }
+
+  final int id, sourceId, ordinal, revision;
+  final String state, mechanism;
+  final List<HazardResult> choices;
+
+  bool get isOpen => state == 'reported' || state == 'suspected';
+  String get label => switch (mechanism) {
+    'fire' => 'Признаки возгорания',
+    'gas' || 'possible_leak' => 'Возможная утечка газа',
+    'entrapment' || 'trapped' || 'lift_entrapment' => 'Блокировка людей',
+    'occupant_distress' || 'request_for_rescue' => 'Возможна необходимость спасения',
+    'injury' || 'injured' || 'personal_injury' || 'breathing' ||
+    'unresponsive' || 'personal_danger' => 'Угроза человеку',
+    'arc' || 'electric_contact' || 'unbound_contact' ||
+    'unbound_arc' => 'Опасность поражения током',
+    'fall' || 'instability' || 'unbound_motion' => 'Опасность падения',
+    'scalding' || 'heat_exposure' => 'Опасность ожога',
+    'opening' => 'Открытый проём',
+    'access' => 'Перекрытый проход',
+    _ => 'Требуется проверка угрозы',
+  };
+}
+
 class PulseReviewTask {
   PulseReviewTask({
     required this.id,
@@ -94,8 +144,10 @@ class PulseReviewTask {
     this.slaLimitSeconds,
     required this.slaBreached,
     required this.isMine,
+    List<PulseHazard> hazards = const [],
     List<PulseReviewMilestone> milestones = const [],
   }) : chatId = chatId ?? conversationId ?? groupChatId,
+       hazards = List.unmodifiable(hazards),
        messageIds = List<int>.unmodifiable(messageIds),
        milestones = List<PulseReviewMilestone>.unmodifiable(milestones);
 
@@ -121,6 +173,7 @@ class PulseReviewTask {
   final int? slaLimitSeconds;
   final bool slaBreached;
   final bool isMine;
+  final List<PulseHazard> hazards;
   final List<PulseReviewMilestone> milestones;
 
   bool get isOpen => status != PulseReviewStatus.completed;
@@ -146,6 +199,8 @@ class PulseReviewTask {
     'needs_operator' => 'Требуется разбор специалистом',
     'worker_error' => 'Ошибка автоматической обработки',
     'stale_outbox' => 'Черновик устарел до отправки',
+    'delivery_unknown' =>
+      'Доставка не подтверждена. Перед ответом проверьте чат.',
     'delivery_failed' || 'invalid_mentions' => 'Сбой доставки в WhatsApp',
     'downtime_catchup' => 'Пропущенные сообщения после простоя',
     'long_input' || 'input_overflow' => 'Слишком длинное обращение',
@@ -238,8 +293,17 @@ class PulseReviewTask {
           PulseReviewMilestone.fromJson(item.cast<String, dynamic>()),
     ];
 
+    final hazards = [
+      for (final item in json['hazards'] as List? ?? const [])
+        PulseHazard.fromJson((item as Map).cast<String, dynamic>()),
+    ];
+    if (hazards.any((h) => !messageIds.contains(h.sourceId)) ||
+        hazards.map((h) => h.id).toSet().length != hazards.length) {
+      throw const FormatException('Invalid safety event source');
+    }
     return PulseReviewTask(
       id: id,
+      hazards: hazards,
       organizationId: _parseOptionalInt(json['organization_id'], allowZero: false),
       channel: channel,
       conversationId: _parseOptionalInt(json['conversation_id'], allowZero: false),

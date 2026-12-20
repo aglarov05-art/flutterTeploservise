@@ -128,7 +128,12 @@ class PulseReviewService {
     final generation = TenantService.sessionGeneration;
     final response = await _dio.get<Map<String, dynamic>>(
       '/whatsapp/pulse/reviews',
-      queryParameters: {'state': state, 'offset': offset, 'limit': limit},
+      queryParameters: {
+        'state': state,
+        'offset': offset,
+        'limit': limit,
+        'include_hazards': true,
+      },
       options: _options(),
       cancelToken: cancelToken,
     );
@@ -199,6 +204,35 @@ class PulseReviewService {
     _cachedQueues.clear();
     _cachedSummary = null;
     return task;
+  }
+
+  Future<PulseHazard> confirmHazard(
+    int taskId,
+    PulseHazard hazard,
+    HazardResult result,
+  ) async {
+    _syncGeneration();
+    final generation = TenantService.sessionGeneration;
+    if (!hazard.isOpen || !hazard.choices.contains(result)) {
+      throw StateError('Недоступный результат проверки');
+    }
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/whatsapp/pulse/reviews/$taskId/hazards/${hazard.id}/confirm',
+      data: {
+        'revision': hazard.revision,
+        'action': result.name,
+        'outcome': result.outcome,
+      },
+      options: _options(),
+    );
+    _assertSameGeneration(generation);
+    final saved = PulseHazard.fromJson(response.data!);
+    if (saved.id != hazard.id || saved.revision != hazard.revision ||
+        saved.sourceId != hazard.sourceId || saved.state != result.outcome) {
+      throw const FormatException('Ответ не соответствует проверяемой угрозе');
+    }
+    clearCache();
+    return saved;
   }
 
   Future<PulseReviewCompleteResult> complete(

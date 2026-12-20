@@ -9,6 +9,7 @@ import '../database/offline_identity.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/permission_key.dart';
+import '../models/pulse_query_result.dart';
 import '../providers/connectivity_provider.dart';
 import '../screens/reports/report_scope.dart';
 import '../services/ai_record_export.dart';
@@ -19,6 +20,7 @@ import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'google_verification_pane.dart';
+import 'pulse_query/result_view.dart';
 
 Future<void> showAiReport(
   BuildContext context, {
@@ -66,6 +68,7 @@ Future<void> showDirectPulse(
   required AssistantTask task,
   required ReportScope? scope,
   required bool send,
+  bool autoRephrase = false,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -77,6 +80,7 @@ Future<void> showDirectPulse(
       topics: topics,
       assistant: task,
       autoSend: send,
+      autoRephrase: autoRephrase,
       scope: scope?.label ?? 'Вся организация',
       selection: {
         'topics': topics.map((item) => item.kind).toList(),
@@ -96,6 +100,7 @@ class _AiReportSheet extends ConsumerStatefulWidget {
     this.scope,
     this.topics = const [],
     this.autoSend = false,
+    this.autoRephrase = false,
   });
 
   final String kind;
@@ -105,6 +110,7 @@ class _AiReportSheet extends ConsumerStatefulWidget {
   final String? scope;
   final List<AnalysisType> topics;
   final bool autoSend;
+  final bool autoRephrase;
 
   @override
   ConsumerState<_AiReportSheet> createState() => _AiReportSheetState();
@@ -121,6 +127,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   bool _paging = false;
   CancelToken? _request;
   AiReportPreview? _preview;
+  AssistantTask? _queryTask;
+  String? _continuation;
   AiReportResult? _report;
   AiReportStyle _style = AiReportStyle.analysis;
   IncidentAiVerificationFrame? _frame;
@@ -138,7 +146,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   bool get _simpleSearch =>
       widget.kind == 'direct' &&
       widget.topics.isEmpty &&
-      widget.assistant?.format == AssistantFormat.answer;
+      (_queryTask ?? widget.assistant)?.format == AssistantFormat.answer;
   bool _allowed(PermissionSnapshot rights) {
     if (!rights.isLoaded) return false;
     if (_records.isNotEmpty && !rights.canSearchAiRecords) return false;
@@ -178,6 +186,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       _expired = true;
       _request = null;
       _preview = null;
+      _queryTask = null;
+      _continuation = null;
       _report = null;
       _records.clear();
       _nextOffset = null;
@@ -248,6 +258,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     bool autoSend = false,
     String? followUp,
     int? offset,
+    AssistantTask? queryTask,
+    QueryMode? planner,
   }) async {
     // The list export reuses the same checked, cancellable pagination path.
     if (_request != null ||
@@ -264,6 +276,22 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     }
     final api = ref.read(incidentAiReplyServiceProvider);
     final token = CancelToken();
+    final current = _preview?.queryResult;
+    if (!generate && planner == null && current?.planToken != null) {
+      queryTask ??= AssistantTask(
+        'Повторить запрос',
+        _preview!.assistant!.format,
+        view: current!.view,
+      );
+    }
+    final task = queryTask ?? _queryTask ?? widget.assistant;
+    final continuation = queryTask == null
+        ? _continuation
+        : _preview?.queryResult?.planToken;
+    if (planner != null &&
+        (!planner.manual || current?.clarify?.mode != planner)) {
+      return;
+    }
     final force =
         generate && _refreshPrompt && _preview?.assistant?.cacheable == true;
     setState(() {
@@ -274,7 +302,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       if (_paging) return;
       _refreshPrompt = false;
       _copied = false;
-      if (!generate && widget.assistant != null) {
+      if (!generate && widget.assistant != null && current == null) {
         _preview = null;
         _report = null;
         _records.clear();
@@ -285,19 +313,32 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     });
     try {
       if (!generate) {
-        final task = widget.assistant;
-        final preview = await api.previewReport(widget.kind, {
-          ...widget.selection,
-          'assistant': ?task?.toJson(),
-          'offset': ?offset,
-        }, token);
+        final preview = await api.previewReport(
+          widget.kind,
+          {
+            ...widget.selection,
+            'assistant': ?task?.toJson(),
+            'offset': ?offset,
+            'continuation': ?continuation,
+            'mode': ?planner?.name,
+          },
+          token,
+          planQuery: planner != null,
+        );
         if (token.isCancelled || !_active()) return;
         if ((preview.localRecords.isNotEmpty ||
-                preview.localAnswer.isNotEmpty) &&
+                preview.localAnswer.isNotEmpty ||
+                preview.queryResult != null) &&
             !ref.read(permissionStateProvider).canSearchAiRecords) {
           return _expire();
         }
-        if (task?.format != preview.assistant?.format ||
+        if ((preview.queryResult != null &&
+                (widget.kind != 'direct' ||
+                    widget.topics.isNotEmpty ||
+                    task == null)) ||
+            ((planner != null || continuation != null) &&
+                preview.queryResult == null) ||
+            task?.format != preview.assistant?.format ||
             task?.question.trim().isEmpty !=
                 preview.assistant?.question.trim().isEmpty ||
             !listEquals(
@@ -325,9 +366,14 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           _nextOffset = preview.nextOffset;
           if (offset != null) return;
           _preview = preview;
+          _queryTask = queryTask ?? _queryTask;
+          _continuation = continuation;
           _report = null;
           _needsRefresh = false;
         });
+        if (preview.queryResult != null) {
+          autoSend = task?.format != AssistantFormat.answer;
+        }
         if (!autoSend ||
             _simpleSearch ||
             !preview.hasData ||
@@ -383,6 +429,13 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       }
       setState(() {
         _needsRefresh = status == 409;
+        if (_needsRefresh && current != null) {
+          // A planner change or an expired token requires a fresh local preview.
+          _preview = null;
+          _queryTask = null;
+          _continuation = null;
+          _report = null;
+        }
         _error = status == 404
             ? 'Сервер пока не поддерживает ИИ-отчёты. Обновите сервер Pulse.'
             : IncidentAiReplyService.errorMessage(error);
@@ -631,6 +684,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             Text(
               !_generating
                   ? 'Собираем показатели…'
+                  : _preview?.queryResult != null
+                  ? 'Готовим документ по показателям…'
                   : widget.assistant != null
                   ? 'Pulse AI анализирует показатели и готовит ответ…'
                   : 'Pulse AI готовит отчёт…',
@@ -828,6 +883,67 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       ),
   ];
 
+  List<Widget> _reportBody(
+    AiReportPreview data,
+    AiReportResult report,
+    ThemeData theme,
+    TextStyle? small,
+  ) => [
+    for (final warning in report.warnings)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Text(warning, style: TextStyle(color: theme.colorScheme.error)),
+      ),
+    SelectableText(
+      report.displayText(data),
+      style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
+    ),
+    const SizedBox(height: 10),
+    Text(
+      report.isQueryDocument
+          ? 'Документ составлен по данным организации.'
+          : report.isLocalFallback
+          ? 'Текстовый анализ ИИ недоступен. Показаны проверенные локальные показатели.'
+          : 'Pulse AI · ${report.style.label}. Сверьте выводы с исходными показателями.',
+      style: small,
+    ),
+    if (data.localLabels.isNotEmpty)
+      Text(
+        'Скопированный текст и документы могут содержать адреса и названия объектов.',
+        style: small,
+      ),
+    const SizedBox(height: 8),
+    Wrap(
+      spacing: 10,
+      runSpacing: 4,
+      children: [
+        OutlinedButton.icon(
+          onPressed: _copy,
+          icon: Icon(
+            _copied ? Icons.check_rounded : Icons.copy_rounded,
+            size: 17,
+          ),
+          label: Text(_copied ? 'Скопировано' : 'Копировать'),
+        ),
+        for (final format in AiReportExport.values)
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _export(format),
+            icon: Icon(switch (format) {
+              AiReportExport.pdf => Icons.picture_as_pdf_outlined,
+              AiReportExport.docx => Icons.description_outlined,
+              AiReportExport.markdown => Icons.text_snippet_outlined,
+            }, size: 18),
+            label: Text(
+              _exporting == format
+                  ? 'Готовим ${format.label}…'
+                  : 'Сохранить ${format.label}',
+            ),
+          ),
+      ],
+    ),
+    const SizedBox(height: 16),
+  ];
+
   List<Widget> _content(AiReportPreview data, ThemeData theme) {
     final report = _report;
     final accent = AppTheme.accent(context);
@@ -836,6 +952,39 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       height: 1.4,
     );
     final canGenerate = data.hasData && data.snapshot != null && !_needsRefresh;
+    if (data.queryResult case final result?) {
+      return [
+        if (report != null) ...[
+          if (!report.text.startsWith(report.format!.label)) ...[
+            Text(report.format!.label, style: theme.textTheme.titleLarge),
+            const SizedBox(height: 8),
+          ],
+          ..._reportBody(data, report, theme, small),
+          const Divider(),
+        ],
+        PulseQueryResultView(
+          key: ObjectKey(result),
+          preview: data,
+          autoRephrase: widget.autoRephrase,
+          question: (_queryTask ?? widget.assistant!).question,
+          onAccessLost: _expire,
+          onPlan: (mode) => _load(planner: mode),
+          onQuestion: (question) => _load(
+            queryTask: AssistantTask(
+              question,
+              result.clarify == null
+                  ? AssistantFormat.answer
+                  : data.assistant!.format,
+            ),
+          ),
+          onDocument: (format, view) => _load(
+            queryTask: AssistantTask('Повторить запрос', format, view: view),
+          ),
+        ),
+        if (data.hasData && data.unavailable != null)
+          Text(data.unavailable!, style: small),
+      ];
+    }
     final sharedData = data.organizationFunction == 'uk'
         ? 'обезличенные данные об инцидентах, их типах, управляющих компаниях и домах'
         : 'обезличенные данные об авариях, котельных и домах, а также категории причин';
@@ -921,60 +1070,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             ),
             const SizedBox(height: 4),
           ],
-          for (final warning in report.warnings)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Text(
-                warning,
-                style: TextStyle(color: theme.colorScheme.error),
-              ),
-            ),
-          SelectableText(
-            report.displayText(data),
-            style: theme.textTheme.bodyLarge?.copyWith(height: 1.5),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            report.isLocalFallback
-                ? 'Текстовый анализ ИИ недоступен. Показаны проверенные локальные показатели.'
-                : 'Pulse AI · ${report.style.label}. Сверьте выводы с исходными показателями.',
-            style: small,
-          ),
-          if (data.localLabels.isNotEmpty)
-            Text(
-              'Скопированный текст и документы могут содержать адреса и названия объектов.',
-              style: small,
-            ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 10,
-            runSpacing: 4,
-            children: [
-              OutlinedButton.icon(
-                onPressed: _copy,
-                icon: Icon(
-                  _copied ? Icons.check_rounded : Icons.copy_rounded,
-                  size: 17,
-                ),
-                label: Text(_copied ? 'Скопировано' : 'Копировать'),
-              ),
-              for (final format in AiReportExport.values)
-                OutlinedButton.icon(
-                  onPressed: _busy ? null : () => _export(format),
-                  icon: Icon(switch (format) {
-                    AiReportExport.pdf => Icons.picture_as_pdf_outlined,
-                    AiReportExport.docx => Icons.description_outlined,
-                    AiReportExport.markdown => Icons.text_snippet_outlined,
-                  }, size: 18),
-                  label: Text(
-                    _exporting == format
-                        ? 'Готовим ${format.label}…'
-                        : 'Сохранить ${format.label}',
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
+          ..._reportBody(data, report, theme, small),
           if (!report.isLocalFallback &&
               report.continuation != null &&
               canGenerate &&

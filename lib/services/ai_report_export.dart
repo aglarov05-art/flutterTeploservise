@@ -46,6 +46,21 @@ Iterable<_Paragraph> _content(
   final format =
       report.format ?? data.assistant?.format ?? AssistantFormat.report;
   yield (_Style.title, format.label);
+  if (report.isQueryDocument) {
+    // The local template already includes the title, period and every figure.
+    yield (
+      _Style.note,
+      'Документ составлен по данным организации. Данные на ${data.preparedLabel}',
+    );
+    for (final warning in report.warnings) {
+      yield (_Style.warning, warning);
+    }
+    final lines = const LineSplitter().convert(report.displayText(data));
+    for (final line in lines.skip(lines.firstOrNull == format.label ? 1 : 0)) {
+      if (line.trim().isNotEmpty) yield (_Style.body, line);
+    }
+    return;
+  }
   yield (_Style.heading, data.displayTitle);
   yield (_Style.note, [data.period, ?scope].join(' · '));
   yield (_Style.note, 'Данные на ${data.preparedLabel}');

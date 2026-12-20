@@ -34,7 +34,10 @@ class PulseReviewQueueScreen extends ConsumerStatefulWidget {
 
 class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     with RealtimeScreenMixin<PulseReviewQueueScreen> {
-  late String _tab; // open | accepted | completed
+  static const _pageSize = 50;
+  late String _tab;
+  int _offset = 0;
+  int _requestedOffset = 0;
   int _sessionGeneration = TenantService.sessionGeneration;
   CancelToken? _loadToken;
   int _loadVersion = 0;
@@ -52,7 +55,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
   void initState() {
     super.initState();
     _tab = switch (widget.initialState) {
-      'accepted' || 'completed' => widget.initialState,
+      'pending' || 'accepted' || 'completed' => widget.initialState,
       _ => 'open',
     };
 
@@ -100,6 +103,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     _sessionGeneration = TenantService.sessionGeneration;
     if (!mounted) return;
     setState(() {
+      _offset = _requestedOffset = 0;
       _items = const [];
       _summary = null;
       _hasMore = false;
@@ -117,6 +121,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     _loadToken = null;
     if (!mounted) return;
     setState(() {
+      _offset = _requestedOffset = 0;
       _items = const [];
       _summary = null;
       _hasMore = false;
@@ -128,7 +133,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     });
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, int? offset}) async {
     if (!mounted) return;
     if (_sessionGeneration != TenantService.sessionGeneration) {
       _handleSessionChanged();
@@ -139,6 +144,11 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
       _resetState(error: 'Недостаточно прав для просмотра очереди Pulse AI.');
       return;
     }
+    // Keep the displayed page until the new page succeeds. A realtime
+    // invalidation during navigation must refresh the requested page.
+    final target = offset ?? (silent && _loading ? _requestedOffset : _offset);
+    _loadToken?.cancel();
+    _requestedOffset = target;
     if (ref.read(isOfflineProvider)) {
       setState(() {
         _loading = false;
@@ -147,7 +157,6 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
       return;
     }
 
-    _loadToken?.cancel();
     final token = CancelToken();
     _loadToken = token;
     final version = ++_loadVersion;
@@ -164,12 +173,13 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     }
 
     try {
-      final queueFuture = service.fetchQueue(
+      Future<PulseReviewQueuePage> fetch(int start) => service.fetchQueue(
         state: tab,
-        offset: 0,
-        limit: 50,
+        offset: start,
+        limit: _pageSize,
         cancelToken: token,
       );
+      final queueFuture = fetch(target);
       final summaryFuture = service
           .fetchSummary(cancelToken: token)
           .then<PulseReviewSummary?>((value) => value)
@@ -178,7 +188,15 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
             return null;
           });
 
-      final page = await queueFuture;
+      var start = target;
+      var page = await queueFuture;
+      if (!mounted || token.isCancelled || version != _loadVersion) return;
+      // The preceding rows can move between filters as tasks are claimed.
+      // An empty tail must not strand the operator on an inaccessible page.
+      if (start > 0 && page.items.isEmpty) {
+        start = 0;
+        page = await fetch(start);
+      }
       final summary = await summaryFuture;
       if (!mounted || token.isCancelled || version != _loadVersion) return;
       if (generation != TenantService.sessionGeneration) {
@@ -186,6 +204,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
         return;
       }
       setState(() {
+        _offset = _requestedOffset = start;
         _items = page.items;
         _hasMore = page.hasMore;
         _summary = summary ?? page.summary ?? _summary;
@@ -201,7 +220,9 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
         return;
       }
       if (PulseReviewService.isUnavailable(err)) {
+        service.clearCache();
         setState(() {
+          _offset = _requestedOffset = 0;
           _items = const [];
           _summary = null;
           _hasMore = false;
@@ -211,10 +232,15 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
         });
         return;
       }
+      if (PulseReviewService.isForbidden(err)) {
+        service.clearCache();
+        _resetState(error: PulseReviewService.errorMessage(err));
+        return;
+      }
       setState(() {
         _loading = false;
         _unavailable = false;
-        if (!silent || _items.isEmpty) {
+        if (!silent || _items.isEmpty || target != _offset) {
           _error = PulseReviewService.errorMessage(err);
         }
       });
@@ -333,9 +359,10 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
   }
 
   void _selectTab(String next) {
-    if (_tab == next) return;
+    if (_tab == next && _offset == 0 && _requestedOffset == 0) return;
     setState(() {
       _tab = next;
+      _offset = _requestedOffset = 0;
       _items = const [];
       _hasMore = false;
       _error = null;
@@ -365,6 +392,9 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
       'open': summary != null && summary.openCount > 0
           ? 'Открытые · ${summary.openCount}'
           : 'Открытые',
+      'pending': summary != null && summary.pendingCount > 0
+          ? 'Ожидающие · ${summary.pendingCount}'
+          : 'Ожидающие',
       'accepted': summary != null && summary.acceptedCount > 0
           ? 'В работе · ${summary.acceptedCount}'
           : 'В работе',
@@ -401,18 +431,43 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
             children: [
               if (summary != null && !_unavailable)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-                  child: _SummaryStrip(summary: summary),
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: _SummaryStrip(summary: summary, onSelect: _selectTab),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
                 child: IosSegmentedControl<String>(
                   key: const Key('pulse_review_tabs'),
+                  columns:
+                      MediaQuery.sizeOf(context).width < 400 ||
+                          MediaQuery.textScalerOf(context).scale(13) > 16
+                      ? 2
+                      : 4,
                   segments: segments,
                   selected: _tab,
                   onChanged: _selectTab,
                 ),
               ),
+              if (_loading && _items.isNotEmpty)
+                const LinearProgressIndicator(),
+              if (_error != null && _items.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _error!,
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => _load(offset: _requestedOffset),
+                        child: const Text('Повторить'),
+                      ),
+                    ],
+                  ),
+                ),
               Expanded(
                 child: _buildBody(
                   theme: theme,
@@ -420,6 +475,36 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                   isAdmin: isAdmin,
                 ),
               ),
+              if (_hasMore || _offset > 0)
+                SafeArea(
+                  top: false,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      IconButton(
+                        key: const Key('pulse_review_previous_page'),
+                        tooltip: 'Предыдущая страница',
+                        onPressed: _loading || _offset == 0
+                            ? null
+                            : () => _load(offset: _offset - _pageSize),
+                        icon: const Icon(Icons.chevron_left_rounded),
+                      ),
+                      Text(
+                        '${_offset + 1}–${_offset + _items.length}',
+                        semanticsLabel:
+                            'Задания с ${_offset + 1} по ${_offset + _items.length}',
+                      ),
+                      IconButton(
+                        key: const Key('pulse_review_next_page'),
+                        tooltip: 'Следующая страница',
+                        onPressed: _loading || !_hasMore
+                            ? null
+                            : () => _load(offset: _offset + _pageSize),
+                        icon: const Icon(Icons.chevron_right_rounded),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
@@ -489,6 +574,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     }
     if (_items.isEmpty) {
       final emptyMessage = switch (_tab) {
+        'pending' => 'Нет заданий, ожидающих принятия.',
         'accepted' => 'Нет заданий в работе.',
         'completed' => 'Нет завершённых заданий.',
         _ => 'Нет открытых заданий Pulse AI.',
@@ -518,20 +604,12 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     return RefreshIndicator(
       onRefresh: () => _load(),
       child: ListView.separated(
+        key: ValueKey('pulse_review_list_${_tab}_$_offset'),
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-        itemCount: _items.length + (_hasMore ? 1 : 0),
+        itemCount: _items.length,
         separatorBuilder: (_, _) => const SizedBox(height: 10),
         itemBuilder: (context, index) {
-          if (index >= _items.length) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                'Показаны первые ${_items.length} заданий. Обработайте текущие и обновите список.',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodySmall,
-              ),
-            );
-          }
           final task = _items[index];
           return _buildTaskCard(
             task: task,
@@ -544,6 +622,65 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     );
   }
 
+  Future<void> _recordCheck(PulseReviewTask task, PulseHazard hazard) async {
+    final generation = _sessionGeneration;
+    HazardResult? selected;
+    final choice = await showDialog<HazardResult>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(hazard.label),
+          scrollable: true,
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Сообщение #${hazard.sourceId} · Угроза ${hazard.ordinal}'),
+              const SizedBox(height: 12),
+              const Text('Выберите проверенный результат. При сохраняющейся угрозе оставьте задание открытым.'),
+              const SizedBox(height: 8),
+              RadioGroup<HazardResult>(
+                groupValue: selected,
+                onChanged: (value) => update(() => selected = value),
+                child: Column(
+                  children: [
+                    for (final option in hazard.choices)
+                      RadioListTile<HazardResult>(
+                        key: ValueKey('pulse_result_${option.name}'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(option.label),
+                        value: option,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Оставить открытой'),
+            ),
+            FilledButton(
+              key: const ValueKey('pulse_confirm_result'),
+              onPressed: selected == null ? null : () => Navigator.pop(context, selected),
+              child: const Text('Подтвердить'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || choice == null ||
+        generation != TenantService.sessionGeneration) {
+      return;
+    }
+    await _runAction<PulseHazard>(
+      task,
+      (service) => service.confirmHazard(task.id, hazard, choice),
+      successMessage: (_) => 'Проверка сохранена. Задание остаётся в работе.',
+    );
+  }
+
   Widget _buildTaskCard({
     required PulseReviewTask task,
     required ThemeData theme,
@@ -553,7 +690,8 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     final busy = _busyTaskIds.contains(task.id);
     final priorityColor = _priorityColor(context, task.priority);
     final canRelease = canManage && task.isAccepted && (task.isMine || isAdmin);
-    final canComplete = canManage && task.isAccepted && task.isMine;
+    final canCheck = canManage && task.isAccepted && task.isMine;
+    final canComplete = canCheck && !task.hazards.any((h) => h.isOpen);
     final isDm = task.channel == 'dm';
     final chatId = task.chatId;
     final openChatCallback = chatId == null
@@ -633,6 +771,27 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                 color: theme.colorScheme.onSurfaceVariant,
               ),
             ),
+            for (final hazard in task.hazards) ...[
+              const Divider(height: 20),
+              Text(
+                '${hazard.label} · #${hazard.sourceId} / ${hazard.ordinal}'
+                '${hazard.revision > 1 ? ' · Повтор ${hazard.revision}' : ''}',
+                style: theme.textTheme.titleSmall,
+              ),
+              if (!hazard.isOpen)
+                Text(HazardResult.values.firstWhere(
+                  (r) => r.outcome == hazard.state,
+                ).label)
+              else if (canCheck)
+                OutlinedButton.icon(
+                  key: ValueKey('pulse_review_hazard_${hazard.id}'),
+                  onPressed: busy ? null : () => _recordCheck(task, hazard),
+                  icon: const Icon(Icons.fact_check_outlined, size: 18),
+                  label: const Text('Указать результат проверки'),
+                )
+              else
+                const Text('Ожидает проверки сотрудником'),
+            ],
             if (task.technicalError != null &&
                 task.technicalError!.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -736,20 +895,35 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
 }
 
 class _SummaryStrip extends StatelessWidget {
-  const _SummaryStrip({required this.summary});
+  const _SummaryStrip({required this.summary, required this.onSelect});
 
   final PulseReviewSummary summary;
+  final ValueChanged<String> onSelect;
 
   @override
   Widget build(BuildContext context) {
-    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final theme = Theme.of(context);
+    final buttonStyle = TextButton.styleFrom(
+      backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.1),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      textStyle: theme.textTheme.labelMedium,
+    );
     return Wrap(
       key: const Key('pulse_review_summary_strip'),
       spacing: 8,
       runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        _Pill(label: 'Открыто: ${summary.openCount}', color: muted),
-        _Pill(label: 'Ожидают: ${summary.pendingCount}', color: muted),
+        TextButton(
+          style: buttonStyle,
+          onPressed: () => onSelect('open'),
+          child: Text('Открыто: ${summary.openCount}'),
+        ),
+        TextButton(
+          style: buttonStyle,
+          onPressed: () => onSelect('pending'),
+          child: Text('Ожидают: ${summary.pendingCount}'),
+        ),
         if (summary.p0Count > 0)
           _Pill(
             label: 'P0: ${summary.p0Count}',

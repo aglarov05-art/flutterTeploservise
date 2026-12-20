@@ -45,6 +45,7 @@ class _FakeReviewApi implements HttpClientAdapter {
   bool unavailable = false;
   bool conflictOnAction = false;
   bool botResumedOnComplete = true;
+  int? queueFailure;
   Completer<void>? queueWait;
   Completer<void>? releaseStaleWait;
   List<Map<String, dynamic>> staleReleasedPayload = [
@@ -147,6 +148,19 @@ class _FakeReviewApi implements HttpClientAdapter {
     };
   }
 
+  void seedQueue({int accepted = 0, int pending = 0, int completed = 0}) {
+    final examples = tasks;
+    tasks = [
+      for (var i = 0; i < accepted + pending + completed; i++)
+        {
+          ...examples[i < accepted ? 1 : (i < accepted + pending ? 0 : 2)],
+          'id': i + 1,
+          'priority': 'P0',
+          'message_ids': [1000 + i],
+        },
+    ];
+  }
+
   ResponseBody _json(Object body, [int status = 200]) => ResponseBody.fromString(
     jsonEncode(body),
     status,
@@ -169,6 +183,7 @@ class _FakeReviewApi implements HttpClientAdapter {
     if (options.path == '/whatsapp/pulse/reviews') {
       if (queueWait != null) await queueWait!.future;
       if (unavailable) return _json({'detail': 'Очередь Pulse недоступна.'}, 404);
+      if (queueFailure != null) return _json({}, queueFailure!);
       final state = options.queryParameters['state'] ?? 'open';
       final filtered = tasks.where((t) {
         if (state == 'completed') return t['status'] == 'COMPLETED';
@@ -176,7 +191,12 @@ class _FakeReviewApi implements HttpClientAdapter {
         if (state == 'pending') return t['status'] == 'REGISTERED_PENDING';
         return t['status'] != 'COMPLETED';
       }).toList();
-      return _json({'items': filtered, 'has_more': false});
+      final offset = options.queryParameters['offset'] as int;
+      final limit = options.queryParameters['limit'] as int;
+      return _json({
+        'items': filtered.skip(offset).take(limit).toList(),
+        'has_more': offset + limit < filtered.length,
+      });
     }
     if (options.path == '/whatsapp/pulse/reviews/release-stale' &&
         options.method == 'POST') {
@@ -195,6 +215,13 @@ class _FakeReviewApi implements HttpClientAdapter {
         }
       }
       return _json({'released_count': released.length, 'released': released});
+    }
+    if (options.path == '/whatsapp/pulse/reviews/101/hazards/87/confirm' &&
+        options.method == 'POST') {
+      final row = tasks.first['hazards'][0] as Map<String, dynamic>;
+      row['state'] = options.data['outcome'];
+      row['choices'] = <String>[];
+      return _json(row);
     }
     final actionMatch = RegExp(
       r'^/whatsapp/pulse/reviews/(\d+)/(accept|release|complete)$',
@@ -300,6 +327,7 @@ void main() {
     WidgetTester tester,
     _FakeReviewApi api, {
     PermissionSnapshot perms = _operatorPerms,
+    String initialState = 'open',
     ValueChanged<int>? onOpenConversation,
     ValueChanged<int>? onOpenGroupChat,
   }) async {
@@ -327,6 +355,7 @@ void main() {
         container: container,
         child: MaterialApp(
           home: PulseReviewQueueScreen(
+            initialState: initialState,
             onOpenConversation: onOpenConversation,
             onOpenGroupChat: onOpenGroupChat,
           ),
@@ -336,6 +365,243 @@ void main() {
     await tester.pumpAndSettle();
     return container;
   }
+
+  const next = Key('pulse_review_next_page');
+  const previous = Key('pulse_review_previous_page');
+  Finder card(int id) => find.byKey(ValueKey('pulse_review_card_$id'));
+  RequestOptions lastPage(_FakeReviewApi api) =>
+      api.requests.lastWhere((r) => r.path == '/whatsapp/pulse/reviews');
+  Future<void> tap(WidgetTester tester, Finder finder) async {
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Проверка одной угрозы не закрывает соседнюю', (tester) async {
+    final api = _FakeReviewApi();
+    api.tasks.first
+      ..['status'] = 'ACCEPTED'
+      ..['accepted_by'] = 5
+      ..['is_mine'] = true
+      ..['hazards'] = [
+        for (final id in [87, 88])
+          <String, dynamic>{
+            'id': id, 'source_id': 1001, 'ordinal': id - 86,
+            'revision': 2, 'state': 'reported',
+            'mechanism': id == 87 ? 'gas' : 'fire',
+            'choices': ['inspection', 'repair'],
+          },
+      ];
+    await openQueue(tester, api);
+    expect(lastPage(api).queryParameters['include_hazards'], true);
+    final first = find.byKey(const Key('pulse_review_hazard_87'));
+    final complete = find.byKey(const Key('pulse_review_complete_101'));
+    expect(complete, findsNothing);
+    await tester.ensureVisible(first);
+    await tap(tester, first);
+    final button = find.byKey(const Key('pulse_confirm_result'));
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tap(tester, find.byKey(const Key('pulse_result_repair')));
+    await tap(tester, button);
+    final check = api.requests.singleWhere((r) => r.path.endsWith('/confirm'));
+    expect(check.data, {'revision': 2, 'action': 'repair', 'outcome': 'eliminated'});
+    expect(check.extra[retrySkipExtraKey], true);
+    expect(first, findsNothing);
+    expect(find.byKey(const Key('pulse_review_hazard_88')), findsOneWidget);
+    expect(complete, findsNothing);
+  });
+
+  testWidgets('Счётчик открывает ожидающее задание за 50 принятыми P0', (
+    tester,
+  ) async {
+    final api = _FakeReviewApi()..seedQueue(accepted: 50, pending: 1);
+    await openQueue(tester, api);
+    expect(card(1), findsOneWidget);
+    expect(card(51), findsNothing);
+    await tap(tester, find.text('Ожидают: 1'));
+    expect(lastPage(api).queryParameters['state'], 'pending');
+    expect(card(51), findsOneWidget);
+    expect(find.byKey(const Key('pulse_review_accept_51')), findsOneWidget);
+    expect(find.byKey(next), findsNothing);
+    await tap(tester, find.text('Открыто: 51'));
+    expect(lastPage(api).queryParameters['state'], 'open');
+    await tap(tester, find.byKey(next));
+    expect(card(51), findsOneWidget);
+    expect(lastPage(api).queryParameters['offset'], 50);
+    await tap(tester, find.byKey(previous));
+    expect(card(1), findsOneWidget);
+    expect(lastPage(api).queryParameters['offset'], 0);
+  });
+
+  for (final state in ['open', 'pending', 'accepted', 'completed']) {
+    testWidgets('Несколько страниц и смена фильтра — $state', (tester) async {
+      final api = _FakeReviewApi()
+        ..seedQueue(
+          accepted: state == 'accepted' ? 101 : 0,
+          pending: ['open', 'pending'].contains(state) ? 101 : 0,
+          completed: state == 'completed' ? 101 : 0,
+        );
+      await openQueue(tester, api, initialState: state);
+      expect(card(1), findsOneWidget);
+      await tap(tester, find.byKey(next));
+      expect(card(51), findsOneWidget);
+      await tap(tester, find.byKey(next));
+      expect(card(101), findsOneWidget);
+      expect(lastPage(api).queryParameters, {
+        'state': state,
+        'offset': 100,
+        'limit': 50,
+        'include_hazards': true,
+      });
+      await tap(tester, find.byKey(previous));
+      expect(card(51), findsOneWidget);
+      await tap(
+        tester,
+        find.textContaining(state == 'pending' ? 'Открытые' : 'Ожидающие'),
+      );
+      expect(lastPage(api).queryParameters['offset'], 0);
+      expect(
+        lastPage(api).queryParameters['state'],
+        state == 'pending' ? 'open' : 'pending',
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Ошибка страницы сохраняет список, повтор загружает нужное смещение',
+    (tester) async {
+      final api = _FakeReviewApi()..seedQueue(pending: 61);
+      await openQueue(tester, api, initialState: 'pending');
+      api.queueFailure = 503;
+      await tap(tester, find.byKey(next));
+      expect(card(1), findsOneWidget);
+      expect(
+        find.text('Не удалось обновить очередь Pulse AI.'),
+        findsOneWidget,
+      );
+      api.queueFailure = null;
+      await tap(tester, find.text('Повторить'));
+      expect(lastPage(api).queryParameters['offset'], 50);
+      expect(card(51), findsOneWidget);
+      api.queueFailure = 403;
+      await tap(tester, find.byKey(previous));
+      expect(card(51), findsNothing);
+      expect(
+        find.text('Недостаточно прав для просмотра очереди Pulse AI.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('После принятия последней задачи вкладка остаётся доступной', (
+    tester,
+  ) async {
+    final api = _FakeReviewApi()..seedQueue(pending: 51);
+    await openQueue(tester, api, initialState: 'pending');
+    await tap(tester, find.byKey(next));
+    await tap(tester, find.byKey(const Key('pulse_review_accept_51')));
+    expect(lastPage(api).queryParameters['state'], 'pending');
+    expect(lastPage(api).queryParameters['offset'], 0);
+    expect(find.text('Ожидают: 50'), findsOneWidget);
+    expect(card(1), findsOneWidget);
+    expect(find.byKey(next), findsNothing);
+  });
+
+  testWidgets(
+    'Обновление очереди сохраняет текущую страницу, если она существует',
+    (tester) async {
+      final api = _FakeReviewApi()..seedQueue(pending: 51);
+      final container = await openQueue(tester, api, initialState: 'pending');
+      await tap(tester, find.byKey(next));
+      api.tasks.last['id'] = 999;
+      container
+          .read(realtimeEventBusProvider)
+          .publish(
+            RealtimeDomainEvent.fromActionMap({
+              'entity_type': 'pulse_review',
+              'action_type': 'create',
+              'entity_id': '999',
+              'organization_id': 7,
+            }),
+          );
+      await tester.pumpAndSettle();
+      expect(card(999), findsOneWidget);
+      expect(card(51), findsNothing);
+      expect(lastPage(api).queryParameters['offset'], 50);
+      api.tasks.removeLast();
+      await tap(tester, find.byKey(const Key('pulse_review_refresh_btn')));
+      expect(card(1), findsOneWidget);
+      expect(card(999), findsNothing);
+      expect(lastPage(api).queryParameters['offset'], 0);
+    },
+  );
+
+  testWidgets('Запоздалая страница не подменяет новый фильтр', (tester) async {
+    final api = _FakeReviewApi()..seedQueue(accepted: 51, pending: 1);
+    await openQueue(tester, api);
+    final wait = Completer<void>();
+    api.queueWait = wait;
+    await tester.tap(find.byKey(next));
+    // Let Dio's request interceptors run without waiting for the response.
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(lastPage(api).queryParameters['offset'], 50);
+    api.queueWait = null;
+    await tap(tester, find.text('Ожидают: 1'));
+    wait.complete();
+    await tester.pumpAndSettle();
+    expect(card(52), findsOneWidget);
+    expect(card(51), findsNothing);
+    expect(find.byKey(previous), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Просмотр следующей страницы сохраняет права и обрабатывает отключение v2',
+    (tester) async {
+      final api = _FakeReviewApi()..seedQueue(pending: 51);
+      await openQueue(
+        tester,
+        api,
+        perms: const PermissionSnapshot(
+          isLoaded: true,
+          isAdmin: false,
+          permissions: {PermissionKey.announcementRead: true},
+        ),
+      );
+      await tap(tester, find.byKey(next));
+      expect(card(51), findsOneWidget);
+      expect(find.byKey(const Key('pulse_review_accept_51')), findsNothing);
+      expect(
+        find.byKey(const Key('pulse_review_release_stale_btn')),
+        findsNothing,
+      );
+      api.unavailable = true;
+      await tap(tester, find.byKey(previous));
+      expect(card(51), findsNothing);
+      expect(find.byKey(next), findsNothing);
+      expect(
+        find.text('Очередь Pulse AI недоступна для этой организации.'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('Неопределённая доставка с одним ID требует проверки чата', (
+    tester,
+  ) async {
+    final api = _FakeReviewApi();
+    api.tasks.first
+      ..['reason'] = 'delivery_unknown'
+      ..['message_ids'] = [5001];
+    int? opened;
+    await openQueue(tester, api, onOpenConversation: (id) => opened = id);
+    expect(
+      find.text('Доставка не подтверждена. Перед ответом проверьте чат.'),
+      findsOneWidget,
+    );
+    await tap(tester, find.byKey(const Key('pulse_review_open_chat_101')));
+    expect(opened, 55);
+  });
 
   testWidgets(
     'Отображает приоритеты P0/P1, SLA-бейдж и выполняет accept, release, complete',

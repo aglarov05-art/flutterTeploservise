@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/incident_ai_reply.dart';
+import '../models/pulse_query_result.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
 import '../utils/app_theme.dart';
@@ -58,6 +59,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   late String _groqModel;
   late bool _mask;
   late bool _override;
+  QueryMode? _queryMode;
 
   @override
   bool allowed(PermissionSnapshot rights) => rights.canConfigureIncidentAi;
@@ -69,6 +71,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     _order = [...value.fallbackOrder];
     _mask = value.maskPii;
     _override = value.allowUserOverride;
+    _queryMode = value.queryMode;
     _geminiModel = IncidentAiSettings.geminiModels.contains(value.geminiModel)
         ? value.geminiModel
         : _custom;
@@ -119,6 +122,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
       groqKeyConfigured: settings!.groqKeyConfigured,
       maskPii: _mask,
       allowUserOverride: _override,
+      queryMode: _queryMode,
       defaultTone: _tone,
       canConfigure: true,
       providers: settings!.providers,
@@ -284,6 +288,44 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                             : (t) => setState(() => _tone = t),
                       ),
                     ]),
+                    if (_queryMode case final mode?)
+                      _section('Поиск по базе', [
+                        DropdownButtonFormField<QueryMode>(
+                          key: const ValueKey('pulse_query_llm_mode'),
+                          initialValue: mode,
+                          isExpanded: true,
+                          itemHeight: null,
+                          isDense: false,
+                          decoration: const InputDecoration(
+                            labelText: 'Разбор сложных вопросов',
+                          ),
+                          items: [
+                            for (final item in QueryMode.values)
+                              if (item != QueryMode.chromium ||
+                                  config.supportsQueryChromium ||
+                                  config.queryMode == item)
+                                DropdownMenuItem(
+                                  value: item,
+                                  child: Text(item.label),
+                                ),
+                          ],
+                          onChanged: busy
+                              ? null
+                              : (next) => setState(() => _queryMode = next),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(switch (mode) {
+                          QueryMode.off =>
+                            'Если вопрос непонятен, Pulse предложит уточнения. Модель не используется.',
+                          QueryMode.local =>
+                            'По отдельной кнопке вопрос после маскировки и описание полей получит локальная модель Ollama.',
+                          QueryMode.external =>
+                            'По отдельной кнопке вопрос после маскировки и описание полей получит внешний сервис Gemini. Записи и результаты расчётов остаются в Pulse.',
+                          QueryMode.chromium =>
+                            'Если Pulse не поймёт вопрос, сервер автоматически отправит его после маскировки в Google Поиск в режиме ИИ через Chromium. '
+                                'Цифры и записи из базы не передаются. Pulse повторит поиск по короткой формулировке от Google. По умолчанию этот режим выключен.',
+                        }, style: theme.textTheme.bodySmall),
+                      ]),
                     _section('Данные и доступ', [
                       SwitchListTile.adaptive(
                         key: const ValueKey('incident_ai_mask_pii'),

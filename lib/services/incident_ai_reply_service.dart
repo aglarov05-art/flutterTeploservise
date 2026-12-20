@@ -417,12 +417,22 @@ class IncidentAiReplyService {
   Future<AiReportPreview> previewReport(
     String kind,
     Map<String, dynamic> selection,
-    CancelToken token,
-  ) async {
+    CancelToken token, {
+    bool planQuery = false,
+  }) async {
+    // Разбор непонятного вопроса может включать ожидание браузера на сервере.
+    final topics = selection['topics'];
+    final search =
+        kind == 'direct' &&
+        selection['offset'] == null &&
+        topics is List &&
+        topics.isEmpty;
     final response = await _dio.post<Map<String, dynamic>>(
-      '/ai-reports/$kind/preview',
+      planQuery ? '/ai-reports/query/plan' : '/ai-reports/$kind/preview',
       data: selection,
-      options: _options(),
+      options: planQuery || search
+          ? (_options()..receiveTimeout = const Duration(seconds: 165))
+          : _options(),
       cancelToken: token,
     );
     final data = response.data!;
@@ -437,6 +447,32 @@ class IncidentAiReplyService {
       });
     }
     return AiReportPreview.fromJson(data);
+  }
+
+  Future<Uint8List> exportQuery(
+    String planToken,
+    String format,
+    CancelToken token,
+  ) async {
+    if (format != 'xlsx' && format != 'csv') throw const FormatException();
+    final response = await _dio.post<List<int>>(
+      '/ai-reports/query/export',
+      data: {'plan_token': planToken, 'format': format},
+      options: _options()..responseType = ResponseType.bytes,
+      cancelToken: token,
+    );
+    final data = response.data;
+    if (data == null || data.isEmpty) throw const FormatException();
+    return Uint8List.fromList(data);
+  }
+
+  Future<void> rateQuery(int logId, int feedback, CancelToken token) async {
+    await _dio.post<void>(
+      '/ai-reports/query/feedback',
+      data: {'log_id': logId, 'feedback': feedback},
+      options: _options(),
+      cancelToken: token,
+    );
   }
 
   Future<AiReportResult> generateReport({

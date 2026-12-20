@@ -7,6 +7,7 @@ import '../database/offline_identity.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/permission_key.dart';
+import '../models/pulse_query_result.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
@@ -291,6 +292,8 @@ class AiAnalyticsScreen extends ConsumerWidget {
                 topics: topics,
                 recordSearch: catalog.recordSearch && rights.canSearchAiRecords,
                 recordSources: catalog.recordSources,
+                queryEngine: catalog.queryEngine,
+                queryMode: catalog.queryMode,
                 onHouseCoordinates: canLocate
                     ? () => _houseCoordinates(context, catalog)
                     : null,
@@ -439,6 +442,8 @@ class AiAnalyticsScreen extends ConsumerWidget {
       task: task,
       scope: scope,
       send: send,
+      autoRephrase:
+          ref.read(_catalog).asData?.value.queryMode == QueryMode.chromium,
     );
   }
 }

@@ -3028,6 +3028,63 @@ void main() {
     expect((api.requests.last.data as Map)['default_provider'], 'gigachat');
   });
 
+  testWidgets('Администратор выбирает режим разбора сложных вопросов', (
+    tester,
+  ) async {
+    final api = _Api()..settings['pulse_query_llm_mode'] = 'off';
+    await _open(
+      tester,
+      width: 320,
+      server: api,
+      rights: _permission.copyWith(isAdmin: true),
+      page: const IncidentAiSettingsScreen(),
+    );
+    await _tap(tester, 'Без модели');
+    expect(find.text('Режим ИИ Google · автоматически'), findsNothing);
+    await _tap(tester, 'Внешний сервис Gemini');
+    expect(api.requests.single.method, 'GET');
+    expect(find.textContaining('Записи и результаты расчётов'), findsOneWidget);
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.requests.last.path, '/incidents/ai/settings');
+    expect(api.requests.last.data['pulse_query_llm_mode'], 'external');
+    await _tap(tester, 'Внешний сервис Gemini');
+    await _tap(tester, 'Локальная модель Ollama');
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.requests.last.data['pulse_query_llm_mode'], 'local');
+  });
+
+  testWidgets(
+    'Администратор разрешает и отключает автоматическую переформулировку',
+    (tester) async {
+      final api = _Api()
+        ..settings['pulse_query_llm_mode'] = 'off'
+        ..settings['pulse_query_chromium'] = true;
+      await _open(
+        tester,
+        width: 320,
+        server: api,
+        rights: _permission.copyWith(isAdmin: true),
+        page: const IncidentAiSettingsScreen(),
+      );
+      const label = 'Режим ИИ Google · автоматически';
+      await _tap(tester, 'Без модели');
+      await _tap(tester, label);
+      expect(find.textContaining('автоматически отправит'), findsOneWidget);
+      expect(
+        find.textContaining('Цифры и записи из базы не передаются'),
+        findsOneWidget,
+      );
+      expect(api.requests.single.method, 'GET');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['pulse_query_llm_mode'], 'chromium');
+      expect(api.requests.last.data, isNot(contains('pulse_query_chromium')));
+      await _tap(tester, label);
+      await _tap(tester, 'Без модели');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['pulse_query_llm_mode'], 'off');
+    },
+  );
+
   testWidgets(
     'Настройки на 320 px, смена порядка, моделей, стиля, флагов, PUT только изменяемых полей',
     (tester) async {

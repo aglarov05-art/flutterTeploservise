@@ -18,7 +18,7 @@ done
 
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/teplo-flutter.XXXXXXXX")
 trap 'rm -rf -- "$snapshot"' EXIT
-inputs=(lib test assets pubspec.yaml pubspec.lock)
+inputs=(lib test tool assets pubspec.yaml pubspec.lock)
 for optional in analysis_options.yaml dart_test.yaml pubspec_overrides.yaml; do
     if [[ -f "$optional" ]]; then inputs+=("$optional"); fi
 done

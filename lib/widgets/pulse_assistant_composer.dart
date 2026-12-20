@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
+import '../models/pulse_query_result.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/pulse_intent.dart';
 import '../services/pulse_voice_service.dart';
@@ -18,6 +19,8 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
     super.key,
     this.voice = false,
     this.recordSearch = false,
+    this.queryEngine = false,
+    this.queryMode,
     this.recordSources = const [],
     this.pickVoice = PulseVoiceService.pick,
     required this.topics,
@@ -29,6 +32,8 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
 
   final bool voice;
   final bool recordSearch;
+  final bool queryEngine;
+  final QueryMode? queryMode;
   final List<String> recordSources;
   final Future<PlatformFile?> Function() pickVoice;
   final List<AnalysisType> topics;
@@ -55,6 +60,7 @@ class _PulseAssistantComposerState
   bool _recording = false;
   bool _manual = false;
   bool _searchOnly = false;
+  PulseQueryView _view = PulseQueryView.auto;
   String? _source;
   Set<String>? _chosen;
   CancelToken? _active;
@@ -257,7 +263,15 @@ class _PulseAssistantComposerState
     final topics = widget.topics.where((e) => kinds.contains(e.kind)).toList();
     final search =
         canSearch && (searchOnly || (_chosen == null && topics.isEmpty));
-    final localAnswer = search && format == AssistantFormat.answer;
+    final querySearch = search && source == null && widget.queryEngine;
+    final query = querySearch && searchOnly;
+    final autoRephrase = querySearch && widget.queryMode == QueryMode.chromium;
+    final task = AssistantTask(
+      requestText,
+      format,
+      view: query ? _view : PulseQueryView.auto,
+    );
+    final localAnswer = search && (format == AssistantFormat.answer || query);
     final promises =
         canSearch &&
         (source == 'Обещания оплаты' ||
@@ -284,6 +298,8 @@ class _PulseAssistantComposerState
               Text(
                 coordinates
                     ? 'Pulse может заполнить широту и долготу в карточках домов организации.'
+                    : query || autoRephrase
+                    ? 'Найдите запись или задайте вопрос о данных организации.'
                     : searchOnly
                     ? 'Например, «Покажи телефоны сотрудников» или «Найди жильца по ЛС 12345».'
                     : canSearch
@@ -342,6 +358,8 @@ class _PulseAssistantComposerState
                     ? source == null
                           ? 'Введите вопрос или выберите раздел, чтобы увидеть его записи.'
                           : 'Оставьте поле пустым, чтобы увидеть все записи раздела.'
+                    : autoRephrase
+                    ? 'Введите вопрос без личных данных. В «Поиске по базе» можно выбрать раздел.'
                     : search
                     ? 'Можно указать ФИО, адрес или лицевой счёт. В «Поиске по базе» можно выбрать раздел.'
                     : null,
@@ -350,6 +368,30 @@ class _PulseAssistantComposerState
                 onRecording: (value) => setState(() => _recording = value),
                 onChanged: () => setState(() => _intentMessage = null),
               ),
+              if (query && question.isEmpty)
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    for (final example in const [
+                      'Общая площадь квартир',
+                      'Средний долг по домам',
+                      'Динамика оплат за год по месяцам',
+                    ])
+                      ActionChip(
+                        label: Text(example),
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                _question.value = TextEditingValue(
+                                  text: example,
+                                  selection: TextSelection.collapsed(
+                                    offset: example.length,
+                                  ),
+                                );
+                              }),
+                      ),
+                  ],
+                ),
               if (offerIntent) ...[
                 const SizedBox(height: 12),
                 if (_checkingIntent) ...[
@@ -493,6 +535,23 @@ class _PulseAssistantComposerState
               ],
               if (!coordinates) ...[
                 const SizedBox(height: 20),
+                if (query) ...[
+                  const IosSectionHeader('Вид'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final option in PulseQueryView.values)
+                        ChoiceChip(
+                          selected: _view == option,
+                          label: Text(option.label),
+                          onSelected: busy
+                              ? null
+                              : (_) => setState(() => _view = option),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 const IosSectionHeader('Формат'),
                 Wrap(
                   spacing: 8,
@@ -510,22 +569,36 @@ class _PulseAssistantComposerState
                 const SizedBox(height: 18),
               ],
               if (!coordinates && direct) ...[
-                Text(
-                  localAnswer
-                      ? 'Поиск выполняется в базе организации. После поиска можно отдельно отправить во внешний сервис только обезличенную сводку.'
-                      : search
-                      ? 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут только описание задачи и сводка. Текст поиска и сами записи останутся в Pulse.'
-                      : 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут вопрос после маскировки и сводные показатели.',
-                  style: theme.bodySmall,
-                ),
+                if (autoRephrase) ...[
+                  Text(
+                    'Если Pulse не поймёт вопрос, он автоматически отправит его в Google Поиск в режиме ИИ для переформулировки. '
+                    'Google получит вопрос после маскировки, без цифр и записей из базы. Уберите личные данные перед отправкой.',
+                    style: theme.bodySmall,
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                if (querySearch && localAnswer)
+                  Text(
+                    widget.queryMode?.manual == true
+                        ? 'Сервер организации выполняет расчёты и готовит документы. Для разбора сложного вопроса можно отдельно вызвать модель.'
+                        : 'Сервер организации выполняет расчёты и готовит документы.',
+                    style: theme.bodySmall,
+                  )
+                else
+                  Text(
+                    localAnswer
+                        ? 'Поиск выполняется в базе организации. После поиска можно отдельно отправить во внешний сервис только обезличенную сводку.'
+                        : autoRephrase
+                        ? 'По кнопке «Спросить Pulse AI» для комментария по найденным записям внешний сервис также получит описание задачи и обезличенную сводку.'
+                        : search
+                        ? 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут только описание задачи и сводка. Текст поиска и сами записи останутся в Pulse.'
+                        : 'По кнопке «Спросить Pulse AI» во внешний сервис уйдут вопрос после маскировки и сводные показатели.',
+                    style: theme.bodySmall,
+                  ),
                 const SizedBox(height: 8),
                 FilledButton.icon(
                   onPressed: ask
-                      ? () => _ask(
-                          topics,
-                          AssistantTask(requestText, format),
-                          !localAnswer,
-                        )
+                      ? () => _ask(topics, task, !localAnswer)
                       : null,
                   icon: Icon(
                     localAnswer ? Icons.search : Icons.auto_awesome_rounded,
@@ -536,13 +609,7 @@ class _PulseAssistantComposerState
                 ),
                 if (!localAnswer)
                   OutlinedButton.icon(
-                    onPressed: ask
-                        ? () => _ask(
-                            topics,
-                            AssistantTask(requestText, format),
-                            false,
-                          )
-                        : null,
+                    onPressed: ask ? () => _ask(topics, task, false) : null,
                     icon: Icon(
                       search || promises
                           ? Icons.search

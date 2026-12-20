@@ -1,5 +1,6 @@
 import '../utils/pulse_ai.dart';
 import 'organization_models.dart';
+import 'pulse_query_result.dart';
 
 /// Метаданные выдаёт сервер с учётом прав текущей организации.
 class AiAnalyticsCatalog {
@@ -9,6 +10,8 @@ class AiAnalyticsCatalog {
       direct = data['direct'] == true,
       houseCoordinates = data['house_coordinates'] == true,
       houseCoordinateIntent = data['house_coordinate_intent'] == true,
+      queryEngine = data['query_engine'] == true,
+      queryMode = QueryMode.parse(data['pulse_query_llm_mode']),
       recordSearch = data['record_search'] == true,
       recordSources = List<String>.unmodifiable(
         data['record_sources'] as List? ?? const [],
@@ -26,6 +29,8 @@ class AiAnalyticsCatalog {
   final bool houseCoordinates;
   final bool houseCoordinateIntent;
   final bool recordSearch;
+  final bool queryEngine;
+  final QueryMode? queryMode;
   final List<String> recordSources;
   final bool voice;
   final OrganizationFunction function;
