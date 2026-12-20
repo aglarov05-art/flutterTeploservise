@@ -594,7 +594,11 @@ class _IncidentAiReplySheetState
     await request<IncidentAiDraft>(
       (api, token) async {
         try {
-          return await api.getLetter(_target, id, token);
+          final draft = await api.getLetter(_target, id, token);
+          if (_draft?.letter?.draftOnly == true && !draft.letter!.draftOnly) {
+            throw const FormatException();
+          }
+          return draft;
         } on DioException catch (e) {
           if (!token.isCancelled &&
               (e.response?.statusCode == 404 ||
@@ -611,6 +615,11 @@ class _IncidentAiReplySheetState
         // прежнюю версию. Сохраняем локальный текст, выбор и ключ повтора.
         if (_draft?.letter?.id == id &&
             _draft!.letter!.history.length == draft.letter!.history.length) {
+          // Право на доработку и предупреждения могут измениться без
+          // новой версии текста. Ручную правку в редакторе не заменяем.
+          _draft = draft;
+          if (!_canTargetParagraph(draft.letter!)) _paragraphTarget = null;
+          if (!draft.letter!.canRefine) _attempt = null;
           return;
         }
         if (_version case final version?) {
@@ -677,6 +686,7 @@ class _IncidentAiReplySheetState
         onVerification: _showVerification,
       ),
       _setDraft,
+      describeError: IncidentAiReplyService.generationErrorMessage,
     );
     if (mounted && error == null) _showResult();
   }
@@ -811,6 +821,7 @@ class _IncidentAiReplySheetState
               onVerification: verify,
             ),
       _setDraft,
+      describeError: IncidentAiReplyService.generationErrorMessage,
     );
     if (mounted) _showResult();
   }

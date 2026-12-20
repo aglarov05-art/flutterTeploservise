@@ -468,6 +468,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
     final withNotice = review?.sendSettings == true && _notice.enabled;
     final draftOnly = _draftOnly;
+    // Подтверждение уже сохранённого текста отличается от повторной
+    // передачи того же черновика после обрыва связи.
+    final confirmSaved = text.isNotEmpty &&
+        text == _previousAnswer &&
+        (_conflictCtrl.dirtyFields.contains('gis_answer_mark_done') ||
+            _conflictCtrl.dirtyFields.contains('gis_answer_auto_send'));
     setState(() {
       _answerError = null;
       _saving = true;
@@ -484,7 +490,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               gisAnswerExecutorGuid: _execGuid.text.trim(),
               gisAnswerMarkDone: _effectiveMarkDone,
               gisAnswerAutoSend: _effectiveAutoSend,
-              gisAnswerDraftOnly: draftOnly ? true : null,
+              gisAnswerDraftOnly: draftOnly ? true : (confirmSaved ? false : null),
               gisAnswerPretrialEnabled: review?.sendSettings == true
                   ? _notice.enabled
                   : null,
@@ -523,6 +529,10 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         });
         return;
       }
+      final savedAsDraft = draftOnly ||
+          ((_effectiveAutoSend || _effectiveMarkDone) &&
+              updated.gisAnswerAutoSend == false &&
+              updated.gisAnswerMarkDone == false);
       if (_answer.text != savedText) {
         _suppressDirty = true;
         _answer.text = savedText;
@@ -542,7 +552,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         message = clearing
             ? 'Ответ очищен. Текста для выгрузки нет.'
             : 'Настройки сохранены. Текста для выгрузки нет.';
-      } else if (draftOnly) {
+      } else if (savedAsDraft) {
         message = 'Черновик сохранён. Отправка и закрытие обращения отключены.';
       } else {
         message = !_isAnswerable(updated.gisAppealStatus)
@@ -1175,7 +1185,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   ),
                 ),
                 subtitle: Text(
-                  _saved.needsGisReply
+                  _draftOnly
+                      ? 'При сохранении черновика статус обращения не изменится.'
+                      : _saved.needsGisReply
                       ? 'После сохранения ответа инцидент закроется в приложении. '
                           'Срок останется на контроле, пока из ГИС не придёт статус '
                           '«Исполнено» или «Закрыто».'

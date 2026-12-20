@@ -302,6 +302,9 @@ class _LetterApi extends _Api {
     }
     if (options.method == 'POST' &&
         (options.path == _letters || options.path == '$_letter/refine')) {
+      if (options.path == '$_letter/refine' && canRefine == false) {
+        return json({'detail': 'Доработка отключена.'}, 422);
+      }
       if (timeout) {
         timeout = false;
         throw DioException(
@@ -572,6 +575,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('Сервис не успел ответить'), findsNothing);
+      expect(find.textContaining('Истекло время ожидания черновика'), findsNothing);
       expect(find.text('Сформировать'), findsNothing);
       await _tap(tester, 'Повторить загрузку настроек');
       expect(api.providerCalls, hasLength(3));
@@ -594,7 +598,7 @@ void main() {
         hasLength(1),
       );
       expect(
-        find.text('Сервис не успел ответить. Попробуйте ещё раз.'),
+        find.text('Истекло время ожидания черновика. Повторите запрос вручную.'),
         findsOneWidget,
       );
       expect(find.textContaining('Генерация ещё не запускалась'), findsNothing);
@@ -654,6 +658,13 @@ void main() {
     await _tap(tester, 'Сохранить черновик');
     expect(_autoSend(tester), isFalse);
     expect(find.text('Сохранить черновик'), findsNothing);
+    await _tap(tester, 'Отметить обращение исполненным');
+    await _tap(tester, 'Сохранить ответ');
+    final confirm = save.updates.last.toJson();
+    expect(confirm['gis_answer_text'], 'Правка сотрудника');
+    expect(confirm['gis_answer_mark_done'], isTrue);
+    expect(confirm['gis_answer_auto_send'], isFalse);
+    expect(confirm['gis_answer_draft_only'], isFalse);
     expect(tester.takeException(), isNull);
   });
 
@@ -977,6 +988,27 @@ void main() {
     String body(WidgetTester tester) =>
         tester.widget<TextField>(editor).controller!.text;
 
+    testWidgets('Обновление той же версии после 422 выключает диктовку и сохраняет текст', (tester) async {
+      final api = _LetterApi()..draftOnly = true;
+      await _open(tester, server: api, dictation: AiDictationFake());
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(find.text('Надиктовать правки'), findsOneWidget);
+      await tester.enterText(editor, 'Сотрудник поправил текст');
+      api.canRefine = false;
+      await _tap(tester, 'Короче');
+      expect(find.text('Доработка отключена.'), findsOneWidget);
+      await _tap(tester, 'Обновить историю');
+      expect(body(tester), 'Сотрудник поправил текст');
+      expect(find.text('Надиктовать правки'), findsNothing);
+      expect(find.text('Доработать'), findsNothing);
+      expect(find.textContaining('только для ручной правки'), findsOneWidget);
+      expect(api.requests.where((r) => r.path.endsWith('/refine')), hasLength(1));
+      await _tap(tester, _accept);
+      expect(_text(tester), 'Сотрудник поправил текст');
+      expect(_autoSend(tester), isFalse);
+    });
+
     group('Диктовка', () {
       const dictate = 'Надиктовать письмо';
       const edit = 'Надиктовать правки';
@@ -1291,7 +1323,7 @@ void main() {
           final long = 'Работы завершены. ' * 90;
           await tester.enterText(transcript, long);
           await _tap(tester, submit);
-          expect(find.textContaining('не успел ответить'), findsOneWidget);
+          expect(find.textContaining('Истекло время ожидания черновика'), findsOneWidget);
           final first = api.requests.last;
           expect(first.data['provider'], isNull);
           expect(first.data['director_notes'], long.trim());
@@ -1629,6 +1661,8 @@ void main() {
       await _tap(tester, _openLabel);
       await _tap(tester, 'Сформировать');
       final generation = api.requests.last;
+      expect(find.textContaining('Истекло время ожидания черновика'), findsOneWidget);
+      expect(find.textContaining('Генерация ещё не запускалась'), findsNothing);
       expect(
         api.requests.where((r) => r.method == 'POST' && r.path == _letters),
         hasLength(1),

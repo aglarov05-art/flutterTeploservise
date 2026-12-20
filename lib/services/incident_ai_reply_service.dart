@@ -227,13 +227,10 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
-    if ((letter.draftOnly && (!letter.canRefine || !aiMode)) ||
-        (letter.pulseAssistant && !aiMode) ||
+    if (!letter.canRefine ||
+        (letter.requiresAiMode && !aiMode) ||
         (paragraphIndex != null &&
-            (!letter.canRefine ||
-                !letter.canRefineParagraph ||
-                !aiMode ||
-                paragraphIndex < 1))) {
+            (!letter.canRefineParagraph || paragraphIndex < 1))) {
       throw const FormatException();
     }
     final draft = await _generate(
@@ -584,24 +581,33 @@ class IncidentAiReplyService {
       (error.requestOptions.path.endsWith('/ai-draft-reply') ||
           _errorCode(error.response) == 'whatsapp_message_changed');
 
-  static bool _providerSettingsTimeout(DioException error) =>
-      error.type == DioExceptionType.connectionTimeout ||
-      error.type == DioExceptionType.receiveTimeout ||
-      error.type == DioExceptionType.sendTimeout ||
-      error.response?.statusCode == 408 ||
-      error.response?.statusCode == 504;
+  static bool _isTimeout(Object error) =>
+      error is TimeoutException ||
+      error is DioException &&
+          (error.type == DioExceptionType.connectionTimeout ||
+              error.type == DioExceptionType.receiveTimeout ||
+              error.type == DioExceptionType.sendTimeout ||
+              error.response?.statusCode == 408 ||
+              error.response?.statusCode == 504);
 
   static bool _retryableProviderSettings(DioException error) =>
-      _providerSettingsTimeout(error) ||
+      _isTimeout(error) ||
       error.type == DioExceptionType.connectionError ||
       error.response?.statusCode == 502 ||
       error.response?.statusCode == 503;
 
   static String providerSettingsErrorMessage(Object error) {
-    if (error is DioException && _providerSettingsTimeout(error)) {
+    if (_isTimeout(error)) {
       return 'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась.';
     }
     return 'Не удалось загрузить настройки ИИ. Генерация ещё не запускалась. ${errorMessage(error)}';
+  }
+
+  static String generationErrorMessage(Object error) {
+    if (_isTimeout(error)) {
+      return 'Истекло время ожидания черновика. Повторите запрос вручную.';
+    }
+    return errorMessage(error);
   }
 
   static String errorMessage(Object error) {
@@ -621,9 +627,7 @@ class IncidentAiReplyService {
     if (response?.statusCode == 429) {
       return 'Слишком много запросов. Повторите попытку позже.';
     }
-    if (error.type == DioExceptionType.receiveTimeout ||
-        error.type == DioExceptionType.connectionTimeout ||
-        response?.statusCode == 504) {
+    if (_isTimeout(error)) {
       return 'Сервис не успел ответить. Попробуйте ещё раз.';
     }
     if (response == null) return 'Нет связи с сервером. Проверьте подключение.';
