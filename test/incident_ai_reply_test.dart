@@ -22,6 +22,7 @@ import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/gis_executor_service.dart';
 import 'package:teploservice_flutter/services/incident_ai_reply_service.dart';
 import 'package:teploservice_flutter/services/incident_dictation.dart';
+import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/retry_interceptor.dart';
@@ -272,6 +273,7 @@ class _LetterApi extends _Api {
 
   bool timeout = false;
   bool manualStarter = false;
+  bool draftOnly = false;
   bool? canRefine;
   bool? canRefineParagraph;
   String? firstLetterText;
@@ -329,6 +331,7 @@ class _LetterApi extends _Api {
             ? firstLetterText!
             : 'Письмо №$n',
         'ai_comment': 'Комментарий №$n',
+        if (draftOnly) 'warnings': ['Проверьте неполный ответ №$n'],
         'suggested_actions': [_suggestion, 'Короче'],
         'raw_fallback': n == 2,
         if (n > 1 && body['current_letter_text'] != history.last['letter_text'])
@@ -346,6 +349,7 @@ class _LetterApi extends _Api {
       'provider_used': 'google_chromium',
       'tone': 'official',
       'history': history,
+      if (draftOnly) 'draft_only': true,
       if (manualStarter) 'model_used': 'pulse-v2-local',
       if (canRefine != null) 'can_refine': canRefine,
       if (canRefineParagraph != null)
@@ -369,9 +373,32 @@ Future<void> _settle(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+class _DraftSave extends Fake implements IncidentService {
+  final updates = <IncidentUpdate>[];
+  bool confirmsDraft = true;
+
+  @override
+  Future<IncidentResponse> updateIncident(
+    int id,
+    IncidentUpdate update, {
+    String? ifUnmodifiedSince,
+    String? idempotencyKey,
+  }) async {
+    updates.add(update);
+    return IncidentResponse(
+      id: id,
+      gisAppealGuid: 'test',
+      gisAnswerText: update.gisAnswerText,
+      gisAnswerMarkDone: update.gisAnswerMarkDone,
+      gisAnswerAutoSend: confirmsDraft ? update.gisAnswerAutoSend : true,
+    );
+  }
+}
+
 Future<_Api> _open(
   WidgetTester tester, {
   _Api? server,
+  _DraftSave? draftSave,
   IncidentDictation? dictation,
   Widget? page,
   PermissionSnapshot rights = _permission,
@@ -398,6 +425,8 @@ Future<_Api> _open(
     ProviderScope(
       overrides: [
         dioProvider.overrideWithValue(dio),
+        if (draftSave != null)
+          incidentServiceProvider.overrideWithValue(draftSave),
         if (dictation != null)
           incidentDictationProvider.overrideWithValue(dictation),
         isOfflineProvider.overrideWithValue(offline),
@@ -580,6 +609,71 @@ void main() {
     await _tap(tester, _openLabel);
     expect(api.providerCalls, hasLength(1));
     expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+  });
+
+  testWidgets('Черновик ГИС остаётся редактируемым без отправки и закрытия', (tester) async {
+    final api = _LetterApi()
+      ..draftOnly = true
+      ..canRefine = false;
+    final save = _DraftSave();
+    await _open(tester, server: api, draftSave: save, width: 320);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    final generation = api.requests.singleWhere((r) => r.path == _letters);
+    expect(generation.data['provider'], 'google_chromium');
+    expect(generation.data['ai_mode'], isTrue);
+    expect(generation.receiveTimeout, Duration.zero);
+    expect(find.text('Доработать'), findsNothing);
+    expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
+    await tester.enterText(_key('incident_ai_reply_text'), 'Правка сотрудника');
+    await _tap(tester, _accept);
+    expect(_text(tester), 'Правка сотрудника');
+    expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
+    expect(save.updates, isEmpty);
+    for (final label in [
+      'Отметить обращение исполненным',
+      'Отправить ответ заявителю автоматически',
+    ]) {
+      final tile = tester.widget<SwitchListTile>(
+        find.widgetWithText(SwitchListTile, label),
+      );
+      expect(tile.value, isFalse);
+      expect(tile.onChanged, isNull);
+    }
+    save.confirmsDraft = false;
+    await _tap(tester, 'Сохранить черновик');
+    expect(find.textContaining('Сервер не подтвердил отключение'), findsOneWidget);
+    expect(_autoSend(tester), isFalse);
+    final body = save.updates.single.toJson();
+    expect(body['gis_answer_draft_only'], isTrue);
+    expect(body['gis_answer_auto_send'], isFalse);
+    expect(body['gis_answer_mark_done'], isFalse);
+    expect(body['gis_answer_text'], 'Правка сотрудника');
+    expect(IncidentUpdate.fromJson(body).gisAnswerDraftOnly, isTrue);
+    save.confirmsDraft = true;
+    await _tap(tester, 'Сохранить черновик');
+    expect(_autoSend(tester), isFalse);
+    expect(find.text('Сохранить черновик'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Отмена вставки сохраняет настройки, история возвращает предупреждение', (tester) async {
+    final api = _LetterApi()..draftOnly = true;
+    await _open(tester, server: api, text: _initialText);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Сформировать');
+    await _tap(tester, _accept);
+    await _tap(tester, 'Отмена');
+    expect(_text(tester), _initialText);
+    expect(_autoSend(tester), isTrue);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Продолжить диалог с ИИ');
+    await _tap(tester, _accept);
+    await _tap(tester, 'Добавить ниже');
+    expect(_text(tester), '$_initialText\n\nПисьмо №1');
+    expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
+    expect(_autoSend(tester), isFalse);
+    expect(api.requests.where((r) => r.path == _letters), hasLength(1));
   });
 
   for (final legacy in [true, false]) {

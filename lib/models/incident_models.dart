@@ -668,6 +668,7 @@ class IncidentUpdate {
   final String? gisAnswerExecutorName;
   final bool? gisAnswerMarkDone;
   final bool? gisAnswerAutoSend;
+  final bool? gisAnswerDraftOnly;
   final int? pipeSegmentId;
   final int? networkNodeId;
   final String? pipeSegmentLocalUuid;
@@ -745,6 +746,7 @@ class IncidentUpdate {
     this.gisAnswerExecutorName,
     this.gisAnswerMarkDone,
     this.gisAnswerAutoSend,
+    this.gisAnswerDraftOnly,
     this.pipeSegmentId,
     this.networkNodeId,
     this.pipeSegmentLocalUuid,
@@ -833,6 +835,7 @@ class IncidentUpdate {
       gisAnswerExecutorName: base.gisAnswerExecutorName,
       gisAnswerMarkDone: base.gisAnswerMarkDone,
       gisAnswerAutoSend: base.gisAnswerAutoSend,
+      gisAnswerDraftOnly: base.gisAnswerDraftOnly,
       pipeSegmentId: base.pipeSegmentId,
       networkNodeId: base.networkNodeId,
       pipeSegmentLocalUuid: base.pipeSegmentLocalUuid,

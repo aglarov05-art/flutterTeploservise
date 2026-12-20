@@ -227,7 +227,8 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
   }) async {
-    if ((letter.pulseAssistant && !aiMode) ||
+    if ((letter.draftOnly && (!letter.canRefine || !aiMode)) ||
+        (letter.pulseAssistant && !aiMode) ||
         (paragraphIndex != null &&
             (!letter.canRefine ||
                 !letter.canRefineParagraph ||
@@ -251,6 +252,7 @@ class IncidentAiReplyService {
     );
     if (draft.letter?.id != letter.id ||
         draft.letter!.pulseAssistant != letter.pulseAssistant ||
+        (letter.draftOnly && !draft.letter!.draftOnly) ||
         draft.letter!.history.length <= letter.history.length) {
       throw const FormatException();
     }

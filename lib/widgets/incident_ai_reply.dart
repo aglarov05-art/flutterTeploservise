@@ -22,7 +22,11 @@ import 'ios_ui.dart';
 
 enum _Insertion { replace, append }
 
-typedef _ChosenDraft = ({String text, String provider});
+typedef _ChosenDraft = ({
+  String text,
+  String provider,
+  List<String>? draftWarnings,
+});
 typedef WhatsappReplySource = ({
   int conversationId,
   int messageId,
@@ -44,6 +48,7 @@ class IncidentAiReplyButton extends ConsumerStatefulWidget {
     required int this.incidentId,
     required this.controller,
     this.gis = false,
+    this.onGisDraftInserted,
     this.enabled = true,
   }) : whatsapp = null;
 
@@ -53,6 +58,7 @@ class IncidentAiReplyButton extends ConsumerStatefulWidget {
     required this.controller,
     this.enabled = true,
   }) : whatsapp = source,
+       onGisDraftInserted = null,
        incidentId = null,
        gis = false;
 
@@ -60,6 +66,7 @@ class IncidentAiReplyButton extends ConsumerStatefulWidget {
   final WhatsappReplySource? whatsapp;
   final TextEditingController controller;
   final bool gis;
+  final ValueChanged<List<String>>? onGisDraftInserted;
   final bool enabled;
 
   bool allowed(PermissionSnapshot rights) => whatsapp != null
@@ -208,10 +215,25 @@ class _IncidentAiReplyButtonState extends ConsumerState<IncidentAiReplyButton> {
         if (action == _Insertion.append) text = appended;
       }
 
+      if (result.draftWarnings != null && widget.onGisDraftInserted == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Откройте редактор ответа ГИС ЖКХ.')),
+        );
+        return;
+      }
       target.value = TextEditingValue(
         text: text,
         selection: TextSelection.collapsed(offset: text.length),
       );
+      if (result.draftWarnings case final warnings?) {
+        widget.onGisDraftInserted?.call(warnings);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Черновик вставлен. Проверьте текст перед сохранением.'),
+          ),
+        );
+        return;
+      }
       final next = widget.gis ? 'Сохранить ответ' : 'Отправить';
       final ready = result.provider.contains('(')
           ? 'Черновик от ${result.provider} готов'
@@ -807,14 +829,27 @@ class _IncidentAiReplySheetState
     });
   }
 
+  List<String> _warnings(IncidentAiDraft draft, IncidentAiLetter letter) => {
+    ...letter.history[_version! - 1].warnings,
+    if (_version == letter.history.last.version) ...draft.warnings,
+  }.toList(growable: false);
+
   void _insert(IncidentAiDraft draft) {
     final text = _reply.text;
     if (_locked || draft != _draft || text.trim().isEmpty || _tooLong(text)) {
       return;
     }
+    final letter = draft.letter;
+    if (letter?.draftOnly == true && !widget.gis) {
+      setState(() => error = 'Вставьте черновик в поле ответа ГИС ЖКХ.');
+      return;
+    }
     Navigator.pop<_ChosenDraft>(context, (
       text: text,
       provider: draft.providerLabel(settings!),
+      draftWarnings: letter != null && letter.draftOnly
+          ? _warnings(draft, letter)
+          : null,
     ));
   }
 
@@ -1089,10 +1124,9 @@ class _IncidentAiReplySheetState
           'ИИ не отделил ${whatsapp ? "ответ" : "письмо"} от пояснений. Проверьте текст перед вставкой.',
           style: TextStyle(color: AppTheme.orange(context)),
         ),
-      for (final warning in {
-        ...selected.warnings,
-        if (_version == letter.history.last.version) ..._draft!.warnings,
-      })
+      if (letter.draftOnly)
+        const Text('Черновик ГИС ЖКХ. Проверьте письмо перед сохранением.'),
+      for (final warning in _warnings(_draft!, letter))
         Text(warning, style: TextStyle(color: AppTheme.orange(context))),
       const SizedBox(height: 8),
       _replyEditor(),

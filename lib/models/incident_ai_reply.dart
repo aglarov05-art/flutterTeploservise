@@ -244,6 +244,7 @@ class IncidentAiLetter {
   final String id;
   final bool? aiMode;
   final bool pulseAssistant;
+  final bool draftOnly;
   final List<IncidentAiLetterVersion> history;
   final bool? _canRefine;
   final bool canRefineParagraph;
@@ -257,12 +258,13 @@ class IncidentAiLetter {
       _canRefine ??
       !(_localModel && history.first.instruction == 'Ручная подготовка ответа');
 
-  bool get requiresAiMode => pulseAssistant || canRefineParagraph;
+  bool get requiresAiMode => pulseAssistant || canRefineParagraph || draftOnly;
 
   IncidentAiLetter.fromJson(Map<String, dynamic> json)
     : id = json['session_id'] as String,
       aiMode = json['ai_mode'] as bool?,
       pulseAssistant = json['pulse_assistant'] == true,
+      draftOnly = json['draft_only'] as bool? ?? false,
       _canRefine = json['can_refine'] as bool?,
       canRefineParagraph = json['can_refine_paragraph'] == true,
       _localModel = json['model_used'] == 'pulse-v2-local',

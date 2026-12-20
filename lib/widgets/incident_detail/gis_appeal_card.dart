@@ -45,6 +45,11 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   late TextEditingController _execGuid;
   late bool _markDone;
   late bool _autoSend;
+  // An empty list still means the operator has inserted a protected draft.
+  List<String>? _draftWarnings;
+  bool get _draftOnly => _draftWarnings != null;
+  bool get _effectiveMarkDone => !_draftOnly && _markDone;
+  bool get _effectiveAutoSend => !_draftOnly && _autoSend;
   late IncidentResponse _saved;
   late GisPretrialDraft _notice;
   bool _saving = false;
@@ -62,8 +67,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         'gis_answer_text': _answer.text.trim(),
         'gis_answer_executor_name': _execName.text.trim(),
         'gis_answer_executor_guid': _execGuid.text.trim(),
-        'gis_answer_mark_done': _markDone,
-        'gis_answer_auto_send': _autoSend,
+        'gis_answer_mark_done': _effectiveMarkDone,
+        'gis_answer_auto_send': _effectiveAutoSend,
         ..._notice.fields,
         'account_id': _saved.accountId,
       },
@@ -118,6 +123,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     if (!mounted) return;
     _applyCleanFields(data);
     setState(() {
+      if (data.containsKey('gis_answer_text')) _draftWarnings = null;
       _dirty = false;
       _answerError = null;
     });
@@ -132,6 +138,19 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
   String get _previousAnswer => _savedText('gis_answer_text', _saved.gisAnswerText);
   bool get _changedSettings =>
       _conflictCtrl.dirtyFields.any((field) => field != 'gis_answer_text');
+
+  void _insertDraft(List<String> warnings) {
+    _draftWarnings = warnings;
+    final remote = _conflictCtrl.lastServerData;
+    _trackAnswerField(
+      'gis_answer_mark_done',
+      (remote['gis_answer_mark_done'] ?? _saved.gisAnswerMarkDone) != false,
+    );
+    _trackAnswerField(
+      'gis_answer_auto_send',
+      (remote['gis_answer_auto_send'] ?? _saved.gisAnswerAutoSend) != false,
+    );
+  }
 
   void _trackAnswerField(String key, bool changed) {
     if (_suppressDirty) return;
@@ -189,6 +208,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       _conflictCtrl.dispose();
       _saved = nextInc;
       _notice = GisPretrialDraft.fromIncident(nextInc);
+      _draftWarnings = null;
       _saving = false;
       _answerError = null;
       _suppressDirty = true;
@@ -447,6 +467,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       return;
     }
     final withNotice = review?.sendSettings == true && _notice.enabled;
+    final draftOnly = _draftOnly;
     setState(() {
       _answerError = null;
       _saving = true;
@@ -461,8 +482,9 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               gisAnswerText: text,
               gisAnswerExecutorName: _execName.text.trim(),
               gisAnswerExecutorGuid: _execGuid.text.trim(),
-              gisAnswerMarkDone: _markDone,
-              gisAnswerAutoSend: _autoSend,
+              gisAnswerMarkDone: _effectiveMarkDone,
+              gisAnswerAutoSend: _effectiveAutoSend,
+              gisAnswerDraftOnly: draftOnly ? true : null,
               gisAnswerPretrialEnabled: review?.sendSettings == true
                   ? _notice.enabled
                   : null,
@@ -493,6 +515,14 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         });
         return;
       }
+      if (draftOnly &&
+          (updated.gisAnswerMarkDone != false || updated.gisAnswerAutoSend != false)) {
+        setState(() {
+          _answerError = 'Сервер не подтвердил отключение отправки и закрытия. '
+              'Проверьте карточку до выгрузки в ГИС ЖКХ.';
+        });
+        return;
+      }
       if (_answer.text != savedText) {
         _suppressDirty = true;
         _answer.text = savedText;
@@ -503,19 +533,23 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         _notice = GisPretrialDraft.fromIncident(updated);
         _markDone = updated.gisAnswerMarkDone ?? _markDone;
         _autoSend = updated.gisAnswerAutoSend ?? _autoSend;
+        _draftWarnings = null;
         _dirty = false;
       });
       _conflictCtrl.resetDirty(newBaseVersion: updated.updatedAt);
-      _toast(
-        savedText.trim().isEmpty
-            ? (clearing
-                ? 'Ответ очищен. Текста для выгрузки нет.'
-                : 'Настройки сохранены. Текста для выгрузки нет.')
-            : !_isAnswerable(updated.gisAppealStatus)
-                ? 'Ответ сохранён в приложении. Текущий статус обращения не допускает выгрузку.'
-                : 'Ответ сохранён в приложении. Для выгрузки откройте «ГИС ЖКХ → Ответы на обращения».',
-        AppTheme.green(context),
-      );
+      final String message;
+      if (savedText.trim().isEmpty) {
+        message = clearing
+            ? 'Ответ очищен. Текста для выгрузки нет.'
+            : 'Настройки сохранены. Текста для выгрузки нет.';
+      } else if (draftOnly) {
+        message = 'Черновик сохранён. Отправка и закрытие обращения отключены.';
+      } else {
+        message = !_isAnswerable(updated.gisAppealStatus)
+            ? 'Ответ сохранён в приложении. Текущий статус обращения не допускает выгрузку.'
+            : 'Ответ сохранён в приложении. Для выгрузки откройте «ГИС ЖКХ → Ответы на обращения».';
+      }
+      _toast(message, AppTheme.green(context));
     } catch (error) {
       if (mounted && _saved.id == id) {
         if (error is DioException && error.response?.statusCode == 409) {
@@ -1028,6 +1062,15 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ],
         ),
         const SizedBox(height: 12),
+        if (_draftWarnings case final warnings?) ...[
+          Text(
+            'Черновик ГИС ЖКХ. Сохранение не отправит ответ и не закроет обращение.',
+            style: theme.textTheme.titleSmall,
+          ),
+          for (final warning in warnings)
+            Text(warning, style: TextStyle(color: AppTheme.orange(context))),
+          const SizedBox(height: 8),
+        ],
         TextField(
           controller: _answer,
           focusNode: _answerFocusNode,
@@ -1063,6 +1106,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                 incidentId: _saved.id,
                 controller: _answer,
                 gis: true,
+                onGisDraftInserted: _insertDraft,
                 enabled: _canWrite,
               ),
             ),
@@ -1113,8 +1157,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   vertical: 2,
                 ),
                 dense: true,
-                value: _markDone,
-                onChanged: !canEdit || _saving
+                value: _effectiveMarkDone,
+                onChanged: !canEdit || _saving || _draftOnly
                     ? null
                     : (v) {
                         _markDone = v;
@@ -1155,8 +1199,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                   vertical: 2,
                 ),
                 dense: true,
-                value: _autoSend,
-                onChanged: !canEdit || _saving
+                value: _effectiveAutoSend,
+                onChanged: !canEdit || _saving || _draftOnly
                     ? null
                     : (v) {
                         _autoSend = v;
@@ -1226,7 +1270,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
                       ),
                     )
                   : const Icon(Icons.save_rounded, size: 18),
-              label: Text(_saving ? 'Сохранение…' : 'Сохранить ответ'),
+              label: Text(
+                _saving
+                    ? 'Сохранение…'
+                    : _draftOnly
+                    ? 'Сохранить черновик'
+                    : 'Сохранить ответ',
+              ),
             ),
           ),
         ),
