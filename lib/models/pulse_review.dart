@@ -87,6 +87,8 @@ class PulseHazard {
         sourceId = data['source_id'] as int,
         ordinal = data['ordinal'] as int,
         revision = data['revision'] as int,
+        previousId = data['previous_id'] as int?,
+        canReopen = data['can_reopen'] == true,
         state = data['state'] as String,
         mechanism = data['mechanism'] as String,
         choices = List.unmodifiable((data['choices'] as List)
@@ -99,6 +101,8 @@ class PulseHazard {
   }
 
   final int id, sourceId, ordinal, revision;
+  final int? previousId;
+  final bool canReopen;
   final String state, mechanism;
   final List<HazardResult> choices;
 

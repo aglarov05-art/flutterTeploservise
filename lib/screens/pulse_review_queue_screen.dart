@@ -251,6 +251,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     PulseReviewTask task,
     Future<T> Function(PulseReviewService service) action, {
     required String Function(T result) successMessage,
+    bool showReopened = false,
   }) async {
     if (_busyTaskIds.contains(task.id)) return;
     if (_sessionGeneration != TenantService.sessionGeneration) {
@@ -269,6 +270,10 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
         ..showSnackBar(SnackBar(content: Text(successMessage(result))));
+      if (showReopened && _tab == 'completed') {
+        _selectTab('accepted');
+        return;
+      }
       await _load(silent: true);
     } catch (err) {
       if (!mounted) return;
@@ -681,6 +686,41 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
     );
   }
 
+  Future<void> _reopen(PulseReviewTask task, PulseHazard hazard) async {
+    final generation = _sessionGeneration;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Переоткрыть угрозу?'),
+        content: Text(
+          '${hazard.label}. Сообщение #${hazard.sourceId}, проверка №${hazard.ordinal}. '
+          'Вы возьмёте повторную проверку в работу. Предыдущий результат сохранится.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Отмена'),
+          ),
+          FilledButton(
+            key: const ValueKey('pulse_confirm_reopen'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Взять в работу'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true ||
+        generation != TenantService.sessionGeneration) {
+      return;
+    }
+    await _runAction<PulseHazard>(
+      task,
+      (service) => service.reopenHazard(task.id, hazard),
+      successMessage: (_) => 'Задание #${task.id} принято для повторной проверки.',
+      showReopened: true,
+    );
+  }
+
   Widget _buildTaskCard({
     required PulseReviewTask task,
     required ThemeData theme,
@@ -778,11 +818,18 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                 '${hazard.revision > 1 ? ' · Повтор ${hazard.revision}' : ''}',
                 style: theme.textTheme.titleSmall,
               ),
-              if (!hazard.isOpen)
+              if (!hazard.isOpen) ...[
                 Text(HazardResult.values.firstWhere(
                   (r) => r.outcome == hazard.state,
-                ).label)
-              else if (canCheck)
+                ).label),
+                if (hazard.canReopen && canManage && (task.isCompleted || canCheck))
+                  OutlinedButton.icon(
+                    key: ValueKey('pulse_review_reopen_${hazard.id}'),
+                    onPressed: busy ? null : () => _reopen(task, hazard),
+                    icon: const Icon(Icons.restart_alt, size: 18),
+                    label: const Text('Переоткрыть угрозу'),
+                  ),
+              ] else if (canCheck)
                 OutlinedButton.icon(
                   key: ValueKey('pulse_review_hazard_${hazard.id}'),
                   onPressed: busy ? null : () => _recordCheck(task, hazard),

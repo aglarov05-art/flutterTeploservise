@@ -221,6 +221,31 @@ class PulseReviewService {
     return task;
   }
 
+  Future<PulseHazard> reopenHazard(int taskId, PulseHazard hazard) async {
+    _syncGeneration();
+    final generation = TenantService.sessionGeneration;
+    if (hazard.isOpen || !hazard.canReopen) {
+      throw StateError('Повторная проверка недоступна');
+    }
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/whatsapp/pulse/reviews/$taskId/hazards/${hazard.id}/reopen',
+      data: {'revision': hazard.revision},
+      options: _options(),
+    );
+    _assertSameGeneration(generation);
+    final created = PulseHazard.fromJson(response.data!);
+    if (!created.isOpen ||
+        created.id == hazard.id ||
+        created.previousId != hazard.id ||
+        created.sourceId != hazard.sourceId ||
+        created.mechanism != hazard.mechanism ||
+        created.revision != hazard.revision + 1) {
+      throw const FormatException('Версия повторной проверки не совпадает');
+    }
+    clearCache();
+    return created;
+  }
+
   Future<PulseHazard> confirmHazard(
     int taskId,
     PulseHazard hazard,

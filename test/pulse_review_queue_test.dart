@@ -228,6 +228,23 @@ class _FakeReviewApi implements HttpClientAdapter {
         'unknowns': ['Офис'],
       });
     }
+    if (options.path == '/whatsapp/pulse/reviews/101/hazards/87/reopen' &&
+        options.method == 'POST') {
+      final next = <String, dynamic>{
+        'id': 88, 'source_id': 1001, 'ordinal': 2, 'revision': 2,
+        'previous_id': 87, 'state': 'suspected', 'mechanism': 'gas',
+        'choices': ['inspection', 'repair'],
+      };
+      final hazards = tasks.first['hazards'] as List;
+      hazards[0]['can_reopen'] = false;
+      hazards.add(next);
+      tasks.first
+        ..['status'] = 'ACCEPTED'
+        ..['is_mine'] = true
+        ..['accepted_by'] = 5
+        ..['completed_at'] = null;
+      return _json(next);
+    }
     if (options.path == '/whatsapp/pulse/reviews/101/hazards/87/confirm' &&
         options.method == 'POST') {
       final row = tasks.first['hazards'][0] as Map<String, dynamic>;
@@ -420,6 +437,40 @@ void main() {
       expect(api.tasks.first['status'], 'COMPLETED');
     });
   }
+
+  testWidgets('Переоткрытие требует подтверждения и сохраняет старую проверку',
+      (tester) async {
+    final api = _FakeReviewApi();
+    api.tasks.first
+      ..['status'] = 'COMPLETED'
+      ..['accepted_by'] = 7
+      ..['accepted_at'] = '2026-12-19T10:01:00Z'
+      ..['completed_at'] = '2026-12-19T10:05:00Z'
+      ..['hazards'] = [
+        <String, dynamic>{
+          'id': 87, 'source_id': 1001, 'ordinal': 1, 'revision': 1,
+          'state': 'eliminated', 'mechanism': 'gas',
+          'choices': <String>[], 'can_reopen': true,
+        },
+      ];
+    await openQueue(tester, api, initialState: 'completed');
+    final button = find.byKey(const Key('pulse_review_reopen_87'));
+    await tester.ensureVisible(button);
+    await tap(tester, button);
+    await tap(tester, find.text('Отмена'));
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    await tap(tester, button);
+    await tap(tester, find.byKey(const Key('pulse_confirm_reopen')));
+    final post = api.requests.singleWhere((r) => r.method == 'POST');
+    expect(post.path, '/whatsapp/pulse/reviews/101/hazards/87/reopen');
+    expect(post.data, {'revision': 1});
+    expect(post.extra[retrySkipExtraKey], true);
+    expect(lastPage(api).queryParameters['state'], 'accepted');
+    expect(button, findsNothing);
+    expect(find.byKey(const Key('pulse_review_hazard_88')), findsOneWidget);
+    expect(find.byKey(const Key('pulse_review_complete_101')), findsNothing);
+    expect(api.tasks.first['hazards'][0]['state'], 'eliminated');
+  });
 
   testWidgets('Проверка одной угрозы не закрывает соседнюю', (tester) async {
     final api = _FakeReviewApi();
