@@ -221,6 +221,13 @@ async function main() {
       const switchAccount = async username => {
         await menuButton.click({ delay: 80 });
         await click(/^Настройки$/);
+        // Flutter mounts the final action only after the settings list scrolls.
+        // Anchor the wheel to the left pane, independent of the window position.
+        const account = page.getByRole('button', { name: /Профиль, фото и безопасность/ });
+        await account.hover();
+        if (!(await page.getByRole('button', { name: 'Выйти из аккаунта', exact: true }).count())) {
+          await page.mouse.wheel(0, page.viewportSize().height * 2);
+        }
         await click(/^Выйти из аккаунта$/);
         await click(/^Выйти$/);
         await page.getByRole('textbox', { name: 'Логин' }).waitFor();
