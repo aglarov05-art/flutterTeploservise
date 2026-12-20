@@ -274,6 +274,8 @@ class _LetterApi extends _Api {
   bool timeout = false;
   bool manualStarter = false;
   bool draftOnly = false;
+  String providerUsed = 'google_chromium';
+  String? fallbackFrom;
   bool? canRefine;
   bool? canRefineParagraph;
   String? firstLetterText;
@@ -349,7 +351,8 @@ class _LetterApi extends _Api {
       'session_id': _sessionId,
       'draft_text': 'Не вставлять в письмо',
       'provider': settings['default_provider'],
-      'provider_used': 'google_chromium',
+      'provider_used': providerUsed,
+      'fallback_from': fallbackFrom,
       'tone': 'official',
       'history': history,
       if (draftOnly) 'draft_only': true,
@@ -538,6 +541,164 @@ final _refreshedFrame = {
 };
 
 void main() {
+  final instruction = _key('incident_ai_instruction');
+  const staffNote =
+      'Укажи, что задвижку заменили 15.12.2026 и перерасчёт составит 1200 руб';
+
+  testWidgets('Ручные указания целиком передаются и в новый вариант', (
+    tester,
+  ) async {
+    final api = await _open(tester);
+    await _tap(tester, _openLabel);
+    final note = 'Изложи последовательно. ' * 12 + '\n$staffNote';
+    await tester.enterText(instruction, '  $note  ');
+    await _tap(tester, 'Сформировать');
+    await _tap(tester, 'Новый вариант');
+    final requests = api.requests
+        .where((r) => r.path == '/incidents/21/ai-draft-reply')
+        .toList();
+    expect(requests, hasLength(2));
+    expect(requests.map((r) => r.data['extra_instruction']), [note, note]);
+    expect(requests.map((r) => r.data['force_regenerate']), [false, true]);
+    await tester.enterText(instruction, staffNote);
+    await _tap(tester, 'Сформировать');
+    expect(api.requests.last.data['extra_instruction'], staffNote);
+    expect(_text(tester), isEmpty);
+    await _tap(tester, 'Отмена');
+  });
+
+  testWidgets(
+    'Вставка длинных указаний сохраняет конец текста до ручного сокращения',
+    (tester) async {
+      final api = _LetterApi();
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      final long = 'а' * 1000 + staffNote;
+      await tester.enterText(instruction, long);
+      await _tap(tester, 'Сформировать');
+      expect(tester.widget<TextField>(instruction).controller!.text, long);
+      expect(find.text('Сократите указания до 1000 символов.'), findsOneWidget);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      final edited = 'а' * (1000 - staffNote.length) + staffNote;
+      await tester.enterText(instruction, edited);
+      await _tap(tester, 'Сформировать');
+      expect(api.requests.last.path, _letters);
+      expect(api.requests.last.data['extra_instruction'], edited);
+      await _tap(tester, 'Отмена');
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.windows,
+    }),
+  );
+
+  testWidgets('Повтор ГИС сохраняет указание, правка меняет ключ запроса', (
+    tester,
+  ) async {
+    final api = _LetterApi()..timeout = true;
+    await _open(tester, server: api);
+    await _tap(tester, _openLabel);
+    await tester.enterText(instruction, staffNote);
+    await _tap(tester, 'Сформировать');
+    expect(tester.widget<TextField>(instruction).controller!.text, staffNote);
+    api.timeout = true;
+    await _tap(tester, 'Повторить');
+    const updated = '$staffNote\nБез приветствия.';
+    await tester.enterText(instruction, updated);
+    await _tap(tester, 'Сформировать');
+    final calls = api.requests.where((r) => r.path == _letters).toList();
+    expect(calls.map((r) => r.data['extra_instruction']), [
+      staffNote,
+      staffNote,
+      updated,
+    ]);
+    final id = calls.first.headers[_requestId];
+    expect(id, isNotNull);
+    expect(calls[1].headers[_requestId], id);
+    expect(calls[2].headers[_requestId], isNot(id));
+    expect(api.history.single['instruction'], updated);
+    await _tap(tester, 'Новый черновик');
+    expect(tester.widget<TextField>(instruction).controller!.text, updated);
+    await _tap(tester, 'Отмена');
+  });
+
+  testWidgets('Диктовка дополняет ручное указание до повторной генерации', (
+    tester,
+  ) async {
+    final speech = AiDictationFake();
+    final api = await _open(tester, dictation: speech);
+    await _tap(tester, _openLabel);
+    await tester.enterText(instruction, staffNote);
+    await _tap(tester, 'Сформировать');
+    final mic = _key('incident_ai_instruction_mic');
+    await tester.ensureVisible(mic);
+    await tester.tap(mic);
+    await _settle(tester);
+    speech.words('Деловой');
+    await _tap(tester, 'Готово');
+    expect(find.text('Сформировать'), findsNothing);
+    speech.words('Деловой тон.');
+    speech.done();
+    await _settle(tester);
+    await _tap(tester, 'Сформировать');
+    expect(api.requests.last.data['extra_instruction'], '$staffNote Деловой тон.');
+    expect(api.requests.last.data.containsKey('director_notes'), isFalse);
+    await _tap(tester, 'Отмена');
+  });
+
+  testWidgets('Набросок принимает сессию Groq только как резерв Chromium', (
+    tester,
+  ) async {
+    final api = _LetterApi()
+      ..settings['ai_director_notes'] = true
+      ..draftOnly = true
+      ..providerUsed = 'groq'
+      ..fallbackFrom = 'google_chromium';
+    final speech = AiDictationFake();
+    await _open(tester, server: api, dictation: speech);
+    await _tap(tester, _openLabel);
+    await _tap(tester, 'Надиктовать письмо');
+    speech.words(staffNote);
+    speech.done();
+    await _settle(tester);
+    await _tap(tester, 'Сформировать письмо');
+    expect(api.requests.last.data['director_notes'], staffNote);
+    expect(find.text('Письмо №1'), findsOneWidget);
+    expect(find.textContaining('Письмо · Groq'), findsOneWidget);
+    expect(find.text('Проверьте неполный ответ №1'), findsOneWidget);
+    expect(_text(tester), isEmpty);
+    await _tap(tester, 'Отмена');
+  });
+
+  test('Набросок отклоняет подмену провайдера и ответ без сессии', () async {
+    final api = _LetterApi();
+    final dio = Dio()..httpClientAdapter = api;
+    addTearDown(() => dio.close(force: true));
+    final service = IncidentAiReplyService(dio);
+    for (final (provider, source, noSession) in [
+      ('groq', null, false),
+      ('groq', 'gigachat', false),
+      ('gigachat', 'google_chromium', false),
+      ('groq', 'google_chromium', true),
+    ]) {
+      api.history.clear();
+      api.providerUsed = provider;
+      api.fallbackFrom = source;
+      api.fallback = noSession;
+      await expectLater(
+        service.generateFromNotes(
+          incidentId: 21,
+          notes: staffNote,
+          allowUserOverride: true,
+          requestId: const Uuid().v4(),
+          cancelToken: CancelToken(),
+          onVerification: (_) {},
+        ),
+        throwsFormatException,
+      );
+    }
+  });
+
   testWidgets('Настройки повторяют GET один раз после таймаута', (
     tester,
   ) async {

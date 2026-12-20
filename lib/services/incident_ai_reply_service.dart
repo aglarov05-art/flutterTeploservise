@@ -209,8 +209,11 @@ class IncidentAiReplyService {
       cancelToken: cancelToken,
       onVerification: onVerification,
     );
+    final browserFallback =
+        draft.providerUsed == IncidentAiEngine.groq.id &&
+        draft.fallbackFrom == IncidentAiEngine.browser.id;
     if (draft.letter == null ||
-        draft.providerUsed != IncidentAiEngine.browser.id) {
+        (draft.providerUsed != IncidentAiEngine.browser.id && !browserFallback)) {
       throw const FormatException();
     }
     return draft;

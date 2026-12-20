@@ -27,6 +27,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
        label = null,
        hint = null,
        maxLength = null,
+       preserveOverLimit = true,
        controller = null,
        enabled = true,
        onRecording = null,
@@ -41,6 +42,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
     this.label,
     this.hint,
     this.maxLength,
+    this.preserveOverLimit = false,
     this.refining = false,
     this.onChanged,
   }) : initialText = '',
@@ -53,6 +55,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
   final String? label;
   final String? hint;
   final int? maxLength;
+  final bool preserveOverLimit;
   final TextEditingController? controller;
   final bool enabled;
   final ValueChanged<bool>? onRecording;
@@ -358,7 +361,8 @@ class _IncidentAiDictationState extends ConsumerState<IncidentAiDictation> {
           minLines: panel ? 3 : 1,
           maxLines: panel ? 7 : 4,
           maxLength: widget.limit,
-          maxLengthEnforcement: panel || _text.text.runes.length > widget.limit
+          maxLengthEnforcement:
+              widget.preserveOverLimit || _text.text.runes.length > widget.limit
               ? MaxLengthEnforcement.none
               : null,
           textCapitalization: TextCapitalization.sentences,

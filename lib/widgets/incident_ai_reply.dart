@@ -775,7 +775,9 @@ class _IncidentAiReplySheetState
       return;
     }
     if (_pulse && (!whatsapp || !config.canUsePulse)) return;
-    if (_instruction.text.runes.length > 1000) {
+    // Проверка длины, ключ повтора и тело запроса используют один снимок.
+    final instruction = _instruction.text.trim();
+    if (instruction.runes.length > 1000) {
       setState(() => error = 'Сократите указания до 1000 символов.');
       return;
     }
@@ -789,7 +791,7 @@ class _IncidentAiReplySheetState
         ? _requestId((
             provider,
             _tone,
-            _instruction.text.trim(),
+            instruction,
             _draft != null,
             _pulse || _aiMode,
             _pulse,
@@ -804,7 +806,7 @@ class _IncidentAiReplySheetState
               aiMode: _pulse || _aiMode,
               pulseAssistant: _pulse,
               provider: provider,
-              extraInstruction: _instruction.text,
+              extraInstruction: instruction,
               forceRegenerate: _draft != null,
               cancelToken: token,
               onVerification: verify,
@@ -815,7 +817,7 @@ class _IncidentAiReplySheetState
               aiMode: _aiMode,
               provider: provider,
               tone: _tone,
-              extraInstruction: _instruction.text,
+              extraInstruction: instruction,
               forceRegenerate: _draft != null,
               cancelToken: token,
               onVerification: verify,
@@ -1369,6 +1371,9 @@ class _IncidentAiReplySheetState
             ? 'wa_dialog_ai_instruction'
             : 'incident_ai_instruction',
         controller: _instruction,
+        // При вставке длинного текста предлагаем сократить его вручную,
+        // чтобы не отправить обрезанные указания с потерянной последней фразой.
+        preserveOverLimit: !whatsapp,
         enabled: !busy,
         onRecording: _onRecording,
         onChanged: () {
