@@ -792,6 +792,13 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
               else
                 const Text('Ожидает проверки сотрудником'),
             ],
+            if (canCheck && task.canDraft)
+              _OperatorDraft(
+                key: ValueKey((_sessionGeneration, task.id, task.acceptedAt)),
+                task: task,
+                service: ref.read(pulseReviewServiceProvider),
+                onConflict: () => _load(silent: true),
+              ),
             if (task.technicalError != null &&
                 task.technicalError!.isNotEmpty) ...[
               const SizedBox(height: 4),
@@ -866,7 +873,7 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
                       icon: const Icon(Icons.check_rounded, size: 18),
                       label: const Text('Завершить'),
                     ),
-                  if (canComplete && isDm)
+                  if (canComplete && isDm && task.canResumeBot)
                     OutlinedButton.icon(
                       key: ValueKey('pulse_review_complete_resume_${task.id}'),
                       onPressed: busy
@@ -890,6 +897,100 @@ class _PulseReviewQueueScreenState extends ConsumerState<PulseReviewQueueScreen>
           ],
         ),
       ),
+    );
+  }
+}
+
+class _OperatorDraft extends StatefulWidget {
+  const _OperatorDraft({
+    super.key,
+    required this.task,
+    required this.service,
+    required this.onConflict,
+  });
+
+  final PulseReviewTask task;
+  final PulseReviewService service;
+  final VoidCallback onConflict;
+
+  @override
+  State<_OperatorDraft> createState() => _OperatorDraftState();
+}
+
+class _OperatorDraftState extends State<_OperatorDraft> {
+  CancelToken? _request;
+  PulseOperatorDraft? _result;
+
+  @override
+  void dispose() {
+    _request?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _prepare() async {
+    if (_request != null) return;
+    final token = CancelToken();
+    setState(() => _request = token);
+    try {
+      final result = await widget.service.draft(
+        widget.task.id,
+        cancelToken: token,
+      );
+      if (mounted) setState(() => _result = result);
+    } catch (error) {
+      if (!mounted || token.isCancelled) return;
+      if (PulseReviewService.isConflict(error) ||
+          PulseReviewService.isUnavailable(error) ||
+          error is PulseReviewSessionChangedException) {
+        widget.onConflict();
+      }
+      setState(() => _result = const PulseOperatorDraft(urgent: false));
+    } finally {
+      if (mounted) setState(() => _request = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final result = _result;
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 20),
+        if (result?.urgent == true || widget.task.priorityCode == 'P0')
+          Text(
+            'Нужна срочная проверка сотрудником',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        if (result?.body != null) ...[
+          for (final issue in result!.issues) Text('• $issue'),
+          if (result.unknowns.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text('Что уточнить', style: theme.textTheme.titleSmall),
+            for (final item in result.unknowns) Text('• $item'),
+          ],
+          const SizedBox(height: 12),
+          Text('Черновик для проверки', style: theme.textTheme.titleSmall),
+          SelectableText(result.body!),
+          const SizedBox(height: 6),
+          const Text('Проверьте факты и ответьте вручную в чате.'),
+        ] else ...[
+          if (result != null)
+            const Text('Черновик недоступен. Ответьте вручную в чате.'),
+          OutlinedButton.icon(
+            key: ValueKey('pulse_review_draft_${widget.task.id}'),
+            onPressed: _request == null ? _prepare : null,
+            icon: const Icon(Icons.edit_note_outlined, size: 18),
+            label: Text(
+              _request == null ? 'Подготовить черновик' : 'Готовим черновик…',
+            ),
+          ),
+        ],
+        Text('Жильцу ничего не отправлено.', style: theme.textTheme.bodySmall),
+      ],
     );
   }
 }

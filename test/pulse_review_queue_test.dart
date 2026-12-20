@@ -45,6 +45,7 @@ class _FakeReviewApi implements HttpClientAdapter {
   bool unavailable = false;
   bool conflictOnAction = false;
   bool botResumedOnComplete = true;
+  bool draftFailed = false;
   int? queueFailure;
   Completer<void>? queueWait;
   Completer<void>? releaseStaleWait;
@@ -216,6 +217,17 @@ class _FakeReviewApi implements HttpClientAdapter {
       }
       return _json({'released_count': released.length, 'released': released});
     }
+    if (options.path == '/whatsapp/pulse/reviews/101/draft' &&
+        options.method == 'POST') {
+      if (draftFailed) return _json({'status': 'provider_error', 'draft': null});
+      return _json({
+        'status': 'draft',
+        'draft': 'Уточните, какой офис вас интересует?',
+        'urgent': true,
+        'issues': ['Режим работы'],
+        'unknowns': ['Офис'],
+      });
+    }
     if (options.path == '/whatsapp/pulse/reviews/101/hazards/87/confirm' &&
         options.method == 'POST') {
       final row = tasks.first['hazards'][0] as Map<String, dynamic>;
@@ -374,6 +386,39 @@ void main() {
   Future<void> tap(WidgetTester tester, Finder finder) async {
     await tester.tap(finder);
     await tester.pumpAndSettle();
+  }
+
+  for (final failed in [false, true]) {
+    testWidgets('Личный черновик не отправляет ответ и не закрывает задание, сбой $failed',
+        (tester) async {
+      final api = _FakeReviewApi()..draftFailed = failed;
+      api.tasks.first
+        ..['status'] = 'ACCEPTED'
+        ..['accepted_by'] = 5
+        ..['priority'] = 'P2'
+        ..['can_draft'] = true
+        ..['can_resume_bot'] = false
+        ..['is_mine'] = true;
+      await openQueue(tester, api);
+      expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+      final button = find.byKey(const Key('pulse_review_draft_101'));
+      await tester.ensureVisible(button);
+      await tap(tester, button);
+      expect(api.requests.singleWhere((r) => r.method == 'POST').path,
+          '/whatsapp/pulse/reviews/101/draft');
+      expect(find.text('Жильцу ничего не отправлено.'), findsOneWidget);
+      expect(find.byKey(const Key('pulse_review_complete_resume_101')), findsNothing);
+      if (failed) {
+        expect(find.textContaining('Черновик недоступен'), findsOneWidget);
+      } else {
+        expect(find.text('Нужна срочная проверка сотрудником'), findsOneWidget);
+        expect(find.text('Уточните, какой офис вас интересует?'), findsOneWidget);
+      }
+      final complete = find.byKey(const Key('pulse_review_complete_101'));
+      await tester.ensureVisible(complete);
+      await tap(tester, complete);
+      expect(api.tasks.first['status'], 'COMPLETED');
+    });
   }
 
   testWidgets('Проверка одной угрозы не закрывает соседнюю', (tester) async {

@@ -120,6 +120,33 @@ class PulseHazard {
   };
 }
 
+class PulseOperatorDraft {
+  const PulseOperatorDraft({
+    this.body,
+    required this.urgent,
+    this.issues = const [],
+    this.unknowns = const [],
+  });
+
+  final String? body;
+  final bool urgent;
+  final List<String> issues;
+  final List<String> unknowns;
+
+  factory PulseOperatorDraft.fromJson(Map<String, dynamic> json) {
+    final urgent = json['urgent'] == true;
+    if (json['status'] != 'draft') return PulseOperatorDraft(urgent: urgent);
+    final body = (json['draft'] as String).trim();
+    if (body.isEmpty) throw const FormatException('Пустой черновик');
+    return PulseOperatorDraft(
+      body: body,
+      urgent: urgent,
+      issues: List<String>.from(json['issues'] as List),
+      unknowns: List<String>.from(json['unknowns'] as List),
+    );
+  }
+}
+
 class PulseReviewTask {
   PulseReviewTask({
     required this.id,
@@ -144,6 +171,8 @@ class PulseReviewTask {
     this.slaLimitSeconds,
     required this.slaBreached,
     required this.isMine,
+    this.canDraft = false,
+    this.canResumeBot = true,
     List<PulseHazard> hazards = const [],
     List<PulseReviewMilestone> milestones = const [],
   }) : chatId = chatId ?? conversationId ?? groupChatId,
@@ -173,6 +202,8 @@ class PulseReviewTask {
   final int? slaLimitSeconds;
   final bool slaBreached;
   final bool isMine;
+  final bool canDraft;
+  final bool canResumeBot;
   final List<PulseHazard> hazards;
   final List<PulseReviewMilestone> milestones;
 
@@ -197,6 +228,7 @@ class PulseReviewTask {
     'operator_request' => 'Запрос оператора',
     'unresolved_goal' => 'Неполный ответ — нужна проверка',
     'needs_operator' => 'Требуется разбор специалистом',
+    'supervised_review' => 'Требуется ответ сотрудника',
     'worker_error' => 'Ошибка автоматической обработки',
     'stale_outbox' => 'Черновик устарел до отправки',
     'delivery_unknown' =>
@@ -325,6 +357,8 @@ class PulseReviewTask {
       slaLimitSeconds: slaLimitSeconds,
       slaBreached: slaBreached,
       isMine: json['is_mine'] == true,
+      canDraft: json['can_draft'] == true,
+      canResumeBot: json['can_resume_bot'] != false,
       milestones: milestones,
     );
   }

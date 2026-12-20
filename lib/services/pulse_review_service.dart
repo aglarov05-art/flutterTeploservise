@@ -184,6 +184,21 @@ class PulseReviewService {
     return task;
   }
 
+  Future<PulseOperatorDraft> draft(
+    int taskId, {
+    required CancelToken cancelToken,
+  }) async {
+    _syncGeneration();
+    final generation = TenantService.sessionGeneration;
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/whatsapp/pulse/reviews/$taskId/draft',
+      options: _options().copyWith(receiveTimeout: const Duration(seconds: 165)),
+      cancelToken: cancelToken,
+    );
+    _assertSameGeneration(generation);
+    return PulseOperatorDraft.fromJson(response.data!);
+  }
+
   Future<PulseReviewTask> release(
     int taskId, {
     bool force = false,
