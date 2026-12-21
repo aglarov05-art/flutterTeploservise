@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:latlong2/latlong.dart';
 import '../utils/heating_network_geometry.dart';
 import 'package:dio/dio.dart';
@@ -7,7 +8,14 @@ import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
+import '../providers/connectivity_provider.dart';
+import '../providers/offline_edit_permission.dart';
+import 'background_process_gate.dart';
 import 'base_api_service.dart';
+import 'offline_cache_service.dart';
+import 'realtime_event_bus.dart';
+import 'permission_service.dart';
+import 'user_cache_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'snapshot_pagination.dart';
 import 'offline_media_cache.dart';
@@ -18,11 +26,48 @@ import '../utils/offline_write.dart';
 final locationServiceProvider = Provider<LocationService>((ref) {
   final dio = ref.watch(dioProvider);
   final syncRepository = ref.watch(syncRepositoryProvider);
-  return LocationService(
+  bool online() => ref.mounted &&
+      ref.read(backgroundProcessGateProvider).isBackgroundWorkAllowed &&
+      !ref.read(isOfflineProvider);
+  final service = LocationService(
     dio,
     syncRepository,
     hasRso: ref.watch(currentOrganizationFunctionProvider).hasRso,
+    online: online,
+    // Loading a map must not trigger a new /users/me request. Before the
+    // profile listener starts, use the same local profile as offline login.
+    locationCache: () async {
+      if (!online()) return null;
+      final allowed = ref.exists(canReadOfflineProvider)
+          ? ref.read(canReadOfflineProvider)
+          : UserCacheService.canUseOfflineRead(UserCacheService.current);
+      if (!allowed) return null;
+      await ref.read(permissionStateProvider.notifier).restoreCached();
+      if (!online()) return null;
+      return ref.read(offlineCacheServiceProvider);
+    },
   );
+  final events = ref.watch(realtimeEventBusProvider).onEntity('saved_location').listen((event) {
+    // Bulk reloads already installed the directory together with the map.
+    if (event.entityType != 'saved_location') return;
+    if (!event.isBulkReload || (event.changes?['point_reload'] == true &&
+        (event.affectedIds?.length ?? 0) <= 12)) {
+      service._scheduleCounts();
+    }
+  });
+  ref.onDispose(() {
+    events.cancel();
+    service._cancelCounts();
+  });
+  return service;
+});
+
+typedef _HouseVersion = ({int count, int ids, String revision});
+typedef _MapSnapshot = ({
+  LocationDirectory? directory,
+  List<SavedLocationResponse>? rows,
+  _HouseVersion? version,
+  OfflineCacheService? cache,
 });
 
 class LocationService {
@@ -30,15 +75,23 @@ class LocationService {
   final SyncRepository _syncRepository;
   final bool _hasRso;
   final SnapshotLoader<List<SavedLocationResponse>> _allLocationsFlight;
-  final SnapshotLoader<({LocationDirectory directory, List<SavedLocationResponse> rows})> _mapFlight;
+  final SnapshotLoader<_MapSnapshot> _mapFlight;
+  final Future<OfflineCacheService?> Function()? _locationCache;
+  final bool Function()? _online;
+  Timer? _countTimer;
+  int _countGeneration = 0;
 
   LocationService(
     this._dio,
     this._syncRepository, {
     bool? hasRso,
+    Future<OfflineCacheService?> Function()? locationCache,
+    bool Function()? online,
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
   }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
+       _locationCache = locationCache,
+       _online = online,
        _mapFlight = SnapshotLoader(
           _syncRepository,
           'saved_location',
@@ -57,6 +110,38 @@ class LocationService {
     _allLocationsFlight.invalidate();
   }
 
+  void _cancelCounts() {
+    _countGeneration++;
+    _countTimer?.cancel();
+  }
+
+  /// A point event changes one row, but not the per-boiler totals.
+  /// Coalesce WS bursts and the local edit echoed by the server.
+  void _scheduleCounts() {
+    if (_online?.call() != true) return;
+    _cancelCounts();
+    final generation = _countGeneration;
+    bool current() => generation == _countGeneration && _online?.call() == true;
+    _countTimer = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        if (!current() || await _syncRepository.watchMapDirectory().first == null || !current()) return;
+        final version = _syncRepository.snapshotVersion('saved_location');
+        final directory = (await _directoryState(requireServer: true)).directory;
+        if (!current()) return;
+        if (directory == null) {
+          // A now-small organisation must also have its ungeocoded houses.
+          await refreshMapLocations(forceRefresh: true);
+          return;
+        }
+        await _syncRepository.applySnapshotIfCurrent('saved_location', version, () async {
+          if (current()) await _syncRepository.saveMapDirectory(directory);
+        });
+      } catch (error) {
+        if (current()) debugPrint('[LocationService] Directory counts deferred: $error');
+      }
+    });
+  }
+
   // MARK: - Saved Location Methods
 
   Future<int> countSavedLocations({bool useCache = true}) async {
@@ -64,58 +149,123 @@ class LocationService {
     return parseApiCount(response.data);
   }
 
-  Future<LocationDirectory?> directoryCounts({String? query}) async {
+  Future<LocationDirectory?> directoryCounts({String? query}) async =>
+      (await _directoryState(query: query)).directory;
+
+  Future<({LocationDirectory? directory, _HouseVersion? version})> _directoryState({
+    String? query,
+    bool requireServer = false,
+    bool withVersion = false,
+    bool totals = true,
+  }) async {
     final session = TenantService.sessionGeneration;
+    const none = (directory: null, version: null);
     try {
       final response = await _dio.get('/locations/count', queryParameters: {
         'off_balance': 'all',
-        'with_boiler_counts': true,
+        if (totals) 'with_boiler_counts': true,
+        if (withVersion) ...{'with_revision': true, 'with_delta': true},
         if (query != null && query.isNotEmpty) 'q': query,
-      });
+      }, options: requireServer ? Options(
+        extra: const {offlineNoStoreExtraKey: true},
+        headers: const {'Cache-Control': 'no-store, no-cache'},
+      ) : null);
       if (session != TenantService.sessionGeneration) {
         throw StateError('Session changed during location count');
       }
+      if (requireServer && response.extra[offlineCacheExtraKey] == true) {
+        throw StateError('Offline counts are not an authoritative snapshot');
+      }
       final data = response.data;
-      if (data is! Map || data['supports_map_only'] != true) return null;
-      if (query == null && parseApiCount(data) <= LocationDirectory.pageThreshold) {
-        return null;
+      if (data is! Map) return none;
+      if (totals && data['supports_map_only'] == true &&
+          (query != null || parseApiCount(data) > LocationDirectory.pageThreshold)) {
+        return (directory: LocationDirectory.fromApi(data), version: null);
       }
-      return LocationDirectory.fromApi(data);
+      if (withVersion && data['supports_delta'] == true) {
+        final count = parseApiCount(data);
+        final revision = data['revision'];
+        final ids = data['ids'];
+        if (count > LocationDirectory.pageThreshold || revision is! String || revision.isEmpty ||
+            ids is! int || ids < 0) {
+          throw const SnapshotSuperseded('saved_location');
+        }
+        return (directory: null, version: (count: count, ids: ids, revision: revision));
+      }
+      return none;
     } on DioException catch (error) {
-      if (error.response?.statusCode == 404 || error.response?.statusCode == 422) {
-        return null;
-      }
+      final status = error.response?.statusCode;
+      if (status == 409 && withVersion) throw const SnapshotSuperseded('saved_location');
+      if (status == 422 && withVersion && totals) return _directoryState(requireServer: requireServer);
+      if (status == 404 || status == 422) return none;
       rethrow;
     }
   }
 
-  /// The map only needs geocoded houses. Keep the offline copy independent:
-  /// a successful map refresh must never remove non-geocoded cached houses.
-  Future<void> refreshMapLocations({bool forceRefresh = false}) async {
-    final directory = await directoryCounts();
-    if (directory == null) {
-      await getAllSavedLocations(forceRefresh: forceRefresh);
-      return;
+  Future<bool> _applyDelta(OfflineCacheService? cache) async {
+    try {
+      return await cache?.tryRefreshLocationDelta() == true;
+    } on DioException catch (error) {
+      // A server rollback can leave a newer checkpoint on the device.
+      // These routes may be absent on the old server. Permission errors
+      // and temporary failures must still reach the sync coordinator.
+      if (const {404, 410, 422}.contains(error.response?.statusCode)) return false;
+      rethrow;
     }
+  }
+
+  /// Startup, reconnect and bulk WS recovery share one version-guarded
+  /// request. An installed delta includes both map rows and boiler totals.
+  Future<void> refreshMapLocations({bool forceRefresh = false}) async {
+    _cancelCounts();
     await _mapFlight.run(
       forceRefresh: forceRefresh,
       fetch: (checkCurrent) async {
+        final cache = await _locationCache?.call();
+        checkCurrent();
+        if (await _applyDelta(cache)) {
+          return (directory: null, rows: null, version: null, cache: null);
+        }
+        checkCurrent();
+        final (directory: directory, version: version) =
+            await _directoryState(requireServer: true, withVersion: cache != null);
+        checkCurrent();
         final rows = await readServerSnapshot(
           _dio,
           '/locations/',
           checkCurrent: checkCurrent,
           decode: SavedLocationResponse.fromJson,
-          query: {'off_balance': 'all', 'map_only': true, 'compact': true},
+          query: {
+            'off_balance': 'all', 'compact': true,
+            if (directory != null) 'map_only': true,
+            if (directory == null && forceRefresh) 'force_refresh': true,
+          },
         );
-        return (directory: directory, rows: rows);
+        // The small map is a complete directory. Check both ends of the
+        // download before persisting a cursor, including for an empty list.
+        if (version != null) {
+          checkCurrent();
+          if (rows.length != version.count || rows.fold<int>(0, (n, h) => n + h.id) != version.ids ||
+              (await _directoryState(requireServer: true, withVersion: true, totals: false)).version != version) {
+            throw const SnapshotSuperseded('saved_location');
+          }
+        }
+        return (directory: directory, rows: rows, version: version, cache: cache);
       },
       install: (snapshot) async {
+        final rows = snapshot.rows;
+        if (rows == null) return;
         await _syncRepository.saveMapDirectory(snapshot.directory);
-        await _syncRepository.upsertSavedLocations(snapshot.rows);
+        await _syncRepository.upsertSavedLocations(rows);
         await _syncRepository.reconcileSavedLocations(
-          snapshot.rows.map((row) => row.id).toList(),
-          mapOnly: true,
+          rows.map((row) => row.id).toList(),
+          mapOnly: snapshot.directory != null,
         );
+        if (snapshot.version case final version?) {
+          await snapshot.cache!.recordSmallLocationSnapshot(
+            revision: version.revision, count: version.count, ids: version.ids,
+          );
+        }
       },
     );
   }
@@ -231,6 +381,7 @@ class LocationService {
     // Cache to local DB so map UI updates immediately on this device
     await _syncRepository.upsertSavedLocations([result]);
     invalidateAllLocationsCache();
+    _scheduleCounts();
     
     return result;
   }
@@ -278,6 +429,7 @@ class LocationService {
       networkVersions: response.data['network_versions'],
     );
     invalidateAllLocationsCache();
+    _scheduleCounts();
     
     return result;
   }
@@ -317,6 +469,7 @@ class LocationService {
     }
     await _syncRepository.upsertSavedLocations([result]);
     invalidateAllLocationsCache();
+    _scheduleCounts();
     return result;
   }
 
@@ -343,6 +496,7 @@ class LocationService {
     final result = SavedLocationResponse.fromJson(response.data);
     await _syncRepository.upsertSavedLocations([result]);
     invalidateAllLocationsCache();
+    _scheduleCounts();
     return result;
   }
 
@@ -372,6 +526,7 @@ class LocationService {
     // Remove from local DB so map UI updates immediately
     await _syncRepository.deleteSavedLocation(id);
     invalidateAllLocationsCache();
+    _scheduleCounts();
   }
 
   /// Пакетное удаление. Занятые адреса пропускаются — не отменяют пачку.
@@ -395,6 +550,7 @@ class LocationService {
     final deletedCount = result['deleted'];
     if (deletedCount is int && deletedCount > 0) {
       invalidateAllLocationsCache();
+      _scheduleCounts();
       final deletedIds = ids.toSet();
       for (final key in ['skipped', 'errors']) {
         for (final row in result[key] as List? ?? const []) {
@@ -427,11 +583,20 @@ class LocationService {
     );
     final result = response.data as Map<String, dynamic>;
 
-    // Локальную базу после массового удаления проще перечитать целиком,
-    // чем вычислять, каких именно домов не стало: их могут быть тысячи.
     if (!dryRun && ((result['deleted'] as num?)?.toInt() ?? 0) > 0) {
-      await _syncRepository.clearSavedLocations();
       invalidateAllLocationsCache();
+      _cancelCounts();
+      _syncRepository.invalidateSnapshot('saved_location');
+      try {
+        if (await _applyDelta(await _locationCache?.call()) || _online?.call() == false) return result;
+      } catch (error) {
+        // The deletion has committed. A temporary sync failure must not
+        // discard the last complete directory or invite another deletion.
+        debugPrint('[LocationService] Deleted houses will sync on reconnect: $error');
+        return result;
+      }
+      // Legacy servers do not identify deleted houses individually.
+      await _syncRepository.clearSavedLocations();
     }
     return result;
   }
@@ -465,6 +630,7 @@ class LocationService {
     // Удаляем source из локальной БД.
     await _syncRepository.deleteSavedLocation(sourceId);
     invalidateAllLocationsCache();
+    _scheduleCounts();
     return response.data as Map<String, dynamic>;
   }
 

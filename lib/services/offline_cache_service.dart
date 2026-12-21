@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
+import '../models/location_directory.dart';
 import '../models/location_models.dart';
 import '../utils/api_json.dart';
 import '../repositories/sync_repository.dart';
@@ -25,6 +26,23 @@ import 'snapshot_pagination.dart';
 import 'offline_cache_store.dart';
 import 'permission_service.dart';
 import 'user_service.dart';
+
+typedef _LocationManifest = ({
+  int count,
+  String? revision,
+  String? legacy,
+  bool delta,
+  int? ids,
+});
+typedef _LocationProbe = ({
+  bool current,
+  Map<String, dynamic>? saved,
+  _LocationManifest? manifest,
+});
+
+class _IncompleteLocationDelta implements Exception {
+  const _IncompleteLocationDelta();
+}
 
 /// Прогресс фоновой предзагрузки базы на устройство для работы без интернета.
 class OfflineWarmProgress {
@@ -49,7 +67,7 @@ class OfflineWarmProgress {
   double? get fraction => totalSections > 0 ? (doneSections / totalSections).clamp(0.0, 1.0) : null;
 }
 
-final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
+final Provider<OfflineCacheService> offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
   final gate = ref.read(backgroundProcessGateProvider);
   final service = OfflineCacheService(
     dio: ref.watch(dioProvider),
@@ -164,6 +182,8 @@ class OfflineCacheService {
 
   /// Немедленно прерывает текущий прогрев (при обрыве сети или logout).
   void cancel() {
+    _locationCancellation++;
+    _locationProbe = null;
     _cancelled = true;
     _token?.cancel('Остановлена предзагрузка');
   }
@@ -409,126 +429,406 @@ class OfflineCacheService {
     }
   }
 
-  // Отметка относится только к полной копии. Обновление точек на карте
-  // или отдельной карточки не подтверждает наличие всего справочника.
+  // Only a complete snapshot has a checkpoint. A map-only refresh must never
+  // advance it, even if it already applied some of the same websocket events.
   static const _locationSnapshots = 'offline_location_snapshots';
   static const _locationSnapshotId = 'directory-v1';
+  static const _locationScope = 'saved_location';
+  static const _locationPageSize = 500;
+  Future<_LocationProbe>? _locationProbe;
+  int _locationCancellation = 0;
 
-  Future<({int count, String? revision})> _locationManifest() async {
+  Future<_LocationManifest> _locationManifest({bool legacy = false}) async {
     final response = await _dio.get(
       '/locations/count',
-      queryParameters: {'off_balance': 'all', 'with_revision': true},
-      options: _noStore,
-      cancelToken: _token,
+      queryParameters: {
+        'off_balance': 'all',
+        'with_revision': true,
+        'with_delta': true,
+        if (legacy) 'with_legacy_revision': true,
+      },
+      options: _locationOptions,
+      cancelToken: _locationToken,
     );
-    if (response.extra[offlineCacheExtraKey] == true) {
-      throw const SnapshotSuperseded('saved_location');
-    }
+    _requireLocationServer(response);
     final data = response.data;
+    final count = parseApiCount(data);
     final revision = data is Map ? data['revision'] : null;
+    final delta = data is Map && data['supports_delta'] == true;
+    final ids = delta ? data['ids'] : null;
+    if (delta &&
+        (revision is! String || revision.isEmpty || ids is! int || ids < 0 || (count == 0) != (ids == 0))) {
+      throw const FormatException('Invalid house revision');
+    }
     return (
-      count: parseApiCount(data),
+      count: count,
       revision: revision is String && revision.isNotEmpty ? revision : null,
+      legacy: delta && legacy ? data['legacy_revision'] as String? : null,
+      delta: delta,
+      ids: ids as int?,
     );
+  }
+
+  Options get _locationOptions => _noStore.copyWith(headers: const {'Cache-Control': 'no-store, no-cache'});
+
+  CancelToken? get _locationToken => _token?.isCancelled == true ? null : _token;
+
+  void _requireLocationServer(Response response) {
+    if (response.extra[offlineCacheExtraKey] == true) {
+      throw const SnapshotSuperseded(_locationScope);
+    }
+    if (response.statusCode != null && response.statusCode != 200) {
+      throw DioException.badResponse(
+        statusCode: response.statusCode!,
+        requestOptions: response.requestOptions,
+        response: response,
+      );
+    }
   }
 
   Future<({int count, int sum})> _storedLocationIds() async {
-    // Учитываем только полученные с сервера карточки, без локальных созданий
-    // и заглушек инцидентов. Проверка не выгружает список ID в UI.
-    final row = await _store.database.customSelect(
-      'SELECT COUNT(*) AS n, COALESCE(SUM(backend_id), 0) AS ids '
-      'FROM saved_locations WHERE backend_id > 0 AND is_stub = 0',
-    ).getSingle();
+    // Exclude local creations and incident placeholders. SQLite computes both
+    // values without transferring the list of IDs to the UI isolate.
+    final row = await _store.database
+        .customSelect(
+          'SELECT COUNT(*) AS n, COALESCE(SUM(backend_id), 0) AS ids '
+          'FROM saved_locations WHERE backend_id > 0 AND is_stub = 0',
+        )
+        .getSingle();
     return (count: row.read<int>('n'), sum: row.read<int>('ids'));
   }
 
-  /// Stage individual pages, never a region-sized Dart list. The active
-  /// directory remains usable while pages are downloading. Roll back the
-  /// whole install on a stale session, a new WS event or a partial response.
-  Future<void> warmLocations() async {
-    if (await _repository.watchMapDirectory().first == null) {
-      // On first login the foreground map and background warm-up can
-      // start concurrently. Use the same capability check and map flight.
-      await _warmLocationsFn?.call();
-      if (_isAborted || await _repository.watchMapDirectory().first == null) return;
+  Future<Map<String, dynamic>?> _locationCheckpoint() =>
+      _store.getRecord(_locationSnapshots, _locationSnapshotId);
+
+  Future<void> _saveLocationCheckpoint(_LocationManifest manifest, int sum) =>
+      _store.putRecords(_locationSnapshots, [
+        OfflineRecord(_locationSnapshotId, {
+          'revision': manifest.revision,
+          'count': manifest.count,
+          'ids': sum,
+          if (manifest.delta) 'supports_delta': true,
+        }),
+      ]);
+
+  /// Called inside the same transaction that installed all small-map rows.
+  /// The caller already checked both server manifests around the full GET.
+  Future<bool> recordSmallLocationSnapshot({
+    required String revision,
+    required int count,
+    required int ids,
+  }) async {
+    if (_disposed ||
+        !_permissionsLoaded() ||
+        !_hasPermission(PermissionKey.savedLocationRead) ||
+        revision.isEmpty ||
+        count < 0 ||
+        count > LocationDirectory.pageThreshold ||
+        ids < 0) {
+      return false;
     }
+    final checkCurrent = _locationGuard(_repository.snapshotVersion(_locationScope));
+    if ((await _repository.pendingIds(_locationScope)).any((id) => id > 0) ||
+        await _storedLocationIds() != (count: count, sum: ids)) {
+      return false;
+    }
+    checkCurrent();
+    await _saveLocationCheckpoint((
+      count: count,
+      revision: revision,
+      legacy: null,
+      delta: true,
+      ids: ids,
+    ), ids);
+    checkCurrent();
+    return true;
+  }
+
+  void Function() _locationGuard(int version) {
     final session = TenantService.sessionGeneration;
-    const scope = 'saved_location';
-    final version = _repository.snapshotVersion(scope);
-    final stage = 'stage:${const Uuid().v4()}';
-    final cursor = SnapshotCursor(limit: 500);
-    final ids = <int>[];
-    void checkCurrent() {
-      if (_isAborted || session != TenantService.sessionGeneration ||
-          _repository.snapshotVersion(scope) != version) {
-        throw const SnapshotSuperseded(scope);
+    final cancellation = _locationCancellation;
+    return () {
+      if (_disposed ||
+          !_isBackgroundAllowed() ||
+          cancellation != _locationCancellation ||
+          session != TenantService.sessionGeneration ||
+          _repository.snapshotVersion(_locationScope) != version ||
+          !_permissionsLoaded() ||
+          !_hasPermission(PermissionKey.savedLocationRead)) {
+        throw const SnapshotSuperseded(_locationScope);
       }
+    };
+  }
+
+  /// The foreground can share a pending revision check with warmLocations.
+  /// It never starts or waits for a full download on a cold device.
+  Future<bool> tryRefreshLocationDelta() async {
+    if (_disposed ||
+        !_isBackgroundAllowed() ||
+        (_cancelled && _running != null) ||
+        !_permissionsLoaded() ||
+        !_hasPermission(PermissionKey.savedLocationRead)) {
+      return false;
     }
-    final manifest = await _locationManifest();
+    final version = _repository.snapshotVersion(_locationScope);
+    final checkCurrent = _locationGuard(version);
+    final probe = await _probeLocations(version, checkCurrent);
     checkCurrent();
-    final total = manifest.count;
-    if (manifest.revision != null) {
-      final saved = await _store.getRecord(_locationSnapshots, _locationSnapshotId);
-      if (saved != null && saved['revision'] == manifest.revision && saved['count'] == total) {
-        final local = await _storedLocationIds();
-        checkCurrent();
-        if (local.count == total && local.sum == saved['ids']) return;
-      }
+    return probe.current && probe.manifest?.delta == true;
+  }
+
+  Future<void> warmLocations() async {
+    if (_isAborted) return;
+    final version = _repository.snapshotVersion(_locationScope);
+    final checkCurrent = _locationGuard(version);
+    final probe = await _probeLocations(version, checkCurrent);
+    checkCurrent();
+    if (probe.current) return;
+    if (probe.manifest == null && await _repository.watchMapDirectory().first == null) {
+      // The map service handles small organisations on its own.
+      checkCurrent();
+      await _warmLocationsFn?.call();
+      checkCurrent();
+      if (await _repository.watchMapDirectory().first == null) return;
     }
     checkCurrent();
-    try {
-      int pages = 0;
-      while (true) {
-        final response = await _dio.get(
-          '/locations/',
-          queryParameters: {...cursor.parameters, 'off_balance': 'all', 'compact': true},
-          options: _noStore, cancelToken: _token,
-        );
+    final manifest = probe.manifest ?? await _locationManifest();
+    checkCurrent();
+    await _downloadLocations(version, checkCurrent, probe.saved, manifest);
+  }
+
+  Future<_LocationProbe> _probeLocations(int version, void Function() checkCurrent) {
+    final active = _locationProbe;
+    if (active != null) return active;
+    late final Future<_LocationProbe> flight;
+    flight = _checkLocationChanges(version, checkCurrent).whenComplete(() {
+      if (identical(_locationProbe, flight)) _locationProbe = null;
+    });
+    return _locationProbe = flight;
+  }
+
+  Future<void> _requireNoLocalLocationEdits() async {
+    if ((await _repository.pendingIds(_locationScope)).any((id) => id > 0)) {
+      throw const SnapshotSuperseded(_locationScope);
+    }
+  }
+
+  Future<_LocationProbe> _checkLocationChanges(int version, void Function() checkCurrent) async {
+    final saved = await _locationCheckpoint();
+    checkCurrent();
+    final since = saved?['revision'];
+    if (saved == null ||
+        since is! String ||
+        since.isEmpty ||
+        saved['count'] is! int ||
+        saved['ids'] is! int) {
+      return (current: false, saved: saved, manifest: null);
+    }
+    final hasCursor = saved['supports_delta'] == true;
+    for (var attempt = 0; ; attempt++) {
+      late final _LocationManifest manifest;
+      try {
+        manifest = await _locationManifest(legacy: !hasCursor);
+      } on DioException catch (error) {
         checkCurrent();
-        if (response.extra[offlineCacheExtraKey] == true) throw const SnapshotSuperseded(scope);
-        final page = response.data as List;
-        final more = cursor.advance(page);
-        ids.addAll(page.map((r) => r['id'] as int));
-        await _store.putRecords(stage, [OfflineRecord('${pages++}', {'items': page})]);
-        _emitProgress('Дома (${ids.length} из $total)');
-        if (!more) break;
-        await Future<void>.delayed(_pageYield);
-        checkCurrent();
-      }
-      if (ids.length != total) throw StateError('Неполный список домов (${ids.length} из $total)');
-      if (manifest.revision != null && await _locationManifest() != manifest) {
-        throw const SnapshotSuperseded(scope);
+        if (error.response?.statusCode != 409 || attempt != 0) rethrow;
+        continue;
       }
       checkCurrent();
-      final installed = await _repository.applyLocationPagesIfCurrent(version, pages, (i) async {
-        checkCurrent();
-        final staged = await _store.getRecord(stage, '$i');
-        return (staged!['items'] as List)
-            .cast<Map<String, dynamic>>().map(SavedLocationResponse.fromJson).toList();
-      }, () async {
-        checkCurrent();
-        await _repository.reconcileSavedLocations(ids);
-        // Если остались несохранённые правки, часть серверных карточек
-        // специально пропущена. Не подтверждаем для них полную версию.
-        if (manifest.revision != null &&
-            !(await _repository.pendingIds(scope)).any((id) => id > 0)) {
+      final sameRevision = hasCursor == manifest.delta
+          ? since == manifest.revision
+          : !hasCursor && since == manifest.legacy;
+      if (sameRevision &&
+          manifest.count == saved['count'] &&
+          (!manifest.delta || manifest.ids == saved['ids'])) {
+        final valid = await _repository.transaction(() async {
           final local = await _storedLocationIds();
-          if (local.count != total || local.sum != ids.fold<int>(0, (a, b) => a + b)) {
-            throw StateError('Неполная локальная копия домов');
+          checkCurrent();
+          if (local.count != manifest.count || local.sum != saved['ids']) {
+            await _requireNoLocalLocationEdits();
+            return false;
           }
-          await _store.putRecords(_locationSnapshots, [
-            OfflineRecord(_locationSnapshotId, {
-              'revision': manifest.revision,
-              'count': total,
-              'ids': local.sum,
-            }),
-          ]);
-        } else {
-          await _store.deleteRecord(_locationSnapshots, _locationSnapshotId);
+          if (!mapEquals(saved, await _locationCheckpoint())) {
+            throw const SnapshotSuperseded(_locationScope);
+          }
+          if (manifest.delta) {
+            await _repository.refreshLocalMapDirectory(manifest.count, onlyIfMissing: hasCursor);
+            if (!hasCursor) await _saveLocationCheckpoint(manifest, local.sum);
+          }
+          checkCurrent();
+          return true;
+        });
+        return (current: valid, saved: saved, manifest: manifest);
+      }
+      if (!hasCursor || !manifest.delta || since == manifest.revision) {
+        return (current: false, saved: saved, manifest: manifest);
+      }
+      // A concurrent websocket update can have changed local IDs already.
+      // Compare only after replaying idempotent upserts and tombstones.
+      try {
+        await _downloadLocations(version, checkCurrent, saved, manifest, since: since);
+        return (current: true, saved: saved, manifest: manifest);
+      } on _IncompleteLocationDelta {
+        // The failed transaction has rolled back. Only repair a demonstrably
+        // damaged base. A bad page, pending edit or moving server revision
+        // must never turn a short refresh into an unbounded download.
+        checkCurrent();
+        final local = await _storedLocationIds();
+        if (local.count == saved['count'] && local.sum == saved['ids']) {
+          throw const FormatException('Incomplete house changes');
+        }
+        await _requireNoLocalLocationEdits();
+        if (await _locationManifest() != manifest || !mapEquals(saved, await _locationCheckpoint())) {
+          throw const SnapshotSuperseded(_locationScope);
         }
         checkCurrent();
-      });
-      if (!installed) throw const SnapshotSuperseded(scope);
+        return (current: false, saved: saved, manifest: manifest);
+      } on DioException catch (error) {
+        checkCurrent();
+        if (error.response?.statusCode == 410) {
+          return (current: false, saved: saved, manifest: manifest);
+        }
+        // Start over at the committed cursor, never at the last staged page.
+        if (error.response?.statusCode != 409 || attempt != 0) rethrow;
+      }
+    }
+  }
+
+  /// A page is the sorted union of updated and removed IDs. Each array
+  /// preserves that order, but IDs in the two arrays can interleave.
+  int _validateLocationChanges(Map page, int after, String revision) {
+    final items = page['items'];
+    final deleted = page['deleted_ids'];
+    final more = page['has_more'];
+    if (page['revision'] != revision ||
+        items is! List ||
+        deleted is! List ||
+        more is! bool ||
+        items.length + deleted.length > _locationPageSize) {
+      throw const FormatException('Invalid house changes');
+    }
+    final seen = <int>{};
+    var last = after;
+    for (final ids in [items.map((e) => e is Map ? e['id'] : null), deleted]) {
+      var previous = after;
+      for (final id in ids) {
+        if (id is! int || id <= previous || !seen.add(id)) {
+          throw const FormatException('Invalid order of house changes');
+        }
+        previous = id;
+        if (id > last) last = id;
+      }
+    }
+    if (page['next_after_id'] is! int || page['next_after_id'] != last || (more && last == after)) {
+      throw const FormatException('Invalid house changes cursor');
+    }
+    return last;
+  }
+
+  Future<void> _downloadLocations(
+    int version,
+    void Function() checkCurrent,
+    Map<String, dynamic>? saved,
+    _LocationManifest manifest, {
+    String? since,
+  }) async {
+    final delta = since != null;
+    final stage = 'stage:${const Uuid().v4()}';
+    final cursor = SnapshotCursor(limit: _locationPageSize);
+    final ids = <int>[];
+    int pages = 0, after = 0;
+    try {
+      while (true) {
+        checkCurrent();
+        final response = await _dio.get(
+          delta ? '/locations/changes' : '/locations/',
+          queryParameters: delta
+              ? {'since': since, 'until': manifest.revision, 'after_id': after, 'limit': _locationPageSize}
+              : {...cursor.parameters, 'off_balance': 'all', 'compact': true},
+          options: _locationOptions,
+          cancelToken: _locationToken,
+        );
+        checkCurrent();
+        _requireLocationServer(response);
+        final data = response.data;
+        late final List items;
+        late final List deleted;
+        late final bool more;
+        if (delta) {
+          if (data is! Map) throw const FormatException('Invalid house changes');
+          after = _validateLocationChanges(data, after, manifest.revision!);
+          items = data['items'] as List;
+          deleted = data['deleted_ids'] as List;
+          more = data['has_more'] as bool;
+        } else {
+          if (data is! List) throw const FormatException('Invalid house snapshot');
+          items = data;
+          deleted = const [];
+          more = cursor.advance(items);
+          ids.addAll(items.map((r) => r['id'] as int));
+          _emitProgress('Дома (${ids.length} из ${manifest.count})');
+        }
+        await _store.putRecords(stage, [
+          OfflineRecord('${pages++}', {'items': items, if (delta) 'deleted_ids': deleted}),
+        ]);
+        if (!more) break;
+        await Future<void>.delayed(_pageYield);
+      }
+      checkCurrent();
+      if (!delta) {
+        if (ids.length != manifest.count) {
+          throw StateError('Неполный список домов (${ids.length} из ${manifest.count})');
+        }
+        if (manifest.revision != null) {
+          final finalManifest = await _locationManifest();
+          if (finalManifest.revision != manifest.revision ||
+              finalManifest.count != manifest.count ||
+              finalManifest.delta != manifest.delta ||
+              finalManifest.ids != manifest.ids) {
+            throw const SnapshotSuperseded(_locationScope);
+          }
+        }
+      }
+      checkCurrent();
+      final installed = await _repository.applyLocationPagesIfCurrent(
+        version,
+        pages,
+        (i) async {
+          checkCurrent();
+          final staged = await _store.getRecord(stage, '$i');
+          if (staged == null) throw StateError('Missing staged house page');
+          return (
+            items: (staged['items'] as List)
+                .cast<Map<String, dynamic>>()
+                .map(SavedLocationResponse.fromJson)
+                .toList(),
+            deleted: delta ? (staged['deleted_ids'] as List).cast<int>() : const <int>[],
+          );
+        },
+        () async {
+          checkCurrent();
+          if (!mapEquals(saved, await _locationCheckpoint())) {
+            throw const SnapshotSuperseded(_locationScope);
+          }
+          if (!delta) await _repository.reconcileSavedLocations(ids);
+          if (manifest.revision != null &&
+              (delta || !(await _repository.pendingIds(_locationScope)).any((id) => id > 0))) {
+            final local = await _storedLocationIds();
+            final expected = manifest.ids ?? ids.fold<int>(0, (a, b) => a + b);
+            if (local.count != manifest.count || local.sum != expected) {
+              if (delta) throw const _IncompleteLocationDelta();
+              throw StateError('Неполная локальная копия домов');
+            }
+            if (manifest.delta) await _repository.refreshLocalMapDirectory(manifest.count);
+            await _saveLocationCheckpoint(manifest, local.sum);
+          } else {
+            await _store.deleteRecord(_locationSnapshots, _locationSnapshotId);
+          }
+          checkCurrent();
+        },
+        delta: delta,
+      );
+      if (!installed) throw const SnapshotSuperseded(_locationScope);
     } finally {
       await _store.discardStaged(stage);
     }

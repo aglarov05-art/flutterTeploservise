@@ -1752,15 +1752,55 @@ class SyncRepository {
   Future<bool> applyLocationPagesIfCurrent(
     int version,
     int pageCount,
-    Future<List<SavedLocationResponse>> Function(int) loadPage,
-    Future<void> Function() finish,
-  ) => applySnapshotIfCurrent('saved_location', version, () async {
-    final dirty = await _idsWithPendingEdits('saved_location');
+    Future<({List<SavedLocationResponse> items, List<int> deleted})> Function(int) loadPage,
+    Future<void> Function() finish, {
+    required bool delta,
+  }) => applySnapshotIfCurrent('saved_location', version, () async {
+    _ensureActive();
+    final dirty = delta ? await pendingIds('saved_location') : await _idsWithPendingEdits('saved_location');
     for (var i = 0; i < pageCount; i++) {
-      await _writeLocationRows(await loadPage(i), dirty);
+      final page = await loadPage(i);
+      // Skipping a conflicted row and advancing the delta cursor would
+      // permanently lose the server change. Retry from the old checkpoint.
+      if (delta &&
+          dirty.isNotEmpty &&
+          (page.items.any((row) => dirty.contains(row.id)) || page.deleted.any(dirty.contains))) {
+        throw const SnapshotSuperseded('saved_location');
+      }
+      if (page.deleted.isNotEmpty) {
+        await _deleteLocationChanges(page.deleted);
+      }
+      await _writeLocationRows(page.items, dirty);
     }
     await finish();
+    _ensureActive();
   });
+
+  /// Only explicit tombstones can remove rows from a partial snapshot.
+  /// A repeated delete is valid if a websocket event arrived first.
+  Future<void> _deleteLocationChanges(List<int> ids) async {
+    final photos = _db.housePhotos;
+    final affected = _db.affectedHouses;
+    final unsentPhoto = _db.selectOnly(photos)
+      ..addColumns([photos.backendId])
+      ..where(photos.houseId.isIn(ids) & photos.backendId.isSmallerOrEqualValue(0))
+      ..limit(1);
+    final localIncident = _db.selectOnly(affected)
+      ..addColumns([affected.incidentId])
+      ..where(affected.savedLocationId.isIn(ids) & affected.incidentId.isSmallerThanValue(0))
+      ..limit(1);
+    if (await unsentPhoto.getSingleOrNull() != null || await localIncident.getSingleOrNull() != null) {
+      throw const SnapshotSuperseded('saved_location');
+    }
+    await _db.batch((batch) {
+      // OfflineResolver falls back to an older HTTP detail if its Drift
+      // row is missing. Remove that copy even after a websocket deletion.
+      batch.deleteWhere(_db.httpCacheEntries, (t) => t.path.isIn(ids.map((id) => '/locations/$id')));
+      batch.deleteWhere(affected, (t) => t.savedLocationId.isIn(ids));
+      batch.deleteWhere(photos, (t) => t.houseId.isIn(ids));
+      batch.deleteWhere(_db.savedLocations, (t) => t.backendId.isIn(ids));
+    });
+  }
 
   Future<void> _writeLocationRows(List<SavedLocationResponse> locations, Set<int> dirty) async {
     if (dirty.isNotEmpty) {
@@ -1949,15 +1989,29 @@ class SyncRepository {
   static bool _sameDirectory(LocationDirectory? a, LocationDirectory? b) =>
       a?.activeCount == b?.activeCount && mapEquals(a?.boilerCounts, b?.boilerCounts);
 
+  Future<void> refreshLocalMapDirectory(int count, {bool onlyIfMissing = false}) async {
+    if (count <= LocationDirectory.pageThreshold) {
+      await saveMapDirectory(null);
+    } else if (!onlyIfMissing || _readDirectory(await _directoryRows().get()) == null) {
+      await saveMapDirectory(await _localMapDirectory());
+    }
+  }
+
+  Future<LocationDirectory> _localMapDirectory() async {
+    final totals = await OfflineCacheStore(
+      _db,
+      isRsoOnly: _isRsoOnly,
+    ).locationResponse({'with_boiler_counts': 'true', 'off_balance': 'all'}, count: true);
+    return LocationDirectory.fromApi(totals as Map);
+  }
+
   Stream<LocationDirectory?> watchMapDirectory() =>
       _directoryRows().watch().map(_readDirectory).distinct(_sameDirectory).asyncMap((directory) async {
         if (directory != null) return directory;
         if (await _db.customSelect('SELECT 1 WHERE $_largeCache').getSingleOrNull() == null) {
           return null;
         }
-        final totals = await OfflineCacheStore(_db, isRsoOnly: _isRsoOnly)
-            .locationResponse({'with_boiler_counts': 'true', 'off_balance': 'all'}, count: true);
-        return LocationDirectory.fromApi(totals as Map);
+        return _localMapDirectory();
       });
 
   static const _hasCoordinates = '(latitude <> 0 OR longitude <> 0) AND '

@@ -64,7 +64,7 @@ class OfflineCacheInterceptor extends Interceptor {
   /// - большие списки, которые и так лежат в Drift (инциденты, дома,
   ///   котельные) — их пересериализация на каждом обновлении карты дорога.
   static const _skipPrefixes = [
-    '/auth', '/sync', '/health', '/users/me', '/permissions',
+    '/auth', '/sync', '/health', '/users/me', '/permissions', '/locations/changes',
     // Статус может содержать одноразовый QR и устаревает при обрыве связи.
     '/whatsapp/session', '/whatsapp/proxy',
     // Контроль перед отправкой в ГИС и окончательные выгрузки требуют свежей проверки.
