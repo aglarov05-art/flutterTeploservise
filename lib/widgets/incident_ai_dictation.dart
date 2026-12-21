@@ -21,6 +21,8 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
     required this.refining,
     required this.whatsapp,
     required this.requestError,
+    this.requestAction,
+    this.onChanged,
     required this.onCancel,
     required this.onSubmit,
   }) : fieldId = 'incident_ai_dictation_text',
@@ -30,8 +32,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
        preserveOverLimit = true,
        controller = null,
        enabled = true,
-       onRecording = null,
-       onChanged = null;
+       onRecording = null;
 
   const IncidentAiDictation.inline({
     super.key,
@@ -48,6 +49,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
   }) : initialText = '',
        whatsapp = false,
        requestError = null,
+       requestAction = null,
        onCancel = null,
        onSubmit = null;
 
@@ -64,6 +66,7 @@ class IncidentAiDictation extends ConsumerStatefulWidget {
   final bool refining;
   final bool whatsapp;
   final String? requestError;
+  final Widget? requestAction;
   final VoidCallback? onCancel;
   final ValueChanged<String>? onSubmit;
 
@@ -406,6 +409,8 @@ class _IncidentAiDictationState extends ConsumerState<IncidentAiDictation> {
         ],
         if (!_active && error != null)
           Text(error, style: TextStyle(color: theme.colorScheme.error)),
+        if (!_active && _error == null && widget.requestAction != null)
+          widget.requestAction!,
         if (panel) ...[
           if (listening)
             OutlinedButton.icon(

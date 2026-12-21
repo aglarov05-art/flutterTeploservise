@@ -297,6 +297,8 @@ class _IncidentAiReplySheetState
   final _followUp = TextEditingController();
   final _edits = <Object, TextEditingValue>{};
   final _resultStart = GlobalKey();
+  final _reviewStart = GlobalKey();
+  IncidentDraftReview? _review;
   late IncidentAiEngine _engine;
   late IncidentAiTone _tone;
   IncidentAiDraft? _draft;
@@ -352,6 +354,16 @@ class _IncidentAiReplySheetState
   void initState() {
     super.initState();
     _api = ref.read(incidentAiReplyServiceProvider);
+    if (widget.gis) {
+      for (final field in [_reply, _followUp]) {
+        var text = field.text;
+        field.addListener(() {
+          if (field.text == text) return;
+          text = field.text;
+          _discardReview();
+        });
+      }
+    }
     widget.questionChanged.then((_) {
       if (mounted) expire(whatsapp ? _changedQuestion : _changedIncident);
     });
@@ -443,6 +455,7 @@ class _IncidentAiReplySheetState
     }
     setState(() {
       _defaultAiMode = _aiMode = value;
+      _review = null;
       error = null;
     });
     final key = _modeKey;
@@ -505,6 +518,7 @@ class _IncidentAiReplySheetState
 
   @override
   void cancel() {
+    _review = null;
     _verification = null;
     super.cancel();
   }
@@ -523,6 +537,7 @@ class _IncidentAiReplySheetState
   }
 
   void _setDraft([IncidentAiDraft? draft]) {
+    _review = null;
     _dictationText = null;
     _paragraphTarget = null;
     final letter = draft?.letter;
@@ -568,6 +583,7 @@ class _IncidentAiReplySheetState
   void _selectVersion(int next) {
     if (busy || next == _version) return;
     setState(() {
+      _review = null;
       _edits[_version!] = _reply.value.copyWith(composing: TextRange.empty);
       _version = next;
       _paragraphTarget = null;
@@ -581,15 +597,96 @@ class _IncidentAiReplySheetState
   // Повтор после обрыва связи должен получить тот же результат. Изменение
   // режима, инструкции, версии или текста начинает отдельную операцию.
   String _requestId(Record input) {
+    _review = null;
     if (_attempt?.input != input) {
       _attempt = (input: input, id: const Uuid().v4());
     }
     return _attempt!.id;
   }
 
+  void _discardReview() {
+    if (_review == null) return;
+    setState(() {
+      _review = null;
+      error = null;
+    });
+  }
+
+  String _letterError(Object failure, {String? originalText}) {
+    if (failure is IncidentDraftReview) {
+      if (widget.gis && (originalText == null || originalText == _reply.text)) {
+        _review = failure;
+      }
+      return failure.message;
+    }
+    return originalText == null
+        ? IncidentAiReplyService.generationErrorMessage(failure)
+        : IncidentAiReplyService.errorMessage(failure);
+  }
+
+  Future<void> _openReviewDraft() async {
+    final review = _review;
+    if (_locked || review == null || !widget.gis) return;
+    FocusScope.of(context).unfocus();
+    _restoring = false;
+    final previous = _draft?.letter;
+    await request<IncidentAiDraft>(
+      (api, token) => api.openReviewDraft(
+        incidentId: widget.incidentId!,
+        review: review,
+        cancelToken: token,
+        onVerification: _showVerification,
+      ),
+      (draft) {
+        if (_review != review) return;
+        if (previous != null && previous.id == draft.letter!.id) {
+          if (draft.letter!.history.length <= previous.history.length) {
+            throw const FormatException();
+          }
+          _edits[_version!] = _reply.value.copyWith(composing: TextRange.empty);
+        }
+        _setDraft(draft);
+        _followUp.clear();
+      },
+      describeError: (failure) {
+        // Ручной повтор при временном сбое сохраняет токен и номер запроса.
+        const transient = {408, 429, 502, 503, 504};
+        final retry = failure is TimeoutException ||
+            (failure is DioException &&
+                (failure.response == null ||
+                    transient.contains(failure.response!.statusCode)));
+        if (!retry) _review = null;
+        return IncidentAiReplyService.generationErrorMessage(failure);
+      },
+    );
+    if (mounted) _showResult();
+  }
+
+  Widget? _reviewAction() {
+    if (_review == null || error == null || _locked) return null;
+    return Column(
+      key: _reviewStart,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 8),
+        FilledButton.tonal(
+          key: const ValueKey('incident_ai_draft_override'),
+          onPressed: _openReviewDraft,
+          child: const Text('Обойти блокировку', textAlign: TextAlign.center),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Проверьте факты перед вставкой. Письмо не отправится автоматически.',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+      ],
+    );
+  }
+
   Future<void> _resume() async {
     final id = _recentId;
     if (id == null || busy) return;
+    _review = null;
     _restoring = true;
     await request<IncidentAiDraft>(
       (api, token) async {
@@ -639,6 +736,7 @@ class _IncidentAiReplySheetState
     }
     FocusScope.of(context).unfocus();
     setState(() {
+      _review = null;
       error = null;
       _dictationText = _draft == null ? _instruction.text : _followUp.text;
     });
@@ -646,6 +744,7 @@ class _IncidentAiReplySheetState
 
   void _cancelDictation() {
     setState(() {
+      _review = null;
       _dictationText = null;
       error = null;
     });
@@ -679,6 +778,7 @@ class _IncidentAiReplySheetState
     await request<IncidentAiDraft>(
       (api, token) => api.generateFromNotes(
         incidentId: widget.incidentId!,
+        gis: widget.gis,
         notes: text,
         allowUserOverride: config.allowUserOverride,
         requestId: id,
@@ -686,9 +786,9 @@ class _IncidentAiReplySheetState
         onVerification: _showVerification,
       ),
       _setDraft,
-      describeError: IncidentAiReplyService.generationErrorMessage,
+      describeError: _letterError,
     );
-    if (mounted && error == null) _showResult();
+    if (mounted && (error == null || _review != null)) _showResult();
   }
 
   Future<void> _refine(String instruction) async {
@@ -733,6 +833,7 @@ class _IncidentAiReplySheetState
     await request<IncidentAiDraft>(
       (api, token) => api.refineLetter(
         target: _target,
+        gis: widget.gis,
         letter: letter,
         instruction: prompt,
         currentLetterText: text,
@@ -754,8 +855,9 @@ class _IncidentAiReplySheetState
           _reply.value = edited;
         }
       },
+      describeError: (failure) => _letterError(failure, originalText: text),
     );
-    if (mounted && error == null) _showResult();
+    if (mounted && (error == null || _review != null)) _showResult();
   }
 
   void _selectVariant(String? value) {
@@ -813,6 +915,7 @@ class _IncidentAiReplySheetState
             )
           : api.generate(
               incidentId: widget.incidentId!,
+              gis: widget.gis,
               letterRequestId: letterRequestId,
               aiMode: _aiMode,
               provider: provider,
@@ -823,18 +926,20 @@ class _IncidentAiReplySheetState
               onVerification: verify,
             ),
       _setDraft,
-      describeError: IncidentAiReplyService.generationErrorMessage,
+      describeError: _letterError,
     );
     if (mounted) _showResult();
   }
 
   void _showResult() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final start = _resultStart.currentContext;
+      final action = _reviewStart.currentContext;
+      final start = action ?? _resultStart.currentContext;
       if (mounted && start != null) {
         // Длинный ответ начинаем с предупреждений и первой строки.
         Scrollable.ensureVisible(
           start,
+          alignment: action == null ? 0 : .5,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
@@ -904,7 +1009,10 @@ class _IncidentAiReplySheetState
                       const LinearProgressIndicator()
                     else if (_verification case final frame?)
                       GoogleVerificationPane(frame)
-                    else if (_dictationText case final notes?)
+                    else if (busy && _review != null) ...[
+                      const Text('Открываем черновик для ручной проверки…'),
+                      const LinearProgressIndicator(),
+                    ] else if (_dictationText case final notes?)
                       if (busy) ...[
                         const Text('ИИ готовит письмо по вашему наброску…'),
                         const LinearProgressIndicator(),
@@ -915,6 +1023,8 @@ class _IncidentAiReplySheetState
                           refining: draft != null,
                           whatsapp: whatsapp,
                           requestError: error,
+                          requestAction: _reviewAction(),
+                          onChanged: _discardReview,
                           onCancel: _cancelDictation,
                           onSubmit: _submitDictation,
                         )
@@ -1076,6 +1186,7 @@ class _IncidentAiReplySheetState
                           ? null
                           : (index: index, text: value.text);
                       _attempt = null;
+                      _review = null;
                       error = null;
                     });
                   },
@@ -1204,9 +1315,10 @@ class _IncidentAiReplySheetState
           ),
         ),
       ] else ...[
-        const Text(
-          'Эта заготовка доступна только для ручной правки. '
-          'Чтобы снова попробовать ИИ, создайте новый черновик.',
+        Text(
+          widget.gis
+              ? 'Этот текст доступен только для ручной правки. Чтобы снова попробовать ИИ, создайте новый черновик.'
+              : 'Эта заготовка доступна только для ручной правки. Чтобы снова попробовать ИИ, создайте новый черновик.',
         ),
         if (selected.comment.isNotEmpty) ...[
           const SizedBox(height: 6),
@@ -1230,6 +1342,7 @@ class _IncidentAiReplySheetState
       ],
       if (error != null) ...[
         Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+        ?_reviewAction(),
         if (_recentId != null)
           TextButton(
             onPressed: _locked ? null : _resume,
@@ -1400,9 +1513,11 @@ class _IncidentAiReplySheetState
             color: maskPii ? null : AppTheme.orange(context),
           ),
         ),
-      if (config.usesBrowser(_draftEngine))
+      if (config.usesBrowser(_draftEngine) && (!widget.gis || error == null))
         Text(
-          'Если Pulse AI запросит проверку, пройдите её в этом окне.',
+          widget.gis
+              ? 'Если Google попросит подтвердить, что вы человек, задание появится здесь.'
+              : 'Если Pulse AI запросит проверку, пройдите её в этом окне.',
           style: theme.textTheme.bodySmall,
         ),
       if (busy && (_attempt != null || _restoring))
@@ -1417,6 +1532,7 @@ class _IncidentAiReplySheetState
       SizedBox(key: _resultStart),
       if (error != null)
         Text(error!, style: TextStyle(color: theme.colorScheme.error)),
+      ?_reviewAction(),
       if (_draft case final draft?) ...[
         const Divider(height: 24),
         Text(

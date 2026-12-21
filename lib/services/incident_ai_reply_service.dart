@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
@@ -29,6 +30,17 @@ final class AiReplyTarget {
   final String _path;
 }
 
+/// Однократное предложение сервера открыть черновик ГИС для ручной правки.
+/// В виджет и журнал ошибок не передаём содержимое токена.
+final class IncidentDraftReview implements Exception {
+  IncidentDraftReview._(this._path, this._token, this.message);
+
+  final String _path;
+  final String _token;
+  final String _requestId = const Uuid().v4();
+  final String message;
+}
+
 /// Общение только с сервером организации. Получение текста не сохраняет
 /// ответ, не отправляет комментарий и не попадает в отложенные операции.
 class IncidentAiReplyService {
@@ -39,6 +51,7 @@ class IncidentAiReplyService {
     String? verificationId,
     String? requestId,
     bool manualWait = false,
+    bool draftReview = false,
   }) => Options(
     // В веб-адаптере Dio общий лимит XHR равен connectTimeout + receiveTimeout.
     // На остальных платформах сохраняем лимит установки соединения.
@@ -49,6 +62,7 @@ class IncidentAiReplyService {
     headers: {
       'Cache-Control': 'no-store',
       if (manualWait) 'X-AI-Wait': 'manual',
+      if (draftReview) 'X-Pulse-Draft-Review': '1',
       'X-AI-Verification': ?verificationId,
       'X-AI-Request-ID': ?requestId,
     },
@@ -164,6 +178,7 @@ class IncidentAiReplyService {
     required CancelToken cancelToken,
     String? letterRequestId,
     bool aiMode = true,
+    bool gis = false,
     void Function(IncidentAiVerificationFrame?)? onVerification,
   }) {
     // Данные карточки и настройки модели берёт сервер. Черновик оператора,
@@ -174,6 +189,11 @@ class IncidentAiReplyService {
           ? 'ai-draft-reply'
           : 'ai-letter/sessions',
       requestId: letterRequestId,
+      draftReview:
+          gis &&
+          letterRequestId != null &&
+          aiMode &&
+          tone == IncidentAiTone.official,
       data: {
         if (letterRequestId != null) 'ai_mode': aiMode,
         'provider': provider?.id,
@@ -192,6 +212,7 @@ class IncidentAiReplyService {
     required int incidentId,
     required String notes,
     required bool allowUserOverride,
+    bool gis = false,
     required String requestId,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
@@ -199,6 +220,7 @@ class IncidentAiReplyService {
     final draft = await _generate(
       AiReplyTarget.incident(incidentId),
       endpoint: 'ai-letter/sessions',
+      draftReview: gis,
       requestId: requestId,
       data: {
         'provider': allowUserOverride ? IncidentAiEngine.browser.id : null,
@@ -226,6 +248,7 @@ class IncidentAiReplyService {
     required String currentLetterText,
     int? paragraphIndex,
     required bool aiMode,
+    bool gis = false,
     required String requestId,
     required CancelToken cancelToken,
     required void Function(IncidentAiVerificationFrame?) onVerification,
@@ -239,6 +262,11 @@ class IncidentAiReplyService {
     final draft = await _generate(
       target,
       endpoint: 'ai-letter/sessions/${letter.id}/refine',
+      draftReview:
+          gis &&
+          aiMode &&
+          letter.tone == IncidentAiTone.official &&
+          target._path.startsWith('/incidents/'),
       requestId: requestId,
       data: {
         'ai_mode': aiMode,
@@ -257,6 +285,44 @@ class IncidentAiReplyService {
       throw const FormatException();
     }
     return draft;
+  }
+
+  Future<IncidentAiDraft> openReviewDraft({
+    required int incidentId,
+    required IncidentDraftReview review,
+    required CancelToken cancelToken,
+    required void Function(IncidentAiVerificationFrame?) onVerification,
+  }) async {
+    if (review._path != AiReplyTarget.incident(incidentId)._path) {
+      throw const FormatException();
+    }
+    final body = <String, dynamic>{'token': review._token};
+    try {
+      final result = await _postAi(
+        review._path,
+        endpoint: 'ai-letter/sessions/override',
+        requestId: review._requestId,
+        data: body,
+        cancelToken: cancelToken,
+        onVerification: onVerification,
+      );
+      final draft = IncidentAiDraft.fromJson(result);
+      if (draft.letter?.draftOnly != true ||
+          draft.letter!.pulseAssistant ||
+          result['can_refine'] != false) {
+        throw const FormatException();
+      }
+      return draft;
+    } on DioException catch (error) {
+      // Не показываем возможное эхо поля из ошибки валидации.
+      final data = error.response?.data;
+      if (data is Map && data['detail'].toString().contains(review._token)) {
+        error.response?.data = null;
+      }
+      rethrow;
+    } finally {
+      body.clear();
+    }
   }
 
   Future<IncidentAiDraft> getLetter(
@@ -504,6 +570,7 @@ class IncidentAiReplyService {
   Future<IncidentAiDraft> _generate(
     AiReplyTarget target, {
     required String endpoint,
+    bool draftReview = false,
     String? requestId,
     required Map<String, dynamic> data,
     required CancelToken cancelToken,
@@ -512,6 +579,7 @@ class IncidentAiReplyService {
     final result = await _postAi(
       target._path,
       endpoint: endpoint,
+      draftReview: draftReview,
       requestId: requestId,
       data: data,
       cancelToken: cancelToken,
@@ -523,6 +591,7 @@ class IncidentAiReplyService {
   Future<Map<String, dynamic>> _postAi(
     String path, {
     required String endpoint,
+    bool draftReview = false,
     String? requestId,
     required Map<String, dynamic> data,
     required CancelToken cancelToken,
@@ -543,6 +612,7 @@ class IncidentAiReplyService {
         data: data,
         options: _options(
           manualWait: manualWait,
+          draftReview: draftReview,
           verificationId: verification?.id,
           requestId: requestId,
         ),
@@ -566,6 +636,28 @@ class IncidentAiReplyService {
         );
       }
       return result;
+    } on DioException catch (error) {
+      // Обе формы отказа (HTTP и ai_error_status после heartbeat) проходят
+      // одну проверку. Текст сообщения сам по себе не даёт разрешения.
+      final response = error.response;
+      if (response?.data
+          case {
+            'code': 'AI_REQUEST_REJECTED',
+            'detail': String detail,
+            'draft_override_token': String token,
+          }
+          when draftReview &&
+              response?.statusCode == 503 &&
+              detail.trim().isNotEmpty &&
+              token.trim().isNotEmpty) {
+        response?.data = null;
+        throw IncidentDraftReview._(
+          path,
+          token,
+          pulseAiMessage(detail.replaceAll(token, '…').trim()),
+        );
+      }
+      rethrow;
     } finally {
       verification?.stop();
     }

@@ -264,6 +264,19 @@ const _letters = '/incidents/21/ai-letter/sessions';
 const _sessionId = 'c4a4f6c1-3b73-47db-8f91-88874f3c08fe';
 const _letter = '$_letters/$_sessionId';
 const _requestId = 'X-AI-Request-ID';
+const _reviewHeader = 'X-Pulse-Draft-Review';
+const _overridePath = '$_letters/override';
+const _overrideLabel = 'Обойти блокировку';
+const _overrideToken = 'test-opaque-review';
+const _rejection =
+    'Ответ Pulse не прошёл проверку. В тексте могут быть персональные данные.';
+const _reviewWarning =
+    'Блокировка обойдена. Ответ не прошёл проверку Pulse. Сверьте сведения и отредактируйте текст перед использованием.';
+const _reviewFailure = {
+  'code': 'AI_REQUEST_REJECTED',
+  'detail': _rejection,
+  'draft_override_token': _overrideToken,
+};
 const _accept = 'Принять и использовать письмо';
 const _suggestion = 'Уточнить сроки';
 
@@ -274,6 +287,10 @@ class _LetterApi extends _Api {
   }
 
   bool timeout = false;
+  Map<String, Object>? rejection;
+  int rejectionStatus = 503;
+  final reviewBodies = <Map>[];
+  int? reviewError;
   bool manualStarter = false;
   bool draftOnly = false;
   String providerUsed = 'google_chromium';
@@ -320,16 +337,30 @@ class _LetterApi extends _Api {
         'id': 21,
         'gis_appeal_guid': 'test',
         'gis_answer_text': body['gis_answer_text'],
-        'gis_answer_mark_done': returnedMarkDone ?? body['gis_answer_mark_done'],
-        'gis_answer_auto_send': returnedAutoSend ?? body['gis_answer_auto_send'],
+        'gis_answer_mark_done':
+            returnedMarkDone ?? body['gis_answer_mark_done'],
+        'gis_answer_auto_send':
+            returnedAutoSend ?? body['gis_answer_auto_send'],
         'updated_at': '2026-12-14T01:00:00Z',
       });
     }
     if (options.path == '$_letter/close' && options.method == 'POST') {
       return ResponseBody.fromString('', 204);
     }
+    final review = options.path == _overridePath;
     if (options.method == 'POST' &&
-        (options.path == _letters || options.path == '$_letter/refine')) {
+        (options.path == _letters ||
+            options.path == '$_letter/refine' ||
+            review)) {
+      if (review) {
+        reviewBodies.add(Map.of(options.data as Map));
+        if (reviewError != null) {
+          return json({'detail': 'Срок действия истёк.'}, reviewError!);
+        }
+      } else if (rejection != null) {
+        await wait?.future;
+        return json(rejection!, rejectionStatus);
+      }
       if (options.path == '$_letter/refine' && canRefine == false) {
         return json({'detail': 'Доработка отключена.'}, 422);
       }
@@ -347,13 +378,15 @@ class _LetterApi extends _Api {
       if (options.cancelToken?.isCancelled == true) return json({}, 499);
       final body = options.data as Map;
       final n = history.length + 1;
-      if (n > 1 && body['expected_version'] != n - 1) {
+      if (!review && n > 1 && body['expected_version'] != n - 1) {
         return json({'detail': 'Обновите историю'}, 409);
       }
       history.add({
         'version': n,
         'ai_mode': body['ai_mode'],
-        'instruction': manualStarter
+        'instruction': review
+            ? _overrideLabel
+            : manualStarter
             ? 'Ручная подготовка ответа'
             : body['instruction'] ??
                   body['director_notes'] ??
@@ -362,7 +395,10 @@ class _LetterApi extends _Api {
             ? firstLetterText!
             : 'Письмо №$n',
         'ai_comment': 'Комментарий №$n',
-        if (draftOnly) 'warnings': ['Проверьте неполный ответ №$n'],
+        if (draftOnly)
+          'warnings': [
+            review ? _reviewWarning : 'Проверьте неполный ответ №$n',
+          ],
         'suggested_actions': [_suggestion, 'Короче'],
         'raw_fallback': n == 2,
         if (n > 1 && body['current_letter_text'] != history.last['letter_text'])
@@ -383,7 +419,7 @@ class _LetterApi extends _Api {
       'history': history,
       if (draftOnly) 'draft_only': true,
       if (manualStarter) 'model_used': 'pulse-v2-local',
-      if (canRefine != null) 'can_refine': canRefine,
+      if (review || canRefine != null) 'can_refine': canRefine ?? false,
       if (canRefineParagraph != null)
         'can_refine_paragraph': canRefineParagraph,
       ...history.last,
@@ -563,6 +599,290 @@ void main() {
   final instruction = _key('incident_ai_instruction');
   const staffNote =
       'Укажи, что задвижку заменили 15.12.2026 и перерасчёт составит 1200 руб';
+
+  group('Ручная проверка отказа ГИС', () {
+    final editor = _key('incident_ai_reply_text');
+    final action = find.text(_overrideLabel);
+    final followUp = _key('incident_ai_refine_instruction');
+    _LetterApi rejected() => _LetterApi()
+      ..rejection = _reviewFailure
+      ..draftOnly = true;
+
+    testWidgets('Явное открытие, правка и вставка без сохранения на 320 px', (
+      tester,
+    ) async {
+      final api = rejected();
+      await _open(tester, server: api, width: 320);
+      await _tap(tester, _openLabel);
+      expect(
+        find.textContaining('подтвердить, что вы человек'),
+        findsOneWidget,
+      );
+      await tester.enterText(instruction, staffNote);
+      await _tap(tester, 'Сформировать');
+      expect(api.requests.last.headers[_reviewHeader], '1');
+      expect(api.reviewBodies, isEmpty);
+      expect(find.text(_rejection), findsOneWidget);
+      expect(find.textContaining('подтвердить, что вы человек'), findsNothing);
+      expect(action.hitTestable(), findsOneWidget);
+      expect(editor, findsNothing);
+      expect(find.textContaining(_overrideToken), findsNothing);
+      final generateId = api.requests.last.headers[_requestId];
+      await tester.tap(action);
+      await tester.tap(action);
+      await _settle(tester);
+      final call = api.requests.last;
+      expect(call.path, _overridePath);
+      expect(call.method, 'POST');
+      expect(api.reviewBodies, [
+        {'token': _overrideToken},
+      ]);
+      expect(call.data, isEmpty);
+      expect(call.headers[_requestId], isNot(generateId));
+      expect(Uuid.isValidUUID(fromString: call.headers[_requestId]), isTrue);
+      expect(call.headers[_verificationHeader], isNotEmpty);
+      expect(call.headers['X-AI-Wait'], 'manual');
+      expect(call.headers['Cache-Control'], 'no-store');
+      expect(call.extra[offlineBypassExtraKey], isTrue);
+      expect(call.extra[offlineNoStoreExtraKey], isTrue);
+      expect(call.extra[retrySkipExtraKey], isTrue);
+      expect(action, findsNothing);
+      expect(find.text(_reviewWarning), findsOneWidget);
+      expect(find.textContaining('заготовка'), findsNothing);
+      expect(find.textContaining('только для ручной правки'), findsOneWidget);
+      expect(followUp, findsNothing);
+      expect(_text(tester), isEmpty);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getKeys().map(prefs.get).join(),
+        isNot(contains(_overrideToken)),
+      );
+      await tester.enterText(editor, 'Проверенный ответ сотрудника');
+      await _tap(tester, _accept);
+      expect(_text(tester), 'Проверенный ответ сотрудника');
+      expect(api.updates, isEmpty);
+    });
+
+    testWidgets(
+      'После heartbeat и обрыва связи повтор использует тот же ключ',
+      (tester) async {
+        final api = rejected()
+          ..rejectionStatus = 200
+          ..rejection = {..._reviewFailure, 'ai_error_status': 503};
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        api.timeout = true;
+        await _tap(tester, _overrideLabel);
+        final first = api.requests.last;
+        expect(editor, findsNothing);
+        expect(api.reviewBodies, hasLength(1));
+        for (final status in [503, 429]) {
+          api.reviewError = status;
+          await _tap(tester, _overrideLabel);
+          expect(action, findsOneWidget);
+          expect(editor, findsNothing);
+        }
+        api.reviewError = null;
+        await _tap(tester, _overrideLabel);
+        final calls = api.requests.where((r) => r.path == _overridePath);
+        expect(calls.map((r) => r.headers[_requestId]).toSet(), {
+          first.headers[_requestId],
+        });
+        expect(api.reviewBodies, hasLength(4));
+        expect(api.reviewBodies, everyElement({'token': _overrideToken}));
+        expect(editor, findsOneWidget);
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets('Изменение указаний, режима и истечение срока убирают кнопку', (
+      tester,
+    ) async {
+      final api = rejected();
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(action, findsOneWidget);
+      await tester.enterText(instruction, staffNote);
+      await _settle(tester);
+      expect(action, findsNothing);
+      await _tap(tester, 'Сформировать');
+      expect(action, findsOneWidget);
+      await _tap(tester, 'Режим ИИ');
+      expect(action, findsNothing);
+      await _tap(tester, 'Сформировать');
+      expect(api.requests.last.headers[_reviewHeader], isNull);
+      expect(action, findsNothing);
+      await _tap(tester, 'Режим ИИ');
+      await _tap(tester, 'Сформировать');
+      api.reviewError = 409;
+      await _tap(tester, _overrideLabel);
+      expect(action, findsNothing);
+      expect(find.text('Срок действия истёк.'), findsOneWidget);
+      expect(editor, findsNothing);
+    });
+
+    testWidgets('Отказ без разрешения и другой код не открывают черновик', (
+      tester,
+    ) async {
+      final api = rejected();
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      for (final (status, data) in [
+        (503, {'code': 'AI_REQUEST_REJECTED', 'detail': _rejection}),
+        (503, {..._reviewFailure, 'draft_override_token': '  '}),
+        (503, {..._reviewFailure, 'code': 'AI_UNAVAILABLE'}),
+        (403, _reviewFailure),
+      ]) {
+        api.rejection = data;
+        api.rejectionStatus = status;
+        await _tap(
+          tester,
+          api.requests.length == 1 ? 'Сформировать' : 'Повторить',
+        );
+        expect(action, findsNothing);
+        expect(find.text(_rejection), findsOneWidget);
+      }
+      expect(api.reviewBodies, isEmpty);
+    });
+
+    testWidgets('Диктовка сохраняет текст и сбрасывает отказ при изменении', (
+      tester,
+    ) async {
+      final api = rejected()..settings['ai_director_notes'] = true;
+      final speech = AiDictationFake();
+      await _open(tester, server: api, width: 320, dictation: speech);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Надиктовать письмо');
+      speech.words(staffNote);
+      speech.done();
+      await _tap(tester, 'Сформировать письмо');
+      expect(api.requests.last.headers[_reviewHeader], '1');
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.enterText(
+        _key('incident_ai_dictation_text'),
+        'Новая версия',
+      );
+      await _settle(tester);
+      expect(action, findsNothing);
+      await _tap(tester, 'Сформировать письмо');
+      expect(api.requests.last.data['director_notes'], 'Новая версия');
+      await _tap(tester, _overrideLabel);
+      expect(speech.starts, 1);
+      expect(editor, findsOneWidget);
+      expect(api.updates, isEmpty);
+      await _tap(tester, 'Отмена');
+    });
+
+    testWidgets('Доработка закрывает устаревшие разрешения и сохраняет v1', (
+      tester,
+    ) async {
+      final api = _LetterApi()..draftOnly = true;
+      await _open(tester, server: api, width: 320);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      api.rejection = _reviewFailure;
+      await _tap(tester, 'Короче');
+      expect(api.requests.last.path, '$_letter/refine');
+      expect(api.requests.last.headers[_reviewHeader], '1');
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.enterText(editor, 'Внесены исправления');
+      await _settle(tester);
+      expect(action, findsNothing);
+      await _tap(tester, 'Мягче');
+      await tester.enterText(followUp, 'Иное указание');
+      await _settle(tester);
+      expect(action, findsNothing);
+      await _tap(tester, 'Доработать');
+      await _tap(tester, _overrideLabel);
+      expect(followUp, findsNothing);
+      expect(find.text('Письмо №2'), findsOneWidget);
+      await _tap(tester, 'v1');
+      expect(find.text('Внесены исправления'), findsOneWidget);
+      expect(api.updates, isEmpty);
+      await _tap(tester, 'Отмена');
+    });
+
+    testWidgets(
+      'Ручная правка при ожидании отменяет разрешение на старый текст',
+      (tester) async {
+        final api = _LetterApi()..draftOnly = true;
+        await _open(tester, server: api);
+        await _tap(tester, _openLabel);
+        await _tap(tester, 'Сформировать');
+        api.rejection = _reviewFailure;
+        api.wait = Completer<void>();
+        await tester.ensureVisible(find.text('Короче'));
+        await tester.tap(find.text('Короче'));
+        await tester.pump();
+        await tester.enterText(editor, 'Моя правка');
+        api.wait!.complete();
+        await _settle(tester);
+        expect(find.text(_rejection), findsOneWidget);
+        expect(action, findsNothing);
+        expect(find.text('Моя правка'), findsOneWidget);
+        await _tap(tester, 'Отмена');
+      },
+    );
+
+    testWidgets('Отклоняет ответ override без ограничений ручной правки', (
+      tester,
+    ) async {
+      final api = rejected()..canRefine = true;
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      await _tap(tester, _overrideLabel);
+      expect(editor, findsNothing);
+      expect(action, findsNothing);
+      expect(find.text('Некорректный ответ сервера.'), findsOneWidget);
+    });
+
+    testWidgets('Интерактивная проверка браузера проходит отдельно', (
+      tester,
+    ) async {
+      final api = rejected();
+      await _open(tester, server: api);
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      api.wait = Completer<void>();
+      await tester.tap(action);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await pumpVerificationUntil(
+        tester,
+        () => find.text('Проверка Pulse AI').evaluate().isNotEmpty,
+      );
+      expect(action, findsNothing);
+      final call = api.requests.singleWhere((r) => r.path == _overridePath);
+      expect(api.requests.last.path, _verification);
+      expect(api.requests.last.data, {
+        'request_id': call.headers[_verificationHeader],
+        'action': 'status',
+      });
+      api.wait!.complete();
+      await _settle(tester);
+      expect(find.text('Проверка Pulse AI'), findsNothing);
+      expect(editor, findsOneWidget);
+      await _tap(tester, 'Отмена');
+    });
+
+    testWidgets('В чате инцидента разрешение ГИС не действует', (tester) async {
+      final api = rejected();
+      await _open(
+        tester,
+        server: api,
+        page: const IncidentChatScreen(incidentId: 21),
+      );
+      await _tap(tester, _openLabel);
+      await _tap(tester, 'Сформировать');
+      expect(api.requests.last.path, _letters);
+      expect(api.requests.last.headers[_reviewHeader], isNull);
+      expect(action, findsNothing);
+      await _tap(tester, 'Отмена');
+    });
+  });
 
   testWidgets('Ручные указания целиком передаются и в новый вариант', (
     tester,
