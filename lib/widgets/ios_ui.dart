@@ -1366,11 +1366,16 @@ class IosMapLiquidGlass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    // Filtering the map behind every floating control can dominate raster
+    // time even when only the list moves. Use a denser tint for contrast.
+    final blur = theme.platform != TargetPlatform.android &&
+        theme.platform != TargetPlatform.windows;
     final baseBg = solidColor ??
         (isDark
-            ? const Color(0xFF1A202E).withValues(alpha: 0.56)
-            : Colors.white.withValues(alpha: 0.72));
+            ? const Color(0xFF1A202E).withValues(alpha: blur ? 0.56 : 0.94)
+            : Colors.white.withValues(alpha: blur ? 0.72 : 0.96));
     final effectiveBg = (solidColor == null && tint != null)
         ? Color.alphaBlend(
             tint!.withValues(alpha: isDark ? 0.20 : 0.13),
@@ -1431,6 +1436,7 @@ class IosMapLiquidGlass extends StatelessWidget {
       child: ClipRRect(
         borderRadius: borderRadius,
         child: BackdropFilter(
+          enabled: blur,
           filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
           child: ColoredBox(
             color: effectiveBg,
