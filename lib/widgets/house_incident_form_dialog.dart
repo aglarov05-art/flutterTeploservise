@@ -2193,18 +2193,17 @@ class _HouseIncidentFormDialogState
                                                 fontWeight: FontWeight.w500,
                                               ),
                                             ),
-                                            subtitle: house.residentsCount !=
-                                                        null &&
-                                                    house.residentsCount! > 0
-                                                ? Text(
-                                                    'Жителей: ${house.residentsCount}',
-                                                    style: TextStyle(
-                                                      color: cs.onSurface
-                                                          .withAlpha(135),
-                                                      fontSize: 12.5,
-                                                    ),
-                                                  )
-                                                : null,
+                                            subtitle: Text(
+                                              [
+                                                houseRegistryLabel(house),
+                                                if ((house.residentsCount ?? 0) > 0)
+                                                  'Жителей: ${house.residentsCount}',
+                                              ].join(' · '),
+                                              style: TextStyle(
+                                                color: cs.onSurface.withAlpha(135),
+                                                fontSize: 12.5,
+                                              ),
+                                            ),
                                             value: isSelected,
                                             onChanged: (_) =>
                                                 controller.toggleHouse(house.id),

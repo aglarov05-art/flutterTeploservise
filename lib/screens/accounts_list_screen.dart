@@ -1393,6 +1393,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accountNumber = account['account_number'] ?? '-';
+    final premiseUid = (account['gis_premise_unique_number'] ?? '').toString().trim();
     final fio = account['fio'] ?? 'Без имени';
     final address = account['address'] ?? '';
     final area = (account['area'] as num?)?.toDouble();
@@ -1605,6 +1606,9 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                     ],
                   ),
                 ),
+                if (premiseUid.isNotEmpty)
+                  Text('ГИС № помещения $premiseUid',
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 if (cadastral.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),

@@ -330,7 +330,15 @@ class LocationService {
         row.isOffBalance == true)) {
       throw const FormatException('Invalid map directory page');
     }
+    if (response.extra[offlineCacheExtraKey] != true) _rememberRegistryNumbers(rows);
     return rows;
+  }
+
+  void _rememberRegistryNumbers(List<SavedLocationResponse> rows) {
+    if (!rows.any((row) => row.gisUniqueNumber != null)) return;
+    unawaited(_syncRepository.fillMissingRegistryNumbers(rows).catchError((Object error) {
+      debugPrint('[LocationService] Registry number cache: $error');
+    }));
   }
 
   Future<List<SavedLocationResponse>> searchHouses({
@@ -357,7 +365,7 @@ class LocationService {
     final locations = (response.data as List)
         .map((e) => SavedLocationResponse.fromJson(e))
         .toList();
-        
+    if (response.extra[offlineCacheExtraKey] != true) _rememberRegistryNumbers(locations);
     return locations;
   }
 

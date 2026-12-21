@@ -1694,67 +1694,27 @@ class NetworkEditorOverlay extends StatelessWidget {
           children: [
             if (editorController != null) ...[_buildingTools(context), const SizedBox(height: 6)],
             if (isHouse) ...[
-              Row(
-                children: [
-                  for (final kind in HouseBuildingKind.values) ...[
-                    Expanded(
-                      child: Padding(
-                        padding: EdgeInsets.only(
-                          right: kind == HouseBuildingKind.mkd ? 4 : 0,
-                          left: kind == HouseBuildingKind.privateHouse ? 4 : 0,
-                        ),
-                        child: InkWell(
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final kind in HouseBuildingKind.values)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
                           key: ValueKey('editor_3d_house_kind_${kind.additionalDataKey}'),
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () {
+                          selected: state.draftHouseKind == kind,
+                          label: Text(kind.label, style: const TextStyle(fontSize: 12)),
+                          visualDensity: VisualDensity.compact,
+                          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          onSelected: (_) {
                             HapticFeedback.selectionClick();
                             onSelectHouseKind?.call(kind);
                           },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                            decoration: BoxDecoration(
-                              color: state.draftHouseKind == kind
-                                  ? (kind == HouseBuildingKind.privateHouse
-                                        ? const Color(0xFFD97706)
-                                        : const Color(0xFF059669))
-                                  : onSurface.withValues(alpha: isDark ? 0.08 : 0.055),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(
-                                  kind == HouseBuildingKind.privateHouse
-                                      ? Icons.cottage_rounded
-                                      : Icons.apartment_rounded,
-                                  size: 15,
-                                  color: state.draftHouseKind == kind
-                                      ? Colors.white
-                                      : onSurface.withValues(alpha: 0.78),
-                                ),
-                                const SizedBox(width: 5),
-                                Flexible(
-                                  child: Text(
-                                    kind.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.0,
-                                      fontWeight: FontWeight.w700,
-                                      color: state.draftHouseKind == kind
-                                          ? Colors.white
-                                          : onSurface.withValues(alpha: 0.85),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
                         ),
                       ),
-                    ),
                   ],
-                ],
+                ),
               ),
               const SizedBox(height: 6),
             ],

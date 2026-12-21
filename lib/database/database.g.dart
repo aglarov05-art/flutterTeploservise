@@ -5830,6 +5830,17 @@ class $SavedLocationsTable extends SavedLocations
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _gisUniqueNumberMeta = const VerificationMeta(
+    'gisUniqueNumber',
+  );
+  @override
+  late final GeneratedColumn<String> gisUniqueNumber = GeneratedColumn<String>(
+    'gis_unique_number',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _additionalDataJsonMeta =
       const VerificationMeta('additionalDataJson');
   @override
@@ -5928,6 +5939,7 @@ class $SavedLocationsTable extends SavedLocations
     offBalanceManual,
     offBalanceSince,
     gisHouseKind,
+    gisUniqueNumber,
     additionalDataJson,
     boilerHouseId,
     managementCompanyRefId,
@@ -6293,6 +6305,15 @@ class $SavedLocationsTable extends SavedLocations
         ),
       );
     }
+    if (data.containsKey('gis_unique_number')) {
+      context.handle(
+        _gisUniqueNumberMeta,
+        gisUniqueNumber.isAcceptableOrUnknown(
+          data['gis_unique_number']!,
+          _gisUniqueNumberMeta,
+        ),
+      );
+    }
     if (data.containsKey('additional_data_json')) {
       context.handle(
         _additionalDataJsonMeta,
@@ -6508,6 +6529,10 @@ class $SavedLocationsTable extends SavedLocations
         DriftSqlType.string,
         data['${effectivePrefix}gis_house_kind'],
       ),
+      gisUniqueNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_unique_number'],
+      ),
       additionalDataJson: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}additional_data_json'],
@@ -6578,6 +6603,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
   final bool offBalanceManual;
   final String? offBalanceSince;
   final String? gisHouseKind;
+  final String? gisUniqueNumber;
   final String? additionalDataJson;
   final int? boilerHouseId;
   final String? managementCompanyRefId;
@@ -6627,6 +6653,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     required this.offBalanceManual,
     this.offBalanceSince,
     this.gisHouseKind,
+    this.gisUniqueNumber,
     this.additionalDataJson,
     this.boilerHouseId,
     this.managementCompanyRefId,
@@ -6760,6 +6787,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     }
     if (!nullToAbsent || gisHouseKind != null) {
       map['gis_house_kind'] = Variable<String>(gisHouseKind);
+    }
+    if (!nullToAbsent || gisUniqueNumber != null) {
+      map['gis_unique_number'] = Variable<String>(gisUniqueNumber);
     }
     if (!nullToAbsent || additionalDataJson != null) {
       map['additional_data_json'] = Variable<String>(additionalDataJson);
@@ -6902,6 +6932,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       gisHouseKind: gisHouseKind == null && nullToAbsent
           ? const Value.absent()
           : Value(gisHouseKind),
+      gisUniqueNumber: gisUniqueNumber == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisUniqueNumber),
       additionalDataJson: additionalDataJson == null && nullToAbsent
           ? const Value.absent()
           : Value(additionalDataJson),
@@ -6981,6 +7014,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       offBalanceManual: serializer.fromJson<bool>(json['offBalanceManual']),
       offBalanceSince: serializer.fromJson<String?>(json['offBalanceSince']),
       gisHouseKind: serializer.fromJson<String?>(json['gisHouseKind']),
+      gisUniqueNumber: serializer.fromJson<String?>(json['gisUniqueNumber']),
       additionalDataJson: serializer.fromJson<String?>(
         json['additionalDataJson'],
       ),
@@ -7041,6 +7075,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       'offBalanceManual': serializer.toJson<bool>(offBalanceManual),
       'offBalanceSince': serializer.toJson<String?>(offBalanceSince),
       'gisHouseKind': serializer.toJson<String?>(gisHouseKind),
+      'gisUniqueNumber': serializer.toJson<String?>(gisUniqueNumber),
       'additionalDataJson': serializer.toJson<String?>(additionalDataJson),
       'boilerHouseId': serializer.toJson<int?>(boilerHouseId),
       'managementCompanyRefId': serializer.toJson<String?>(
@@ -7095,6 +7130,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     bool? offBalanceManual,
     Value<String?> offBalanceSince = const Value.absent(),
     Value<String?> gisHouseKind = const Value.absent(),
+    Value<String?> gisUniqueNumber = const Value.absent(),
     Value<String?> additionalDataJson = const Value.absent(),
     Value<int?> boilerHouseId = const Value.absent(),
     Value<String?> managementCompanyRefId = const Value.absent(),
@@ -7186,6 +7222,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
         ? offBalanceSince.value
         : this.offBalanceSince,
     gisHouseKind: gisHouseKind.present ? gisHouseKind.value : this.gisHouseKind,
+    gisUniqueNumber: gisUniqueNumber.present
+        ? gisUniqueNumber.value
+        : this.gisUniqueNumber,
     additionalDataJson: additionalDataJson.present
         ? additionalDataJson.value
         : this.additionalDataJson,
@@ -7299,6 +7338,9 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
       gisHouseKind: data.gisHouseKind.present
           ? data.gisHouseKind.value
           : this.gisHouseKind,
+      gisUniqueNumber: data.gisUniqueNumber.present
+          ? data.gisUniqueNumber.value
+          : this.gisUniqueNumber,
       additionalDataJson: data.additionalDataJson.present
           ? data.additionalDataJson.value
           : this.additionalDataJson,
@@ -7359,6 +7401,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           ..write('offBalanceManual: $offBalanceManual, ')
           ..write('offBalanceSince: $offBalanceSince, ')
           ..write('gisHouseKind: $gisHouseKind, ')
+          ..write('gisUniqueNumber: $gisUniqueNumber, ')
           ..write('additionalDataJson: $additionalDataJson, ')
           ..write('boilerHouseId: $boilerHouseId, ')
           ..write('managementCompanyRefId: $managementCompanyRefId, ')
@@ -7413,6 +7456,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
     offBalanceManual,
     offBalanceSince,
     gisHouseKind,
+    gisUniqueNumber,
     additionalDataJson,
     boilerHouseId,
     managementCompanyRefId,
@@ -7466,6 +7510,7 @@ class SavedLocationDb extends DataClass implements Insertable<SavedLocationDb> {
           other.offBalanceManual == this.offBalanceManual &&
           other.offBalanceSince == this.offBalanceSince &&
           other.gisHouseKind == this.gisHouseKind &&
+          other.gisUniqueNumber == this.gisUniqueNumber &&
           other.additionalDataJson == this.additionalDataJson &&
           other.boilerHouseId == this.boilerHouseId &&
           other.managementCompanyRefId == this.managementCompanyRefId &&
@@ -7517,6 +7562,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
   final Value<bool> offBalanceManual;
   final Value<String?> offBalanceSince;
   final Value<String?> gisHouseKind;
+  final Value<String?> gisUniqueNumber;
   final Value<String?> additionalDataJson;
   final Value<int?> boilerHouseId;
   final Value<String?> managementCompanyRefId;
@@ -7566,6 +7612,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.offBalanceManual = const Value.absent(),
     this.offBalanceSince = const Value.absent(),
     this.gisHouseKind = const Value.absent(),
+    this.gisUniqueNumber = const Value.absent(),
     this.additionalDataJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
     this.managementCompanyRefId = const Value.absent(),
@@ -7616,6 +7663,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     this.offBalanceManual = const Value.absent(),
     this.offBalanceSince = const Value.absent(),
     this.gisHouseKind = const Value.absent(),
+    this.gisUniqueNumber = const Value.absent(),
     this.additionalDataJson = const Value.absent(),
     this.boilerHouseId = const Value.absent(),
     this.managementCompanyRefId = const Value.absent(),
@@ -7666,6 +7714,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Expression<bool>? offBalanceManual,
     Expression<String>? offBalanceSince,
     Expression<String>? gisHouseKind,
+    Expression<String>? gisUniqueNumber,
     Expression<String>? additionalDataJson,
     Expression<int>? boilerHouseId,
     Expression<String>? managementCompanyRefId,
@@ -7721,6 +7770,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       if (offBalanceManual != null) 'off_balance_manual': offBalanceManual,
       if (offBalanceSince != null) 'off_balance_since': offBalanceSince,
       if (gisHouseKind != null) 'gis_house_kind': gisHouseKind,
+      if (gisUniqueNumber != null) 'gis_unique_number': gisUniqueNumber,
       if (additionalDataJson != null)
         'additional_data_json': additionalDataJson,
       if (boilerHouseId != null) 'boiler_house_id': boilerHouseId,
@@ -7775,6 +7825,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     Value<bool>? offBalanceManual,
     Value<String?>? offBalanceSince,
     Value<String?>? gisHouseKind,
+    Value<String?>? gisUniqueNumber,
     Value<String?>? additionalDataJson,
     Value<int?>? boilerHouseId,
     Value<String?>? managementCompanyRefId,
@@ -7826,6 +7877,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
       offBalanceManual: offBalanceManual ?? this.offBalanceManual,
       offBalanceSince: offBalanceSince ?? this.offBalanceSince,
       gisHouseKind: gisHouseKind ?? this.gisHouseKind,
+      gisUniqueNumber: gisUniqueNumber ?? this.gisUniqueNumber,
       additionalDataJson: additionalDataJson ?? this.additionalDataJson,
       boilerHouseId: boilerHouseId ?? this.boilerHouseId,
       managementCompanyRefId:
@@ -7975,6 +8027,9 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
     if (gisHouseKind.present) {
       map['gis_house_kind'] = Variable<String>(gisHouseKind.value);
     }
+    if (gisUniqueNumber.present) {
+      map['gis_unique_number'] = Variable<String>(gisUniqueNumber.value);
+    }
     if (additionalDataJson.present) {
       map['additional_data_json'] = Variable<String>(additionalDataJson.value);
     }
@@ -8039,6 +8094,7 @@ class SavedLocationsCompanion extends UpdateCompanion<SavedLocationDb> {
           ..write('offBalanceManual: $offBalanceManual, ')
           ..write('offBalanceSince: $offBalanceSince, ')
           ..write('gisHouseKind: $gisHouseKind, ')
+          ..write('gisUniqueNumber: $gisUniqueNumber, ')
           ..write('additionalDataJson: $additionalDataJson, ')
           ..write('boilerHouseId: $boilerHouseId, ')
           ..write('managementCompanyRefId: $managementCompanyRefId, ')
@@ -39250,6 +39306,7 @@ typedef $$SavedLocationsTableCreateCompanionBuilder =
       Value<bool> offBalanceManual,
       Value<String?> offBalanceSince,
       Value<String?> gisHouseKind,
+      Value<String?> gisUniqueNumber,
       Value<String?> additionalDataJson,
       Value<int?> boilerHouseId,
       Value<String?> managementCompanyRefId,
@@ -39301,6 +39358,7 @@ typedef $$SavedLocationsTableUpdateCompanionBuilder =
       Value<bool> offBalanceManual,
       Value<String?> offBalanceSince,
       Value<String?> gisHouseKind,
+      Value<String?> gisUniqueNumber,
       Value<String?> additionalDataJson,
       Value<int?> boilerHouseId,
       Value<String?> managementCompanyRefId,
@@ -39634,6 +39692,11 @@ class $$SavedLocationsTableFilterComposer
 
   ColumnFilters<String> get gisHouseKind => $composableBuilder(
     column: $table.gisHouseKind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisUniqueNumber => $composableBuilder(
+    column: $table.gisUniqueNumber,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -39973,6 +40036,11 @@ class $$SavedLocationsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get gisUniqueNumber => $composableBuilder(
+    column: $table.gisUniqueNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get additionalDataJson => $composableBuilder(
     column: $table.additionalDataJson,
     builder: (column) => ColumnOrderings(column),
@@ -40228,6 +40296,11 @@ class $$SavedLocationsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<String> get gisUniqueNumber => $composableBuilder(
+    column: $table.gisUniqueNumber,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get additionalDataJson => $composableBuilder(
     column: $table.additionalDataJson,
     builder: (column) => column,
@@ -40413,6 +40486,7 @@ class $$SavedLocationsTableTableManager
                 Value<bool> offBalanceManual = const Value.absent(),
                 Value<String?> offBalanceSince = const Value.absent(),
                 Value<String?> gisHouseKind = const Value.absent(),
+                Value<String?> gisUniqueNumber = const Value.absent(),
                 Value<String?> additionalDataJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
                 Value<String?> managementCompanyRefId = const Value.absent(),
@@ -40462,6 +40536,7 @@ class $$SavedLocationsTableTableManager
                 offBalanceManual: offBalanceManual,
                 offBalanceSince: offBalanceSince,
                 gisHouseKind: gisHouseKind,
+                gisUniqueNumber: gisUniqueNumber,
                 additionalDataJson: additionalDataJson,
                 boilerHouseId: boilerHouseId,
                 managementCompanyRefId: managementCompanyRefId,
@@ -40513,6 +40588,7 @@ class $$SavedLocationsTableTableManager
                 Value<bool> offBalanceManual = const Value.absent(),
                 Value<String?> offBalanceSince = const Value.absent(),
                 Value<String?> gisHouseKind = const Value.absent(),
+                Value<String?> gisUniqueNumber = const Value.absent(),
                 Value<String?> additionalDataJson = const Value.absent(),
                 Value<int?> boilerHouseId = const Value.absent(),
                 Value<String?> managementCompanyRefId = const Value.absent(),
@@ -40562,6 +40638,7 @@ class $$SavedLocationsTableTableManager
                 offBalanceManual: offBalanceManual,
                 offBalanceSince: offBalanceSince,
                 gisHouseKind: gisHouseKind,
+                gisUniqueNumber: gisUniqueNumber,
                 additionalDataJson: additionalDataJson,
                 boilerHouseId: boilerHouseId,
                 managementCompanyRefId: managementCompanyRefId,

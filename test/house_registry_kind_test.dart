@@ -1,0 +1,137 @@
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/services/offline_cache_store.dart';
+import 'package:teploservice_flutter/utils/directory_search.dart';
+import 'package:teploservice_flutter/widgets/house_detail/house_info_card.dart';
+
+SavedLocationResponse _house(int id, String? kind) => SavedLocationResponse(
+  id: id,
+  name: 'Ленина, 5',
+  latitude: 42,
+  longitude: 48,
+  floors: 1,
+  gisHouseKind: kind,
+  gisUniqueNumber: '05-0000$id',
+  additionalData: const {'building_kind': 'private', 'building_height_m': 5},
+  createdAt: '2026-12-21',
+);
+
+void main() {
+  test(
+    'Тип берётся из реестра независимо от этажности и старого 3D-контура',
+    () {
+      for (final entry in {
+        'MKD': 'МКД',
+        'ZHD': 'ИЖС',
+        'BLOCK': 'Дом блокированной застройки',
+        null: 'Не определён',
+        'other': 'Не определён',
+      }.entries) {
+        final loc = _house(5, entry.key);
+        expect(resolveHouseBuildingKind(loc).label, entry.value);
+        expect(
+          SavedLocationResponse.fromJson(loc.toJson()).gisUniqueNumber,
+          '05-00005',
+        );
+      }
+      expect(
+        AddressSearchQuery(
+          '05-00003',
+        ).houses([_house(2, 'ZHD'), _house(3, 'BLOCK')]).single.id,
+        3,
+      );
+    },
+  );
+
+  test('Явный сброс типа переживает офлайн-очередь, пропуск не меняет тип', () {
+    for (final patch in [
+      <String, dynamic>{},
+      {'gis_house_kind': null},
+      {'gis_house_kind': 'BLOCK'},
+      {'gis_house_kind': 'ZHD'},
+      {'gis_house_kind': 'MKD'},
+    ]) {
+      final saved = SavedLocationUpdate.fromJson(patch).toJson();
+      expect(saved, patch);
+    }
+    expect(SavedLocationUpdate(clearHouseKind: true).toJson(), {
+      'gis_house_kind': null,
+    });
+    expect(
+      SavedLocationCreate(
+        name: 'дом',
+        latitude: 42,
+        longitude: 48,
+        gisHouseKind: 'BLOCK',
+      ).toJson()['gis_house_kind'],
+      'BLOCK',
+    );
+  });
+
+  test(
+    'Два дома с одним адресом различаются по номеру ГИС в Drift, на карте, в поиске и карточке',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final repo = SyncRepository(db);
+      final offline = OfflineCacheStore(db, organizationId: 7);
+      await repo.upsertSavedLocations([_house(2, 'ZHD'), _house(3, 'BLOCK')]);
+      // После обновления v38 номер ещё не известен, остальная карточка сохранена.
+      await db.customStatement(
+        'UPDATE saved_locations SET gis_unique_number = NULL WHERE backend_id=3',
+      );
+      await repo.fillMissingRegistryNumbers([
+        _house(3, 'ZHD'),
+        _house(4, 'MKD'),
+        SavedLocationResponse.fromJson({
+          ..._house(2, 'MKD').toJson(),
+          'gis_unique_number': 'другое значение',
+        }),
+      ]);
+      final saved = await repo.watchAllLocations().first;
+      expect(
+        saved.map(houseRegistryLabel),
+        unorderedEquals([
+          'ИЖС · ГИС № 05-00002',
+          'Дом блокированной застройки · ГИС № 05-00003',
+        ]),
+      );
+      final entries = await offline.locationResponse({
+        'q': '05-00003',
+        'off_balance': 'all',
+        'directory': 'true',
+      });
+      expect((entries as List).single['gis_unique_number'], '05-00003');
+      final detail = await offline.locationResponse(const {}, id: 3);
+      expect(detail['gis_house_kind'], 'BLOCK');
+      expect(detail['gis_unique_number'], '05-00003');
+      expect(detail['additional_data']['building_height_m'], 5);
+    },
+  );
+
+  testWidgets('Карточка показывает полный тип и номер ГИС на узком экране', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 680);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: HouseInfoCard(location: _house(3, 'BLOCK')),
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.text('Дом блокированной застройки · ГИС № 05-00003'),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+}

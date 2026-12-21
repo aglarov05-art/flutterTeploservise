@@ -1481,7 +1481,9 @@ class SyncRepository {
         longitude: Value(center.longitude),
         additionalDataJson: data,
         floors: Value(floors ?? row.floors),
-        gisHouseKind: Value(houseKind ?? row.gisHouseKind),
+        gisHouseKind: Value(offlineUpdate?.containsKey('gis_house_kind') == true
+            ? offlineUpdate!['gis_house_kind'] as String?
+            : houseKind ?? row.gisHouseKind),
         updatedAt: Value(version ?? row.updatedAt),
       ));
     } else {
@@ -1802,6 +1804,32 @@ class SyncRepository {
     });
   }
 
+  /// До v39 в кеше не было номеров ГИС. Берём их из уже открытой
+  /// страницы, не сбрасывая курсор изменений и не трогая другие поля.
+  Future<void> fillMissingRegistryNumbers(List<SavedLocationResponse> rows) async {
+    _ensureActive();
+    final numbers = <int, String>{
+      for (final house in rows)
+        if (house.id > 0 && house.gisUniqueNumber?.trim().isNotEmpty == true)
+          house.id: house.gisUniqueNumber!,
+    };
+    if (numbers.isEmpty) return;
+    final table = _db.savedLocations;
+    final missing = await (_db.selectOnly(table)
+      ..addColumns([table.backendId])
+      ..where(table.backendId.isIn(numbers.keys) &
+          table.gisUniqueNumber.isNull() & table.isStub.equals(false))).get();
+    if (missing.isEmpty) return;
+    _ensureActive();
+    await _db.batch((batch) {
+      for (final row in missing) {
+        final id = row.read(table.backendId)!;
+        batch.update(table, SavedLocationsCompanion(gisUniqueNumber: Value(numbers[id])),
+            where: (t) => t.backendId.equals(id) & t.gisUniqueNumber.isNull());
+      }
+    });
+  }
+
   Future<void> _writeLocationRows(List<SavedLocationResponse> locations, Set<int> dirty) async {
     if (dirty.isNotEmpty) {
       locations = locations.where((loc) => !dirty.contains(loc.id)).toList();
@@ -1880,6 +1908,7 @@ class SyncRepository {
           offBalanceManual: Value(loc.offBalanceManual ?? false),
           offBalanceSince: Value(loc.offBalanceSince),
           gisHouseKind: Value(loc.gisHouseKind),
+          gisUniqueNumber: Value(loc.gisUniqueNumber),
           additionalDataJson: Value(
             loc.additionalData != null && loc.additionalData!.isNotEmpty
                 ? jsonEncode(loc.additionalData)
@@ -3016,6 +3045,7 @@ class SyncRepository {
       offBalanceManual: loc.offBalanceManual,
       offBalanceSince: balance.since,
       gisHouseKind: loc.gisHouseKind,
+      gisUniqueNumber: loc.gisUniqueNumber,
       additionalData: () {
         final rawJson = loc.additionalDataJson;
         if (rawJson == null || rawJson.isEmpty) return null;

@@ -25,6 +25,7 @@ import '../models/user_role.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'package:intl/intl.dart';
 import '../utils/directory_search.dart';
+import '../models/location_models.dart';
 
 class IncidentFormScreen extends ConsumerStatefulWidget {
   final IncidentResponse? initialIncident;
@@ -2217,6 +2218,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                             .trim()
                                         : '';
                                     final subParts = <String>[
+                                      houseRegistryLabel(house),
                                       if (bhAddr.isNotEmpty) 'Котельная: $bhAddr',
                                       if (mc.isNotEmpty) 'УК: $mc',
                                     ];

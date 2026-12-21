@@ -941,6 +941,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                           name,
                           style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
                         ),
+                        Text(houseRegistryText(h['gis_house_kind'], h['gis_unique_number']),
+                            style: Theme.of(ctx).textTheme.bodySmall),
                         const SizedBox(height: 4),
                         Wrap(
                           spacing: 6,

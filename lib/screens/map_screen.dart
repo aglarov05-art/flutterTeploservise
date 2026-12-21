@@ -1814,7 +1814,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         : null;
     final resolvedKind = existingHouse != null
         ? resolveHouseBuildingKind(existingHouse)
-        : HouseBuildingKind.mkd;
+        : HouseBuildingKind.unknown;
     final preloadedHeight = existingHouse != null
         ? (existingHouse.additionalData?[kBoilerBuildingHeightMKey] != null
             ? parseBoilerBuildingHeightM(existingHouse.additionalData, maxHeightM: 75)
@@ -1866,16 +1866,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return;
       }
 
+      final clearKind = houseKind == HouseBuildingKind.unknown &&
+          resolveHouseBuildingKind(existing) != HouseBuildingKind.unknown;
       final mergedAdditional = <String, dynamic>{
         if (existing.additionalData != null) ...existing.additionalData!,
         kBoilerBuildingPolygonKey: serializedPoly,
         kBoilerBuildingHeightMKey: heightM,
-        kHouseBuildingKindKey: houseKind.additionalDataKey,
+        if (houseKind.gisCode != null) kHouseBuildingKindKey: houseKind.additionalDataKey,
         'building_footprint_source': 'manual',
         'building_footprint_checked': true,
       };
 
+      if (clearKind) mergedAdditional.remove(kHouseBuildingKindKey);
       final update = SavedLocationUpdate(
+        clearHouseKind: clearKind,
         name: existing.name,
         latitude: centroid.latitude,
         longitude: centroid.longitude,
@@ -1995,7 +1999,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final initialAdditional = <String, dynamic>{
       kBoilerBuildingPolygonKey: serializedPoly,
       kBoilerBuildingHeightMKey: heightM,
-      kHouseBuildingKindKey: houseKind.additionalDataKey,
+      if (houseKind.gisCode != null) kHouseBuildingKindKey: houseKind.additionalDataKey,
       'building_footprint_source': 'manual',
       'building_footprint_checked': true,
     };
@@ -2017,7 +2021,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           SnackBar(
             content: Text(result.isOffBalanceFor(isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly)
                 ? '3D-дом добавлен в «Снятые с баланса»'
-                : '3D-дом (${houseKind.label}) добавлен на карту'),
+                : '3D-дом (${resolveHouseBuildingKind(result).label}) добавлен на карту'),
             backgroundColor: AppTheme.green(context),
           ),
         );
@@ -5930,6 +5934,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   Widget _buildHouseCallout(MapDataState data) {
     final loc = _tappedItem as SavedLocationResponse;
+    final kind = resolveHouseBuildingKind(loc);
+    final kindColor = kind == HouseBuildingKind.privateHouse
+        ? const Color(0xFFD97706)
+        : const Color(0xFF059669);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     
     final linkedBH = (hasRso && loc.boilerHouseId != null)
@@ -6013,6 +6021,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          _buildCalloutRow(Icons.home_outlined, houseRegistryLabel(loc)),
+                          const SizedBox(height: 4),
                           if (accountsCount > 0) ...[
                             _buildCalloutRow(Icons.receipt_long_rounded, 'Лицевых счетов: $accountsCount'),
                             const SizedBox(height: 4),
@@ -6108,46 +6118,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                                     decoration: BoxDecoration(
-                                      color: (resolveHouseBuildingKind(loc) ==
-                                                  HouseBuildingKind.privateHouse
-                                              ? const Color(0xFFD97706)
-                                              : const Color(0xFF059669))
-                                          .withValues(alpha: 0.14),
+                                      color: kindColor.withValues(alpha: 0.14),
                                       borderRadius: BorderRadius.circular(10),
-                                      border: Border.all(
-                                        color: (resolveHouseBuildingKind(loc) ==
-                                                    HouseBuildingKind.privateHouse
-                                                ? const Color(0xFFD97706)
-                                                : const Color(0xFF059669))
-                                            .withValues(alpha: 0.35),
-                                      ),
+                                      border: Border.all(color: kindColor.withValues(alpha: 0.35)),
                                     ),
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
-                                          resolveHouseBuildingKind(loc) ==
-                                                  HouseBuildingKind.privateHouse
-                                              ? Icons.cottage_rounded
-                                              : Icons.apartment_rounded,
-                                          size: 14,
-                                          color: resolveHouseBuildingKind(loc) ==
-                                                  HouseBuildingKind.privateHouse
-                                              ? const Color(0xFFD97706)
-                                              : const Color(0xFF059669),
-                                        ),
+                                        Icon(Icons.view_in_ar_rounded, size: 14, color: kindColor),
                                         const SizedBox(width: 5),
-                                        Text(
-                                          '3D · ${resolveHouseBuildingKind(loc).label}',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w700,
-                                            color: resolveHouseBuildingKind(loc) ==
-                                                    HouseBuildingKind.privateHouse
-                                                ? const Color(0xFFD97706)
-                                                : const Color(0xFF059669),
-                                          ),
-                                        ),
+                                        Text('3D-контур', style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: kindColor,
+                                        )),
                                       ],
                                     ),
                                   ),
@@ -7271,6 +7255,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                               height: 1.2,
                             ),
                           ),
+                          const SizedBox(height: 4),
+                          Text(houseRegistryLabel(loc), style: TextStyle(
+                            color: onSurface.withValues(alpha: 0.72),
+                            fontSize: 12,
+                          )),
                           if (hasIncident) ...[
                             const SizedBox(height: 5),
                             IosStatusPill(

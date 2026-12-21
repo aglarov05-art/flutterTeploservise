@@ -1174,11 +1174,10 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                 color: AppTheme.accent(dlgCtx),
                                 size: 28,
                               ),
-                              subtitle:
-                                  l['address'] != null &&
-                                      l['address'] != l['name']
-                                  ? Text(l['address'].toString())
-                                  : null,
+                              subtitle: switch (directoryHouseSubtitle(l)) {
+                                final String text => Text(text),
+                                _ => null,
+                              },
                               title: Text(
                                 l['name'] ?? 'ID: ${l['id']}',
                                 style: const TextStyle(fontSize: 14),

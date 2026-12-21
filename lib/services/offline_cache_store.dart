@@ -982,7 +982,7 @@ class OfflineCacheStore {
       text,
       address: 'h.name',
       extra: numeric ? const [] : const ['h.management_company_name'],
-      identifiers: identifier ? const ['h.cadastral_number', 'h.fias_house_guid'] : const [],
+      identifiers: identifier ? const ['h.cadastral_number', 'h.fias_house_guid', 'h.gis_unique_number'] : const [],
     );
     if (!identifier) return search;
 
@@ -1002,9 +1002,10 @@ class OfflineCacheStore {
     return (
       whereClause: '(${search.whereClause} OR h.backend_id IN ($accounts))',
       whereArgs: [...search.whereArgs, Variable.withString(pattern)],
-      orderBy: '(h.cadastral_number = ? COLLATE NOCASE OR h.fias_house_guid = ? COLLATE NOCASE) '
+      orderBy: '(h.cadastral_number = ? COLLATE NOCASE OR h.fias_house_guid = ? COLLATE NOCASE '
+          'OR h.gis_unique_number = ? COLLATE NOCASE) '
           'IS TRUE DESC, ${search.orderBy}',
-      orderArgs: [Variable.withString(text), Variable.withString(text), ...search.orderArgs],
+      orderArgs: [for (var i = 0; i < 3; i++) Variable.withString(text), ...search.orderArgs],
     );
   }
 
@@ -1091,7 +1092,7 @@ class OfflineCacheStore {
     final rank = search.orderBy == 'NULL' ? '' : '${search.orderBy}, ';
     if (query['directory'] == 'true') {
       final rows = await _db.customSelect(
-        'SELECT backend_id AS id, name, boiler_house_id, fias_house_guid, accounts AS accounts_count '
+        'SELECT backend_id AS id, name, boiler_house_id, fias_house_guid, gis_house_kind, gis_unique_number, accounts AS accounts_count '
         '$clauses ORDER BY ${rank}backend_id LIMIT ? OFFSET ?',
         variables: [...args, ...search.orderArgs, Variable.withInt(limit), Variable.withInt(skip)],
       ).get();
@@ -1175,6 +1176,9 @@ class OfflineCacheStore {
         'provides_heating': loc.providesHeating,
         'provides_hot_water': loc.providesHotWater,
         'tariff': loc.tariff,
+        'gis_house_kind': loc.gisHouseKind,
+        'gis_unique_number': loc.gisUniqueNumber,
+        if (loc.additionalDataJson != null) 'additional_data': _decode(loc.additionalDataJson!),
         'fias_house_guid': loc.fiasHouseGuid,
         'fias_a_o_guid': loc.fiasAOGuid,
         'fias_ao_guid': loc.fiasAOGuid,

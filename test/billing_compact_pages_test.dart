@@ -434,6 +434,24 @@ void main() {
     });
   }
 
+  testWidgets('Помещение без платёжных реквизитов видно по номеру ГИС', (t) async {
+    routes['/accounts/'] = (_) => [
+      for (final id in [42, 43])
+        {
+          'id': id,
+          'account_number': id == 42 ? 'ACC-42' : null,
+          'address': 'Улица Длинная, 42, кв. 8',
+          'gis_premises_number': '8',
+          'gis_premise_unique_number': '05-001-$id',
+        },
+    ];
+    await start(t, const AccountsListScreen());
+    for (final id in [42, 43]) {
+      expect(find.text('ГИС № помещения 05-001-$id'), findsOneWidget);
+    }
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Лицевые счета — дозагрузка и массовый выбор всех 10001 строк', (
     t,
   ) async {

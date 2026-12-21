@@ -24,6 +24,7 @@ import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
 import '../widgets/review_common_widgets.dart';
 import '../utils/directory_search.dart';
+import '../models/location_models.dart';
 
 /// Возвращает список информационных QR-кодов для конкретного Л/С в пакетном предпросмотре.
 ///
@@ -1706,7 +1707,11 @@ class _HousePickerSheetState extends State<_HousePickerSheet> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                loc['address']?.toString() ?? '',
+                                [
+                                  loc['address']?.toString() ?? '',
+                                  if (loc.containsKey('gis_house_kind') || loc['gis_unique_number'] != null)
+                                    houseRegistryText(loc['gis_house_kind'], loc['gis_unique_number']),
+                                ].join('\n'),
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,

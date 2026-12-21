@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
 import 'ios_ui.dart';
+import '../models/location_models.dart';
 
 const documentHousePath = '/payment-documents/locations';
 const reportHousePath = '/payment-documents/reports/filters';
@@ -242,11 +243,14 @@ class _DocumentHouseSheetState extends State<_DocumentHouseSheet> {
                       .whereType<String>()
                       .where((text) => text.trim().isNotEmpty)
                       .join(' · ');
+                  final details = [
+                    if (row['gis_unique_number'] != null || row.containsKey('gis_house_kind'))
+                      houseRegistryText(row['gis_house_kind'], row['gis_unique_number']),
+                    if (row['docs_count'] != null) '${row['docs_count']} документов',
+                  ];
                   return ListTile(
                     title: Text(label.isEmpty ? 'Дом №${row['id']}' : label),
-                    subtitle: row['docs_count'] == null
-                        ? null
-                        : Text('${row['docs_count']} документов'),
+                    subtitle: details.isEmpty ? null : Text(details.join(' · ')),
                     trailing: widget.selectedId == row['id']
                         ? const Icon(Icons.check)
                         : null,

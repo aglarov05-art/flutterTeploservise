@@ -276,6 +276,17 @@ class HouseInfoCard extends StatelessWidget {
 
                 const SizedBox(height: 14),
 
+                Text(
+                  houseRegistryLabel(location),
+                  semanticsLabel: 'Тип дома. ${houseRegistryLabel(location)}',
+                  style: TextStyle(
+                    color: cs.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                  ),
+                ),
+                const SizedBox(height: 12),
+
                 // Сетка характеристик (2–3 колонки адаптивно)
                 LayoutBuilder(
                   builder: (ctx, constraints) {

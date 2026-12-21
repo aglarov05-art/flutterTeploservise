@@ -21,7 +21,7 @@ extension DirectorySearch on AddressSearchQuery {
   double houseScore(SavedLocationResponse house) => score(
     house.name,
     extra: [house.managementCompanyName],
-    identifiers: [house.cadastralNumber, house.fiasHouseGuid],
+    identifiers: [house.cadastralNumber, house.fiasHouseGuid, house.gisUniqueNumber],
   );
 
   List<SavedLocationResponse> houses(
@@ -31,7 +31,7 @@ extension DirectorySearch on AddressSearchQuery {
     rows,
     (h) => h.name,
     extra: (h) => [h.managementCompanyName, boilers?[h.boilerHouseId]],
-    identifiers: (h) => [h.cadastralNumber, h.fiasHouseGuid],
+    identifiers: (h) => [h.cadastralNumber, h.fiasHouseGuid, h.gisUniqueNumber],
   );
 
   List<DirectoryRow> houseRows(
@@ -48,6 +48,7 @@ extension DirectorySearch on AddressSearchQuery {
     identifiers: (h) => [
       h['cadastral_number']?.toString(),
       h['fias_house_guid']?.toString(),
+      h['gis_unique_number']?.toString(),
     ],
   );
 
@@ -74,5 +75,6 @@ extension DirectorySearch on AddressSearchQuery {
     row['jku_identifier']?.toString(),
     row['gis_els']?.toString(),
     row['gis_premises_number']?.toString(),
+    row['gis_premise_unique_number']?.toString(),
   ];
 }

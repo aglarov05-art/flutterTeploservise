@@ -691,6 +691,7 @@ abstract final class OfflineResolverDomains {
         r"json_extract(a.body, '$.jku_identifier')",
         r"json_extract(a.body, '$.gis_els')",
         r"json_extract(a.body, '$.gis_premises_number')",
+        r"json_extract(a.body, '$.gis_premise_unique_number')",
         r"json_extract(a.body, '$.phone')",
       ],
       identifierMinLength: 1,

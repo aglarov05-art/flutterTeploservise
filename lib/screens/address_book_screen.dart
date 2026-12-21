@@ -634,6 +634,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   Future<void> _bulkFill() async {
     const yesNo = ['Да', 'Нет'];
     final fields = <BulkField>[
+      BulkField('gis_house_kind', 'Тип дома', options: [
+        for (final kind in HouseBuildingKind.values)
+          if (kind.gisCode != null) kind.label,
+      ]),
       BulkField('gis_state', 'Состояние', options: gisStates,
           help: 'Лист «Характеристики МКД», обязательно для УО'),
       BulkField('gis_lifecycle_stage', 'Стадия жизненного цикла',
@@ -673,6 +677,11 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       count: _selectedIds.length,
       fields: fields,
       onSubmit: (payload, {required overwrite, required dryRun}) async {
+        final kindLabel = payload['gis_house_kind'];
+        if (kindLabel != null) {
+          payload = {...payload, 'gis_house_kind': HouseBuildingKind.values
+              .firstWhere((kind) => kind.label == kindLabel).gisCode};
+        }
         final response = await ref.read(dioProvider).post(
               '/locations/bulk-update',
               data: {
@@ -954,6 +963,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         ),
         subtitle: Text(
           [
+            houseRegistryLabel(loc),
             'ЛС: $accCount · тарифов: $tarCount',
             if (loc.fiasHouseGuid?.isNotEmpty == true) 'ФИАС: ${loc.fiasHouseGuid}',
           ].join('\n'),

@@ -78,6 +78,7 @@ class SavedLocationResponse {
   final bool? offBalanceManual;
   final String? offBalanceSince;
   final String? gisHouseKind;
+  final String? gisUniqueNumber;
   final Map<String, dynamic>? additionalData;
   final String createdAt;
   final String? updatedAt;
@@ -130,6 +131,7 @@ class SavedLocationResponse {
     this.offBalanceManual,
     this.offBalanceSince,
     this.gisHouseKind,
+    this.gisUniqueNumber,
     this.additionalData,
     required this.createdAt,
     this.updatedAt,
@@ -295,7 +297,13 @@ class SavedLocationUpdate {
   final String? gisHouseKind;
   final Map<String, dynamic>? additionalData;
 
+  // В частичном PUT отсутствие ключа сохраняет прежний тип. Явный null
+  // передаём только при сбросе, в том числе при отправке отложенной правки.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  bool clearHouseKind;
+
   SavedLocationUpdate({
+    this.clearHouseKind = false,
     this.name,
     this.latitude,
     this.longitude,
@@ -338,8 +346,14 @@ class SavedLocationUpdate {
     this.additionalData,
   });
 
-  factory SavedLocationUpdate.fromJson(Map<String, dynamic> json) => _$SavedLocationUpdateFromJson(json);
-  Map<String, dynamic> toJson() => _$SavedLocationUpdateToJson(this);
+  factory SavedLocationUpdate.fromJson(Map<String, dynamic> json) =>
+      _$SavedLocationUpdateFromJson(json)
+        ..clearHouseKind = json.containsKey('gis_house_kind') && json['gis_house_kind'] == null;
+  Map<String, dynamic> toJson() {
+    final json = _$SavedLocationUpdateToJson(this);
+    if (clearHouseKind && gisHouseKind == null) json['gis_house_kind'] = null;
+    return json;
+  }
 }
 
 @JsonSerializable(fieldRename: FieldRename.snake)
@@ -380,6 +394,7 @@ class AccountResponse {
   final int? residentsCount;
   final String? gisPremisesType;
   final String? gisPremisesNumber;
+  final String? gisPremiseUniqueNumber;
   final String? gisRoomNumber;
   final double? gisPaymentShare;
   // Листы «Жилые помещения» и «Нежилые помещения» шаблона МКД.
@@ -436,6 +451,7 @@ class AccountResponse {
     this.residentsCount,
     this.gisPremisesType,
     this.gisPremisesNumber,
+    this.gisPremiseUniqueNumber,
     this.gisRoomNumber,
     this.gisPaymentShare,
     this.gisPremisesCharacteristic,
@@ -623,58 +639,42 @@ class AccountUpdate {
       };
 }
 
-/// Архитектурный тип 3D-дома на карте: многоквартирный (МКД) или частный дом (ИЖС/ЖД).
+/// Тип объекта в реестре. Высота, число квартир и старое оформление
+/// 3D-контура не определяют, относится ли дом к ИЖС.
 enum HouseBuildingKind {
   mkd('МКД', 'mkd', 'MKD'),
-  privateHouse('Частный дом', 'private', 'ZHD');
+  privateHouse('ИЖС', 'private', 'ZHD'),
+  block('Дом блокированной застройки', 'block', 'BLOCK'),
+  unknown('Не определён', 'unknown', null);
 
   final String label;
   final String additionalDataKey;
-  final String gisCode;
+  final String? gisCode;
   const HouseBuildingKind(this.label, this.additionalDataKey, this.gisCode);
+
+  static HouseBuildingKind fromGis(Object? code) =>
+      switch (code?.toString().trim().toUpperCase()) {
+        'MKD' => mkd,
+        'ZHD' => privateHouse,
+        'BLOCK' => block,
+        _ => unknown,
+      };
 }
 
-/// Ключ типа 3D-здания в `SavedLocationResponse.additionalData`.
+/// Ключ оформления 3D-контура, совместимый с прежними версиями клиента.
 const String kHouseBuildingKindKey = 'building_kind';
 
-/// Определяет тип дома (МКД или частный дом) для 3D-визуализации на карте.
-HouseBuildingKind resolveHouseBuildingKind(SavedLocationResponse loc) {
-  final rawKind = loc.additionalData?[kHouseBuildingKindKey]?.toString().trim().toLowerCase();
-  if (rawKind == 'private' || rawKind == 'zhd' || rawKind == 'house' || rawKind == 'individual') {
-    return HouseBuildingKind.privateHouse;
-  }
-  if (rawKind == 'mkd' || rawKind == 'apartments') {
-    return HouseBuildingKind.mkd;
-  }
+HouseBuildingKind resolveHouseBuildingKind(SavedLocationResponse loc) =>
+    HouseBuildingKind.fromGis(loc.gisHouseKind);
 
-  final gisKind = loc.gisHouseKind?.trim().toUpperCase();
-  if (gisKind == 'ZHD') return HouseBuildingKind.privateHouse;
-  if (gisKind == 'MKD') return HouseBuildingKind.mkd;
+/// В одном адресе могут быть разные объекты реестра.
+String houseRegistryLabel(SavedLocationResponse house) =>
+    houseRegistryText(house.gisHouseKind, house.gisUniqueNumber);
 
-  final floors = loc.floors;
-  final rooms = loc.rooms;
-  final entrances = loc.entrancesCount;
-  if ((floors != null && floors >= 3) ||
-      (rooms != null && rooms >= 3) ||
-      (entrances != null && entrances >= 2)) {
-    return HouseBuildingKind.mkd;
-  }
-  if (floors != null &&
-      floors >= 1 &&
-      floors <= 2 &&
-      (rooms == null || rooms <= 2) &&
-      (entrances == null || entrances <= 1)) {
-    return HouseBuildingKind.privateHouse;
-  }
-
-  final lowerName = loc.name.toLowerCase();
-  if (lowerName.contains('частн') ||
-      lowerName.contains('ижс') ||
-      lowerName.contains('коттедж')) {
-    return HouseBuildingKind.privateHouse;
-  }
-
-  return HouseBuildingKind.mkd;
+String houseRegistryText(Object? kind, Object? uniqueNumber) {
+  final label = HouseBuildingKind.fromGis(kind).label;
+  final number = uniqueNumber?.toString().trim() ?? '';
+  return number.isEmpty ? label : '$label · ГИС № $number';
 }
 
 /// Рекомендуемая высота 3D-здания дома (м) по этажности и типу (МКД vs частный дом).

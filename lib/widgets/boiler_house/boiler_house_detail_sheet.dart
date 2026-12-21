@@ -321,6 +321,7 @@ class _BoilerHouseDetailSheetState
         ),
         subtitle: Text(
           [
+            houseRegistryLabel(loc),
             if (loc.residentsCount != null && loc.residentsCount! > 0)
               'Жильцов: ${loc.residentsCount}',
             if (inGraph) 'В графе сети',

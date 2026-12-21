@@ -512,8 +512,9 @@ class SavedLocations extends Table {
   BoolColumn get offBalanceManual => boolean().withDefault(const Constant(false))();
   TextColumn get offBalanceSince => text().nullable()();
 
-  // Тип дома (MKD / ZHD) и 3D-контур на карте (building_polygon, building_height_m, building_kind)
+  // Тип дома (MKD / ZHD / BLOCK) и 3D-контур на карте (building_polygon, building_height_m, building_kind)
   TextColumn get gisHouseKind => text().nullable()();
+  TextColumn get gisUniqueNumber => text().nullable()();
   TextColumn get additionalDataJson => text().nullable()();
 
   // Relationships
@@ -1029,7 +1030,8 @@ class AppDatabase extends _$AppDatabase {
   // 36: привязка ЛС и снимок досудебного уведомления в ответе ГИС ЖКХ.
   // 37: редактирование комментариев чата (updated_at) и дефолт gis_answer_mark_done=true.
   // 38: отметка ГИС «Ответ не требуется». Остальные данные и очереди сохраняются.
-  int get schemaVersion => 38;
+  // 39: номер дома из реестра ГИС, отдельно от кода адреса ФИАС.
+  int get schemaVersion => 39;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

@@ -8,6 +8,7 @@ import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
 import 'paged_house_list.dart';
+import '../models/location_models.dart';
 
 /// The map can contain only geocoded houses. The incident picker must
 /// still allow selecting houses without coordinates, including in bulk.
@@ -109,6 +110,7 @@ class _PagedIncidentHousesState extends ConsumerState<PagedIncidentHouses> {
                   query: _query,
                   itemBuilder: (_, house) {
                     final details = [
+                      houseRegistryLabel(house),
                       if (widget.boilerHouseId == null)
                         ?widget.boilerAddresses[house.boilerHouseId],
                       ?house.managementCompanyName,
@@ -116,9 +118,7 @@ class _PagedIncidentHousesState extends ConsumerState<PagedIncidentHouses> {
                     ];
                     return SwitchListTile.adaptive(
                       title: Text(house.name),
-                      subtitle: details.isEmpty
-                          ? null
-                          : Text(details.join(' · ')),
+                      subtitle: Text(details.join(' · ')),
                       value: selected.contains(house.id),
                       onChanged: (_) =>
                           ref.read(form.notifier).toggleHouse(house.id),

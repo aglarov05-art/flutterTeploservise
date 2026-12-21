@@ -36,6 +36,17 @@ Future<List<Map<String, dynamic>>> firstHouseMenuPage(Dio dio, {bool assignedOnl
   return result;
 }
 
+/// Подпись не меняет адрес, который уходит в карточку или документ.
+String? directoryHouseSubtitle(Map row) {
+  final details = [
+    if (row.containsKey('gis_house_kind') || row['gis_unique_number'] != null)
+      houseRegistryText(row['gis_house_kind'], row['gis_unique_number']),
+    if (row['address'] != null && row['address'] != row['name'])
+      row['address'].toString(),
+  ];
+  return details.isEmpty ? null : details.join('\n');
+}
+
 /// Single-house forms need just one row, even in a very large directory.
 Future<Map<String, dynamic>?> pickActiveHouse(BuildContext context) async {
   final house = await showDialog<SavedLocationResponse>(
@@ -47,6 +58,8 @@ Future<Map<String, dynamic>?> pickActiveHouse(BuildContext context) async {
     'name': house.name,
     'address': house.name,
     'accounts_count': house.accountsCount,
+    'gis_house_kind': house.gisHouseKind,
+    'gis_unique_number': house.gisUniqueNumber,
   };
 }
 
@@ -88,7 +101,10 @@ Future<void> showPagedHouseFilter(
                     query: query,
                     itemBuilder: (_, house) => ListTile(
                       title: Text(house.name),
-                      subtitle: house.fiasHouseGuid == null ? null : Text(house.fiasHouseGuid!),
+                      subtitle: Text([
+                        houseRegistryLabel(house),
+                        if (house.fiasHouseGuid != null) house.fiasHouseGuid!,
+                      ].join('\n')),
                       trailing: selectedId == house.id ? const Icon(Icons.check) : null,
                       onTap: () => Navigator.pop(ctx, (house.id, house.name)),
                     ),
@@ -541,6 +557,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                       letterSpacing: -0.15,
                     ),
                   ),
+                  Text(houseRegistryLabel(house),
+                      style: Theme.of(context).textTheme.bodySmall),
                   if (house.fiasHouseGuid?.isNotEmpty == true)
                     Text('ФИАС ${house.fiasHouseGuid}', style: Theme.of(context).textTheme.bodySmall),
                   if (widget.unassignedOnly && house.isOffBalance == true) ...[

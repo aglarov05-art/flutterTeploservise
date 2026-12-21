@@ -11,6 +11,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'whatsapp_broadcast_screen.dart';
 import '../widgets/paged_house_list.dart';
+import '../models/location_models.dart';
 
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
 class AnnouncementEditorScreen extends ConsumerStatefulWidget {
@@ -307,6 +308,7 @@ class _AnnouncementEditorScreenState
                               value: selected.contains(loc.id),
                               dense: true,
                               title: Text(loc.name),
+                              subtitle: Text(houseRegistryLabel(loc)),
                               onChanged: (v) => setSt(() {
                                 if (v == true) {
                                   selected.add(loc.id);
