@@ -13,6 +13,11 @@ import 'realtime_cursor.dart'
 import 'tenant_service.dart';
 
 typedef Frame = Map<String, dynamic>;
+
+/// Keep long-running operations on the normal HTTP connection, even if the
+/// socket negotiated RPC. All of Dio's interceptors still apply.
+const httpOnlyExtraKey = 'http_only';
+
 typedef ApplyChanges =
     Future<void> Function(
       Set<String> scopes, {
@@ -333,7 +338,8 @@ class RealtimeAdapter implements HttpClientAdapter {
     final length = int.tryParse('${headers['content-length']}');
     Future<ResponseBody> http() =>
         _http.fetch(options, requestStream, cancelFuture);
-    if (!_socket.canRoute(uri) ||
+    if (options.extra[httpOnlyExtraKey] == true ||
+        !_socket.canRoute(uri) ||
         !uri.path.startsWith('/api/v1/') ||
         uri.path.startsWith('/api/v1/auth/') ||
         uri.path.contains('/password') ||

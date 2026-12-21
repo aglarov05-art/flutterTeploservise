@@ -7,7 +7,11 @@ import 'package:teploservice_flutter/utils/network_errors.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:teploservice_flutter/services/account_dossier_360_service.dart';
+import 'package:teploservice_flutter/services/gis_service.dart';
 import 'package:teploservice_flutter/services/realtime_transport.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
+import 'package:teploservice_flutter/utils/upload_file.dart';
 
 const _ready = {
   'v': 3,
@@ -34,6 +38,7 @@ Frame _changes({int after = 0, int through = 1}) => {
 
 class _Http implements HttpClientAdapter {
   final requests = <String>[];
+  Map<String, dynamic> Function(RequestOptions)? onRequest;
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
@@ -43,7 +48,7 @@ class _Http implements HttpClientAdapter {
     final bytes = await requestStream?.expand((chunk) => chunk).toList();
     requests.add(utf8.decode(bytes ?? []));
     return ResponseBody.fromString(
-      '{"http":true}',
+      jsonEncode(onRequest?.call(options) ?? {'http': true}),
       200,
       headers: {
         'content-type': ['application/json'],
@@ -281,6 +286,68 @@ void main() {
       expect(http.requests, isEmpty);
     },
   );
+
+  test('GIS journal scan stays on HTTP across socket disconnects', () async {
+    socket.handle(_ready);
+    expect(socket.canRoute(Uri.parse(url)), isTrue);
+    final service = AccountDossier360Service(dio);
+    http.onRequest = (options) {
+      expect(options.path, '/gis/appeals/enrich-accounts');
+      expect(options.method, 'POST');
+      expect(options.data, isNull);
+      expect(options.receiveTimeout, const Duration(minutes: 10));
+      expect(RetryInterceptor.canRetryRequest(options), isFalse);
+      socket.detach();
+      return {'scanned': 5, 'accounts_matched': 4, 'accounts_enriched': 3};
+    };
+    final first = service.enrichAccountsFromGisAppeals();
+    final second = service.enrichAccountsFromGisAppeals();
+    expect((await first).accountsMatched, 4);
+    expect((await second).accountsEnriched, 3);
+    expect(http.requests, ['']);
+    expect(frames.where((f) => f['type'] == 'command'), isEmpty);
+  });
+
+  test('A lost GIS scan result is never replayed or shown as zero', () async {
+    socket.handle(_ready);
+    dio.interceptors.add(RetryInterceptor(dio: dio, delayFn: (_) async {}));
+    dio.options.headers['Idempotency-Key'] = 'client-key';
+    final service = AccountDossier360Service(dio);
+    http.onRequest = (options) => throw DioException.connectionError(
+      requestOptions: options,
+      reason: 'Connection closed',
+    );
+    await expectLater(
+      service.enrichAccountsFromGisAppeals(),
+      throwsA(isA<DioException>()),
+    );
+    expect(http.requests.length, 1);
+    http.onRequest = (_) => {};
+    await expectLater(
+      service.enrichAccountsFromGisAppeals(),
+      throwsFormatException,
+    );
+    expect(http.requests.length, 2);
+  });
+
+  test('GIS appeals ZIP uses multipart HTTP with import timeouts', () async {
+    socket.handle(_ready);
+    http.onRequest = (options) {
+      expect(options.path, '/gis/import/appeals');
+      expect(options.contentType, startsWith('multipart/form-data'));
+      expect(options.sendTimeout, const Duration(minutes: 5));
+      expect(options.receiveTimeout, const Duration(minutes: 10));
+      return {'created': 2};
+    };
+    final result = await GisService(dio).importUploadRaw(
+      'appeals',
+      UploadFile(name: 'gis.zip', bytes: Uint8List.fromList([80, 75])),
+      boilerHouseId: 7,
+    );
+    expect(result['created'], 2);
+    expect(http.requests.single, contains('gis.zip'));
+    expect(frames.where((f) => f['type'] == 'command'), isEmpty);
+  });
 
   test('HTTP fallback preserves exact bytes only before dispatch', () async {
     expect((await dio.get('/accounts/')).data['http'], true);

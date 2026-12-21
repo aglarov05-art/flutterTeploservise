@@ -628,6 +628,10 @@ class GisAppealsEnrichResult {
     required this.fieldsFilled,
   });
 
+  String get summary => scanned == 0
+      ? 'В журнале нет обращений ГИС ЖКХ для разбора. Сначала загрузите обращения из файла.'
+      : 'Проверено обращений: $scanned · привязано к Л/С: $accountsMatched · обновлено Л/С: $accountsEnriched';
+
   factory GisAppealsEnrichResult.fromJson(Map<String, dynamic> json) {
     final rawFields = (json['fields_filled'] as Map?) ?? const {};
     return GisAppealsEnrichResult(

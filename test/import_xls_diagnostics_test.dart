@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -43,7 +44,7 @@ class _DiagAdapter implements HttpClientAdapter {
       await requestStream.drain<void>();
     }
     final fn = _handlers['${options.method.toUpperCase()} ${options.path}'];
-    final payload = fn != null ? fn(options) : <String, dynamic>{};
+    final payload = fn != null ? await fn(options) : <String, dynamic>{};
     return ResponseBody.fromBytes(
       utf8.encode(jsonEncode(payload)),
       200,
@@ -179,6 +180,54 @@ void main() {
       expect(result.xlsDiagnostics!.criticalItems.single.code,
           'BD9_PAYMENT_DATES_WRONG_MONTH');
     });
+  });
+
+  testWidgets('Разбор обращений читает журнал, не загружая выбранный ZIP',
+      (tester) async {
+    tester.view.physicalSize = const Size(970, 1550);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final adapter = _DiagAdapter();
+    _setupBaseHandlers(adapter);
+    const path = '/gis/appeals/enrich-accounts';
+    final response = Completer<Map<String, dynamic>>();
+    adapter.on('POST', path, (_) => response.future);
+    await tester.pumpWidget(_wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.gisExtraTemplates,
+        initialGisExtraKind: 'appeals',
+        lockedSingleScenario: true,
+        initialFiles: [UploadFile(name: 'gis.zip', bytes: Uint8List(2))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('затем нажмите «Применить загрузку»'), findsOneWidget);
+    final scan = find.byKey(const Key('import_center_enrich_appeals_btn'));
+    await tester.ensureVisible(scan);
+    await tester.tap(scan);
+    await tester.pump();
+    expect(find.text('Разбираю обращения из журнала…'), findsOneWidget);
+    expect(find.text('Выполняю загрузку…'), findsNothing);
+    expect(tester.widget<TextButton>(scan).onPressed, isNull);
+    response.complete({'scanned': 0, 'accounts_matched': 0, 'accounts_enriched': 0});
+    await tester.pumpAndSettle();
+    expect(find.textContaining('В журнале нет обращений ГИС ЖКХ'), findsOneWidget);
+    expect(adapter.requests.where((r) => r.method == 'POST').single.path, path);
+
+    adapter.on('POST', path, (options) => throw DioException.connectionError(
+      requestOptions: options,
+      reason: 'WebSocket interrupted',
+      error: StateError('WebSocket disconnected'),
+    ));
+    await tester.tap(scan);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Проверьте журнал и лицевые счета'), findsOneWidget);
+    expect(find.textContaining('В журнале нет обращений ГИС ЖКХ'), findsNothing);
+    expect(find.textContaining('DioException'), findsNothing);
+    expect(find.textContaining('WebSocket'), findsNothing);
+    expect(tester.widget<TextButton>(scan).onPressed, isNotNull);
   });
 
   group('ImportCenterScreen XLS auto-period & diagnostics UI', () {

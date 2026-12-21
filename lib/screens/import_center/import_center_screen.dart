@@ -125,6 +125,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   bool _busy = false;
   bool _busyDryRun = false;
   bool _busyReconcileOnly = false;
+  bool _enrichingAppeals = false;
+  ({String text, bool error})? _appealsStatus;
   final _uploadProgress = ValueNotifier<double>(0);
   String? _error;
   ImportExecutionResult? _result;
@@ -342,6 +344,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   void _invalidatePreview({bool clearOverrides = true}) {
     _result = null;
+    _appealsStatus = null;
     _lastDryRunSignature = null;
     if (clearOverrides) {
       _itemOverrides = const ItemOverrides();
@@ -966,6 +969,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _busyDryRun = dryRun;
       _busyReconcileOnly = reconcileOnly;
       _uploadProgress.value = 0;
+      _appealsStatus = null;
       _error = null;
     });
 
@@ -1917,7 +1921,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   },
                 ),
               ],
-              if (_busy)
+              if (_busy && !_enrichingAppeals)
                 ValueListenableBuilder<double>(
                   valueListenable: _uploadProgress,
                   builder: (context, progress, _) {
@@ -2664,6 +2668,27 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     );
   }
 
+  Future<void> _enrichAppeals() async {
+    if (_busy) return;
+    setState(() {
+      _busy = _enrichingAppeals = true;
+      _appealsStatus = null;
+      _error = null;
+    });
+    try {
+      final result = await ref
+          .read(accountDossier360ServiceProvider)
+          .enrichAccountsFromGisAppeals();
+      if (!mounted) return;
+      _appealsStatus = (text: result.summary, error: false);
+    } catch (e) {
+      if (!mounted) return;
+      _appealsStatus = (text: gisAppealsEnrichError(e), error: true);
+    } finally {
+      if (mounted) setState(() => _busy = _enrichingAppeals = false);
+    }
+  }
+
   Widget _gisExtraKindCard(ColorScheme cs) {
     return IosGlassCard(
       padding: const EdgeInsets.all(14),
@@ -2746,7 +2771,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Если удастся найти лицевой счёт, программа свяжет с ним обращение и дополнит данные в досье. Проверьте адрес и сведения заявителя после загрузки.',
+                    'Чтобы загрузить новые обращения, выберите ZIP и котельную, затем нажмите «Применить загрузку». '
+                    'Кнопка «Разобрать» связывает с лицевыми счетами только обращения, уже сохранённые в журнале.',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: cs.onSurface.withAlpha(185),
@@ -2756,37 +2782,18 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   const SizedBox(height: 6),
                   TextButton.icon(
                     key: const Key('import_center_enrich_appeals_btn'),
-                    onPressed: _busy
-                        ? null
-                        : () async {
-                            setState(() {
-                              _busy = true;
-                              _error = null;
-                            });
-                            try {
-                              final res = await ref
-                                  .read(accountDossier360ServiceProvider)
-                                  .enrichAccountsFromGisAppeals();
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(
-                                    'Проверено обращений: ${res.scanned} · привязано к Л/С: ${res.accountsMatched} · обогащено Л/С: ${res.accountsEnriched}',
-                                  ),
-                                  backgroundColor: AppTheme.green(context),
-                                ),
-                              );
-                            } catch (e) {
-                              if (!mounted) return;
-                              setState(() => _error = e.toString());
-                            } finally {
-                              if (mounted) setState(() => _busy = false);
-                            }
-                          },
-                    icon: const Icon(Icons.auto_fix_high_rounded, size: 16),
-                    label: const Text(
-                      'Разобрать уже загруженные обращения в Л/С',
-                      style: TextStyle(fontSize: 12),
+                    onPressed: _busy ? null : _enrichAppeals,
+                    icon: _enrichingAppeals
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.auto_fix_high_rounded, size: 16),
+                    label: Text(
+                      _enrichingAppeals
+                          ? 'Разбираю обращения из журнала…'
+                          : 'Разобрать уже загруженные обращения в Л/С',
+                      style: const TextStyle(fontSize: 12),
                     ),
                     style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
@@ -2794,6 +2801,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     ),
                   ),
+                  if (_appealsStatus case final status?) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      status.text,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: status.error ? AppTheme.red(context) : cs.onSurface,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -2866,6 +2883,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       );
     }
     final isBundle = _scenario == ImportScenario.gisPortalBundle;
+    final applying = _busy && !_busyDryRun && !_busyReconcileOnly && !_enrichingAppeals;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2898,7 +2916,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               isBundle ? 'gis_transfer_run_btn' : 'import_center_apply_btn',
             ),
             onPressed: _busy ? null : () => _run(dryRun: false),
-            icon: (_busy && !_busyDryRun && !_busyReconcileOnly)
+            icon: applying
                 ? const SizedBox(
                     width: 18,
                     height: 18,
@@ -2913,7 +2931,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         : Icons.cloud_upload_rounded,
                   ),
             label: Text(
-              (_busy && !_busyDryRun && !_busyReconcileOnly)
+              applying
                   ? (isBundle ? 'Переношу и сверяю…' : 'Выполняю загрузку…')
                   : (isBundle
                       ? 'Выполнить перенос и сверку'

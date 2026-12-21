@@ -128,19 +128,18 @@ class _AccountDossier360ScreenState
   }
 
   Future<void> _enrichFromAppeals() async {
+    if (_enriching) return;
     setState(() => _enriching = true);
     try {
       final res = await ref
           .read(accountDossier360ServiceProvider)
           .enrichAccountsFromGisAppeals();
       if (!mounted) return;
-      _toast(
-        'Проверено обращений: ${res.scanned} · привязано к Л/С: ${res.accountsMatched} · обогащено Л/С: ${res.accountsEnriched}',
-      );
-      await _load(silent: true);
+      _toast(res.summary);
+      if (res.scanned > 0) await _load(silent: true);
     } catch (e) {
       if (!mounted) return;
-      _toast(_errMsg(e), error: true);
+      _toast(gisAppealsEnrichError(e), error: true);
     } finally {
       if (mounted) setState(() => _enriching = false);
     }
