@@ -18,7 +18,7 @@ import '../services/sync_worker.dart';
 import '../services/tenant_service.dart';
 import '../models/gis_details_models.dart';
 import '../services/base_api_service.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../services/gis_details_service.dart';
 import '../services/offline_cache_interceptor.dart';
 import '../utils/app_theme.dart';
@@ -43,6 +43,7 @@ import 'announcement_editor_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'gis_contact_transfer_screen.dart';
 import 'payment_documents_screen.dart';
+import '../utils/directory_search.dart';
 
 /// Экран лицевых счетов (по дому или по всей организации) с поиском,
 /// редактированием офлайн и навигацией к платёжным документам.
@@ -276,6 +277,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         '/accounts/',
         queryParameters: {
           'only_gis_candidates': true,
+          if (widget.locationId != null) 'location_id': widget.locationId,
           'skip': rows.length,
           'limit': _pageSize,
         },
@@ -304,7 +306,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   }
 
   Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
-    if (append && (_isLoadingMore || _isLoading || !_hasMore)) return;
+    if (append && (_isLoadingMore || _isLoading || !_hasMore || _serverSearchDebounce?.isActive == true)) return;
     final request = ++_accountsRequest;
     _refreshing = true;
     final query = _searchController.text.trim();
@@ -333,16 +335,23 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
         data = matches;
         pageHasMore = false;
       } else {
+        // Preserve the full selection window for bulk actions. Queries in
+        // a large directory fetch shorter pages as the user refines them.
+        final limit = _largeList && query.isNotEmpty ? 500 : _pageSize;
         final response = await dio.get('/accounts/', queryParameters: {
           if (append) 'skip': _accounts.length,
-          'limit': _pageSize,
+          'limit': limit,
           if (widget.locationId != null) 'location_id': widget.locationId,
           if (_largeList && query.isNotEmpty) 'search': query,
         });
         if (!mounted || request != _accountsRequest) return;
         final rawList = response.data is List ? response.data as List : const [];
-        if (!append && widget.locationId == null && query.isEmpty) {
+        if (!append && (!_largeList || query.isEmpty)) {
+          final firstPage = !_largeList;
           _largeList = rawList.length >= _pageSize;
+          if (firstPage && _largeList && _searchController.text.trim().isNotEmpty) {
+            return _loadAccounts(silent: silent);
+          }
         }
         if (!append && _largeList && _onlyGisCandidates) {
           return _loadAccounts(silent: silent);
@@ -356,10 +365,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
           final deduped =
               page.where((a) => !existingIds.contains(a['id'])).toList();
           data = [..._accounts, ...deduped];
-          pageHasMore = page.length >= _pageSize && deduped.isNotEmpty;
+          pageHasMore = page.length >= limit && deduped.isNotEmpty;
         } else {
           data = page;
-          pageHasMore = page.length >= _pageSize;
+          pageHasMore = page.length >= limit;
         }
         fromCache = response.extra[offlineCacheExtraKey] == true;
         savedAtRaw = response.extra[offlineCacheSavedAtExtraKey]?.toString();
@@ -406,32 +415,30 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
 
   void _filterAccounts({bool triggerServer = true}) {
     final query = _searchController.text.trim().toLowerCase();
-    if (triggerServer && _largeList && !_onlyGisCandidates) {
-      _serverSearchDebounce?.cancel();
-      _serverSearchDebounce = Timer(const Duration(milliseconds: 350), () {
-        if (mounted) _loadAccounts();
-      });
-    }
-    if (query.isEmpty) {
-      setState(() => _filteredAccounts = _accounts);
+    _serverSearchDebounce?.cancel();
+    if (_largeList && !_onlyGisCandidates) {
+      // The server ranks the complete directory. Filtering a single page
+      // again can hide hits matched through the linked house.
+      if (triggerServer) {
+        ++_accountsRequest;
+        _refreshing = true;
+        _serverSearchDebounce = Timer(const Duration(milliseconds: 300), () {
+          if (mounted) _loadAccounts();
+        });
+      }
       return;
     }
-    setState(() {
-      _filteredAccounts = _accounts.where((a) {
-        final accountNum = (a['account_number'] ?? '').toString().toLowerCase();
-        final fio = (a['fio'] ?? '').toString().toLowerCase();
-        final address = (a['address'] ?? '').toString().toLowerCase();
-        final jku = (a['jku_identifier'] ?? '').toString().toLowerCase();
-        // ЕЛС и номер помещения тоже ищутся: по ним оператор сверяется
-        // с выгрузками портала, а раньше поиск их не находил.
-        final els = (a['gis_els'] ?? '').toString().toLowerCase();
-        final premises =
-            (a['gis_premises_number'] ?? '').toString().toLowerCase();
-        return accountNum.contains(query) || fio.contains(query) ||
-               address.contains(query) || jku.contains(query) ||
-               els.contains(query) || premises.contains(query);
-      }).toList();
-    });
+    void apply() {
+      if (!mounted) return;
+      final results = query.isEmpty ? _accounts :
+          AddressSearchQuery(query, identifierMinLength: 1).accounts(_accounts);
+      setState(() => _filteredAccounts = results);
+    }
+    if (triggerServer && query.isNotEmpty && _accounts.length > 500) {
+      _serverSearchDebounce = Timer(const Duration(milliseconds: 220), apply);
+    } else {
+      apply();
+    }
   }
 
   /// Фильтр «что не заполнено» — чем закрывать пробелы перед выгрузкой.
@@ -1887,57 +1894,8 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   }
 
   Future<(int, String)?> _pickLocationForNewAccount() async {
-    try {
-      final houses = await readDirectoryRows(
-        ref.read(dioProvider),
-        '/locations/',
-        isCurrent: () => mounted,
-      );
-      if (!mounted) return null;
-      if (houses.isEmpty) {
-        _toast('Нет доступных домов для создания лицевого счёта', AppTheme.orange(context));
-        return null;
-      }
-      return showModalBottomSheet<(int, String)>(
-        context: context,
-        isScrollControlled: true,
-        builder: (ctx) {
-          return SafeArea(
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.65,
-              child: Column(
-                children: [
-                  IosSheetHeader(
-                    title: 'Выберите дом',
-                    icon: Icons.apartment_rounded,
-                    iconColor: AppTheme.accent(ctx),
-                    onClose: () => Navigator.pop(ctx),
-                  ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: houses.length,
-                      itemBuilder: (_, i) {
-                        final h = houses[i];
-                        final id = h['id'] as int;
-                        final name = h['name']?.toString() ?? 'Дом #$id';
-                        return ListTile(
-                          leading: const Icon(Icons.home_outlined),
-                          title: Text(name),
-                          onTap: () => Navigator.pop(ctx, (id, name)),
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      );
-    } catch (e) {
-      if (mounted) _toast(ErrorMessageMapper.map(e), AppTheme.red(context));
-      return null;
-    }
+    final picked = await pickActiveHouse(context);
+    return picked == null ? null : (picked['id'] as int, picked['name'] as String);
   }
 
   /// Удаление с подтверждением: вместе со счётом уходят его платёжные

@@ -21,6 +21,7 @@ import '../widgets/pulse_assistant_composer.dart';
 import '../widgets/pulse_search/workspace.dart';
 import '../widgets/pulse_house_coordinates.dart';
 import 'reports/report_scope.dart';
+import '../utils/directory_search.dart';
 
 bool _canUpdateAllHouses(PermissionSnapshot rights) =>
     rights.isLoaded &&
@@ -886,9 +887,10 @@ class _ObjectsState extends State<_Objects> {
   String _query = '';
   @override
   Widget build(BuildContext context) {
-    final items = widget.options
-        .where((item) => item.label.toLowerCase().contains(_query))
-        .toList();
+    final items = AddressSearchQuery(_query).ranked(
+      widget.options,
+      (item) => item.label,
+    );
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: FractionallySizedBox(

@@ -20,9 +20,6 @@ Future<Object?> localIncidentReport(
   if (incidents.isEmpty && await store.warmedAt('incidents') == null) {
     return null;
   }
-  final houses = {
-    for (final h in await store.getSavedLocationsAsApiJson()) h['id']: h,
-  };
   final boilers = {
     for (final b in await store.getBoilerHousesAsApiJson())
       b['id']: b['address'],
@@ -31,6 +28,10 @@ Future<Object?> localIncidentReport(
   for (final entry in await db.select(db.affectedHouses).get()) {
     (affected[entry.incidentId] ??= {}).add(entry.savedLocationId);
   }
+  final houseIds = affected.values.expand((ids) => ids).toSet();
+  final houses = {
+    for (final h in await store.getSavedLocationsAsApiJson(ids: houseIds)) h['id']: h,
+  };
   const zone = Duration(hours: 3);
   const day = Duration(days: 1);
   final now = DateTime.now().toUtc().add(zone);

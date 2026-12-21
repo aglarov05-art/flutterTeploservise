@@ -23,6 +23,7 @@ import 'boiler_house/digital_twin/boiler_live_telemetry_banner.dart';
 import 'equipment/incident_equipment_defect_picker.dart';
 import 'incident_type_picker.dart';
 import 'ios_ui.dart';
+import '../utils/directory_search.dart';
 
 class HouseIncidentFormDialog extends ConsumerStatefulWidget {
   final SavedLocationResponse house;
@@ -2109,13 +2110,7 @@ class _HouseIncidentFormDialogState
                 final allSelected = relevantHouses.every(
                   (h) => modalState.affectedHouseIds.contains(h.id),
                 );
-                final q = query.trim().toLowerCase();
-                final filtered = relevantHouses.where((h) {
-                  if (q.isEmpty) return true;
-                  return h.name.toLowerCase().contains(q) ||
-                      (h.managementCompanyName?.toLowerCase().contains(q) ??
-                          false);
-                }).toList();
+                final filtered = AddressSearchQuery(query).houses(relevantHouses);
 
                 return DraggableScrollableSheet(
                   expand: false,

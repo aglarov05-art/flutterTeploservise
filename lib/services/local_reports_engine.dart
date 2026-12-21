@@ -4,6 +4,7 @@ import 'package:drift/drift.dart' show Variable;
 import '../utils/tariff_rates.dart';
 import 'offline_cache_store.dart';
 import 'local_incident_reports.dart';
+import '../utils/directory_search.dart';
 
 part 'local_benefit_summary.dart';
 part 'local_report_queries.dart';
@@ -111,8 +112,27 @@ abstract final class LocalReportsEngine {
           : rows;
     }
     if (path == '${_prefix}filters') {
+      // Only a page of house labels is needed by the picker. Keep all
+      // boilers so a user may select a boiler without expanding its houses.
+      final search = OfflineCacheStore.addressSearchSql(
+        q['q'] ?? '', address: 'h.name', extra: const ['b.name'],
+      );
+      final houses = await store.database.customSelect('''
+        SELECT h.backend_id AS id, h.name, h.boiler_house_id,
+               (${store.houseOffBalanceSql}) AS is_off_balance
+        FROM saved_locations h LEFT JOIN boiler_houses b ON b.backend_id=h.boiler_house_id
+        WHERE h.backend_id <> 0 AND h.is_stub=0 AND ${search.whereClause}
+        ORDER BY ${search.orderBy}, h.name COLLATE NOCASE, h.backend_id LIMIT ? OFFSET ?
+      ''', variables: [
+        ...search.whereArgs, ...search.orderArgs,
+        Variable.withInt(int.tryParse(q['limit'] ?? '') ?? -1),
+        Variable.withInt(math.max(0, _int(q['skip']))),
+      ]).get();
       return <String, dynamic>{
-        'locations': await store.getSavedLocationsAsApiJson(),
+        'locations': [
+          for (final house in houses)
+            <String, dynamic>{...house.data, 'is_off_balance': house.data['is_off_balance'] == 1},
+        ],
         'boiler_houses': [
           for (final b in await store.getBoilerHousesAsApiJson())
             {...b, 'name': b['address']},
@@ -143,9 +163,7 @@ abstract final class LocalReportsEngine {
     if (path == '/archives/summary' || path == '/archives/periods') {
       return _archiveIndex(store, q, type == 'summary');
     }
-    final houses = {
-      for (final h in await store.getSavedLocationsAsApiJson()) h['id']: h,
-    };
+    final houses = <int, _Row>{};
     final accounts = {
       for (final a in await store.getRecords(OfflineCollections.account))
         a['id']: a,
@@ -202,6 +220,23 @@ abstract final class LocalReportsEngine {
             }
           : null,
     );
+    // Offline summaries need only the houses referenced by the source
+    // records. The off-balance report also includes houses with no invoices.
+    final ids = <int>{
+      for (final source in [accounts.values, operations, docs])
+        for (final row in source)
+          if (row['location_id'] case final int id) id,
+    };
+    if (type == 'off_balance') {
+      final off = await store.database.customSelect(
+        'SELECT h.backend_id FROM saved_locations h '
+        'WHERE h.is_stub=0 AND h.backend_id <> 0 AND (${store.houseOffBalanceSql})=1',
+      ).get();
+      ids.addAll(off.map((h) => h.read<int>('backend_id')));
+    }
+    for (final house in await store.getSavedLocationsAsApiJson(ids: ids)) {
+      houses[house['id'] as int] = house;
+    }
     for (final doc in docs) {
       final a = accounts[doc['account_id']];
       doc['location_id'] = a?['location_id'] ?? doc['location_id'];
@@ -230,12 +265,8 @@ abstract final class LocalReportsEngine {
       q['period_to'] ?? q['period_date'] ?? q['period'] ?? latest,
     );
     final from = _date(q['period_from'] ?? q['period_date'] ?? q['period']);
-    final search = (q['search'] ?? '').trim().toLowerCase();
-    bool matches(_Row r) =>
-        search.isEmpty ||
-        '${r['account_number']} ${r['address']} ${r['fio']} ${r['location_name']}'
-            .toLowerCase()
-            .contains(search);
+    final search = AddressSearchQuery(q['search'] ?? '', identifierMinLength: 1);
+    bool matches(_Row r) => search.matchesAccount(r);
     final includeAll =
         type == 'by-period' ||
         type == 'summary' ||
@@ -800,7 +831,7 @@ abstract final class LocalReportsEngine {
         ? q['shift_date'] ??
               _date(DateTime.now().toUtc().add(const Duration(hours: 3)))
         : null;
-    final search = (q['search'] ?? '').toLowerCase();
+    final search = AddressSearchQuery(q['search'] ?? '', identifierMinLength: 1);
     for (final op in operations) {
       final xls = op['channel'] == 'xls_registry';
       if (op['is_undone'] == true ||
@@ -865,10 +896,8 @@ abstract final class LocalReportsEngine {
         'operations_count': 1,
       };
       if (!inScope(row) ||
-          (search.isNotEmpty &&
-              !'${row['fio']} ${row['account_number']} ${row['address']} ${row['cashier']}'
-                  .toLowerCase()
-                  .contains(search))) {
+          (!search.matchesAccount(row) &&
+              !'${row['cashier'] ?? ''}'.toLowerCase().contains(search.text))) {
         continue;
       }
       final key =

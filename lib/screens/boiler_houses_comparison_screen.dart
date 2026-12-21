@@ -27,6 +27,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'boiler_digital_twin_screen.dart';
+import '../utils/directory_search.dart';
 
 class BoilerHousesComparisonScreen extends ConsumerStatefulWidget {
   final List<BoilerHouseComparisonItemModel>? initialItems;
@@ -286,10 +287,9 @@ class _BoilerHousesComparisonScreenState extends ConsumerState<BoilerHousesCompa
 
   List<BoilerHouseComparisonItemModel> get _filteredSorted {
     final q = _query.trim().toLowerCase();
+    final search = AddressSearchQuery(q);
     final filtered = _items.where((it) {
-      if (q.isNotEmpty &&
-          !it.address.toLowerCase().contains(q) &&
-          !(it.siteNumber?.toLowerCase().contains(q) ?? false)) {
+      if (!search.isEmpty && !search.matches(it.address, extra: [it.siteNumber])) {
         return false;
       }
       switch (_filter) {

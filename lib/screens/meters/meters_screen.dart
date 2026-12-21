@@ -35,6 +35,7 @@ import '../../widgets/meters/meter_settings_dialog.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import 'meter_bulk_readings_screen.dart';
 import 'meter_detail_screen.dart';
+import '../../utils/directory_search.dart';
 
 class MetersScreen extends ConsumerStatefulWidget {
   final int initialTab;
@@ -103,6 +104,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
         final onlyMeterEvents = !_refreshing && events.isNotEmpty &&
             events.every((e) => e.entityType == 'meter' && !e.isBulkReload);
         if (onlyMeterEvents && _tabController.index < 2) {
+          final search = AddressSearchQuery(_searchQuery);
           var current = _items;
           var patchedOk = true;
           final ids = current.map((m) => m.id).toSet();
@@ -122,7 +124,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
               ev,
               idOf: (m) => m.id,
               fromJson: (json) => MeterModel.fromJson(json),
-              matchesFilter: _matchesCurrentTabFilter,
+              matchesFilter: (m) => _matchesCurrentTabFilter(m, search),
               sortBy: (a, b) => b.id.compareTo(a.id),
             );
             if (next == null) {
@@ -155,7 +157,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     super.dispose();
   }
 
-  bool _matchesCurrentTabFilter(MeterModel m) {
+  bool _matchesCurrentTabFilter(MeterModel m, AddressSearchQuery search) {
     if (!_includeArchived && !m.isActive) return false;
     if (_filterLocationId != null && m.locationId != _filterLocationId) {
       return false;
@@ -171,7 +173,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       final hay =
           '${m.serialNumber} ${m.brand} ${m.model} ${m.gisMeterNumber ?? ''} ${m.locationName ?? ''}'
               .toLowerCase();
-      if (!hay.contains(needle)) return false;
+      if (!hay.contains(needle) && !search.matches(m.locationName ?? '')) return false;
     }
     return true;
   }
@@ -252,6 +254,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
 
   void _onSearchChanged(String val) {
     _searchDebounce?.cancel();
+    ++_loadSeq;
     _searchDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
       setState(() => _searchQuery = val.trim());

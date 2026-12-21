@@ -3,9 +3,17 @@ import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
 import '../models/location_models.dart' show noBoilerBalanceReason, houseBalance;
+import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import 'offline_blob_store.dart';
 import 'tenant_service.dart';
+
+typedef AddressSearchSql = ({
+  String whereClause,
+  List<Variable> whereArgs,
+  String orderBy,
+  List<Variable> orderArgs,
+});
 
 final offlineCacheStoreProvider = Provider<OfflineCacheStore>((ref) {
   return OfflineCacheStore(
@@ -864,22 +872,140 @@ class OfflineCacheStore {
     return all.first;
   }
 
-  // SQLite NOCASE is ASCII-only. A bound GLOB pattern handles either case
-  // for Cyrillic letters as well, without downloading the whole directory.
-  static String _housePattern(String value) {
-    final out = StringBuffer('*');
-    for (final rune in value.runes) {
-      final letter = String.fromCharCode(rune);
-      final lower = letter.toLowerCase(), upper = letter.toUpperCase();
-      if (lower != upper) {
-        out.write('[$lower$upper]');
-      } else if ('[*?'.contains(letter)) {
-        out.write('[$letter]');
-      } else {
-        out.write(letter);
+  /// SQL fragments for a bound search. Only column expressions from the
+  /// caller enter SQL. User text and the compiled patterns are parameters.
+  /// Drift registers the same Dart RegExp implementation in both the
+  /// background native connection and the web worker.
+  static AddressSearchSql addressSearchSql(
+    String query, {
+    required String address,
+    Iterable<String> extra = const [],
+    Iterable<String> identifiers = const [],
+    int identifierMinLength = 5,
+  }) {
+    final search = AddressSearchQuery(query, identifierMinLength: identifierMinLength);
+    if (search.isEmpty) {
+      return (whereClause: '1', whereArgs: [], orderBy: 'NULL', orderArgs: []);
+    }
+    final whereArgs = <Variable>[], orderArgs = <Variable>[];
+    final fields = [address, ...extra];
+    String glob(String field, List<String> patterns, {bool precise = false}) {
+      final tests = <String>[];
+      const boundary = '[^а-яА-ЯёЁa-zA-Z]';
+      for (final pattern in patterns) {
+        if (precise) {
+          tests.add("(' ' || $field || ' ') GLOB ?");
+          orderArgs.add(Variable.withString('*$boundary$pattern$boundary*'));
+        } else {
+          tests.add('$field GLOB ?');
+          whereArgs.add(Variable.withString('*$pattern*'));
+        }
+      }
+      return '(${tests.join(' OR ')})';
+    }
+
+    // Fail fast before calling the regex function. A plain number check
+    // cannot replace the subsequent role/boundary test (2 vs 12, 20, кв.2).
+    final filters = <String>[];
+    final penalties = <String>[];
+    for (final term in search.terms) {
+      final tests = <String>[];
+      for (final field in term.addressOnly ? [address] : fields) {
+        if (term.accepts.pattern.isEmpty) break; // rank-only preference
+        final parts = <String>['$field IS NOT NULL'];
+        if (term.requiredDigits != null) {
+          parts.add('instr($field, ?) > 0');
+          whereArgs.add(Variable.withString(term.requiredDigits!));
+          if (term.requiredDigits!.length <= 2) {
+            parts.add("(' ' || $field || ' ') GLOB ?");
+            whereArgs.add(Variable.withString('*[^1-9]${term.requiredDigits}[^0-9]*'));
+          }
+        }
+        if (term.wordGlobs.isEmpty) {
+          parts.add('regexp_moor_ffi(?, $field, 2)');
+          whereArgs.add(Variable.withString(term.accepts.pattern));
+        } else {
+          final direct = glob(field, term.wordGlobs);
+          if (term.typoGlobs.isEmpty) {
+            parts.add(direct);
+          } else {
+            final possibleTypo = glob(field, term.typoGlobs);
+            parts.add('($direct OR ($possibleTypo AND regexp_moor_ffi(?, $field, 2)))');
+            whereArgs.add(Variable.withString(term.accepts.pattern));
+          }
+        }
+        tests.add('(${parts.join(' AND ')})');
+      }
+      if (tests.isNotEmpty) filters.add('(${tests.join(' OR ')})');
+      final precise = term.precise;
+      if (precise != null) {
+        final direct = term.wordGlobs.isNotEmpty
+            ? glob(address, term.wordGlobs, precise: true)
+            : 'regexp_moor_ffi(?, $address, 2)';
+        penalties.add('CASE WHEN $direct THEN 0 ELSE ${term.penalty} END');
+        if (term.wordGlobs.isEmpty) orderArgs.add(Variable.withString(precise.pattern));
       }
     }
-    return (out..write('*')).toString();
+    final alternatives = ['(${filters.join(' AND ')})'];
+    for (final column in identifiers) {
+      if (_nonAscii.hasMatch(search.text)) {
+        final literal = RegExp.escape(search.text);
+        alternatives.add('regexp_moor_ffi(?, CAST($column AS TEXT), 2)');
+        whereArgs.add(Variable.withString(search.partialIdentifier ? literal : '^$literal\$'));
+      } else if (search.partialIdentifier) {
+        final escaped = search.text.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_');
+        alternatives.add("$column LIKE ? ESCAPE '!'");
+        whereArgs.add(Variable.withString('%$escaped%'));
+      } else {
+        alternatives.add('$column = ? COLLATE NOCASE');
+        whereArgs.add(Variable.withString(search.text));
+      }
+    }
+    return (
+      whereClause: '(${alternatives.join(' OR ')})',
+      whereArgs: whereArgs,
+      orderBy: penalties.isEmpty ? 'NULL' : '(${penalties.join(' + ')}) ASC',
+      orderArgs: orderArgs,
+    );
+  }
+
+  static final _nonAscii = RegExp(r'[^\x00-\x7f]');
+  static final _identifierChars = RegExp(r'^[a-zа-яё0-9:./-]+$');
+  static final _digits = RegExp(r'^\d+$');
+
+  static AddressSearchSql _houseSearch(String query) {
+    final text = query.trim().toLowerCase();
+    final numeric = _digits.hasMatch(text);
+    final identifier = _identifierChars.hasMatch(text) &&
+        (RegExp(r'[0-9:/-]').hasMatch(text) || RegExp(r'^[a-f]{5,}$').hasMatch(text));
+    final search = addressSearchSql(
+      text,
+      address: 'h.name',
+      extra: numeric ? const [] : const ['h.management_company_name'],
+      identifiers: identifier ? const ['h.cadastral_number', 'h.fias_house_guid'] : const [],
+    );
+    if (!identifier) return search;
+
+    // This subquery is independent of h. SQLite reads cached accounts once
+    // for the query, not once per house. Short account numbers must be exact.
+    final partial = text.length >= 3;
+    const account = r"CAST(json_extract(body, '$.account_number') AS TEXT)";
+    final nonAscii = _nonAscii.hasMatch(text);
+    final match = nonAscii
+        ? 'regexp_moor_ffi(?, $account, 2)'
+        : partial ? '$account LIKE ?' : '$account = ? COLLATE NOCASE';
+    final pattern = nonAscii
+        ? (partial ? RegExp.escape(text) : '^${RegExp.escape(text)}\$')
+        : partial ? '%$text%' : text;
+    final accounts = "SELECT parent_id FROM cached_records WHERE collection='account' "
+        'AND parent_id IS NOT NULL AND $match';
+    return (
+      whereClause: '(${search.whereClause} OR h.backend_id IN ($accounts))',
+      whereArgs: [...search.whereArgs, Variable.withString(pattern)],
+      orderBy: '(h.cadastral_number = ? COLLATE NOCASE OR h.fias_house_guid = ? COLLATE NOCASE) '
+          'IS TRUE DESC, ${search.orderBy}',
+      orderArgs: [Variable.withString(text), Variable.withString(text), ...search.orderArgs],
+    );
   }
 
   Future<bool> hasSavedLocations() async =>
@@ -895,18 +1021,18 @@ class OfflineCacheStore {
     Iterable<int>? ids,
   }) async {
     if (ids != null && ids.isEmpty) return [];
-    final words = query.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(5);
+    final search = _houseSearch(query);
     final filters = [
       'h.is_stub=0', 'h.backend_id <> 0', '($houseOffBalanceSql)=0',
       if (ids != null) 'h.backend_id IN (SELECT value FROM json_each(?))',
-      for (final _ in words) 'h.name GLOB ?',
+      search.whereClause,
     ];
     final rows = await _db.customSelect(
       'SELECT h.backend_id AS id, h.name, h.fias_house_guid FROM saved_locations h '
-      'WHERE ${filters.join(' AND ')} ORDER BY h.name COLLATE NOCASE, h.backend_id LIMIT ?',
+      'WHERE ${filters.join(' AND ')} ORDER BY ${search.orderBy}, h.name COLLATE NOCASE, h.backend_id LIMIT ?',
       variables: [
         if (ids != null) Variable.withString(jsonEncode(ids.toList())),
-        for (final word in words) Variable.withString(_housePattern(word)),
+        ...search.whereArgs, ...search.orderArgs,
         Variable.withInt(limit ?? -1),
       ],
     ).get();
@@ -934,16 +1060,9 @@ class OfflineCacheStore {
     if (id == null && balance != 'all') {
       where.add('($houseOffBalanceSql) = ${balance == 'only' ? 1 : 0}');
     }
-    final q = (query['q'] ?? '').trim();
-    if (q.isNotEmpty) {
-      final tokens = q.split(RegExp(r'\s+'));
-      final address = [for (final _ in tokens) 'name GLOB ?'].join(' AND ');
-      args.addAll(tokens.map((s) => Variable.withString(_housePattern(s))));
-      final fields = ['management_company_name', 'cadastral_number', if (q.length >= 5) 'fias_house_guid'];
-      final alternatives = [for (final f in fields) '$f GLOB ?'].join(' OR ');
-      args.addAll(fields.map((_) => Variable.withString(_housePattern(q))));
-      where.add('(($address) OR $alternatives)');
-    }
+    final search = _houseSearch(query['q'] ?? '');
+    where.add(search.whereClause);
+    args.addAll(search.whereArgs);
     final clauses = 'FROM saved_locations h WHERE ${where.join(' AND ')}';
     final grouped = query['with_boiler_counts'] == 'true';
     if (count && !grouped) {
@@ -969,18 +1088,19 @@ class OfflineCacheStore {
     }
     final limit = int.tryParse(query['limit'] ?? '') ?? -1;
     final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+    final rank = search.orderBy == 'NULL' ? '' : '${search.orderBy}, ';
     if (query['directory'] == 'true') {
       final rows = await _db.customSelect(
         'SELECT backend_id AS id, name, boiler_house_id, fias_house_guid, accounts AS accounts_count '
-        '$clauses ORDER BY backend_id LIMIT ? OFFSET ?',
-        variables: [...args, Variable.withInt(limit), Variable.withInt(skip)],
+        '$clauses ORDER BY ${rank}backend_id LIMIT ? OFFSET ?',
+        variables: [...args, ...search.orderArgs, Variable.withInt(limit), Variable.withInt(skip)],
       ).get();
       return <Map<String, dynamic>>[for (final row in rows) row.data];
     }
     final order = query['after_id'] != null ? 'backend_id' : 'name COLLATE NOCASE, backend_id';
     final results = await _db.customSelect(
-      'SELECT * $clauses ORDER BY $order LIMIT ? OFFSET ?',
-      variables: [...args, Variable.withInt(limit), Variable.withInt(skip)],
+      'SELECT * $clauses ORDER BY $rank$order LIMIT ? OFFSET ?',
+      variables: [...args, ...search.orderArgs, Variable.withInt(limit), Variable.withInt(skip)],
     ).get();
     final rows = results.map((r) => _db.savedLocations.map(r.data));
     final api = _locationsToApi(rows);
@@ -995,28 +1115,31 @@ class OfflineCacheStore {
     bool assignedOnly = false,
     bool unassignedOnly = false,
   }) async {
-    final selection = _db.select(_db.savedLocations);
-    if (ids != null) selection.where((h) => h.backendId.isIn(ids));
-    final rows = await selection.get();
-    final result = _locationsToApi(rows, query: query, assignedOnly: assignedOnly, unassignedOnly: unassignedOnly);
-    result.sort((a, b) => '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
-    return result;
+    if (ids != null && ids.isEmpty) return [];
+    final search = _houseSearch(query ?? '');
+    final filters = [
+      'h.backend_id <> 0', 'h.is_stub = 0',
+      if (ids != null) 'h.backend_id IN (SELECT value FROM json_each(?))',
+      if (assignedOnly) 'COALESCE(h.boiler_house_id,0) <> 0',
+      if (unassignedOnly) 'COALESCE(h.boiler_house_id,0) = 0',
+      search.whereClause,
+    ];
+    final rows = await _db.customSelect(
+      'SELECT h.* FROM saved_locations h WHERE ${filters.join(' AND ')} '
+      'ORDER BY ${search.orderBy}, h.name COLLATE NOCASE, h.backend_id',
+      variables: [
+        if (ids != null) Variable.withString(jsonEncode(ids.toList())),
+        ...search.whereArgs, ...search.orderArgs,
+      ],
+    ).get();
+    return _locationsToApi(rows.map((r) => _db.savedLocations.map(r.data)));
   }
 
-  List<Map<String, dynamic>> _locationsToApi(
-    Iterable<SavedLocationDb> rows, {
-    String? query,
-    bool assignedOnly = false,
-    bool unassignedOnly = false,
-  }) {
-    final q = (query ?? '').trim().toLowerCase();
+  List<Map<String, dynamic>> _locationsToApi(Iterable<SavedLocationDb> rows) {
     final result = <Map<String, dynamic>>[];
     for (final loc in rows) {
       final id = loc.backendId;
       if (id == null || id == 0 || loc.isStub) continue;
-      final assigned = (loc.boilerHouseId ?? 0) != 0;
-      if (assignedOnly && !assigned) continue;
-      if (unassignedOnly && assigned) continue;
       final balance = houseBalance(
         isRsoOnly: isRsoOnly,
         boilerHouseId: loc.boilerHouseId,
@@ -1026,7 +1149,6 @@ class OfflineCacheStore {
         since: loc.offBalanceSince,
       );
       final name = loc.name ?? '';
-      if (q.isNotEmpty && !name.toLowerCase().contains(q)) continue;
       final fallbackTs = (loc.updatedAt ?? DateTime.now().toUtc()).toIso8601String();
       result.add(<String, dynamic>{
         'id': id,

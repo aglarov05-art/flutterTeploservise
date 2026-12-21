@@ -9,6 +9,7 @@ import '../utils/money_format.dart' show formatPeriodRu;
 import 'offline_cache_interceptor.dart' show OfflineResolver;
 import 'offline_billing_history.dart';
 import 'offline_cache_store.dart';
+import '../utils/directory_search.dart';
 
 typedef _Row = Map<String, dynamic>;
 typedef _Query = Map<String, String>;
@@ -87,16 +88,14 @@ abstract final class OfflineResolverDomains {
   static int _count(List<_Row> rows, String key, Object value) =>
       rows.where((row) => row[key] == value).length;
 
-  static bool _matches(_Row row, String? search) {
-    if (search == null || search.trim().isEmpty) return true;
-    final term = search.toLowerCase().trim();
-    final house = RegExp(r'^(\d+)\s*[,.]\s*(\d+)$').firstMatch(term);
-    if (house != null) {
-      final addr = '${row['address']}'.toLowerCase();
-      return addr.contains('д. ${house[1]}') && addr.contains('кв. ${house[2]}');
-    }
+  static AddressSearchQuery _search(_Query q) =>
+      AddressSearchQuery(q['search'] ?? q['q'] ?? '', identifierMinLength: 1);
+
+  static bool _matches(_Row row, AddressSearchQuery search) {
+    if (search.isEmpty) return true;
+    if (search.matchesAccount(row)) return true;
     final text = row.values.where((value) => value != null).join(' ').toLowerCase();
-    return term.split(RegExp(r'\s+')).every(text.contains);
+    return search.text.split(RegExp(r'\s+')).every(text.contains);
   }
 
   static bool _residentMatches(_Row row, String? status) {
@@ -111,7 +110,7 @@ abstract final class OfflineResolverDomains {
     };
   }
 
-  static bool _accept(String path, _Row row, _Query q) {
+  static bool _accept(String path, _Row row, _Query q, AddressSearchQuery search) {
     if (path == '/action-logs' && q['user_id'] != null) {
       final changes = row['changes'];
       if (ActionLogEntry.automaticAuthor('${row['entity_type']}', changes is Map ? changes : null) != null) {
@@ -208,7 +207,12 @@ abstract final class OfflineResolverDomains {
         return false;
       }
     }
-    return _matches(row, q['search'] ?? q['q']);
+    if (search.isEmpty) return true;
+    if (path == '/telemetry/events' &&
+        search.matches(row['boiler_house_address']?.toString() ?? '')) {
+      return true;
+    }
+    return _matches(row, search);
   }
 
   static bool _matchesAccount(_Row row, String id) =>
@@ -217,6 +221,7 @@ abstract final class OfflineResolverDomains {
 
   static Future<Object?> resolve(OfflineCacheStore store, String path, Map<String, String> query) async {
     final parts = path.split('/').skip(1).toList();
+    final search = _search(query);
     if (parts.isEmpty) return null;
     if (path == '/payment-documents/periods' || path == '/payment-documents/locations') {
       // Даже для частичного снимка применяем тот же фильтр, что и к списку ПД.
@@ -322,7 +327,7 @@ abstract final class OfflineResolverDomains {
       if (!await store.hasCollection(OfflineCollections.subsidy)) return null;
       final rows = (await store.getRecords(
         OfflineCollections.subsidy,
-      )).where((r) => _accept('/subsidies', r, query));
+      )).where((r) => _accept('/subsidies', r, query, search));
       final byStatus = <String, _Row>{};
       var total = 0.0;
       for (final r in rows) {
@@ -344,8 +349,8 @@ abstract final class OfflineResolverDomains {
       final nodes = await store.getRecords(OfflineCollections.networkNode);
       final segments = await store.getRecords(OfflineCollections.pipeSegment);
       return <String, dynamic>{
-        'nodes': nodes.where((r) => _accept(path, r, query)).toList(),
-        'segments': segments.where((r) => _accept(path, r, query)).toList(),
+        'nodes': nodes.where((r) => _accept(path, r, query, search)).toList(),
+        'segments': segments.where((r) => _accept(path, r, query, search)).toList(),
       };
     }
 
@@ -408,7 +413,7 @@ abstract final class OfflineResolverDomains {
         }
         final rows = await store.getRecords(OfflineCollections.telemetryEvent, parentId: id);
         _sort(rows, 'id');
-        return _slice(rows.where((r) => _accept(path, r, query)).toList(), query);
+        return _slice(rows.where((r) => _accept(path, r, query, search)).toList(), query);
       }
       if (parts[2] == 'maintenance' && parts[3] == 'overview') {
         if (!await store.hasCollection(OfflineCollections.maintenanceTask)) {
@@ -446,7 +451,7 @@ abstract final class OfflineResolverDomains {
       if (collection != null) {
         if (!await store.hasCollection(collection)) return null;
         final rows = await store.getRecords(collection, parentId: id);
-        final selected = rows.where((r) => _accept(path, r, query)).toList();
+        final selected = rows.where((r) => _accept(path, r, query, search)).toList();
         final local = selected.where((r) => r['items'] is List && r['_local_pending'] == true).firstOrNull;
         if (local != null) return local;
         _sort(selected, 'updated_at');
@@ -508,7 +513,7 @@ abstract final class OfflineResolverDomains {
             collection,
             parentId: path.startsWith('/gis/details/pd/') ? _int(query['payment_document_id']) : null,
           );
-    final rows = all.where((r) => _accept(path, r, query)).toList();
+    final rows = all.where((r) => _accept(path, r, query, search)).toList();
     if (path == '/action-logs') {
       // В кэше могут одновременно быть даты с Z и разными смещениями.
       final instants = {
@@ -667,32 +672,56 @@ abstract final class OfflineResolverDomains {
   /// открытии конкретного дома по-прежнему доступны старые долги.
   static Future<List<Map<String, dynamic>>> accountsInScope(
     OfflineCacheStore store,
-    Map<String, String> q,
-  ) async {
+    Map<String, String> q, {
+    bool page = false,
+  }) async {
     final location = _int(q['location_id']);
     final balance = q['off_balance'] ?? (location == null ? 'exclude' : 'all');
-    final accounts = await store.getRecords(OfflineCollections.account, parentId: location);
-    if (accounts.isEmpty) return accounts;
-    final houses = await store.database
-        .customSelect(
-          'SELECT h.backend_id, ${store.houseOffBalanceSql} AS off_balance '
-          'FROM saved_locations h WHERE h.is_stub=0 AND h.backend_id IS NOT NULL '
-          '${location == null ? 'AND h.backend_id IN (SELECT value FROM json_each(?))' : 'AND h.backend_id=?'}',
-          variables: [
-            if (location != null) Variable.withInt(location)
-            else Variable.withString(jsonEncode(accounts.map((a) => _int(a['location_id'])).whereType<int>().toSet().toList())),
-          ],
-        )
-        .get();
-    final byId = {for (final h in houses) h.read<int>('backend_id'): h.read<int>('off_balance') == 1};
-    accounts.removeWhere((a) {
-      final off = byId[_int(a['location_id'])] ?? (a['is_off_balance'] == true);
-      if (balance != 'all' && (balance == 'only') != off) return true;
-      if (!_matches(a, q['search'])) return true;
-      a['is_off_balance'] = off;
-      return false;
-    });
-    return accounts;
+    final term = (q['search'] ?? q['q'] ?? '').trim();
+    final search = OfflineCacheStore.addressSearchSql(
+      term,
+      address: "coalesce(h.name, json_extract(a.body, '\$.location_name'), '') || ', ' "
+          "|| coalesce(json_extract(a.body, '\$.address_with_apt'), json_extract(a.body, '\$.address'), '')",
+      extra: const [
+        r"json_extract(a.body, '$.fio')",
+        r"json_extract(a.body, '$.address')",
+      ],
+      identifiers: const [
+        r"json_extract(a.body, '$.account_number')",
+        r"json_extract(a.body, '$.jku_identifier')",
+        r"json_extract(a.body, '$.gis_els')",
+        r"json_extract(a.body, '$.gis_premises_number')",
+        r"json_extract(a.body, '$.phone')",
+      ],
+      identifierMinLength: 1,
+    );
+    final rows = await store.database.customSelect('''
+      SELECT a.body, h.name AS location_name,
+             coalesce((${store.houseOffBalanceSql}),json_extract(a.body,'\$.is_off_balance'),0) AS off
+      FROM cached_records a
+      LEFT JOIN saved_locations h ON h.is_stub=0 AND
+        h.backend_id=coalesce(a.parent_id,json_extract(a.body,'\$.location_id'))
+      WHERE a.collection='account' AND json_valid(a.body)
+        ${location == null ? '' : 'AND a.parent_id=?'}
+        ${balance == 'all' ? '' : 'AND off = ${balance == 'only' ? 1 : 0}'}
+        AND ${search.whereClause}
+      ORDER BY ${search.orderBy}, cast(a.record_id AS INTEGER)
+      ${page ? 'LIMIT ? OFFSET ?' : ''}
+    ''', variables: [
+      if (location != null) Variable.withInt(location),
+      ...search.whereArgs, ...search.orderArgs,
+      if (page) ...[Variable.withInt(_limit(q)), Variable.withInt(_offset(q))],
+    ]).get();
+    return [
+      for (final row in rows)
+        if (jsonDecode(row.read<String>('body')) case final _Row account)
+          <String, dynamic>{
+            ...account,
+            if (term.isNotEmpty && row.data['location_name'] != null)
+              'location_name': row.data['location_name'],
+            'is_off_balance': row.data['off'] == 1,
+          },
+    ];
   }
 
   static String _docVisibility(OfflineCacheStore store, _Query q, {bool scoped = false}) {
@@ -719,12 +748,18 @@ abstract final class OfflineResolverDomains {
       ''').get();
       return [for (final r in rows) r.read<String>('period')];
     }
+    final search = OfflineCacheStore.addressSearchSql(q['q'] ?? '', address: 'name');
     final rows = await store.database.customSelect('''
-      SELECT ${OfflineCacheStore.documentLocationSql} AS loc,
+      SELECT * FROM (SELECT ${OfflineCacheStore.documentLocationSql} AS loc,
              max(coalesce(h.name, json_extract(d.body,'\$.location_name'), json_extract(a.body,'\$.location_name'))) AS name,
              count(*) AS docs_count
-      $source AND loc IS NOT NULL GROUP BY loc
-    ''').get();
+      $source AND loc IS NOT NULL GROUP BY loc)
+      WHERE ${search.whereClause}
+      ORDER BY ${search.orderBy}, name COLLATE NOCASE, loc LIMIT ? OFFSET ?
+    ''', variables: [
+      ...search.whereArgs, ...search.orderArgs,
+      Variable.withInt(_limit(q)), Variable.withInt(_offset(q)),
+    ]).get();
     final result = [
       for (final r in rows)
         <String, dynamic>{
@@ -733,7 +768,6 @@ abstract final class OfflineResolverDomains {
           'docs_count': r.data['docs_count'],
         },
     ];
-    _sort(result, 'name', desc: false);
     return result;
   }
 
@@ -883,6 +917,7 @@ abstract final class OfflineResolverDomains {
       final id = _int(doc['account_id']);
       if (id != null) (docs[id] ??= []).add(doc);
     }
+    final search = _search(q);
     var pendingProfiles = 0, pendingDocuments = 0, pending = 0;
     final items = <_Row>[];
     for (final id in {...profiles.keys, ...docs.keys}) {
@@ -908,7 +943,7 @@ abstract final class OfflineResolverDomains {
         'pd_consent_accepted': profile?['pd_consent_accepted'],
         'updated_by_resident_at': profile?['updated_by_resident_at'],
       };
-      if (_matches(item, q['search'])) items.add(item);
+      if (_matches(item, search)) items.add(item);
     }
     _sort(items, 'updated_by_resident_at');
     return {
@@ -986,6 +1021,7 @@ abstract final class OfflineResolverDomains {
   }
 
   static Future<Object?> _meters(OfflineCacheStore store, List<String> parts, _Query q) async {
+    final search = _search(q);
     final op = parts.length > 1 ? parts[1] : '';
     final id = _int(op);
     if (id != null && parts.length == 3 && parts[2] == 'values') {
@@ -996,7 +1032,7 @@ abstract final class OfflineResolverDomains {
       values.removeWhere(
         (v) =>
             q['include_inactive'] != 'true' && (v['status'] ?? 'active') != 'active' ||
-            !_accept('/meters/values', v, q),
+            !_accept('/meters/values', v, q, search),
       );
       _sort(values, 'period');
       return _slice(values, q);
@@ -1061,7 +1097,7 @@ abstract final class OfflineResolverDomains {
       return _meterSheet(store, active, q);
     }
     final rows = meters.where((m) {
-      if (!_accept('/meters', {...m, 'gis_needs_action': needsGis(m)}, q)) {
+      if (!_accept('/meters', {...m, 'gis_needs_action': needsGis(m)}, q, search)) {
         return false;
       }
       if (q['scope'] == 'ipu' && isOdpu(m) || q['scope'] == 'odpu' && !isOdpu(m)) {

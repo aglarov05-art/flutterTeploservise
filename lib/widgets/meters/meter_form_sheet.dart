@@ -22,6 +22,7 @@ import '../../services/realtime_event_bus.dart';
 import '../house_selection_dialog.dart';
 import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
+import '../../utils/directory_search.dart';
 
 /// Допустимые ЕИ ОКЕИ по коммунальным ресурсам (точное зеркало скрытого листа КР2ЕИ).
 const Map<String, List<({String code, String label})>> kMeterUnitsByResource = {
@@ -692,15 +693,8 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                     border: OutlineInputBorder(),
                   ),
                   onChanged: (q) {
-                    final needle = q.trim().toLowerCase();
-                    ss(() {
-                      filtered = _locationAccounts.where((a) {
-                        final hay =
-                            '${a['gis_premises_number'] ?? ''} ${a['account_number'] ?? ''} ${a['fio'] ?? ''} ${a['address'] ?? ''}'
-                                .toLowerCase();
-                        return hay.contains(needle);
-                      }).toList();
-                    });
+                    final search = AddressSearchQuery(q, identifierMinLength: 1);
+                    ss(() => filtered = search.accounts(_locationAccounts));
                   },
                 ),
                 const SizedBox(height: 8),

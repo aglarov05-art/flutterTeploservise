@@ -38,6 +38,7 @@ import '../widgets/ios_ui.dart';
 import 'boiler_digital_twin_screen.dart';
 import 'incident_chat_screen.dart';
 import 'incident_form_screen.dart';
+import '../utils/directory_search.dart';
 
 class _SheetHouseItem {
   final String name;
@@ -360,7 +361,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
           final q = searchCtrl.text.trim().toLowerCase();
           final filtered = q.isEmpty
               ? items
-              : items.where((item) => item.name.toLowerCase().contains(q)).toList();
+              : AddressSearchQuery(q).ranked(items, (item) => item.name);
           final accent = AppTheme.accent(ctx);
           final cs = Theme.of(ctx).colorScheme;
 

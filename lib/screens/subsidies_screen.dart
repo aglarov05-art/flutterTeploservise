@@ -272,9 +272,10 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                     Expanded(
                       child: IosSearchBar(
                         controller: _searchController,
-                        hintText: 'Поиск по ФИО или Л/С...',
+                        hintText: 'Поиск по ФИО, Л/С или адресу…',
                         onChanged: (_) {
                           setState(() {});
+                          ++_loadVersion;
                           _searchTimer?.cancel();
                           _searchTimer = Timer(
                             const Duration(milliseconds: 350),

@@ -1,6 +1,8 @@
 /// Утилиты форматирования для конструктора отчётов.
 library;
 
+import '../../utils/directory_search.dart';
+
 /// Форматирует период: "2025-01-01" → "Янв 2025".
 String formatPeriod(String? s) {
   if (s == null) return '—';
@@ -243,30 +245,13 @@ List<T> filterItems<T>(List<T> items, String searchQuery, String Function(T) get
     {String Function(T)? getLocationName, String Function(T)? getAddress,
     String Function(T)? getAccountNumber}) {
   if (searchQuery.isEmpty) return items;
-  final q = searchQuery.toLowerCase();
-
-  // Формат "дом,кв"
-  if (q.contains(',')) {
-    final parts = q.split(',');
-    final housePart = parts[0].trim();
-    final aptPart = parts.length > 1 ? parts[1].trim() : '';
-    return items.where((item) {
-      final loc = (getLocationName?.call(item) ?? '').toLowerCase();
-      final addr = (getAddress?.call(item) ?? '').toLowerCase();
-      final matchHouse = housePart.isEmpty || loc.contains(housePart) || addr.contains(housePart);
-      final matchApt = aptPart.isEmpty || addr.contains(aptPart);
-      return matchHouse && matchApt;
-    }).toList();
-  }
-
-  // Обычный поиск
-  return items.where((item) {
-    final fio = getFio(item).toLowerCase();
-    final loc = (getLocationName?.call(item) ?? '').toLowerCase();
-    final addr = (getAddress?.call(item) ?? '').toLowerCase();
-    final acc = (getAccountNumber?.call(item) ?? '').toLowerCase();
-    return fio.contains(q) || loc.contains(q) || addr.contains(q) || acc.contains(q);
-  }).toList();
+  final search = AddressSearchQuery(searchQuery, identifierMinLength: 1);
+  // Keep the report's financial ordering and the same rows for the export.
+  return items.where((item) => search.matches(
+    accountAddress(getLocationName?.call(item), getAddress?.call(item)),
+    extra: [getFio(item)],
+    identifiers: [getAccountNumber?.call(item)],
+  )).toList();
 }
 
 Map<String, String> reportPaymentDates(

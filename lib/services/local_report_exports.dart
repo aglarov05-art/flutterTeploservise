@@ -95,7 +95,8 @@ Future<Uint8List?> localReportExport(OfflineCacheStore store, String path, Map<S
     if (rows.length > 1048571) {
       throw StateError('В реестре больше строк, чем помещается в лист Excel. Сократите период.');
     }
-    final houses = {for (final r in await store.getSavedLocationsAsApiJson()) r['id']: r};
+    final ids = rows.map((r) => r['location_id']).whereType<int>().toSet();
+    final houses = {for (final r in await store.getSavedLocationsAsApiJson(ids: ids)) r['id']: r};
     final boilers = {for (final r in await store.getBoilerHousesAsApiJson()) r['id']: r['address']};
     for (final row in rows) {
       final house = houses[row['location_id']];

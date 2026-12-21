@@ -35,6 +35,7 @@ import '../equipment/equipment_unit_detail_sheet.dart';
 import '../fullscreen_image_viewer.dart';
 import '../ios_ui.dart';
 import 'boiler_house_mini_card.dart';
+import '../../utils/directory_search.dart';
 
 /// Проверяет, является ли ключ `additionalData` внутренним техническим полем
 /// 3D-геометрии карты (контур, высота, источник автоподбора OSM), которое не
@@ -289,9 +290,7 @@ class _BoilerHouseDetailSheetState
 
     final filteredHouses = _houseQuery.trim().isEmpty
         ? metrics.linkedHouses
-        : metrics.linkedHouses
-            .where((l) => l.name.toLowerCase().contains(_houseQuery.trim().toLowerCase()))
-            .toList();
+        : AddressSearchQuery(_houseQuery).houses(metrics.linkedHouses);
     final displayedHouses = _showAllHouses
         ? filteredHouses
         : filteredHouses.take(10).toList();

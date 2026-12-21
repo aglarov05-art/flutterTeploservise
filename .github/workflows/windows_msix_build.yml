@@ -47,13 +47,14 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Check legacy cache, incremental sync and house list on Windows
+      - name: Check legacy cache, sync and address searches on Windows
         run: >-
           flutter test --no-pub --reporter expanded
           test/large_house_directory_test.dart test/offline/location_revision_test.dart
           test/offline/location_delta_test.dart test/realtime/location_delta_map_test.dart
           test/paged_house_list_test.dart test/house_search_test.dart
-          test/realtime/map_no_http_storm_test.dart
+          test/address_search_query_test.dart test/offline/address_search_test.dart
+          test/directory_search_ui_test.dart test/realtime/map_no_http_storm_test.dart
 
       - name: Build Windows Release
         env:

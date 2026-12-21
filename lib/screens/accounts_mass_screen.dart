@@ -11,7 +11,7 @@ import '../models/permission_key.dart';
 import '../services/accounts_bulk_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
-import '../utils/address_search_helper.dart';
+import '../utils/directory_search.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
@@ -63,6 +63,28 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
   final _jkuTemplate = TextEditingController();
   final _search = TextEditingController();
+  Timer? _searchTimer;
+  String _query = '';
+  String? _lastQuery;
+  List<BulkHouse>? _lastHouses;
+  List<BulkHouse> _matches = const [];
+  final _shown = <String, int>{};
+
+  void _onSearch(String value) {
+    _searchTimer?.cancel();
+    void apply() {
+      if (!mounted) return;
+      setState(() {
+        _query = value.trim();
+        _shown.clear();
+      });
+    }
+    if (_houses.length > 500 && value.isNotEmpty) {
+      _searchTimer = Timer(const Duration(milliseconds: 220), apply);
+    } else {
+      apply();
+    }
+  }
 
   _Mode _mode = _Mode.byHouses;
 
@@ -140,6 +162,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   @override
   void dispose() {
     _highlightClearTimer?.cancel();
+    _searchTimer?.cancel();
     for (final c in [_numberTemplate, _jkuTemplate, _search]) {
       c.dispose();
     }
@@ -238,16 +261,16 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   /// Дома, прошедшие поиск. Группировка по котельной — ниже.
   List<BulkHouse> get _visible {
-    final query = _search.text.trim();
-    if (query.isEmpty) return _houses;
-    return _houses
-        .where((h) => AddressSearchHelper.matchesHouse(
-              query,
-              name: h.name,
-              managementCompany: h.boilerHouseName,
-              cadastralNumber: h.cadastralNumber,
-            ))
-        .toList();
+    if (_query.isEmpty) return _houses;
+    if (_lastQuery == _query && identical(_lastHouses, _houses)) return _matches;
+    _lastHouses = _houses;
+    _lastQuery = _query;
+    return _matches = AddressSearchQuery(_query).ranked(
+      _houses,
+      (h) => h.name,
+      extra: (h) => [h.boilerHouseName],
+      identifiers: (h) => [h.cadastralNumber],
+    );
   }
 
   /// Дома по котельным, в порядке названия котельной.
@@ -907,7 +930,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         IosSearchBar(
           controller: _search,
           hintText: 'Адрес, котельная, кадастр',
-          onChanged: (_) => setState(() {}),
+          onChanged: _onSearch,
+          onClear: () => _onSearch(''),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -969,7 +993,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         IosSearchBar(
           controller: _search,
           hintText: 'Адрес, котельная, кадастр',
-          onChanged: (_) => setState(() {}),
+          onChanged: _onSearch,
+          onClear: () => _onSearch(''),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -1154,6 +1179,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       _mode == _Mode.clear ? house.hasAccounts : house.canGenerate;
 
   Widget _buildGroup(String boiler, List<BulkHouse> houses) {
+    final visible = _shown[boiler] ?? 100;
     final selectable = houses.where(_selectable).toList();
     final allSelected = selectable.isNotEmpty &&
         selectable.every((h) => _selected.contains(h.id));
@@ -1191,7 +1217,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             style: const TextStyle(fontSize: 12),
           ),
           children: [
-            for (final house in houses) _buildHouseRow(house),
+            for (final house in houses.take(visible)) _buildHouseRow(house),
+            if (houses.length > visible)
+              TextButton(
+                onPressed: () => setState(() => _shown[boiler] = visible + 100),
+                child: Text('Показать ещё дома · осталось ${houses.length - visible}'),
+              ),
           ],
         ),
       ),
@@ -1496,7 +1527,29 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     );
   }
 
-  Widget _buildDefaultHousePicker() => DropdownButtonFormField<int>(
+  Widget _buildDefaultHousePicker() {
+    if (_houses.length > 150) {
+      final current = _houses.where((h) => h.id == _defaultLocationId).firstOrNull;
+      return ListTile(
+        title: const Text('Дом для строк без адреса'),
+        subtitle: Text(current?.name ?? '— не выбран —'),
+        trailing: current == null ? const Icon(Icons.search) : IconButton(
+          onPressed: () => setState(() => _defaultLocationId = null),
+          tooltip: 'Сбросить выбор дома',
+          icon: const Icon(Icons.close),
+        ),
+        onTap: () async {
+          final picked = await showModalBottomSheet<BulkHouse>(
+            context: context,
+            isScrollControlled: true,
+            useSafeArea: true,
+            builder: (context) => _BulkHousePicker(_houses),
+          );
+          if (mounted && picked != null) setState(() => _defaultLocationId = picked.id);
+        },
+      );
+    }
+    return DropdownButtonFormField<int>(
         initialValue: _defaultLocationId,
         isExpanded: true,
         decoration: const InputDecoration(
@@ -1510,6 +1563,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         ],
         onChanged: (value) => setState(() => _defaultLocationId = value),
       );
+  }
 
   Future<void> _showTemplateFields() async {
     List<TemplateField> fields;
@@ -2022,3 +2076,61 @@ enum _Preset { withoutAccounts, all, none }
 /// Котельные раскрыты сразу: иначе оператор видит список свёрнутых
 /// заголовков и не понимает, что отмечено внутри.
 const groupsExpandedByDefault = true;
+
+class _BulkHousePicker extends StatefulWidget {
+  final List<BulkHouse> houses;
+  const _BulkHousePicker(this.houses);
+
+  @override
+  State<_BulkHousePicker> createState() => _BulkHousePickerState();
+}
+
+class _BulkHousePickerState extends State<_BulkHousePicker> {
+  late List<BulkHouse> _matches = widget.houses;
+  Timer? _timer;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _search(String text) {
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 220), () {
+      if (!mounted) return;
+      final search = AddressSearchQuery(text);
+      setState(() {
+        _matches = search.isEmpty ? widget.houses : search.ranked(
+          widget.houses, (h) => h.name,
+          extra: (h) => [h.boilerHouseName],
+          identifiers: (h) => [h.cadastralNumber],
+        );
+      });
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => FractionallySizedBox(
+    heightFactor: .8,
+    child: Column(children: [
+      const IosSheetHeader(title: 'Дом для строк без адреса'),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: TextField(
+          onChanged: _search,
+          decoration: const InputDecoration(hintText: 'Адрес, котельная, кадастр'),
+        ),
+      ),
+      Expanded(child: ListView.builder(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        itemCount: _matches.length,
+        itemBuilder: (_, i) => ListTile(
+          title: Text(_matches[i].name),
+          onTap: () => Navigator.pop(context, _matches[i]),
+        ),
+      )),
+    ]),
+  );
+}

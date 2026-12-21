@@ -12,6 +12,7 @@ import '../utils/io_error_checks.dart';
 import '../utils/network_errors.dart';
 import 'offline_cache_store.dart';
 import 'retry_interceptor.dart';
+import '../utils/directory_search.dart';
 
 /// Ответ отдан из офлайн-кэша, а не сервером.
 const offlineCacheExtraKey = 'offline_cache';
@@ -501,10 +502,8 @@ class OfflineResolver {
 
     if (path == '/accounts' || path == '/accounts/count') {
       if (!await _hasOrWarmed(store, OfflineCollections.account, 'accounts')) return null;
-      final rows = await OfflineResolverDomains.accountsInScope(store, query);
-      if (path == '/accounts/count') return rows.length;
-      rows.sort((a, b) => _num(a['id']).compareTo(_num(b['id'])));
-      return _page(rows, query);
+      final rows = await OfflineResolverDomains.accountsInScope(store, query, page: path == '/accounts');
+      return path == '/accounts/count' ? rows.length : rows;
     }
 
     if (_accountById.firstMatch(path) case final m?) {
@@ -594,16 +593,15 @@ class OfflineResolver {
       if (targetId != null) return store.locationResponse(const {}, id: targetId);
     }
 
-    if (path == '/boiler-houses/count') {
+    if (path == '/boiler-houses' || path == '/boiler-houses/count') {
       final rows = await store.getBoilerHousesAsApiJson();
       if (rows.isEmpty) return null;
-      return rows.length;
-    }
-
-    if (path == '/boiler-houses') {
-      final rows = await store.getBoilerHousesAsApiJson();
-      if (rows.isEmpty) return null;
-      return _page(rows, query);
+      final search = AddressSearchQuery(query['q'] ?? query['search'] ?? '');
+      final matches = search.isEmpty ? rows : search.ranked(
+        rows, (r) => r['address']?.toString() ?? '',
+        extra: (r) => [r['site_manager']?.toString(), r['site_number']?.toString()],
+      );
+      return path.endsWith('/count') ? matches.length : _page(matches, query);
     }
     if (_boilerHouseById.firstMatch(path) case final m?) {
       final targetId = int.tryParse(m.group(1)!);
@@ -953,7 +951,7 @@ class OfflineResolver {
     List<Map<String, dynamic>> rows,
     Map<String, String> query,
   ) {
-    final search = (query['search'] ?? '').trim().toLowerCase();
+    final search = AddressSearchQuery(query['search'] ?? '', identifierMinLength: 1);
     final hasDebt = query['has_debt'] == 'true';
     final hasOverpayment = query['has_overpayment'] == 'true';
     final minDebt = double.tryParse(query['min_debt'] ?? '');
@@ -964,13 +962,7 @@ class OfflineResolver {
       if (hasOverpayment && debt >= 0) return false;
       if (minDebt != null && debt < minDebt) return false;
       if (maxDebt != null && debt > maxDebt) return false;
-      if (search.isNotEmpty) {
-        final haystack = '${d['fio'] ?? ''} ${d['account_number'] ?? ''} '
-                '${d['address'] ?? ''} ${d['jku_identifier'] ?? ''}'
-            .toLowerCase();
-        if (!search.split(RegExp(r'\s+')).every(haystack.contains)) return false;
-      }
-      return true;
+      return search.matchesAccount(d);
     }).toList();
   }
 

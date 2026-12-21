@@ -6,6 +6,7 @@ import '../../../utils/realtime_screen_mixin.dart';
 import '../../../widgets/ios_ui.dart';
 import '../report_utils.dart';
 import '../report_fetchers.dart';
+import '../../../utils/directory_search.dart';
 
 /// Открывает интерактивную шторку для выбранной корзины старения долгов или
 /// сегмента дисциплины: список жильцов с выбором конкретных ЛС и реестр их
@@ -375,12 +376,7 @@ class _AgingBucketPaymentsSheetState
   List<Map<String, dynamic>> get _filteredResidents {
     final q = _searchQuery.trim().toLowerCase();
     if (q.isEmpty) return _residents;
-    return _residents.where((d) {
-      final fio = (d['fio'] ?? '').toString().toLowerCase();
-      final acc = (d['account_number'] ?? '').toString().toLowerCase();
-      final addr = (d['address'] ?? '').toString().toLowerCase();
-      return fio.contains(q) || acc.contains(q) || addr.contains(q);
-    }).toList();
+    return AddressSearchQuery(q, identifierMinLength: 1).accounts(_residents);
   }
 
   bool get _hasPeriodScope =>

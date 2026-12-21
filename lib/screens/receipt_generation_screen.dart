@@ -10,7 +10,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
+import '../services/location_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/print_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -22,6 +23,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
 import '../widgets/review_common_widgets.dart';
+import '../utils/directory_search.dart';
 
 /// Возвращает список информационных QR-кодов для конкретного Л/С в пакетном предпросмотре.
 ///
@@ -249,11 +251,18 @@ class _ReceiptGenerationScreenState
   Future<void> _loadLocations() async {
     final request = ++_locationsRequest;
     try {
-      final locs = await readDirectoryRows(
-        ref.read(dioProvider),
-        '/locations/',
-        isCurrent: () => mounted && request == _locationsRequest,
-      );
+      final locs = await firstHouseMenuPage(ref.read(dioProvider));
+      if (request != _locationsRequest || !mounted) return;
+      final selectedId = _selectedLocation?['id'] as int?;
+      if (locs.length >= houseMenuLimit && selectedId != null &&
+          !locs.any((row) => row['id'] == selectedId)) {
+        try {
+          final house = await ref.read(locationServiceProvider).getSavedLocation(selectedId);
+          if (house.isOffBalance != true) locs.add({'id': house.id, 'name': house.name});
+        } on DioException catch (error) {
+          if (!const {403, 404, 410}.contains(error.response?.statusCode)) rethrow;
+        }
+      }
       if (request != _locationsRequest || !mounted) return;
       for (final loc in locs) {
         loc['address'] ??= loc['name'] ?? 'Дом #${loc['id']}';
@@ -611,7 +620,16 @@ class _ReceiptGenerationScreenState
     );
   }
 
-  void _showHouseSearch() {
+  void _showHouseSearch() async {
+    if (_allLocations.length >= houseMenuLimit) {
+      final picked = await pickActiveHouse(context);
+      if (mounted && picked != null) {
+        setState(() => _selectedLocation = picked);
+        _loadStats();
+        _loadBatchPreview();
+      }
+      return;
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1654,14 +1672,7 @@ class _HousePickerSheetState extends State<_HousePickerSheet> {
               controller: _searchCtrl,
               hintText: 'Поиск дома…',
               onChanged: (v) {
-                final q = v.toLowerCase();
-                setState(() {
-                  _filtered = widget.locations.where((loc) {
-                    final addr = (loc['address']?.toString() ?? '').toLowerCase();
-                    final name = (loc['name']?.toString() ?? '').toLowerCase();
-                    return addr.contains(q) || name.contains(q);
-                  }).toList();
-                });
+                setState(() => _filtered = AddressSearchQuery(v).houseRows(widget.locations));
               },
             ),
           ),

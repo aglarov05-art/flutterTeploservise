@@ -2106,6 +2106,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<Map<String, dynamic>?> _pickPlanTemplateHouse(String fileName) {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
+    var request = 0;
     Future<List<Map<String, dynamic>>> future = service.searchPlanHouses('');
     return showControlledDialog<Map<String, dynamic>>(
       controllers: [controller],
@@ -2123,7 +2124,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   controller: controller,
                   hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
-                    future = service.searchPlanHouses(v.trim());
+                    final current = ++request;
+                    future = Future.delayed(const Duration(milliseconds: 300), () {
+                      if (!ctx.mounted || current != request) return <Map<String, dynamic>>[];
+                      return service.searchPlanHouses(v.trim());
+                    });
                   }),
                 ),
                 const SizedBox(height: 8),
@@ -2541,6 +2546,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<Map<String, dynamic>?> _pickReportTemplateHouse(String fileName) {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
+    var request = 0;
     Future<List<Map<String, dynamic>>> future = service.searchReportHouses('');
     return showControlledDialog<Map<String, dynamic>>(
       controllers: [controller],
@@ -2558,7 +2564,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   controller: controller,
                   hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
-                    future = service.searchReportHouses(v.trim());
+                    final current = ++request;
+                    future = Future.delayed(const Duration(milliseconds: 300), () {
+                      if (!ctx.mounted || current != request) return <Map<String, dynamic>>[];
+                      return service.searchReportHouses(v.trim());
+                    });
                   }),
                 ),
                 const SizedBox(height: 8),
@@ -2731,6 +2741,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   Future<Map<String, dynamic>?> _pickTemplateHouse(String fileName) {
     final service = ref.read(gisServiceProvider);
     final controller = TextEditingController();
+    var request = 0;
     Future<List<Map<String, dynamic>>> future = service.searchTemplateHouses('');
     return showControlledDialog<Map<String, dynamic>>(
       controllers: [controller],
@@ -2748,7 +2759,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   controller: controller,
                   hintText: 'Улица, номер дома',
                   onChanged: (v) => setLocal(() {
-                    future = service.searchTemplateHouses(v.trim());
+                    final current = ++request;
+                    future = Future.delayed(const Duration(milliseconds: 300), () {
+                      if (!ctx.mounted || current != request) return <Map<String, dynamic>>[];
+                      return service.searchTemplateHouses(v.trim());
+                    });
                   }),
                 ),
                 const SizedBox(height: 8),

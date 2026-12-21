@@ -271,11 +271,13 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
   }
 
   Future<void> _loadPayments({bool silent = false, bool append = false}) async {
-    if (append && (_isLoading || _isLoadingMore || _refreshing || !_hasMore)) {
+    if (append && (_isLoading || _isLoadingMore || _refreshing ||
+        !_hasMore || _searchDebounce?.isActive == true)) {
       return;
     }
     _pendingRefresh = false;
     _refreshing = silent;
+    _searchDebounce?.cancel();
     final seq = ++_reqSeq;
     if (append) {
       setState(() => _isLoadingMore = true);
@@ -1377,6 +1379,7 @@ class _PaymentsRegisterScreenState extends ConsumerState<PaymentsRegisterScreen>
                   hintText: 'ФИО, Л/С, адрес, дом, примечание...',
                   height: 38,
                   onChanged: (_) {
+                    ++_reqSeq;
                     _searchDebounce?.cancel();
                     _searchDebounce = Timer(
                       const Duration(milliseconds: 350),

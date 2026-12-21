@@ -24,6 +24,7 @@ import '../services/user_service.dart';
 import '../models/user_role.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'package:intl/intl.dart';
+import '../utils/directory_search.dart';
 
 class IncidentFormScreen extends ConsumerStatefulWidget {
   final IncidentResponse? initialIncident;
@@ -2112,23 +2113,11 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
             return Consumer(
               builder: (context, modalRef, child) {
                 final modalState = modalRef.watch(incidentFormControllerProvider(widget.initialIncident));
-                final q = searchQuery.trim().toLowerCase();
-                final filteredHouses = baseHouses.where((h) {
-                  if (selectedMc != null &&
-                      (h.managementCompanyName ?? '').trim() != selectedMc) {
-                    return false;
-                  }
-                  if (q.isEmpty) return true;
-                  final nameMatch = h.name.toLowerCase().contains(q);
-                  final mcMatch = (h.managementCompanyName ?? '')
-                      .toLowerCase()
-                      .contains(q);
-                  final bhAddr = h.boilerHouseId != null
-                      ? (boilerHouseById[h.boilerHouseId!] ?? '')
-                      : '';
-                  final bhMatch = bhAddr.toLowerCase().contains(q);
-                  return nameMatch || mcMatch || bhMatch;
-                }).toList();
+                final filteredHouses = AddressSearchQuery(searchQuery).houses(
+                  baseHouses.where((h) => selectedMc == null ||
+                      (h.managementCompanyName ?? '').trim() == selectedMc),
+                  boilers: boilerHouseById,
+                );
                 final allSelected = filteredHouses.isNotEmpty &&
                     filteredHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
                 return DraggableScrollableSheet(

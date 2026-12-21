@@ -309,11 +309,13 @@ class LocationService {
     final response = await _dio.get('/locations/', queryParameters: {
       'boiler_house_id': ?boilerHouseId,
       if (assignedOnly) 'assigned_only': true,
-      if (query.isNotEmpty) 'q': query,
+      if (query.trim().isNotEmpty) 'q': query.trim(),
       'off_balance': 'exclude',
       'compact': true,
       'skip': skip,
-      'after_id': afterId,
+      // Ranked pages are not ordered by ID. An ID cursor here would
+      // silently drop lower IDs that score below the previous page.
+      if (query.trim().isEmpty) 'after_id': afterId,
       'limit': limit,
     });
     if (session != TenantService.sessionGeneration) {
@@ -337,16 +339,20 @@ class LocationService {
     String? q,
     bool unassignedOnly = false,
   }) async {
+    final session = TenantService.sessionGeneration;
     final response = await _dio.get('/locations/', queryParameters: {
       'skip': skip,
       'limit': limit,
-      if (q != null && q.isNotEmpty) 'q': q,
+      if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
       'unassigned_only': unassignedOnly,
       // Только при выборе источника для привязки к котельной нужны
       // снятые дома. Фильтруем на сервере до пагинации. Активный дом
       // может быть без котельной даже у РСО после ручного возврата.
       'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
     });
+    if (session != TenantService.sessionGeneration) {
+      throw StateError('Session changed during house search');
+    }
     
     final locations = (response.data as List)
         .map((e) => SavedLocationResponse.fromJson(e))

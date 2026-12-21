@@ -167,6 +167,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   int _resultsTotal = 0;
   bool _loadingResults = false;
   int _resultsRevision = 0;
+  Timer? _resultsDebounce;
+  int _refSearchRevision = 0;
   List<MatcherUnmatchedReferenceItem> _unmatchedRefItems = [];
   int _unmatchedRefTotal = 0;
   bool _loadingUnmatchedRef = false;
@@ -300,6 +302,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     _triggerActiveSessionPoll = null;
     _reclassifyDebounce?.cancel();
     _refSearchDebounce?.cancel();
+    _resultsDebounce?.cancel();
     _workspaceFocusNode.dispose();
     _resultsScrollCtrl.dispose();
     _llmUrlCtrl.dispose();
@@ -1057,14 +1060,36 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
   }
 
+  void _onResultsChanged(String text) {
+    final sid = _session?.sessionId;
+    _resultsDebounce?.cancel();
+    ++_resultsRevision;
+    // Invalidate the previous page immediately. Hidden rows must never
+    // enter a batch selection while the new query is pending.
+    setState(() {
+      _resultsQuery = text;
+      _resultsPage = 0;
+      _loadingResults = _resultsFilter != 'UNMATCHED_REF';
+      _loadingUnmatchedRef = !_loadingResults;
+    });
+    if (text.trim().isEmpty) {
+      _loadResultsItems();
+      return;
+    }
+    _resultsDebounce = Timer(const Duration(milliseconds: 240), () {
+      if (mounted && sid == _session?.sessionId) _loadResultsItems();
+    });
+  }
+
   Future<void> _loadResultsItems() async {
+    _resultsDebounce?.cancel();
     final sid = _session?.sessionId;
     if (sid == null) return;
-    final revision = ++_resultsRevision;
     if (_resultsFilter == 'UNMATCHED_REF') {
       await _loadUnmatchedReferenceItems();
       return;
     }
+    final revision = ++_resultsRevision;
     setState(() => _loadingResults = true);
     try {
       final page = await ref.read(addressMatcherServiceProvider).getItems(
@@ -1122,6 +1147,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   Future<void> _loadUnmatchedReferenceItems() async {
     final sid = _session?.sessionId;
     if (sid == null) return;
+    _resultsDebounce?.cancel();
+    final revision = ++_resultsRevision;
+    bool current() => mounted && revision == _resultsRevision && sid == _session?.sessionId;
     setState(() => _loadingUnmatchedRef = true);
     try {
       final page =
@@ -1131,14 +1159,19 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 offset: _resultsPage * _resultsPageSize,
                 limit: _resultsPageSize,
               );
-      if (!mounted) return;
+      if (!current()) return;
       setState(() {
         _unmatchedRefItems = page.items;
         _unmatchedRefTotal = page.total;
         _loadingUnmatchedRef = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingUnmatchedRef = false);
+      if (!current()) return;
+      setState(() {
+        _unmatchedRefItems = [];
+        _unmatchedRefTotal = 0;
+        _loadingUnmatchedRef = false;
+      });
     }
   }
 
@@ -1152,12 +1185,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     bool linking = false;
 
     int searchRequest = 0;
+    Timer? sourceDebounce;
     Future<void> runSearch(
       BuildContext dlgCtx,
       String query,
       void Function(VoidCallback) setDialogState,
     ) async {
       if (!mounted || !dlgCtx.mounted) return;
+      sourceDebounce?.cancel();
       final request = ++searchRequest;
       setDialogState(() => loading = true);
       try {
@@ -1242,7 +1277,17 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                       prefixIcon: const Icon(Icons.search_rounded, size: 18),
                       isDense: true,
                     ),
-                    onChanged: (q) => runSearch(dlgCtx, q, setDialogState),
+                    onChanged: (q) {
+                      sourceDebounce?.cancel();
+                      ++searchRequest;
+                      setDialogState(() {
+                        candidates = [];
+                        loading = true;
+                      });
+                      sourceDebounce = Timer(const Duration(milliseconds: 240), () {
+                        runSearch(dlgCtx, q, setDialogState);
+                      });
+                    },
                   ),
                   const SizedBox(height: 10),
                   Expanded(
@@ -1354,6 +1399,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         },
       ),
     );
+    sourceDebounce?.cancel();
     ++searchRequest;
   }
 
@@ -1387,6 +1433,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               _moderationQueue.isEmpty ? 0 : _moderationQueue.length - 1;
         }
         _loadingModeration = false;
+        ++_refSearchRevision;
+        _refSearchDebounce?.cancel();
+        _searchingRef = false;
         _manualRefResults = [];
         _manualRefSearchCtrl.clear();
       });
@@ -1890,24 +1939,27 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     final sid = _session?.sessionId;
     if (sid == null) return;
     _refSearchDebounce?.cancel();
-    if (q.trim().isEmpty) {
-      setState(() => _manualRefResults = []);
-      return;
-    }
+    final revision = ++_refSearchRevision;
+    bool current() => mounted && revision == _refSearchRevision && sid == _session?.sessionId;
+    setState(() {
+      _manualRefResults = [];
+      _searchingRef = q.trim().isNotEmpty;
+    });
+    if (q.trim().isEmpty) return;
     _refSearchDebounce = Timer(const Duration(milliseconds: 240), () async {
-      setState(() => _searchingRef = true);
+      if (!current()) return;
       try {
         final hits = await ref
             .read(addressMatcherServiceProvider)
             .searchReference(sessionId: sid, query: q.trim(), limit: 25);
-        if (mounted) {
+        if (current()) {
           setState(() {
             _manualRefResults = hits;
             _searchingRef = false;
           });
         }
       } catch (_) {
-        if (mounted) setState(() => _searchingRef = false);
+        if (current()) setState(() => _searchingRef = false);
       }
     });
   }
@@ -4485,13 +4537,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                                     : null,
                                 isDense: true,
                               ),
-                              onChanged: (v) {
-                                setState(() {
-                                  _resultsQuery = v;
-                                  _resultsPage = 0;
-                                });
-                                _loadResultsItems();
-                              },
+                              onChanged: _onResultsChanged,
                             ),
                           ),
                           SegmentedButton<String>(

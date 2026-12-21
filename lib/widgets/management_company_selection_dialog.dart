@@ -5,6 +5,7 @@ import '../services/snapshot_pagination.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import '../utils/directory_search.dart';
 
 class ManagementCompanySelectionDialog extends ConsumerStatefulWidget {
   const ManagementCompanySelectionDialog({super.key});
@@ -81,17 +82,12 @@ class _ManagementCompanySelectionDialogState
     final accent = AppTheme.accent(context);
     final red = AppTheme.red(context);
     final q = _query.trim().toLowerCase();
-    final filtered = _companies.where((c) {
-      if (q.isEmpty) return true;
-      final name = (c['name']?.toString() ?? '').toLowerCase();
-      final address = (c['address']?.toString() ?? '').toLowerCase();
-      final director = (c['director']?.toString() ?? '').toLowerCase();
-      final phone = (c['phone']?.toString() ?? '').toLowerCase();
-      return name.contains(q) ||
-          address.contains(q) ||
-          director.contains(q) ||
-          phone.contains(q);
-    }).toList();
+    final filtered = AddressSearchQuery(q, identifierMinLength: 1).ranked(
+      _companies,
+      (c) => c['address']?.toString() ?? '',
+      extra: (c) => [c['name']?.toString(), c['director']?.toString()],
+      identifiers: (c) => [c['phone']?.toString()],
+    );
 
     final String? subtitle;
     if (_isLoading || _errorMessage != null) {

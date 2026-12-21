@@ -15,6 +15,7 @@ import '../widgets/house_selection_dialog.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import '../utils/directory_search.dart';
 
 /// Экран массового начисления — аналог nachtm.prg / NACHIK.PRG из FoxPro.
 /// Позволяет выбрать период, дом и услуги, запустить массовое начисление
@@ -2296,14 +2297,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       hintText: 'Поиск по адресу...',
                       onChanged: (q) {
                         setDialogState(() {
-                          filtered = locations
-                              .where(
-                                (l) =>
-                                    "${l['name'] ?? ''} ${l['address'] ?? ''}"
-                                        .toLowerCase()
-                                        .contains(q.trim().toLowerCase()),
-                              )
-                              .toList();
+                          filtered = AddressSearchQuery(q).houseRows(locations);
                         });
                       },
                     ),

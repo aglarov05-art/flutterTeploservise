@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -39,13 +41,16 @@ class _DossierReviewQueueScreenState
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  Timer? _debounce;
   int _liveRequest = 0;
 
   Future<void> _load({bool silent = false}) async {
+    _debounce?.cancel();
     final load = ++_liveRequest;
     if (!silent) {
       setState(() {
@@ -105,7 +110,14 @@ class _DossierReviewQueueScreenState
                   children: [
                     TextField(
                       controller: _searchCtrl,
-                      onChanged: (_) => setState(() {}),
+                      onChanged: (_) {
+                        ++_liveRequest;
+                        _debounce?.cancel();
+                        setState(() {});
+                        _debounce = Timer(const Duration(milliseconds: 300), () {
+                          if (mounted) _load();
+                        });
+                      },
                       onSubmitted: (_) => _load(),
                       decoration: InputDecoration(
                         hintText: 'Поиск по ЛС, ФИО или адресу',

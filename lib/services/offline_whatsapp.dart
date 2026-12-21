@@ -1,3 +1,4 @@
+import '../utils/address_search_helper.dart';
 import 'offline_cache_store.dart';
 
 typedef _Row = Map<String, dynamic>;
@@ -148,17 +149,20 @@ class OfflineWhatsapp {
           .where((r) => r['state'] != 'closed')
           .fold<int>(0, (total, r) => total + _number(r['unread_count'])),
     };
+    // Поиск с учётом написания адреса доступен только в журнале диалогов.
+    // Состав получателей рассылки и месячного отчёта определяет точный фильтр.
+    final address = AddressSearchQuery(q['search'] ?? '');
     rows.removeWhere(
       (r) =>
           !matches(r, q['filter']) ||
-          !_matches(r, q['search'], const [
+          (!_matches(r, q['search'], const [
             'contact_name',
             'address',
             'account_number',
             'phone',
             'extracted_owner_phone',
             'last_message_text',
-          ]),
+          ]) && !address.matches(r['address']?.toString() ?? '')),
     );
     String stamp(_Row row) =>
         "${row['last_message_at'] ?? row['created_at'] ?? ''}";

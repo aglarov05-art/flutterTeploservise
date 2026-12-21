@@ -1492,7 +1492,9 @@ class OfflineCacheService {
       await _dio.get('/payment-documents/periods');
     } catch (_) {}
     try {
-      await _dio.get('/payment-documents/locations');
+      // Full data is already in Drift. Cache only the first picker page.
+      await _dio.get('/payment-documents/locations',
+          queryParameters: const {'skip': 0, 'limit': 150});
     } catch (_) {}
   }
 

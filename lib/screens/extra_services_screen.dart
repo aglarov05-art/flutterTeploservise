@@ -7,11 +7,12 @@ import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../widgets/document_house_options.dart';
 
 /// Справочник дополнительных услуг организации: автостоянка,
 /// видеонаблюдение, интернет, консьерж.
@@ -641,78 +642,17 @@ class _SubscribersSheetState extends ConsumerState<_SubscribersSheet>
 
   Future<void> _addByHouse() async {
     final dio = ref.read(dioProvider);
-    List<Map<String, dynamic>> houses;
+    final List<Map<String, dynamic>> houses;
     try {
-      houses = await readDirectoryRows(
-        dio,
-        '/locations/',
-        isCurrent: () => mounted,
-      );
+      houses = await firstHouseMenuPage(dio);
     } catch (e) {
-      _toast(ErrorMessageMapper.map(e), error: true);
+      if (mounted) _toast(ErrorMessageMapper.map(e), error: true);
       return;
     }
     if (!mounted) return;
-
-    final searchCtrl = TextEditingController();
-    var filtered = houses;
-    final picked = await showControlledDialog<Map<String, dynamic>>(
-      controllers: [searchCtrl],
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            title: const Text('Выберите дом'),
-            content: SizedBox(
-              width: 420,
-              height: 420,
-              child: Column(
-                children: [
-                  IosSearchBar(
-                    controller: searchCtrl,
-                    hintText: 'Поиск дома...',
-                    onChanged: (value) => setDialogState(() {
-                      final query = value.toLowerCase();
-                      filtered = houses
-                          .where(
-                            (h) => _houseLabel(
-                              h,
-                            ).toLowerCase().contains(query.trim()),
-                          )
-                          .toList();
-                    }),
-                  ),
-                  const SizedBox(height: 10),
-                  Expanded(
-                    child: filtered.isEmpty
-                        ? const Center(child: Text('Ничего не найдено'))
-                        : ListView.builder(
-                            itemCount: filtered.length,
-                            itemBuilder: (_, i) => ListTile(
-                              dense: true,
-                              leading: IosSquircleIcon(
-                                icon: Icons.apartment_rounded,
-                                color: AppTheme.accent(ctx),
-                                size: 28,
-                              ),
-                              title: Text(_houseLabel(filtered[i])),
-                              onTap: () => Navigator.pop(ctx, filtered[i]),
-                            ),
-                          ),
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Отмена'),
-              ),
-            ],
-          ),
-        );
-      },
-    );
+    final picked = await (houses.length >= houseMenuLimit
+        ? pickActiveHouse(context)
+        : pickDocumentHouse(context, dio, houses, title: 'Выберите дом'));
     if (!mounted || picked == null) return;
     final count = picked['accounts_count'];
     if (count == 0) {

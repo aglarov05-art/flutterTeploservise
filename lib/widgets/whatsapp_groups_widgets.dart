@@ -11,6 +11,7 @@ import '../utils/app_theme.dart';
 import '../utils/pulse_ai.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import '../widgets/house_selection_dialog.dart';
 
 const Color _kGroupWaGreen = Color(0xFF25D366);
 const Color _kGroupWaDarkGreen = Color(0xFF128C7E);
@@ -227,6 +228,7 @@ class _WhatsappGroupSettingsSheetState
   late bool _autoCreateIncidents;
   late bool _spamModerationEnabled;
   int? _savedLocationId;
+  String? _savedLocationName;
   late final TextEditingController _rulesCtrl;
   late final TextEditingController _cooldownCtrl;
   late final TextEditingController _timeoutCtrl;
@@ -241,6 +243,7 @@ class _WhatsappGroupSettingsSheetState
     _autoCreateIncidents = g.autoCreateIncidents;
     _spamModerationEnabled = g.spamModerationEnabled;
     _savedLocationId = g.savedLocationId;
+    _savedLocationName = g.savedLocationName;
     _rulesCtrl = TextEditingController(
       text: g.groupRulesText.isNotEmpty
           ? g.groupRulesText
@@ -620,7 +623,22 @@ class _WhatsappGroupSettingsSheetState
                         ),
                       ),
                       const SizedBox(height: 6),
-                      DropdownButtonFormField<int?>(
+                      if (widget.locations.length >= houseMenuLimit)
+                        HousePickerButton(
+                          label: _savedLocationId == null
+                              ? 'Не привязан'
+                              : _savedLocationName ?? 'Дом №$_savedLocationId',
+                          onSelected: (house) => setState(() {
+                            _savedLocationId = house.id;
+                            _savedLocationName = house.name;
+                          }),
+                          onClear: _savedLocationId == null ? null : () => setState(() {
+                            _savedLocationId = null;
+                            _savedLocationName = null;
+                          }),
+                        )
+                      else
+                        DropdownButtonFormField<int?>(
                         key: const Key('wa_group_sheet_location_dropdown'),
                         initialValue: safeLocationId,
                         isExpanded: true,

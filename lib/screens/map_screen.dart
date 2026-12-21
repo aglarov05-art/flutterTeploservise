@@ -39,7 +39,6 @@ import '../services/location_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../services/user_service.dart';
-import '../utils/address_search_helper.dart';
 import '../utils/app_theme.dart';
 import '../utils/boiler_hover_scope.dart';
 import '../utils/constants.dart';
@@ -5121,7 +5120,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
             child: TextField(
               controller: _searchController,
               onChanged: (value) =>
-                  ref.read(mapSearchQueryProvider.notifier).update(value),
+                  ref.read(mapSearchQueryProvider.notifier).input(value),
               style: TextStyle(color: onSurface, fontSize: 14),
               decoration: InputDecoration(
                 filled: false,
@@ -6282,22 +6281,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  /// Подходит ли дом под поисковый запрос.
-  ///
-  /// Через `AddressSearchHelper`: адрес сверяется нечётко, поэтому
-  /// «Айвазовского 2» находит дом «ул. Айвазовского, д. 2А». Простой
-  /// `contains` такой дом не нашёл бы. Плюс кадастровый номер — по нему
-  /// дом ищут, когда сверяют выгрузку с порталом, а название в
-  /// приложении и в Росреестре расходится.
-  bool _houseMatches(SavedLocationResponse loc, String query) =>
-      AddressSearchHelper.matchesHouse(
-        query,
-        name: loc.name,
-        managementCompany: loc.managementCompanyName,
-        cadastralNumber: loc.cadastralNumber,
-        fiasHouseGuid: loc.fiasHouseGuid,
-      );
-
   void _open2GIS(double lat, double lng) async {
     final url = Uri.parse('https://2gis.ru/search/$lat,$lng');
     if (await canLaunchUrl(url)) {
@@ -6560,10 +6543,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
       final rawData = ref.watch(mapDataProvider);
       final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
+      final scores = ref.watch(mapHouseScoresProvider);
       final queryFiltered = rawData.locations
           .where((loc) =>
               !hasRso || _selectedScope?.houseIds.contains(loc.id) == true)
-          .where((loc) => query.isEmpty || _houseMatches(loc, query))
+          .where((loc) => query.isEmpty || scores.containsKey(loc.id))
           .toList();
 
       // Предвычисляем активные инциденты для каждого дома один раз
@@ -6611,16 +6595,24 @@ class _MapScreenState extends ConsumerState<MapScreen>
           if (timeCmp != 0) return timeCmp;
         }
 
+        if (query.isNotEmpty) {
+          final score = (scores[b.id] ?? 0).compareTo(scores[a.id] ?? 0);
+          if (score != 0) return score;
+        }
         final nameCmp = a.name.toLowerCase().compareTo(b.name.toLowerCase());
         if (nameCmp != 0) return nameCmp;
         return a.id.compareTo(b.id);
       });
 
       final slivers = <Widget>[];
-      final count = rawData.directory == null || query.isNotEmpty
+      final directory = rawData.directory == null || query.isEmpty ||
+              (incidentHousesCount == 0 && !onlyIncidents)
+          ? rawData.directory
+          : ref.watch(matchingHouseCountsProvider(query)).asData?.value;
+      final count = directory == null
           ? queryFiltered.length
-          : hasRso ? rawData.directory!.boilerCounts[_selectedBoilerHouse?.id] ?? 0
-                   : rawData.directory!.activeCount;
+          : hasRso ? directory.boilerCounts[_selectedBoilerHouse?.id] ?? 0
+                   : directory.activeCount;
 
       if (incidentHousesCount > 0 || onlyIncidents) {
         slivers.add(

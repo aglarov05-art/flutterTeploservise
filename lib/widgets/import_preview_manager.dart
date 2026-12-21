@@ -8,6 +8,7 @@ import 'address_matcher_widgets.dart';
 import 'ios_ui.dart';
 import 'missing_house_policy_card.dart';
 import 'review_common_widgets.dart';
+import '../utils/directory_search.dart';
 
 /// Режим отображения списка предпросмотра.
 enum PreviewViewMode { byHouse, flat }
@@ -168,11 +169,17 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
         _ => true,
       };
 
-  bool _matchesSearch(PreviewItem item, String q) {
+  bool _matchesSearch(PreviewItem item, String q, AddressSearchQuery search) {
     if (q.isEmpty) return true;
     if (item.title.toLowerCase().contains(q)) return true;
     if (item.subtitle.toLowerCase().contains(q)) return true;
-    if ((item.houseLabel ?? '').toLowerCase().contains(q)) return true;
+    if (search.matches(item.houseLabel ?? '', extra: [
+      if (item.entity == 'house') item.title,
+      item.subtitle,
+      item.conflictDetails?.address,
+    ])) {
+      return true;
+    }
     for (final ch in item.changes) {
       if (ch.fieldLabel.toLowerCase().contains(q) ||
           ch.oldDisplay.toLowerCase().contains(q) ||
@@ -199,11 +206,12 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
       _activeFilter == PreviewFilterKeys.skip ? widget.overrides.excludedItems : null,
     );
     if (_filterKey != key) {
+      final search = AddressSearchQuery(_searchQuery);
       _filtered = _activeFilter == PreviewFilterKeys.all && _searchQuery.isEmpty
           ? _allItems
           : _allItems
               .where((item) => _matchesTab(item, _activeFilter) &&
-                  _matchesSearch(item, _searchQuery))
+                  _matchesSearch(item, _searchQuery, search))
               .toList(growable: false);
       _filterKey = key;
       _groups = null;

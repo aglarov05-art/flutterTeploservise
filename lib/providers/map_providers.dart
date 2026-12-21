@@ -15,7 +15,7 @@ import '../services/location_service.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
-import '../utils/address_search_helper.dart';
+import '../utils/directory_search.dart';
 import '../utils/app_logger.dart';
 import '../utils/ui_update_coalescer.dart';
 import 'connectivity_provider.dart';
@@ -402,11 +402,51 @@ class MapData extends _$MapData {
 
 @Riverpod(keepAlive: true)
 class MapSearchQuery extends _$MapSearchQuery {
-  @override
-  String build() => '';
+  Timer? _timer;
 
-  void update(String query) => state = query;
+  @override
+  String build() {
+    ref.onDispose(() => _timer?.cancel());
+    return '';
+  }
+
+  void input(String value) {
+    _timer?.cancel();
+    if (value.trim().isEmpty) {
+      update('');
+      return;
+    }
+    // Paged lists already debounce remote requests. Delay only a costly
+    // local pass over many map objects, not a second time for small maps.
+    final map = ref.read(mapDataProvider);
+    if (map.locations.length + map.boilerHouses.length <= 500) {
+      update(value);
+      return;
+    }
+    _timer = Timer(const Duration(milliseconds: 180), () => update(value));
+  }
+
+  void update(String query) {
+    _timer?.cancel();
+    state = query;
+  }
 }
+
+// Markers and the bottom sheet share these scores even during camera moves.
+final mapAddressSearchProvider = Provider((ref) =>
+    AddressSearchQuery(ref.watch(mapSearchQueryProvider)));
+
+final mapHouseScoresProvider = Provider((ref) {
+  final search = ref.watch(mapAddressSearchProvider);
+  if (search.isEmpty) return const <int, double>{};
+  final houses = ref.watch(mapDataProvider.select((data) => data.locations));
+  final scores = <int, double>{};
+  for (final house in houses) {
+    final score = search.houseScore(house);
+    if (score > 0) scores[house.id] = score;
+  }
+  return scores;
+});
 
 @Riverpod(keepAlive: true)
 class MapFilter extends _$MapFilter {
@@ -436,6 +476,7 @@ MapDataState filteredMapData(Ref ref) {
       : <BoilerHouseResponse>[];
   var locations = dataState.locations;
 
+  final boilerScores = <int, double>{};
   // 1. Filter by Query
   if (query.isNotEmpty) {
     // Собираем котельные, у которых хотя бы один дом совпадает с запросом
@@ -446,33 +487,21 @@ MapDataState filteredMapData(Ref ref) {
       final counts = ref.watch(matchingHouseCountsProvider(query)).asData?.value;
       if (counts != null) matchedBhIdsByHouse.addAll(counts.boilerCounts.keys);
     }
-    final directlyMatchedLocIds = <int>{};
-    for (final loc in locations) {
-      final matches = AddressSearchHelper.matchesHouse(
-        query,
-        name: loc.name,
-        managementCompany: loc.managementCompanyName,
-        cadastralNumber: loc.cadastralNumber,
-        fiasHouseGuid: loc.fiasHouseGuid,
-      );
-      if (matches) {
-        directlyMatchedLocIds.add(loc.id);
-        if (hasRso && loc.boilerHouseId != null) {
-          matchedBhIdsByHouse.add(loc.boilerHouseId!);
+    final houseScores = ref.watch(mapHouseScoresProvider);
+    if (hasRso) {
+      for (final loc in locations) {
+        final score = houseScores[loc.id];
+        final boiler = loc.boilerHouseId;
+        if (score != null && boiler != null) {
+          matchedBhIdsByHouse.add(boiler);
+          if (score > (boilerScores[boiler] ?? 0)) boilerScores[boiler] = score;
         }
       }
-    }
-
-    if (hasRso) {
+      final search = ref.watch(mapAddressSearchProvider);
       boilerHouses = boilerHouses.where((bh) {
-        // Прямое совпадение по полям котельной (подстрока или нечёткий адрес)
-        final directMatch = bh.address.toLowerCase().contains(query) ||
-            AddressSearchHelper.fuzzyMatch(query, bh.address) ||
-            (bh.siteManager?.toLowerCase().contains(query) ?? false) ||
-            (bh.siteNumber?.toLowerCase().contains(query) ?? false);
-        // Косвенное совпадение: найден привязанный дом
-        final houseMatch = matchedBhIdsByHouse.contains(bh.id);
-        return directMatch || houseMatch;
+        final direct = search.score(bh.address, extra: [bh.siteManager, bh.siteNumber]);
+        if (direct > (boilerScores[bh.id] ?? 0)) boilerScores[bh.id] = direct;
+        return direct > 0 || matchedBhIdsByHouse.contains(bh.id);
       }).toList();
     }
 
@@ -480,7 +509,7 @@ MapDataState filteredMapData(Ref ref) {
     final matchedBhIds = boilerHouses.map((bh) => bh.id).toSet();
 
     locations = locations.where((loc) =>
-      directlyMatchedLocIds.contains(loc.id) ||
+      houseScores.containsKey(loc.id) ||
       // Включаем дома, принадлежащие найденным котельным (только в РСО-режимах)
       (hasRso && loc.boilerHouseId != null && matchedBhIds.contains(loc.boilerHouseId))
     ).toList();
@@ -536,6 +565,10 @@ MapDataState filteredMapData(Ref ref) {
       if (tA != tB) return tB.compareTo(tA); // desc
     }
 
+    if (query.isNotEmpty) {
+      final score = (boilerScores[b.id] ?? 0).compareTo(boilerScores[a.id] ?? 0);
+      if (score != 0) return score;
+    }
     // 3. Локализованное сравнение по названию (кириллица)
     final cmp = a.address.toLowerCase().compareTo(b.address.toLowerCase());
     if (cmp != 0) return cmp;

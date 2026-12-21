@@ -15,6 +15,7 @@ import '../services/user_service.dart';
 import '../models/user_role.dart';
 import '../utils/gis_appeal_time.dart';
 import '../utils/incident_service_impact.dart';
+import '../utils/directory_search.dart';
 
 part 'incident_providers.g.dart';
 
@@ -515,26 +516,27 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
           ? const <int, IncidentTelemetryVerificationSummaryModel>{}
           : ref.watch(incidentVerificationsSummaryProvider);
   
+  final query = filter.searchQuery.trim().toLowerCase();
+  final search = AddressSearchQuery(query);
   return allAsync.whenData((incidents) {
     return incidents.where((inc) {
       // В режиме «Только УК» скрываем чисто котельные/сетевые инциденты.
       if (!hasRso && isBoilerOnlyIncident(inc)) return false;
 
       // 1. Search Query (по типу/заголовку, описанию, котельной, домам и номеру)
-      if (filter.searchQuery.isNotEmpty) {
-        final query = filter.searchQuery.trim().toLowerCase();
-        if (query.isNotEmpty) {
-          final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
-              (inc.description?.toLowerCase().contains(query) ?? false) ||
-              (inc.gisAppealNumber?.toLowerCase().contains(query) ?? false) ||
-              (inc.gisAddress?.toLowerCase().contains(query) ?? false) ||
-              (hasRso &&
-                  (inc.boilerHouse?.address.toLowerCase().contains(query) ?? false)) ||
-              (inc.isGisAppeal && (inc.gisApplicantName?.toLowerCase().contains(query) ?? false)) ||
-              (_journalAddress(inc)?.toLowerCase().contains(query) ?? false) ||
-              inc.id.toString().contains(query);
-          if (!matches) return false;
-        }
+      if (query.isNotEmpty) {
+        final journalAddress = _journalAddress(inc);
+        final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
+            (inc.description?.toLowerCase().contains(query) ?? false) ||
+            (inc.gisAppealNumber?.toLowerCase().contains(query) ?? false) ||
+            (inc.isGisAppeal && (inc.gisApplicantName?.toLowerCase().contains(query) ?? false)) ||
+            inc.id.toString().contains(query) ||
+            (journalAddress?.toLowerCase().contains(query) ?? false) ||
+            search.matches(inc.gisAddress ?? '', extra: [
+              if (hasRso) inc.boilerHouse?.address,
+              journalAddress,
+            ]);
+        if (!matches) return false;
       }
 
       if (filter.overdueOnly && !inc.isOverdue) return false;

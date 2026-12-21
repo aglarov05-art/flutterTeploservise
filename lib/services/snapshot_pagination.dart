@@ -88,6 +88,9 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
 }) async {
   final session = TenantService.sessionGeneration;
   final company = path == '/management-companies/';
+  // Ranked search results are not monotone by id. Do not mix the
+  // relevance-ordered first page with an ID-ordered continuation.
+  final ranked = path == '/locations/' && query?.trim().isNotEmpty == true;
   final cursor = SnapshotCursor(company: company, limit: pageSize);
   final result = <Map<String, dynamic>>[];
   final ids = <Object>{};
@@ -99,10 +102,10 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
         if (path == '/locations/') ...{
           'off_balance': 'exclude', 'directory': true,
           'boiler_house_id': ?boilerHouseId,
-          if (query != null && query.isNotEmpty) 'q': query,
+          if (ranked) 'q': query!.trim(),
         },
         if (path == '/locations/' && assignedOnly) 'assigned_only': true,
-        if (offline == true) ...{
+        if (offline == true || ranked) ...{
           'skip': result.length,
           'limit': cursor.limit,
         } else
@@ -126,7 +129,10 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
                 : data)
             as List;
     // The company resolver returns the entire local directory in one batch.
-    final more = cached
+    if (ranked && page.length > cursor.limit) {
+      throw const FormatException('Oversized house search page');
+    }
+    final more = cached || ranked
         ? !company && page.length == cursor.limit
         : cursor.advance(page);
     for (final item in page.cast<Map>()) {

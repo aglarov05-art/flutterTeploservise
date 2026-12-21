@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,6 +6,8 @@ import '../../services/base_api_service.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/ios_ui.dart';
+import '../../utils/directory_search.dart';
+import '../../widgets/document_house_options.dart';
 
 const _balanceLabels = {
   'exclude': 'Исключить',
@@ -84,7 +87,9 @@ class ReportScopePicker extends ConsumerWidget {
     try {
       final response = await ref
           .read(dioProvider)
-          .get('/payment-documents/reports/filters');
+          .get(reportHousePath, queryParameters: const {
+            'skip': 0, 'limit': DocumentHouseOptions.pageSize,
+          });
       if (!context.mounted) return;
       final data = response.data as Map;
       final result = await showModalBottomSheet<ReportScope>(
@@ -92,6 +97,7 @@ class ReportScopePicker extends ConsumerWidget {
         useSafeArea: true,
         isScrollControlled: true,
         builder: (_) => _ObjectSheet(
+          dio: ref.read(dioProvider),
           value: value,
           houses: (data['locations'] as List).cast<Map<String, dynamic>>(),
           boilers: hasRso
@@ -206,7 +212,9 @@ class ReportScopePicker extends ConsumerWidget {
 }
 
 class _ObjectSheet extends StatefulWidget {
+  final Dio dio;
   const _ObjectSheet({
+    required this.dio,
     required this.value,
     required this.houses,
     required this.boilers,
@@ -222,9 +230,19 @@ class _ObjectSheet extends StatefulWidget {
 class _ObjectSheetState extends State<_ObjectSheet> {
   final _search = TextEditingController();
   bool _flat = false;
+  late final boilers = <int, String>{
+    for (final boiler in widget.boilers)
+      boiler['id'] as int: boiler['name']?.toString() ?? '№${boiler['id']}',
+  };
+  late final _options = DocumentHouseOptions(
+    widget.dio, widget.houses, report: true, boilers: boilers,
+  )..addListener(_refresh);
+
+  void _refresh() => setState(() {});
 
   @override
   void dispose() {
+    _options.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -232,22 +250,13 @@ class _ObjectSheetState extends State<_ObjectSheet> {
   @override
   Widget build(BuildContext context) {
     final scope = widget.value;
-    final query = _search.text.trim().toLowerCase();
-    final boilers = <int, String>{
-      for (final boiler in widget.boilers)
-        boiler['id'] as int: boiler['name']?.toString() ?? '№${boiler['id']}',
-    };
+    final query = _options.query;
+    final search = AddressSearchQuery(query);
     final groups = <int?, List<Map<String, dynamic>>>{};
-    final houses = <Map<String, dynamic>>[];
-    for (final house in widget.houses) {
+    final houses = _options.rows;
+    for (final house in houses) {
       final id = house['boiler_house_id'] as int?;
-      final boiler = boilers[id];
-      if (query.isNotEmpty &&
-          !'${house['name']} ${boiler ?? ''}'.toLowerCase().contains(query)) {
-        continue;
-      }
-      groups.putIfAbsent(boiler == null ? null : id, () => []).add(house);
-      houses.add(house);
+      groups.putIfAbsent(boilers.containsKey(id) ? id : null, () => []).add(house);
     }
     void choose({int? location, String? name, int? boiler}) {
       Navigator.pop(
@@ -305,7 +314,8 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                     ? 'Поиск дома'
                     : 'Поиск дома или котельной',
                 height: 38,
-                onChanged: (_) => setState(() {}),
+                onChanged: _options.search,
+                onClear: () => _options.search(''),
               ),
             ),
             if (boilers.isNotEmpty)
@@ -345,7 +355,7 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                       if (grouped)
                         for (final entry in boilers.entries)
                           if (groups.containsKey(entry.key) ||
-                              entry.value.toLowerCase().contains(query))
+                              search.matches(entry.value))
                             ExpansionTile(
                               key: ValueKey((entry.key, query)),
                               initiallyExpanded:
@@ -384,6 +394,7 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                     itemBuilder: (_, i) =>
                         tile(grouped ? groups[null]![i] : houses[i]),
                   ),
+                  SliverToBoxAdapter(child: _options.footer),
                 ],
               ),
             ),

@@ -18,6 +18,7 @@ import '../widgets/house_form_dialog.dart';
 import '../widgets/ios_ui.dart';
 import 'off_balance_screen.dart';
 import 'package:latlong2/latlong.dart';
+import '../utils/directory_search.dart';
 
 class AddressBookScreen extends ConsumerStatefulWidget {
   const AddressBookScreen({super.key});
@@ -47,16 +48,11 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchController = TextEditingController();
 
-  bool _matchesLocationSearch(SavedLocationResponse loc) {
+  bool _matchesLocationSearch(SavedLocationResponse loc, AddressSearchQuery search) {
     if (loc.isOffBalanceFor(isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly)) {
       return false;
     }
-    final q = _searchQuery.trim().toLowerCase();
-    if (q.isEmpty) return true;
-    final hay =
-        '${loc.name} ${loc.cadastralNumber ?? ''} ${loc.managementCompanyName ?? ''}'
-            .toLowerCase();
-    return hay.contains(q) || (q.length >= 5 && (loc.fiasHouseGuid?.toLowerCase().contains(q) ?? false));
+    return search.isEmpty || search.houseScore(loc) > 0;
   }
 
   bool _tryPatchLocationsInPlace(List<RealtimeDomainEvent> events) {
@@ -64,6 +60,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         events.any((e) => e.isBulkReload || e.entityType != 'saved_location')) {
       return false;
     }
+    final search = AddressSearchQuery(_searchQuery);
     var current = _locations;
     final loadedIds = current.map((item) => item.id).toSet();
     for (final ev in events) {
@@ -77,7 +74,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         ev,
         idOf: (l) => l.id,
         fromJson: SavedLocationResponse.fromJson,
-        matchesFilter: _matchesLocationSearch,
+        matchesFilter: (loc) => _matchesLocationSearch(loc, search),
       );
       if (patched == null) return false;
       current = patched;
@@ -219,8 +216,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
   void _onSearchChanged(String query) {
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 400), () {
-      _searchQuery = query;
+    ++_loadRequest;
+    _windowLoading = true;
+    _searchQuery = query.trim();
+    _debounce = Timer(const Duration(milliseconds: 300), () {
       _loadLocations();
     });
   }
@@ -778,7 +777,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
                 child: IosSearchBar(
                   controller: _searchController,
-                  hintText: 'Поиск по названию...',
+                  hintText: 'Адрес, кадастр, ФИАС или УК…',
                   onChanged: (q) {
                     setState(() {});
                     _onSearchChanged(q);

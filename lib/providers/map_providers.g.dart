@@ -92,7 +92,7 @@ final class MapSearchQueryProvider
   }
 }
 
-String _$mapSearchQueryHash() => r'4c973355cb49f1b47c4dd823ff4fd3a27e26284c';
+String _$mapSearchQueryHash() => r'12e6177b56a22ee6207aa3de2a870e3829c7e5bc';
 
 abstract class _$MapSearchQuery extends $Notifier<String> {
   String build();
@@ -203,7 +203,7 @@ final class FilteredMapDataProvider
   }
 }
 
-String _$filteredMapDataHash() => r'd99fd0026a2380e5b6b61a5230aba00a0b6fd030';
+String _$filteredMapDataHash() => r'f7f85195873eec11bf20ba8f7bf84ce9e82dbf09';
 
 @ProviderFor(mapSections)
 final mapSectionsProvider = MapSectionsProvider._();

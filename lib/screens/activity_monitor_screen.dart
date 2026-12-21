@@ -301,6 +301,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
       _pending = true;
       return;
     }
+    _searchDebounce?.cancel();
     final request = ++_request;
     _pending = false;
     _loadingData = true;
@@ -347,6 +348,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   void _onSearchChanged() {
+    ++_request;
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 400), () {
       if (mounted) _loadData();

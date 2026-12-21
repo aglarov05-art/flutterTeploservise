@@ -2,6 +2,7 @@ import 'package:universal_io/universal_io.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/gestures.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +29,7 @@ import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
 import 'debt_recovery_guide_screen.dart';
 import 'whatsapp_broadcast_screen.dart';
+import '../utils/directory_search.dart';
 
 const _serviceLabels = {
   'heating': 'Отопление',
@@ -436,7 +438,7 @@ class _DebtNoticesScreenState extends ConsumerState<DebtNoticesScreen>
     final request = ++_accountsRequest;
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/accounts/', queryParameters: {'limit': 10000});
+      final resp = await dio.get('/accounts/', queryParameters: {'limit': _accountPickerPageSize});
       if (resp.statusCode == 200 && mounted && request == _accountsRequest) {
         _cachedAccounts = (resp.data as List).cast<Map<String, dynamic>>();
       }
@@ -2423,6 +2425,8 @@ class _AccountPickerDialog extends StatefulWidget {
   State<_AccountPickerDialog> createState() => _AccountPickerDialogState();
 }
 
+const _accountPickerPageSize = 200;
+
 class _AccountPickerDialogState extends State<_AccountPickerDialog> {
   List<Map<String, dynamic>>? _accounts;
   List<Map<String, dynamic>> _filtered = [];
@@ -2430,14 +2434,23 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
   String? _error;
   final _searchCtrl = TextEditingController();
   final _searchFocus = FocusNode();
+  Timer? _filterTimer;
+  int _request = 0;
+  bool _searching = false;
+  bool _more = false;
+  bool _failed = false;
+  void _firstPage(List<DirectoryRow> rows) {
+    _accounts = rows;
+    _filtered = rows;
+    _more = rows.length >= _accountPickerPageSize;
+    _isLoading = false;
+  }
 
   @override
   void initState() {
     super.initState();
     if (widget.cachedAccounts != null) {
-      _accounts = widget.cachedAccounts;
-      _filtered = _accounts!;
-      _isLoading = false;
+      _firstPage(widget.cachedAccounts!);
       // Фокус на поиске после build
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _searchFocus.requestFocus();
@@ -2449,6 +2462,7 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
 
   @override
   void dispose() {
+    _filterTimer?.cancel();
     _searchCtrl.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -2456,15 +2470,11 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
 
   Future<void> _loadAccounts() async {
     try {
-      final resp = await widget.dio.get('/accounts/', queryParameters: {'limit': 10000});
+      final resp = await widget.dio.get('/accounts/', queryParameters: {'limit': _accountPickerPageSize});
       if (resp.statusCode == 200 && mounted) {
         final accounts = (resp.data as List).cast<Map<String, dynamic>>();
         widget.onAccountsLoaded(accounts);
-        setState(() {
-          _accounts = accounts;
-          _filtered = accounts;
-          _isLoading = false;
-        });
+        setState(() => _firstPage(accounts));
         // Фокус на поиске
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _searchFocus.requestFocus();
@@ -2475,48 +2485,55 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
     }
   }
 
-  void _onSearch(String q) {
+  void _onSearch(String input) {
     final accounts = _accounts;
     if (accounts == null) return;
+    ++_request;
+    _filterTimer?.cancel();
+    final query = input.trim();
+    if (query.isEmpty || accounts.length < _accountPickerPageSize) {
+      final result = query.isEmpty ? accounts :
+          AddressSearchQuery(query, identifierMinLength: 1).accounts(accounts);
+      setState(() {
+        _filtered = result;
+        _more = query.isEmpty && accounts.length >= _accountPickerPageSize;
+        _failed = _searching = false;
+      });
+      return;
+    }
+    setState(() {
+      _filtered = [];
+      _searching = true;
+      _more = _failed = false;
+    });
+    _filterTimer = Timer(const Duration(milliseconds: 300), _nextPage);
+  }
 
-    final terms = q.toLowerCase().split(RegExp(r'[\s,;.]+'))
-        .where((t) => t.isNotEmpty).toList();
-
-    setState(() => _filtered = accounts.where((a) {
-      final addr = (a['address'] as String? ?? '').toLowerCase();
-      final haystack = '${a['fio']} ${a['account_number']} $addr'.toLowerCase();
-
-      final houseMatch = RegExp(r'д\.\s*(\S+)').firstMatch(addr);
-      final aptMatch = RegExp(r'кв\.\s*(\S+)').firstMatch(addr);
-      final houseNum = houseMatch?.group(1)?.replaceAll(',', '') ?? '';
-      final aptNum = aptMatch?.group(1)?.replaceAll(',', '') ?? '';
-
-      final numTerms = <String>[];
-      final textTerms = <String>[];
-      for (final t in terms) {
-        if (RegExp(r'^\d+$').hasMatch(t)) {
-          numTerms.add(t);
-        } else {
-          textTerms.add(t);
-        }
-      }
-
-      for (final t in textTerms) {
-        if (!haystack.contains(t)) return false;
-      }
-
-      if (numTerms.length == 1) {
-        final n = numTerms[0];
-        if (houseNum != n && aptNum != n && !(a['account_number']?.toString().contains(n) ?? false)) {
-          return false;
-        }
-      } else if (numTerms.length >= 2) {
-        if (houseNum != numTerms[0]) return false;
-        if (aptNum != numTerms[1]) return false;
-      }
-
-      return true;
-    }).toList());
+  Future<void> _nextPage() async {
+    final request = ++_request;
+    final query = _searchCtrl.text.trim();
+    setState(() {
+      _searching = true;
+      _failed = false;
+    });
+    try {
+      final response = await widget.dio.get('/accounts/', queryParameters: {
+        if (query.isNotEmpty) 'search': query,
+        'skip': _filtered.length, 'limit': _accountPickerPageSize,
+      });
+      if (!mounted || request != _request) return;
+      final rows = (response.data as List).cast<DirectoryRow>();
+      final seen = _filtered.map((row) => row['id']).toSet();
+      final fresh = rows.where((row) => seen.add(row['id'])).toList();
+      setState(() {
+        _filtered = [..._filtered, ...fresh];
+        _more = rows.length >= _accountPickerPageSize && fresh.isNotEmpty;
+      });
+    } catch (_) {
+      if (mounted && request == _request) setState(() => _failed = true);
+    } finally {
+      if (mounted && request == _request) setState(() => _searching = false);
+    }
   }
 
   @override
@@ -2548,14 +2565,21 @@ class _AccountPickerDialogState extends State<_AccountPickerDialog> {
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       child: Text(
-                        '${_filtered.length} из ${_accounts?.length ?? 0}',
+                        (_accounts?.length ?? 0) >= _accountPickerPageSize
+                            ? 'Загружено ЛС: ${_filtered.length}'
+                            : '${_filtered.length} из ${_accounts?.length ?? 0}',
                         style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
                       ),
                     ),
                     const SizedBox(height: 4),
                     Expanded(child: ListView.builder(
-                      itemCount: _filtered.length,
+                      itemCount: _filtered.length + (_more || _searching || _failed ? 1 : 0),
                       itemBuilder: (_, i) {
+                        if (i == _filtered.length) {
+                          return _searching ? const LinearProgressIndicator() :
+                              TextButton(onPressed: _nextPage,
+                                child: Text(_failed ? 'Повторить поиск' : 'Показать ещё ЛС'));
+                        }
                         final a = _filtered[i];
                         return ListTile(
                           dense: true,

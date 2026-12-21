@@ -10,6 +10,8 @@ import '../utils/ru_phone_formatter.dart';
 import 'create_user_sheet.dart';
 import 'ios_ui.dart';
 import 'live_conflict_guard.dart';
+import '../utils/directory_search.dart';
+import '../widgets/document_house_options.dart';
 
 /// Открывает форму создания или редактирования жильца в едином iOS 27.2.1 стиле
 /// (полностью идентичном [CreateUserSheet] / [EditUserSheet]).
@@ -199,17 +201,17 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
   Future<void> _loadLocations() async {
     try {
       final dio = ref.read(dioProvider);
-      final resp = await dio.get('/payment-documents/locations');
-      if (resp.statusCode == 200 && resp.data is List) {
-        _locations = (resp.data as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-
+      _locations = await DocumentHouseOptions.firstPage(dio);
+      if (!mounted) return;
+      if (_locations.isNotEmpty) {
         final currentAddr = _addressCtrl.text.trim();
         if (currentAddr.isNotEmpty) {
+          final candidates = _locations.length == DocumentHouseOptions.pageSize
+              ? await DocumentHouseOptions.firstPage(dio, query: currentAddr)
+              : _locations;
+          if (!mounted) return;
           Map<String, dynamic>? matched;
-          for (final loc in _locations) {
+          for (final loc in candidates) {
             final name = (loc['name'] ?? '').toString().trim();
             if (name.isEmpty) continue;
             if (currentAddr.toLowerCase() == name.toLowerCase() ||
@@ -301,14 +303,9 @@ class _ResidentFormSheetState extends ConsumerState<ResidentFormSheet> {
       setState(() => _manualAddress = true);
       return;
     }
-    final picked = await _showSearchablePickerSheet<Map<String, dynamic>>(
-      context: context,
-      title: 'Выберите дом',
-      icon: Icons.home_rounded,
-      searchHint: 'Поиск адреса дома...',
-      items: _locations,
-      labelOf: (loc) => loc['name']?.toString() ?? '',
-      isSelected: (loc) => loc['id'] == _selectedLocationId,
+    final picked = await pickDocumentHouse(
+      context, ref.read(dioProvider), _locations,
+      selectedId: _selectedLocationId, title: 'Выберите дом',
     );
     if (picked != null && mounted) {
       final id = picked['id'] as int?;
@@ -1018,13 +1015,14 @@ class _SearchablePickerSheetState<T> extends State<_SearchablePickerSheet<T>> {
   @override
   Widget build(BuildContext context) {
     final query = _searchCtrl.text.trim().toLowerCase();
+    final search = AddressSearchQuery(query, identifierMinLength: 1);
     final filtered = query.isEmpty
         ? widget.items
         : widget.items.where((item) {
             final target =
                 (widget.searchTargetOf?.call(item) ?? widget.labelOf(item))
                     .toLowerCase();
-            return target.contains(query);
+            return target.contains(query) || search.matches(widget.labelOf(item));
           }).toList();
 
     final theme = Theme.of(context);

@@ -36,11 +36,26 @@ Future<List<Map<String, dynamic>>> firstHouseMenuPage(Dio dio, {bool assignedOnl
   return result;
 }
 
+/// Single-house forms need just one row, even in a very large directory.
+Future<Map<String, dynamic>?> pickActiveHouse(BuildContext context) async {
+  final house = await showDialog<SavedLocationResponse>(
+    context: context,
+    builder: (_) => const HouseSelectionDialog(),
+  );
+  return house == null ? null : {
+    'id': house.id,
+    'name': house.name,
+    'address': house.name,
+    'accounts_count': house.accountsCount,
+  };
+}
+
 Future<void> showPagedHouseFilter(
   BuildContext context, {
   required int? selectedId,
   required void Function(int?, String) onSelect,
   bool assignedOnly = false,
+  int? boilerHouseId,
 }) async {
   var query = '';
   final choice = await showDialog<(int?, String)>(
@@ -68,7 +83,7 @@ Future<void> showPagedHouseFilter(
                 key: ValueKey(query),
                 slivers: [
                   PagedHouseList(
-                    boilerHouseId: null,
+                    boilerHouseId: boilerHouseId,
                     assignedOnly: assignedOnly,
                     query: query,
                     itemBuilder: (_, house) => ListTile(
@@ -159,7 +174,9 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
     _scrollController.addListener(_onScroll);
     subscribeRealtime(
       {'saved_location'},
-      onEvents: (_) => _loadHouses(isInitial: true, silent: true),
+      onEvents: (_) {
+        if (_debounce?.isActive != true) _loadHouses(isInitial: true, silent: true);
+      },
     );
   }
 
@@ -182,11 +199,9 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   Future<void> _loadHouses({bool isInitial = true, bool silent = false}) async {
     if (!mounted) return;
     final request = ++_request;
-    final targetLimit = isInitial
-        ? (_query.isNotEmpty
-            ? 500
-            : (silent && _houses.length > _limit ? _houses.length.clamp(_limit, 1000) : _limit))
-        : (_query.isNotEmpty ? 500 : _limit);
+    final targetLimit = isInitial && silent && _houses.length > _limit
+        ? _houses.length.clamp(_limit, 1000)
+        : _limit;
     final requestSkip = isInitial ? 0 : _skip;
 
     if (isInitial) {
@@ -310,29 +325,24 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   }
 
   void _onSearchChanged(String value) {
-    setState(() {});
     _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 450), () {
-      if (mounted && _query != value) {
-        setState(() {
-          _query = value;
-        });
-        _loadHouses();
-      }
+    if (_query == value.trim()) return;
+    ++_request;
+    setState(() {
+      _query = value.trim();
+      _isLoading = true;
+      _isMoreLoading = false;
+    });
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) _loadHouses();
     });
   }
 
   void _clearSearch() {
     _debounce?.cancel();
-    if (_searchController.text.isNotEmpty) {
-      _searchController.clear();
-    }
-    if (_query.isNotEmpty) {
-      setState(() => _query = '');
-      _loadHouses();
-    } else {
-      setState(() {});
-    }
+    _searchController.clear();
+    _query = '';
+    _loadHouses();
   }
 
   String? _headerSubtitle() {
@@ -430,7 +440,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
             child: _isLoading
                 ? const Center(child: CircularProgressIndicator())
                 : _errorMessage != null
-                    ? IosEmptyState(
+                    ? SingleChildScrollView(child: IosEmptyState(
                         icon: Icons.cloud_off_rounded,
                         iconColor: red,
                         title: 'Ошибка загрузки',
@@ -440,9 +450,9 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                           icon: const Icon(Icons.refresh_rounded, size: 18),
                           label: const Text('Повторить'),
                         ),
-                      )
+                      ))
                     : _houses.isEmpty
-                        ? IosEmptyState(
+                        ? SingleChildScrollView(child: IosEmptyState(
                             icon: _query.isNotEmpty
                                 ? Icons.search_off_rounded
                                 : Icons.home_work_outlined,
@@ -466,7 +476,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                                     icon: const Icon(Icons.refresh_rounded, size: 18),
                                     label: const Text('Повторить'),
                                   ),
-                          )
+                          ))
                         : ListView.builder(
                             controller: _scrollController,
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),

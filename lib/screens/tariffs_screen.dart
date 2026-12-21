@@ -15,6 +15,7 @@ import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../utils/directory_search.dart';
 
 /// Экран управления тарифами — аналог cengz, cento, centbo, cenLIF и др. форм FoxPro.
 /// Позволяет просматривать, создавать, редактировать и удалять тарифы по услугам.
@@ -1127,14 +1128,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                       hintText: 'Поиск дома...',
                       onChanged: (q) {
                         setState(() {
-                          filtered = locations
-                              .where(
-                                (l) =>
-                                    "${l['name'] ?? ''} ${l['address'] ?? ''}"
-                                        .toLowerCase()
-                                        .contains(q.trim().toLowerCase()),
-                              )
-                              .toList();
+                          filtered = AddressSearchQuery(q).houseRows(locations);
                         });
                       },
                     ),

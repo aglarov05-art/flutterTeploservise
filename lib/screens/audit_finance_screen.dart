@@ -323,24 +323,17 @@ class _AuditFinanceScreenState extends ConsumerState<AuditFinanceScreen>
                   controller: _searchController,
                   hintText: 'ЛС, сотрудник, причина или адрес',
                   onChanged: (text) {
-                    setState(() {});
+                    ++_loadRequestId;
+                    setState(() => _searchQuery = text.trim());
                     _searchDebounce?.cancel();
-                    _searchDebounce =
-                        Timer(const Duration(milliseconds: 400), () {
-                      final trimmed = text.trim();
-                      if (trimmed != _searchQuery) {
-                        setState(() => _searchQuery = trimmed);
-                        _resetAndLoad();
-                      }
+                    _searchDebounce = Timer(const Duration(milliseconds: 350), () {
+                      if (mounted) _resetAndLoad();
                     });
                   },
                   onSubmitted: () {
                     _searchDebounce?.cancel();
-                    final trimmed = _searchController.text.trim();
-                    if (trimmed != _searchQuery) {
-                      setState(() => _searchQuery = trimmed);
-                      _resetAndLoad();
-                    }
+                    setState(() => _searchQuery = _searchController.text.trim());
+                    _resetAndLoad();
                   },
                   onClear: () {
                     _searchDebounce?.cancel();

@@ -18,6 +18,7 @@ import '../../../services/telemetry_service.dart';
 import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../ios_ui.dart';
+import '../../../utils/directory_search.dart';
 
 String _formatSlaMinutes(int? minutes) {
   if (minutes == null || minutes < 0) return '—';
@@ -208,6 +209,7 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
 
     final data = _data;
     final q = _search.trim().toLowerCase();
+    final search = AddressSearchQuery(q);
     final filtered = (data?.items ?? const <AppealVerificationItemModel>[]).where((item) {
       final verification = item.verification;
       final vCode = verification == null || verification.isTraining
@@ -229,7 +231,10 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
           item.houseAddresses.join(' '),
           '${item.incidentId}',
         ].join(' ').toLowerCase();
-        if (!hay.contains(q)) return false;
+        if (!hay.contains(q) &&
+            !search.matches(item.gisAddress ?? '', extra: item.houseAddresses)) {
+          return false;
+        }
       }
       return true;
     }).toList();

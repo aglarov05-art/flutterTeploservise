@@ -29,6 +29,9 @@ import '../widgets/ios_ui.dart';
 import '../widgets/whatsapp_groups_widgets.dart';
 import '../widgets/whatsapp_subscription_link.dart';
 import 'whatsapp_dialog_chat_sheet.dart';
+import '../utils/directory_search.dart';
+import '../widgets/house_selection_dialog.dart';
+import '../services/base_api_service.dart';
 
 const Color _kWaGreen = Color(0xFF25D366);
 const Color _kWaDarkGreen = Color(0xFF128C7E);
@@ -115,6 +118,7 @@ class _WhatsappBroadcastScreenState
 
   List<Map<String, dynamic>> _boilerHouses = [];
   List<Map<String, dynamic>> _locations = [];
+  final _chosenHouses = <int, String>{};
 
   // ── Список получателей ──
   WhatsappRecipientsPage? _recipientsPage;
@@ -769,7 +773,7 @@ class _WhatsappBroadcastScreenState
     try {
       final results = await Future.wait([
         svc.fetchBoilerHouses(),
-        svc.fetchLocations(),
+        firstHouseMenuPage(ref.read(dioProvider)),
       ]);
       if (!mounted) return;
       setState(() {
@@ -1455,6 +1459,7 @@ class _WhatsappBroadcastScreenState
   }
 
   void _scheduleReloadMonthlyReport() {
+    ++_versionMonthlyReport;
     _monthlySearchDebounce?.cancel();
     _monthlySearchDebounce = Timer(const Duration(milliseconds: 320), () {
       if (mounted) _loadMonthlyReport();
@@ -1622,7 +1627,8 @@ class _WhatsappBroadcastScreenState
         (e) => (e['id'] as num?)?.toInt() == _locationId,
         orElse: () => const {},
       );
-      if (loc['name'] != null) parts.add('Дом: ${loc['name']}');
+      final name = _chosenHouses[_locationId] ?? loc['name'] ?? '№$_locationId';
+      parts.add('Дом: $name');
     } else if (_boilerHouseId != null) {
       final bh = _boilerHouses.firstWhere(
         (e) => (e['id'] as num?)?.toInt() == _boilerHouseId,
@@ -2466,6 +2472,41 @@ class _WhatsappBroadcastScreenState
     return site.isNotEmpty ? 'Уч. $site · $addr' : addr;
   }
 
+  Widget _houseFilter({bool monthly = false}) {
+    final id = monthly ? _monthlyLocationId : _locationId;
+    final boiler = monthly ? _monthlyBoilerHouseId : _boilerHouseId;
+    final name = _chosenHouses[id] ??
+        _locations.where((h) => h['id'] == id).firstOrNull?['name']?.toString();
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 210, minHeight: 38),
+      child: OutlinedButton.icon(
+        icon: const Icon(Icons.apartment_rounded, size: 18),
+        label: Text(id == null ? 'Все дома' : name ?? 'Дом №$id', overflow: TextOverflow.ellipsis),
+        onPressed: () => showPagedHouseFilter(
+          context,
+          selectedId: id,
+          boilerHouseId: boiler,
+          onSelect: (selected, label) {
+            if (!mounted || _sessionGeneration != TenantService.sessionGeneration) return;
+            setState(() {
+              if (selected != null) _chosenHouses[selected] = label;
+              if (monthly) {
+                _monthlyLocationId = selected;
+              } else {
+                _locationId = selected;
+              }
+            });
+            if (monthly) {
+              _loadMonthlyReport();
+            } else {
+              _loadRecipients();
+            }
+          },
+        ),
+      ),
+    );
+  }
+
   Widget _buildFiltersCard() {
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -2677,7 +2718,9 @@ class _WhatsappBroadcastScreenState
                     _loadRecipients();
                   },
                 ),
-              if (filteredLocations.isNotEmpty)
+              if (_locations.length >= houseMenuLimit)
+                _houseFilter()
+              else if (filteredLocations.isNotEmpty)
                 _scopeDropdown<int?>(
                   label: 'Дом',
                   icon: Icons.apartment_rounded,
@@ -4372,13 +4415,11 @@ class _WhatsappBroadcastScreenState
     final qLower = _groupsSearchQuery.trim().toLowerCase();
     final items = qLower.isEmpty
         ? allItems
-        : allItems
-            .where(
-              (g) =>
-                  g.subject.toLowerCase().contains(qLower) ||
-                  (g.savedLocationName ?? '').toLowerCase().contains(qLower),
-            )
-            .toList();
+        : AddressSearchQuery(qLower).ranked(
+            allItems,
+            (g) => g.savedLocationName ?? '',
+            extra: (g) => [g.subject],
+          );
     final monitoredCnt = page?.monitoredCount ?? _botSummary.monitoredGroupsCount;
     final incCnt =
         page?.totalIncidentsCreated ?? _botSummary.groupIncidentsCount;
@@ -4947,6 +4988,7 @@ class _WhatsappBroadcastScreenState
                   controller: _dialogsSearchCtrl,
                   onChanged: (_) {
                     setState(() {});
+                    ++_versionDialogs;
                     _dialogsSearchDebounce?.cancel();
                     _dialogsSearchDebounce = Timer(
                       const Duration(milliseconds: 300),
@@ -4960,6 +5002,7 @@ class _WhatsappBroadcastScreenState
                         ? IconButton(
                             icon: const Icon(Icons.close_rounded, size: 18),
                             onPressed: () {
+                              _dialogsSearchDebounce?.cancel();
                               _dialogsSearchCtrl.clear();
                               setState(() {});
                               _loadDialogs();
@@ -5786,7 +5829,9 @@ class _WhatsappBroadcastScreenState
                                 },
                               )
                             : null;
-                        final locDropdown = filteredLocations.isNotEmpty
+                        final locDropdown = _locations.length >= houseMenuLimit
+                            ? _houseFilter(monthly: true)
+                            : filteredLocations.isNotEmpty
                             ? _scopeDropdown<int?>(
                                 label: 'Дом',
                                 icon: Icons.apartment_rounded,

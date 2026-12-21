@@ -65,6 +65,7 @@ class _ResidentsManagementScreenState
   int _liveRequest = 0;
 
   Future<void> _load({bool silent = false}) async {
+    _debounce?.cancel();
     final load = ++_liveRequest;
     final savedOffset =
         (silent && _scrollCtrl.hasClients) ? _scrollCtrl.offset : null;
@@ -116,6 +117,7 @@ class _ResidentsManagementScreenState
   }
 
   void _onSearchChanged() {
+    ++_liveRequest;
     _debounce?.cancel();
     _debounce = Timer(const Duration(milliseconds: 400), () {
       if (mounted) _load();

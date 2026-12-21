@@ -210,8 +210,19 @@ void _directoryTests() {
       expect(page.single.fiasHouseGuid, 'guid-557');
       expect(calls.single.queryParameters, containsPair('boiler_house_id', 7));
       expect(calls.single.queryParameters, containsPair('q', 'guid-557'));
-      expect(calls.single.queryParameters, containsPair('after_id', 555));
+      expect(calls.single.queryParameters, isNot(contains('after_id')));
+      expect(calls.single.queryParameters, containsPair('skip', 100));
       expect(calls.single.queryParameters, containsPair('limit', 100));
+
+      await LocationService(dio, repo).mapHousePage(
+        boilerHouseId: 7,
+        query: ' ',
+        skip: 100,
+        afterId: 555,
+        limit: 100,
+      );
+      expect(calls.last.queryParameters, containsPair('after_id', 555));
+      expect(calls.last.queryParameters, isNot(contains('q')));
     },
   );
   test(

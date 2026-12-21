@@ -26,6 +26,7 @@ import '../../../utils/realtime_screen_mixin.dart';
 import '../../../utils/app_theme.dart';
 import '../../controlled_dialog.dart';
 import '../../ios_ui.dart';
+import '../../../utils/directory_search.dart';
 
 class TwinEventsJournalTab extends ConsumerStatefulWidget {
   final int boilerHouseId;
@@ -223,6 +224,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
   List<BoilerTelemetryEventModel> _visibleItems(TelemetryEventsJournalModel j) {
     if (widget.initialJournal == null) return j.items;
     final needle = _search.trim().toLowerCase();
+    final search = AddressSearchQuery(needle);
     final minDate = _computedDateFrom;
     return j.items.where((e) {
       if (_severityFilter != null && e.severity != _severityFilter) return false;
@@ -235,7 +237,7 @@ class _TwinEventsJournalTabState extends ConsumerState<TwinEventsJournalTab>
       if (needle.isNotEmpty &&
           !e.title.toLowerCase().contains(needle) &&
           !(e.description ?? '').toLowerCase().contains(needle) &&
-          !(e.boilerHouseAddress ?? widget.boilerHouseAddress).toLowerCase().contains(needle)) {
+          !search.matches(e.boilerHouseAddress ?? widget.boilerHouseAddress)) {
         return false;
       }
       return true;

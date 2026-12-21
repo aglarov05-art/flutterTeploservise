@@ -11,6 +11,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/receipt_reconcile_sheet.dart';
 import 'cashier_detail_screen.dart';
 import 'receipt_reconcile_screen.dart';
+import '../utils/directory_search.dart';
 
 /// Категории диагностики (`app/services/receipt_diagnostics_service.py`).
 class _AnomalyClassMeta {
@@ -297,6 +298,7 @@ class _ReceiptDiagnosticsScreenState
 
   List<OrgAnomalyItem> _filteredItems(OrgDiagnosticsReport report) {
     final q = _searchCtrl.text.trim().toLowerCase();
+    final search = AddressSearchQuery(q);
     return report.items.where((it) {
       if (_selectedAnomalyType != null &&
           it.anomalyType != _selectedAnomalyType) {
@@ -316,7 +318,10 @@ class _ReceiptDiagnosticsScreenState
         _subReasonHumanLabel(it) ?? '',
         details ?? it.explanation,
       ].join(' ').toLowerCase();
-      return hay.contains(q);
+      return hay.contains(q) || search.matches(
+        it.address ?? '',
+        extra: [it.locationName],
+      );
     }).toList();
   }
 

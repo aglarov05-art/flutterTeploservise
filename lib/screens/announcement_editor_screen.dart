@@ -10,6 +10,7 @@ import '../utils/error_message_mapper.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'whatsapp_broadcast_screen.dart';
+import '../widgets/paged_house_list.dart';
 
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
 class AnnouncementEditorScreen extends ConsumerStatefulWidget {
@@ -270,8 +271,7 @@ class _AnnouncementEditorScreenState
 
   Future<void> _pickLocations() async {
     try {
-      final all = await ref.read(announcementServiceProvider).fetchLocations();
-      if (!mounted) return;
+      final names = Map<int, String>.of(_locationNames);
       final selected = Set<int>.from(_selectedLocationIds);
       var query = '';
 
@@ -279,11 +279,6 @@ class _AnnouncementEditorScreenState
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSt) {
-            final filtered = all.where((loc) {
-              if (query.isEmpty) return true;
-              final name = '${loc['name'] ?? ''}'.toLowerCase();
-              return name.contains(query.toLowerCase());
-            }).toList();
             return AlertDialog(
               title: const Text('Выберите дома'),
               content: SizedBox(
@@ -302,28 +297,28 @@ class _AnnouncementEditorScreenState
                     ),
                     const SizedBox(height: 8),
                     Expanded(
-                      child: ListView.builder(
-                        itemCount: filtered.length,
-                        itemBuilder: (_, i) {
-                          final loc = filtered[i];
-                          final id = (loc['id'] as num).toInt();
-                          final name = '${loc['name'] ?? 'Дом #$id'}';
-                          final checked = selected.contains(id);
-                          return CheckboxListTile(
-                            value: checked,
-                            dense: true,
-                            title: Text(name),
-                            onChanged: (v) {
-                              setSt(() {
+                      child: CustomScrollView(
+                        key: ValueKey(query),
+                        slivers: [
+                          PagedHouseList(
+                            boilerHouseId: null,
+                            query: query,
+                            itemBuilder: (_, loc) => CheckboxListTile(
+                              value: selected.contains(loc.id),
+                              dense: true,
+                              title: Text(loc.name),
+                              onChanged: (v) => setSt(() {
                                 if (v == true) {
-                                  selected.add(id);
+                                  selected.add(loc.id);
+                                  names[loc.id] = loc.name;
                                 } else {
-                                  selected.remove(id);
+                                  selected.remove(loc.id);
+                                  names.remove(loc.id);
                                 }
-                              });
-                            },
-                          );
-                        },
+                              }),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -344,13 +339,6 @@ class _AnnouncementEditorScreenState
         ),
       );
       if (ok == true && mounted) {
-        final names = <int, String>{};
-        for (final loc in all) {
-          final id = (loc['id'] as num).toInt();
-          if (selected.contains(id)) {
-            names[id] = '${loc['name'] ?? 'Дом #$id'}';
-          }
-        }
         setState(() {
           _selectedLocationIds = selected.toList();
           _locationNames = names;
@@ -370,23 +358,26 @@ class _AnnouncementEditorScreenState
     final searchCtrl = TextEditingController();
     List<Map<String, dynamic>> results = [];
     bool loading = false;
+    var generation = 0;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSt) {
           Future<void> runSearch() async {
+            final request = ++generation;
             setSt(() => loading = true);
             try {
               final r = await ref
                   .read(announcementServiceProvider)
-                  .searchAccounts(searchCtrl.text);
+                  .searchAccounts(searchCtrl.text.trim());
+              if (!ctx.mounted || request != generation) return;
               setSt(() {
                 results = r;
                 loading = false;
               });
             } catch (_) {
-              setSt(() => loading = false);
+              if (ctx.mounted && request == generation) setSt(() => loading = false);
             }
           }
 
@@ -404,6 +395,11 @@ class _AnnouncementEditorScreenState
                           controller: searchCtrl,
                           autofocus: true,
                           onSubmitted: (_) => runSearch(),
+                          onChanged: (_) => setSt(() {
+                            ++generation;
+                            loading = false;
+                            results = [];
+                          }),
                           decoration: const InputDecoration(
                             hintText: 'Номер ЛС, ФИО или адрес...',
                             isDense: true,

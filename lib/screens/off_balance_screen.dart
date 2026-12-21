@@ -6,7 +6,7 @@ import '../models/location_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
@@ -20,6 +20,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/review_common_widgets.dart';
 import 'account_details_screen.dart';
 import 'cashier_detail_screen.dart';
+import '../utils/directory_search.dart';
 
 /// Отдельный раздел «Снятые с баланса».
 ///
@@ -56,6 +57,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   // Вкладка «Лицевые счета»
   bool _loadingAccounts = false;
   bool _accountsLoaded = false;
+  bool _moreAccounts = false;
+  bool _pagedAccounts = false;
+  bool _loadingMoreAccounts = false;
   String? _accountsError;
   List<Map<String, dynamic>> _accounts = [];
 
@@ -168,14 +172,18 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     _invalidateDocuments();
     ++_accountsRequestId;
     _accountsLoaded = false;
+    _moreAccounts = _loadingMoreAccounts = false;
     _loadingAccounts = false;
     _accountsError = null;
     _accounts = [];
   }
 
-  Future<void> _loadAccounts({bool silent = false}) async {
+  Future<void> _loadAccounts({bool silent = false, bool append = false}) async {
+    if (append && (!_moreAccounts || _loadingAccounts || _loadingMoreAccounts)) return;
     final reqId = ++_accountsRequestId;
-    if (!silent || !_accountsLoaded) {
+    if (append) {
+      setState(() => _loadingMoreAccounts = true);
+    } else if (!silent || !_accountsLoaded) {
       setState(() {
         _loadingAccounts = true;
         _accountsError = null;
@@ -185,7 +193,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       final dio = ref.read(dioProvider);
       final params = <String, dynamic>{
         'off_balance': 'only',
-        'limit': 10000,
+        'limit': 500,
+        if (append) 'skip': _accounts.length,
+        if (_searchCtrl.text.trim().isNotEmpty) 'search': _searchCtrl.text.trim(),
         if (_selectedLocationId != null) 'location_id': _selectedLocationId,
       };
       final resp = await dio.get('/accounts/', queryParameters: params);
@@ -196,7 +206,12 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
           .toList();
       if (!mounted || reqId != _accountsRequestId) return;
       setState(() {
-        _accounts = parsed;
+        final known = append ? _accounts.map((r) => r['id']).toSet() : <dynamic>{};
+        final added = parsed.where((r) => known.add(r['id'])).toList();
+        _accounts = append ? [..._accounts, ...added] : added;
+        _moreAccounts = parsed.length >= 500 && added.isNotEmpty;
+        _pagedAccounts = _searchCtrl.text.trim().isNotEmpty || _moreAccounts || append;
+        _loadingMoreAccounts = false;
         _accountsLoaded = true;
         _accountsError = null;
         _loadingAccounts = false;
@@ -204,7 +219,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     } catch (e) {
       if (!mounted || reqId != _accountsRequestId) return;
       setState(() {
-        _loadingAccounts = false;
+        _loadingAccounts = _loadingMoreAccounts = false;
         if (!_accountsLoaded) _accountsError = ErrorMessageMapper.map(e);
       });
       if (!silent && _accountsLoaded) {
@@ -471,83 +486,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
 
   Future<void> _pickHouseToMarkOffBalance() async {
     try {
-      final activeHouses = await readDirectoryRows(
-        ref.read(dioProvider),
-        '/locations/',
-        isCurrent: () => mounted,
-      );
-      if (!mounted) return;
-      if (activeHouses.isEmpty) {
-        _toast('Нет активных домов для переноса', AppTheme.orange(context));
-        return;
-      }
-
-      String filter = '';
-      final picked = await showModalBottomSheet<Map<String, dynamic>>(
-        context: context,
-        isScrollControlled: true,
-        builder: (ctx) => StatefulBuilder(
-          builder: (ctx, setModalState) {
-            final q = filter.trim().toLowerCase();
-            final list = q.isEmpty
-                ? activeHouses
-                : activeHouses
-                    .where((h) => (h['name'] ?? '').toString().toLowerCase().contains(q))
-                    .toList();
-            return SafeArea(
-              child: SizedBox(
-                height: MediaQuery.of(ctx).size.height * 0.72,
-                child: Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Снять дом с баланса',
-                      icon: Icons.domain_disabled_rounded,
-                      iconColor: AppTheme.orange(ctx),
-                      onClose: () => Navigator.pop(ctx),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                      child: TextField(
-                        decoration: InputDecoration(
-                          hintText: 'Поиск дома по адресу…',
-                          prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                          isDense: true,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                        onChanged: (v) => setModalState(() => filter = v),
-                      ),
-                    ),
-                    Expanded(
-                      child: ListView.separated(
-                        itemCount: list.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (_, i) {
-                          final h = list[i];
-                          final name = (h['name'] ?? '').toString().replaceAll('\r', '').trim();
-                          final accs = (h['accounts_count'] as num?)?.toInt() ?? 0;
-                          return ListTile(
-                            leading: IosSquircleIcon(
-                              icon: Icons.apartment_rounded,
-                              color: AppTheme.accent(ctx),
-                              size: 32,
-                            ),
-                            title: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis),
-                            subtitle: Text('Лицевых счетов: $accs'),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            onTap: () => Navigator.pop(ctx, h),
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-      );
+      final picked = await pickActiveHouse(context);
       if (picked != null && mounted) {
         await _toggleHouseOffBalance(
           locationId: (picked['id'] as num).toInt(),
@@ -562,7 +501,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   void _selectTab(String tab) {
-    setState(() => _activeTab = tab);
+    setState(() {
+      // Не оставляем спиннер, если сменили вкладку до отправки поиска.
+      if (tab != _activeTab && _searchDebounce?.isActive == true) {
+        _searchDebounce?.cancel();
+        if (_activeTab == 'accounts') _loadingAccounts = false;
+        if (_activeTab == 'documents') _loadingDocs = false;
+      }
+      _activeTab = tab;
+    });
     if (tab == 'accounts' && !_accountsLoaded && !_loadingAccounts) {
       _loadAccounts();
     } else if (tab == 'documents' && !_docsLoaded && !_loadingDocs) {
@@ -598,13 +545,23 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   }
 
   void _onSearchChanged(String _) {
+    final reloadAccounts = _pagedAccounts || _loadingAccounts || !_accountsLoaded;
     setState(() {
       _invalidateDocuments();
       _loadingDocs = _activeTab == 'documents';
+      if (reloadAccounts) {
+        ++_accountsRequestId;
+        _accounts = [];
+        _accountsLoaded = false;
+        _loadingMoreAccounts = false;
+        _loadingAccounts = _activeTab == 'accounts';
+      }
     });
-    if (_activeTab == 'documents') {
+    if (_activeTab == 'documents' || (_activeTab == 'accounts' && reloadAccounts)) {
       _searchDebounce = Timer(const Duration(milliseconds: 300), () {
-        if (mounted) _loadDocuments();
+        if (!mounted) return;
+        if (_activeTab == 'documents') _loadDocuments();
+        if (_activeTab == 'accounts') _loadAccounts();
       });
     }
   }
@@ -900,11 +857,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     bool canAssign,
   ) {
     final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _houses
-        : _houses
-            .where((h) => (h['name'] ?? '').toString().toLowerCase().contains(q))
-            .toList();
+    final filtered = q.isEmpty ? _houses : AddressSearchQuery(q).houseRows(_houses);
 
     if (filtered.isEmpty) {
       return IosEmptyState(
@@ -1079,13 +1032,8 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       return const Center(child: CircularProgressIndicator());
     }
     final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty
-        ? _accounts
-        : _accounts.where((a) {
-            final hay = '${a['account_number'] ?? ''} ${a['fio'] ?? ''} ${a['address'] ?? ''}'
-                .toLowerCase();
-            return hay.contains(q);
-          }).toList();
+    final filtered = q.isEmpty || _pagedAccounts ? _accounts :
+        AddressSearchQuery(q, identifierMinLength: 1).accounts(_accounts);
 
     if (filtered.isEmpty) {
       return const IosEmptyState(
@@ -1098,9 +1046,15 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     return ListView.separated(
       primary: true,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
-      itemCount: filtered.length,
+      itemCount: filtered.length + (_moreAccounts ? 1 : 0),
       separatorBuilder: (_, _) => const SizedBox(height: 6),
       itemBuilder: (ctx, i) {
+        if (i == filtered.length) {
+          return TextButton(
+            onPressed: _loadingMoreAccounts ? null : () => _loadAccounts(append: true),
+            child: Text(_loadingMoreAccounts ? 'Загрузка…' : 'Показать ещё ЛС'),
+          );
+        }
         final a = filtered[i];
         final accId = (a['id'] as num?)?.toInt();
         final accNum = (a['account_number'] ?? '—').toString();

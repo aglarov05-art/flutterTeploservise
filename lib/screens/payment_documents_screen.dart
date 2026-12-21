@@ -46,6 +46,9 @@ import 'cashier_help_screen.dart';
 import 'off_balance_screen.dart';
 import 'receipt_diagnostics_screen.dart';
 import 'receipt_reconcile_screen.dart';
+import '../utils/directory_search.dart';
+import '../widgets/document_house_options.dart';
+import '../widgets/house_selection_dialog.dart';
 
 /// Очищает текстовое поле перед отправкой в query-параметры экспорта:
 /// удаляет `\r` (`%0D`) и управляющие символы, которые ломают DOCX/URL.
@@ -596,7 +599,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   ProviderSubscription<AsyncValue<OutboxSyncActivity>>? _outboxSyncSub;
   bool _wasOffline = false;
 
-  bool _matchesDocFilters(Map<String, dynamic> doc) {
+  bool _matchesDocFilters(Map<String, dynamic> doc, AddressSearchQuery search) {
     if (widget.accountId != null && doc['account_id'] != widget.accountId) {
       return false;
     }
@@ -624,14 +627,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     }
     if (_minDebt != null && debtEnd < _minDebt!) return false;
     if (_maxDebt != null && debtEnd > _maxDebt!) return false;
-    final q = _searchController.text.trim().toLowerCase();
-    if (q.isNotEmpty) {
-      final hay =
-          '${doc['account_number'] ?? ''} ${doc['fio'] ?? ''} ${doc['address'] ?? ''} ${doc['location_name'] ?? ''}'
-              .toLowerCase();
-      if (!hay.contains(q)) return false;
-    }
-    return true;
+    return search.matchesAccount(doc);
   }
 
   int? _extractLegalEventAccountId(RealtimeDomainEvent event) {
@@ -745,6 +741,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         (e.parentId == null || !patchedDocIds.contains(e.parentId)));
     if (uncoveredCashierOp) return false;
 
+    final search = AddressSearchQuery(_searchController.text, identifierMinLength: 1);
     var current = List<Map<String, dynamic>>.from(_documents);
     for (final ev in pdEvents) {
       if (!RealtimeListPatcher.canPatchWindow(ev, _loadedDocIds)) return false;
@@ -761,7 +758,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       final patched = RealtimeListPatcher.applyMaps(
         current,
         ev,
-        matchesFilter: _matchesDocFilters,
+        matchesFilter: (doc) => _matchesDocFilters(doc, search),
       );
       if (patched == null) return false;
       current = patched;
@@ -784,7 +781,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           final updated = Map<String, dynamic>.from(doc)
             ..['legal_case'] = normalized
             ..['has_court_decision'] = isActiveDecision;
-          if (_matchesDocFilters(updated)) {
+          if (_matchesDocFilters(updated, search)) {
             next.add(updated);
           }
         } else {
@@ -996,15 +993,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     final request = ++_locationsRequest;
     try {
       final dio = ref.read(dioProvider);
-      final response = await dio.get('/payment-documents/locations');
-      if (!mounted || request != _locationsRequest) return;
-      if (response.statusCode == 200 && response.data is List) {
-        final items = (response.data as List)
-            .whereType<Map>()
-            .map((e) => Map<String, dynamic>.from(e))
-            .toList();
-        if (mounted) setState(() => _locations = items);
-      }
+      final items = await DocumentHouseOptions.firstPage(dio);
+      if (mounted && request == _locationsRequest) setState(() => _locations = items);
     } catch (e) {
       debugPrint('Error loading locations: $e');
     }
@@ -1027,6 +1017,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _loadDocuments({bool preserveScroll = false}) async {
+    _searchDebounce?.cancel();
     final requestId = ++_loadRequestId;
     _windowLoading = true;
     ++_statisticsRequest;
@@ -1217,6 +1208,9 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   void _onSearchChanged() {
+    ++_loadRequestId;
+    ++_statisticsRequest;
+    _windowLoading = true;
     _searchDebounce?.cancel();
     _searchDebounce = Timer(const Duration(milliseconds: 400), () {
       if (mounted) _loadDocuments();
@@ -3794,97 +3788,17 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  void _showLocationPicker() {
-    final searchCtrl = TextEditingController();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) {
-        var filtered = List<Map<String, dynamic>>.from(_locations);
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final accent = AppTheme.accent(ctx);
-            final cs = Theme.of(ctx).colorScheme;
-            return Container(
-              height: MediaQuery.of(ctx).size.height * 0.72,
-              decoration: BoxDecoration(
-                color: Theme.of(ctx).scaffoldBackgroundColor,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(AppTheme.sheetCornerRadius)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  children: [
-                    IosSheetHeader(
-                      title: 'Выбор дома',
-                      subtitle: '${filtered.length} домов',
-                      icon: Icons.apartment_rounded,
-                      iconColor: accent,
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                      child: IosSearchBar(
-                        controller: searchCtrl,
-                        hintText: 'Поиск дома...',
-                        onChanged: (q) {
-                          setSheetState(() {
-                            final lower = q.toLowerCase();
-                            filtered = _locations.where((l) => (l['name'] ?? '').toString().toLowerCase().contains(lower)).toList();
-                          });
-                        },
-                      ),
-                    ),
-                    Expanded(
-                      child: ListView(
-                        padding: const EdgeInsets.fromLTRB(16, 2, 16, 20),
-                        children: [
-                          IosGlassCard(
-                            tintColor: _selectedLocationId == null ? accent : null,
-                            margin: const EdgeInsets.only(bottom: 6),
-                            onTap: () { setState(() { _selectedLocationId = null; _selectedLocationName = null; }); Navigator.pop(ctx); _loadDocuments(); },
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                            child: Row(
-                              children: [
-                                const Expanded(child: Text('Все дома', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15))),
-                                if (_selectedLocationId == null) Icon(Icons.check_circle_rounded, color: accent, size: 20),
-                              ],
-                            ),
-                          ),
-                          ...filtered.map((l) {
-                            final selected = _selectedLocationId == l['id'];
-                            return IosGlassCard(
-                              tintColor: selected ? accent : null,
-                              margin: const EdgeInsets.only(bottom: 6),
-                              onTap: () { setState(() { _selectedLocationId = l['id']; _selectedLocationName = l['name']; }); Navigator.pop(ctx); _loadDocuments(); },
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(l['name'] ?? '', style: TextStyle(fontSize: 14.5, fontWeight: selected ? FontWeight.w600 : FontWeight.w500)),
-                                        Text('${l['docs_count'] ?? 0} документов', style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(135))),
-                                      ],
-                                    ),
-                                  ),
-                                  if (selected) Icon(Icons.check_circle_rounded, color: accent, size: 20),
-                                ],
-                              ),
-                            );
-                          }),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
+  void _showLocationPicker() async {
+    final row = await pickDocumentHouse(
+      context, ref.read(dioProvider), _locations,
+      selectedId: _selectedLocationId, allowAll: true,
     );
+    if (!mounted || row == null) return;
+    setState(() {
+      _selectedLocationId = row['id'] as int?;
+      _selectedLocationName = row['name'] as String?;
+    });
+    _loadDocuments();
   }
 
   void _showDebtRangePicker() {
@@ -3976,22 +3890,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       periodDate = DateTime(now.year, now.month, 1);
     }
 
-    // Если список домов для фильтра пустой (нет ПД), подгрузим справочник домов.
-    List<Map<String, dynamic>> houses = List<Map<String, dynamic>>.from(_locations);
-    if (houses.isEmpty) {
-      try {
-        final rows = await readDirectoryRows(
-          dio,
-          '/locations/',
-          isCurrent: () => mounted,
-        );
-        houses = rows
-            .map((e) => {'id': e['id'], 'name': e['name'] ?? e['address'] ?? 'Дом #${e['id']}'})
-            .toList();
-      } catch (_) {}
-    }
-
-    if (!mounted) return;
+    // With no documents yet, the new document may target any active house.
+    final houses = _locations;
+    String? selectedName = _selectedLocationName;
+    final paged = houses.isEmpty || houses.length >= DocumentHouseOptions.pageSize ||
+        (selectedLocId != null && !houses.any((h) => h['id'] == selectedLocId));
 
     var initialLoad = selectedLocId != null && widget.accountId == null;
     var accountRequest = 0;
@@ -4048,7 +3951,26 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         subtitle: widget.fio == null ? null : Text(widget.fio!),
                       )
                     else ...[
-                      DropdownButtonFormField<int>(
+                      if (paged)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.home_rounded),
+                          label: Text(selectedName ?? 'Выберите дом'),
+                          onPressed: saving ? null : () async {
+                            if (!ctx.mounted) return;
+                            final house = await (houses.isEmpty
+                                ? pickActiveHouse(ctx)
+                                : pickDocumentHouse(ctx, dio, houses, selectedId: selectedLocId));
+                            if (!ctx.mounted || house == null) return;
+                            final id = house['id'] as int;
+                            setDlg(() {
+                              selectedLocId = id;
+                              selectedName = house['name']?.toString();
+                            });
+                            loadHouseAccounts(ctx, id, setDlg);
+                          },
+                        )
+                      else
+                        DropdownButtonFormField<int>(
                         initialValue: selectedLocId,
                         isExpanded: true,
                         decoration: const InputDecoration(
