@@ -166,9 +166,17 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
-    final apply = find.text('Применить загрузку');
-    await tester.scrollUntilVisible(apply, 100,
-      scrollable: find.byWidgetPredicate((w) => w is Scrollable && w.axisDirection == AxisDirection.down).first);
+    final apply = find.byKey(const Key('import_center_apply_btn'));
+    await tester.scrollUntilVisible(
+      apply,
+      100,
+      scrollable: find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ).first,
+    );
+    await tester.pumpAndSettle();
+    expect(apply.hitTestable(), findsOneWidget);
+    expect(find.text('Применить загрузку'), findsOneWidget);
     await tester.tap(apply);
     await tester.pumpAndSettle();
     expect(find.text('Загрузить обращения ГИС ЖКХ?'), findsOneWidget);
