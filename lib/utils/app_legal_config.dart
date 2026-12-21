@@ -10,7 +10,7 @@ class AppLegalConfig {
   static const String appName = 'Pulse';
   static const String appSubtitle = 'Управление ЖКХ';
   // Синхронизируется с pubspec.yaml в tool/sync_version.py.
-  static const String appVersion = '5.1.17';
+  static const String appVersion = '5.1.18';
 
   /// Публичная HTTPS-страница Политики конфиденциальности (без авторизации).
   /// Замените домен/путь при переносе на финальный публичный сайт.
