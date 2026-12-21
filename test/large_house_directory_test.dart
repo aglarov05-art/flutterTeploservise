@@ -170,8 +170,20 @@ void _directoryTests() {
           : [if (complete) _house(501)];
       await expectLater(svc.warmLocations(), throwsStateError);
       expect((await repo.watchAllLocations().first).single.id, 88888);
+      final initial = Completer<void>();
+      final published = Completer<void>();
+      final sizes = <int>[];
+      final sub = repo.watchAllLocations().listen((houses) {
+        sizes.add(houses.length);
+        if (!initial.isCompleted) initial.complete();
+        if (houses.length == 501 && !published.isCompleted) published.complete();
+      });
+      addTearDown(sub.cancel);
+      await initial.future;
       complete = true;
       await svc.warmLocations();
+      await published.future.timeout(const Duration(seconds: 5));
+      expect(sizes, [1, 501], reason: 'Одна публикация для всех страниц');
       expect((await repo.watchAllLocations().first), hasLength(501));
       expect((await repo.watchAllLocations(forMap: true).first), isEmpty);
       expect(await db.select(db.cachedRecords).get(), isEmpty);

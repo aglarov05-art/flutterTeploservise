@@ -1742,21 +1742,37 @@ class SyncRepository {
 
   Future<void> upsertSavedLocations(List<SavedLocationResponse> locations) async {
     if (locations.isEmpty) return;
+    await _db.transaction(() async {
+      await _writeLocationRows(locations, await _idsWithPendingEdits('saved_location'));
+    });
+  }
+
+  /// Keep all pages in the same Drift transaction. A nested transaction
+  /// per page wakes map subscriptions on every released savepoint.
+  Future<bool> applyLocationPagesIfCurrent(
+    int version,
+    int pageCount,
+    Future<List<SavedLocationResponse>> Function(int) loadPage,
+    Future<void> Function() finish,
+  ) => applySnapshotIfCurrent('saved_location', version, () async {
     final dirty = await _idsWithPendingEdits('saved_location');
+    for (var i = 0; i < pageCount; i++) {
+      await _writeLocationRows(await loadPage(i), dirty);
+    }
+    await finish();
+  });
+
+  Future<void> _writeLocationRows(List<SavedLocationResponse> locations, Set<int> dirty) async {
     if (dirty.isNotEmpty) {
       locations = locations.where((loc) => !dirty.contains(loc.id)).toList();
     }
-    await _db.transaction(() async {
-      // Keep parameter arrays and Drift statements bounded even for a
-      // complete offline copy of a region. One commit, one map notification.
-      for (var start = 0; start < locations.length; start += 200) {
-        final page = locations.sublist(start, (start + 200).clamp(0, locations.length));
-        await _upsertLocationPage(page);
-        if (start + page.length < locations.length) {
-          await Future<void>.delayed(Duration.zero);
-        }
+    for (var start = 0; start < locations.length; start += 200) {
+      final page = locations.sublist(start, (start + 200).clamp(0, locations.length));
+      await _upsertLocationPage(page);
+      if (start + page.length < locations.length) {
+        await Future<void>.delayed(Duration.zero);
       }
-    });
+    }
   }
 
   Future<void> _upsertLocationPage(List<SavedLocationResponse> locations) async {
@@ -2417,27 +2433,32 @@ class SyncRepository {
   /// Remove local saved locations that no longer exist on the server.
   /// Called after a full GET /locations/ refresh to reconcile stale data.
   Future<void> reconcileSavedLocations(List<int> serverIds, {bool mapOnly = false}) async {
-    final keep = serverIds.toSet()..addAll(await pendingIds('saved_location'));
-    final t = _db.savedLocations;
-    final query = _db.selectOnly(t)
-      ..addColumns([t.backendId])
-      ..where(t.backendId.isBiggerThanValue(0));
-    // A map snapshot is authoritative for geocoded rows only. Preserve the
-    // other rows of the complete offline directory and unsent local edits.
-    if (mapOnly) query.where(const CustomExpression<bool>(_hasCoordinates));
-    final toDelete = (await query.get()).map((row) => row.read(t.backendId)!)
-        .where((id) => !keep.contains(id)).toList();
-    if (toDelete.isEmpty) return;
-
+    // Send one compact ID array to SQLite. Returning the full table of
+    // IDs as Drift rows caused a long pause at the very end of a refresh.
+    final pending = await pendingIds('saved_location');
+    final args = [Variable.withString(jsonEncode(
+      pending.isEmpty ? serverIds : [...serverIds, ...pending],
+    ))];
+    final stale = 'SELECT backend_id FROM saved_locations WHERE backend_id > 0 '
+        '${mapOnly ? "AND ($_hasCoordinates) " : ""}'
+        'AND backend_id NOT IN (SELECT value FROM json_each(?))';
+    if (await _db.customSelect('$stale LIMIT 1', variables: args).getSingleOrNull() == null) {
+      return;
+    }
     await _db.transaction(() async {
-      for (var start = 0; start < toDelete.length; start += 500) {
-        final ids = toDelete.sublist(start, (start + 500).clamp(0, toDelete.length));
-        await (_db.delete(_db.affectedHouses)..where((t) => t.savedLocationId.isIn(ids))).go();
-        await (_db.delete(_db.housePhotos)..where((t) => t.houseId.isIn(ids))).go();
-        await (_db.delete(_db.savedLocations)..where((t) => t.backendId.isIn(ids))).go();
-      }
+      await _db.customUpdate(
+        'DELETE FROM affected_houses WHERE saved_location_id IN ($stale)',
+        variables: args, updates: {_db.affectedHouses},
+      );
+      await _db.customUpdate(
+        'DELETE FROM house_photos WHERE house_id IN ($stale)',
+        variables: args, updates: {_db.housePhotos},
+      );
+      await _db.customUpdate(
+        'DELETE FROM saved_locations WHERE backend_id IN ($stale)',
+        variables: args, updates: {_db.savedLocations},
+      );
     });
-    dev.log('🗑️ [SyncRepo] Reconciled: removed ${toDelete.length} stale saved locations', name: 'SYNC');
   }
 
   Future<void> deleteBoilerHouse(int backendId) async {

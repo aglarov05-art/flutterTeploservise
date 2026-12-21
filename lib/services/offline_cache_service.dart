@@ -500,14 +500,13 @@ class OfflineCacheService {
         throw const SnapshotSuperseded(scope);
       }
       checkCurrent();
-      final installed = await _repository.applySnapshotIfCurrent(scope, version, () async {
-        for (var i = 0; i < pages; i++) {
-          checkCurrent();
-          final staged = await _store.getRecord(stage, '$i');
-          final rows = (staged!['items'] as List)
-              .cast<Map<String, dynamic>>().map(SavedLocationResponse.fromJson).toList();
-          await _repository.upsertSavedLocations(rows);
-        }
+      final installed = await _repository.applyLocationPagesIfCurrent(version, pages, (i) async {
+        checkCurrent();
+        final staged = await _store.getRecord(stage, '$i');
+        return (staged!['items'] as List)
+            .cast<Map<String, dynamic>>().map(SavedLocationResponse.fromJson).toList();
+      }, () async {
+        checkCurrent();
         await _repository.reconcileSavedLocations(ids);
         // Если остались несохранённые правки, часть серверных карточек
         // специально пропущена. Не подтверждаем для них полную версию.
