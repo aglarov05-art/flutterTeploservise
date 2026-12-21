@@ -56,7 +56,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final hay =
         '${loc.name} ${loc.cadastralNumber ?? ''} ${loc.managementCompanyName ?? ''}'
             .toLowerCase();
-    return hay.contains(q);
+    return hay.contains(q) || (q.length >= 5 && (loc.fiasHouseGuid?.toLowerCase().contains(q) ?? false));
   }
 
   bool _tryPatchLocationsInPlace(List<RealtimeDomainEvent> events) {
@@ -154,11 +154,23 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
 
     try {
       final locationService = ref.read(locationServiceProvider);
-      final results = await locationService.searchHouses(
-        skip: fetchSkip,
-        limit: fetchLimit,
-        q: _searchQuery.isNotEmpty ? _searchQuery : null,
-      );
+      final results = <SavedLocationResponse>[];
+      // A realtime refresh must preserve the open window even when the
+      // operator has scrolled past the API limit of 1,000 full cards.
+      while (results.length < fetchLimit) {
+        final size = (fetchLimit - results.length).clamp(1, 1000);
+        final page = await locationService.searchHouses(
+          skip: fetchSkip + results.length,
+          limit: size,
+          q: _searchQuery.isNotEmpty ? _searchQuery : null,
+        );
+        if (!mounted || request != _loadRequest ||
+            !identical(locationService, ref.read(locationServiceProvider))) {
+          return;
+        }
+        results.addAll(page);
+        if (page.length < size) break;
+      }
 
       if (!mounted || request != _loadRequest) return;
       setState(() {
@@ -942,7 +954,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           ),
         ),
         subtitle: Text(
-          'ЛС: $accCount · тарифов: $tarCount',
+          [
+            'ЛС: $accCount · тарифов: $tarCount',
+            if (loc.fiasHouseGuid?.isNotEmpty == true) 'ФИАС: ${loc.fiasHouseGuid}',
+          ].join('\n'),
           style: TextStyle(
             color: theme.colorScheme.onSurface.withAlpha(135),
             fontSize: 12,

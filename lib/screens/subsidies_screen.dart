@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/base_api_service.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../utils/app_theme.dart';
 import '../utils/billing_input.dart';
 import '../utils/money_format.dart' show formatDateRu;
@@ -609,11 +609,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
     final dio = ref.read(dioProvider);
     List<Map<String, dynamic>> locations = [];
     try {
-      locations = await readDirectoryRows(
-        dio,
-        '/locations/',
-        isCurrent: () => mounted,
-      );
+      locations = await firstHouseMenuPage(dio);
       locations.sort(
         (a, b) => (a['name'] ?? '').toString().compareTo(
           (b['name'] ?? '').toString(),
@@ -633,6 +629,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
 
     if (!mounted) return;
     int? selectedLocationId;
+    Map<String, dynamic>? selectedHouse;
     final formKey = GlobalKey<FormState>();
     String locationLabel(Map<String, dynamic> location) {
       final parts = {
@@ -669,7 +666,16 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    DropdownButtonFormField<int>(
+                    if (locations.length >= houseMenuLimit)
+                      HousePickerButton(
+                        label: selectedHouse == null ? 'Выберите дом *' : locationLabel(selectedHouse!),
+                        onSelected: submitting ? null : (house) => setDlgState(() {
+                          selectedLocationId = house.id;
+                          selectedHouse = {'id': house.id, 'name': house.name, 'accounts_count': house.accountsCount};
+                        }),
+                      )
+                    else
+                      DropdownButtonFormField<int>(
                       initialValue: selectedLocationId,
                       hint: Text(
                         locations.isEmpty
@@ -818,7 +824,7 @@ class _SubsidiesScreenState extends ConsumerState<SubsidiesScreen>
                   ? null
                   : () async {
                       if (!validateBillingForm(formKey)) return;
-                      final house = locations.firstWhere(
+                      final house = selectedHouse ?? locations.firstWhere(
                         (l) => l['id'] == selectedLocationId,
                       );
                       final rate = billingDecimal(amountPerSqmCtrl.text)!;

@@ -20,6 +20,7 @@ import '../../services/meter_service.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/upload_file.dart';
+import '../house_selection_dialog.dart';
 import '../ios_ui.dart';
 import '../month_year_picker_dialog.dart';
 import 'meter_help_sheet.dart';
@@ -219,9 +220,10 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
   }
 
   Future<void> _loadLocations() async {
+    if (_lockedMeterIds != null) return;
     final request = ++_locationsSeq;
     try {
-      final list = await ref.read(meterServiceProvider).listLocations();
+      final list = await ref.read(meterServiceProvider).pickerLocations(_selectedLocationIds);
       if (!mounted || request != _locationsSeq) return;
       setState(() {
         _locations = list;
@@ -603,7 +605,22 @@ class _MeterGisExchangeSheetState extends ConsumerState<MeterGisExchangeSheet>
         ],
 
         if (_locations.isNotEmpty && _lockedMeterIds == null) ...[
-          if (_locations.length > 12)
+          if (_locations.length >= MeterService.locationMenuLimit)
+            HousePickerButton(
+              label: 'Добавить дом по адресу',
+              onSelected: (house) {
+                if (_selectedLocationIds.contains(house.id)) return;
+                setState(() {
+                  _locationsSeq++;
+                  _selectedLocationIds.add(house.id);
+                  if (!_locations.any((r) => r['id'] == house.id)) {
+                    _locations.add({'id': house.id, 'name': house.name});
+                  }
+                });
+                _runValidate();
+              },
+            )
+          else if (_locations.length > 12)
             DropdownMenu<int>(
               key: ValueKey(_selectedLocationIds.length),
               expandedInsets: EdgeInsets.zero,

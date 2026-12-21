@@ -581,30 +581,17 @@ class OfflineResolver {
     }
 
     if (path == '/locations' || path == '/locations/count') {
-      final rows = await store.getSavedLocationsAsApiJson(
-        query: query['q'],
-        assignedOnly: query['assigned_only'] == 'true',
-        unassignedOnly: query['unassigned_only'] == 'true',
-      );
-      if (rows.isEmpty && await store.warmedAt('locations') == null &&
-          await store.warmedAt('all') == null) {
+      final data = await store.locationResponse(query, count: path == '/locations/count');
+      if (((data is List && data.isEmpty) || data == 0) &&
+          await store.warmedAt('locations') == null && await store.warmedAt('all') == null &&
+          await store.locationResponse(const {'off_balance': 'all'}, count: true) == 0) {
         return null;
       }
-      final balance = query['off_balance'] ?? 'exclude';
-      if (balance != 'all') {
-        rows.removeWhere((row) => (row['is_off_balance'] == true) != (balance == 'only'));
-      }
-      if (path == '/locations/count') return rows.length;
-      return _page(rows, query);
+      return data;
     }
     if (_locationById.firstMatch(path) case final m?) {
       final targetId = int.tryParse(m.group(1)!);
-      if (targetId != null) {
-        final rows = await store.getSavedLocationsAsApiJson();
-        for (final r in rows) {
-          if (_int(r['id']) == targetId) return r;
-        }
-      }
+      if (targetId != null) return store.locationResponse(const {}, id: targetId);
     }
 
     if (path == '/boiler-houses/count') {

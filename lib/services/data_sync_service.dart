@@ -1177,7 +1177,7 @@ class DataSyncService {
                 case 'boiler_house':
                   await _ref.read(boilerHouseServiceProvider).getAllBoilerHouses(forceRefresh: true);
                 case 'saved_location':
-                  await _ref.read(locationServiceProvider).getAllSavedLocations(forceRefresh: true);
+                  await _ref.read(locationServiceProvider).refreshMapLocations(forceRefresh: true);
                 case 'incident':
                   await _ref.read(incidentServiceProvider).getAllIncidents();
               }
@@ -1402,6 +1402,7 @@ class DataSyncService {
         await _syncRepo.reconcileIncidents(const []);
       case 'saved_location':
         await _syncRepo.reconcileSavedLocations(const []);
+        await _syncRepo.saveMapDirectory(null);
       case 'boiler_house':
         await _syncRepo.reconcileBoilerHouses(const [], cascade: false);
     }

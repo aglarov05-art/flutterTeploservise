@@ -5,6 +5,7 @@ import '../database/offline_identity.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
+import '../models/location_directory.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../repositories/sync_repository.dart';
@@ -24,6 +25,7 @@ part 'map_providers.g.dart';
 class MapDataState {
   final List<BoilerHouseResponse> boilerHouses;
   final List<SavedLocationResponse> locations;
+  final LocationDirectory? directory;
   final List<IncidentResponse> incidents;
   /// Boiler house IDs that have at least one active (non-resolved/closed) incident.
   final Set<int> boilerHouseIdsWithIncidents;
@@ -54,6 +56,7 @@ class MapDataState {
   MapDataState({
     this.boilerHouses = const [],
     this.locations = const [],
+    this.directory,
     this.incidents = const [],
     this.boilerHouseIdsWithIncidents = const {},
     this.locationIdsWithIncidents = const {},
@@ -72,6 +75,7 @@ class MapDataState {
   MapDataState copyWith({
     List<BoilerHouseResponse>? boilerHouses,
     List<SavedLocationResponse>? locations,
+    Object? directory = _sentinel,
     List<IncidentResponse>? incidents,
     Set<int>? boilerHouseIdsWithIncidents,
     Set<int>? locationIdsWithIncidents,
@@ -89,6 +93,7 @@ class MapDataState {
     return MapDataState(
       boilerHouses: boilerHouses ?? this.boilerHouses,
       locations: locations ?? this.locations,
+      directory: directory == _sentinel ? this.directory : directory as LocationDirectory?,
       incidents: incidents ?? this.incidents,
       boilerHouseIdsWithIncidents: boilerHouseIdsWithIncidents ?? this.boilerHouseIdsWithIncidents,
       locationIdsWithIncidents: locationIdsWithIncidents ?? this.locationIdsWithIncidents,
@@ -177,7 +182,11 @@ class MapData extends _$MapData {
       state = state.copyWith(error: e.toString(), isLoading: false);
     });
     
-    final locSub = syncRepo.watchAllLocations().listen((locs) {
+    final directorySub = syncRepo.watchMapDirectory().listen((directory) {
+      if (!owner.mounted) return;
+      _applyBatchUpdate((s) => s.copyWith(directory: directory));
+    });
+    final locSub = syncRepo.watchAllLocations(forMap: true).listen((locs) {
       // До поиска и отбора по графу, чтобы ни один слой карты не включал
       // снятые дома, в том числе из кэша до миграции.
       final activeLocs = locs.where((l) => !l.isOffBalanceFor(isRsoOnly: isRsoOnly)).toList();
@@ -233,6 +242,7 @@ class MapData extends _$MapData {
       }
       _pendingUpdater = null;
       bhSub.cancel();
+      directorySub.cancel();
       locSub.cancel();
       incSub.cancel();
       netNodesSub.cancel();
@@ -319,7 +329,7 @@ class MapData extends _$MapData {
         if (needed('boiler_house', PermissionKey.boilerHouseRead))
           owner.read(boilerHouseServiceProvider).getAllBoilerHouses().then<void>((_) {}),
         if (needed('saved_location', PermissionKey.savedLocationRead))
-          owner.read(locationServiceProvider).getAllSavedLocations().then<void>((_) {}),
+          owner.read(locationServiceProvider).refreshMapLocations().then<void>((_) {}),
         if (needed('incident', PermissionKey.incidentRead))
           owner.read(incidentServiceProvider).getAllIncidents().then<void>((_) {}),
         if (needed('heating_network', PermissionKey.heatingNetworkRead))
@@ -407,6 +417,13 @@ class MapFilter extends _$MapFilter {
   void toggleOnlyIncidents() => state = state.copyWith(showOnlyIncidents: !state.showOnlyIncidents);
 }
 
+final matchingHouseCountsProvider = FutureProvider.autoDispose.family<LocationDirectory?, String>((ref, query) async {
+  final service = ref.watch(locationServiceProvider);
+  await Future<void>.delayed(const Duration(milliseconds: 300));
+  if (!ref.mounted) return null;
+  return service.directoryCounts(query: query);
+});
+
 @Riverpod(keepAlive: true)
 MapDataState filteredMapData(Ref ref) {
   final dataState = ref.watch(mapDataProvider);
@@ -417,7 +434,7 @@ MapDataState filteredMapData(Ref ref) {
   var boilerHouses = hasRso
       ? dataState.boilerHouses.toList()
       : <BoilerHouseResponse>[];
-  var locations = dataState.locations.toList();
+  var locations = dataState.locations;
 
   // 1. Filter by Query
   if (query.isNotEmpty) {
@@ -425,6 +442,10 @@ MapDataState filteredMapData(Ref ref) {
     // (учитываем нечёткий поиск адреса, УК и кадастровый номер — паритет
     // с фильтром внутри котельной).
     final matchedBhIdsByHouse = <int>{};
+    if (hasRso && dataState.directory != null) {
+      final counts = ref.watch(matchingHouseCountsProvider(query)).asData?.value;
+      if (counts != null) matchedBhIdsByHouse.addAll(counts.boilerCounts.keys);
+    }
     final directlyMatchedLocIds = <int>{};
     for (final loc in locations) {
       final matches = AddressSearchHelper.matchesHouse(
@@ -432,6 +453,7 @@ MapDataState filteredMapData(Ref ref) {
         name: loc.name,
         managementCompany: loc.managementCompanyName,
         cadastralNumber: loc.cadastralNumber,
+        fiasHouseGuid: loc.fiasHouseGuid,
       );
       if (matches) {
         directlyMatchedLocIds.add(loc.id);

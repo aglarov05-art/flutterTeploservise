@@ -241,7 +241,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
         }(),
         () async {
           try {
-            await ref.read(locationServiceProvider).getAllSavedLocations();
+            await ref.read(locationServiceProvider).refreshMapLocations();
           } catch (e) {
             logDebug('⚠️ [Main] Post-offline locations refresh failed: $e');
           }

@@ -17,6 +17,7 @@ import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'file_export_helper.dart';
 import 'snapshot_pagination.dart';
+import 'tenant_service.dart';
 
 class MeterApiError {
   final String? code;
@@ -112,6 +113,42 @@ class MeterService {
 
   Future<List<Map<String, dynamic>>> listLocations() =>
       readDirectoryRows(_dio, '/locations/');
+
+  // The forms use a dropdown only if the entire list fits one page.
+  // A selected address outside the page is fetched by ID, never by scanning
+  // an organisation's directory. Keep listLocations for full exports.
+  static const locationMenuLimit = 150;
+  static const bulkMenuLimit = 600;
+
+  Future<List<Map<String, dynamic>>> pickerLocations(Iterable<int> selectedIds, {bool bulk = false}) async {
+    final limit = bulk ? bulkMenuLimit : locationMenuLimit;
+    final session = TenantService.sessionGeneration;
+    void checkSession() {
+      if (session != TenantService.sessionGeneration) throw StateError('Session changed during house selection');
+    }
+    final selected = selectedIds.toSet();
+    final data = (await _dio.get('/locations/', queryParameters: {
+      'directory': true, 'off_balance': 'exclude', 'skip': 0, 'after_id': 0, 'limit': limit,
+    })).data;
+    checkSession();
+    final page = (data is Map ? data['items'] ?? data['locations'] : data) as List;
+    final rows = page.take(limit).map((row) => Map<String, dynamic>.from(row as Map)).toList();
+    if (rows.length < limit) return rows;
+    selected.removeAll(rows.map((r) => r['id']).whereType<int>());
+    for (final id in selected) {
+      try {
+        final response = await _dio.get('/locations/$id');
+        checkSession();
+        final row = response.data as Map;
+        if (row['id'] != id) throw const FormatException('Unexpected saved_location id');
+        if (row['is_off_balance'] != true) rows.add({'id': id, 'name': row['name']});
+      } on DioException catch (e) {
+        checkSession();
+        if (!const {403, 404, 410}.contains(e.response?.statusCode)) rethrow;
+      }
+    }
+    return rows;
+  }
 
   Future<List<Map<String, dynamic>>> listLocationAccounts(int locationId) async {
     const limit = 500;

@@ -234,41 +234,35 @@ abstract final class OfflineResolverDomains {
       return _receipts(store, path, query);
     }
     if (path == '/accounts/bulk-generate/candidates') {
-      final locations = await store.getSavedLocationsAsApiJson();
-      if (locations.isEmpty &&
+      if (!await store.hasSavedLocations() &&
           await store.warmedAt('locations') == null &&
           await store.warmedAt('all') == null &&
           await store.warmedAt('accounts') == null) {
         return null;
       }
-      final boilers = {
-        for (final boiler in await store.getBoilerHousesAsApiJson()) boiler['id']: boiler['address'],
-      };
-      final counts = await store.database
-          .customSelect(
-            "SELECT parent_id, count(*) AS n FROM cached_records WHERE collection='account' GROUP BY parent_id",
-          )
-          .get();
-      final byLocation = {for (final record in counts) record.data['parent_id']: record.read<int>('n')};
       final ready = await store.warmedAt('accounts') != null;
-      final houses = <_Row>[];
-      for (final loc in locations) {
-        if (loc['is_off_balance'] == true || _num(loc['id']) <= 0) continue;
-        final count = byLocation[loc['id']] ?? (ready ? 0 : loc['accounts_count'] ?? 0);
-        final boiler = loc['boiler_house_id'];
-        if (boiler == null && count == 0) continue;
-        houses.add({
-          ...loc,
-          'accounts_count': count,
-          'apartments': loc['rooms'],
-          'is_orphan': boiler == null,
-          'boiler_house_name': boilers[boiler],
-        });
-      }
+      final rows = await store.database.customSelect('''
+        WITH counts AS (
+          SELECT parent_id, count(*) AS n FROM cached_records
+          WHERE collection='account' GROUP BY parent_id
+        )
+        SELECT h.backend_id AS id, h.name, h.boiler_house_id, b.name AS boiler_house_name,
+               h.rooms AS apartments, h.cadastral_number,
+               coalesce(c.n, ${ready ? '0' : 'h.accounts'}, 0) AS accounts_count
+        FROM saved_locations h
+        LEFT JOIN counts c ON c.parent_id=h.backend_id
+        LEFT JOIN boiler_houses b ON b.backend_id=h.boiler_house_id
+        WHERE h.backend_id>0 AND h.is_stub=0 AND (${store.houseOffBalanceSql})=0
+          AND (h.boiler_house_id IS NOT NULL OR accounts_count>0)
+        ORDER BY h.name COLLATE NOCASE, h.backend_id
+      ''').get();
+      final orphans = await store.database.customSelect(
+        "SELECT count(*) AS n FROM cached_records WHERE collection='account' AND parent_id IS NULL",
+      ).getSingle();
       return <String, dynamic>{
-        'houses': houses,
-        'total': houses.length,
-        'orphan_accounts': byLocation[null] ?? 0,
+        'houses': [for (final row in rows) {...row.data, 'is_orphan': row.data['boiler_house_id'] == null}],
+        'total': rows.length,
+        'orphan_accounts': orphans.read<int>('n'),
       };
     }
     if (path == '/house-works/summary' ||
@@ -276,23 +270,17 @@ abstract final class OfflineResolverDomains {
             parts.length == 3 &&
             parts[1] == 'templates' &&
             parts[2] == 'house-options')) {
-      final houses = await store.getSavedLocationsAsApiJson();
-      if (houses.isEmpty &&
+      if (!await store.hasSavedLocations() &&
           await store.warmedAt('locations') == null &&
           await store.warmedAt('all') == null) {
         return null;
       }
-      houses.removeWhere((h) => h['is_off_balance'] == true);
       if (parts.last == 'house-options') {
-        final words = (query['q'] ?? '').trim().toLowerCase().split(RegExp(r'\s+')).take(5);
-        final limit = (_int(query['limit']) ?? 30).clamp(1, 100);
-        return {
-          'items': houses
-              .where((h) => words.every('${h['name']}'.toLowerCase().contains))
-              .take(limit)
-              .map((h) => {'id': h['id'], 'name': h['name']})
-              .toList(),
-        };
+        final houses = await store.activeHouseOptions(
+          query: query['q'] ?? '',
+          limit: (_int(query['limit']) ?? 30).clamp(1, 100),
+        );
+        return {'items': [for (final h in houses) {'id': h['id'], 'name': h['name']}]};
       }
       if (!await store.hasCollection(OfflineCollections.houseWork)) return null;
       final works = await store.getRecords(OfflineCollections.houseWork);
@@ -307,6 +295,7 @@ abstract final class OfflineResolverDomains {
           counts[id] = (r['items'] as List).length;
         }
       }
+      final houses = await store.activeHouseOptions(ids: counts.keys);
       final items = [
         for (final h in houses)
           if ((counts[h['id']] ?? 0) > 0)
@@ -688,8 +677,11 @@ abstract final class OfflineResolverDomains {
         .customSelect(
           'SELECT h.backend_id, ${store.houseOffBalanceSql} AS off_balance '
           'FROM saved_locations h WHERE h.is_stub=0 AND h.backend_id IS NOT NULL '
-          '${location == null ? '' : 'AND h.backend_id=?'}',
-          variables: [if (location != null) Variable.withInt(location)],
+          '${location == null ? 'AND h.backend_id IN (SELECT value FROM json_each(?))' : 'AND h.backend_id=?'}',
+          variables: [
+            if (location != null) Variable.withInt(location)
+            else Variable.withString(jsonEncode(accounts.map((a) => _int(a['location_id'])).whereType<int>().toSet().toList())),
+          ],
         )
         .get();
     final byId = {for (final h in houses) h.read<int>('backend_id'): h.read<int>('off_balance') == 1};
@@ -729,16 +721,15 @@ abstract final class OfflineResolverDomains {
     }
     final rows = await store.database.customSelect('''
       SELECT ${OfflineCacheStore.documentLocationSql} AS loc,
-             max(coalesce(json_extract(d.body,'\$.location_name'), json_extract(a.body,'\$.location_name'))) AS name,
+             max(coalesce(h.name, json_extract(d.body,'\$.location_name'), json_extract(a.body,'\$.location_name'))) AS name,
              count(*) AS docs_count
       $source AND loc IS NOT NULL GROUP BY loc
     ''').get();
-    final names = {for (final loc in await store.getSavedLocationsAsApiJson()) loc['id']: loc['name']};
     final result = [
       for (final r in rows)
         <String, dynamic>{
           'id': r.data['loc'],
-          'name': names[r.data['loc']] ?? r.data['name'] ?? 'Дом №${r.data['loc']}',
+          'name': r.data['name'] ?? 'Дом №${r.data['loc']}',
           'docs_count': r.data['docs_count'],
         },
     ];
@@ -846,7 +837,7 @@ abstract final class OfflineResolverDomains {
     }
     if (!await store.hasCollection(OfflineCollections.account)) return null;
     final accounts = await store.getRecords(OfflineCollections.account, parentId: id);
-    final location = (await store.getSavedLocationsAsApiJson()).where((r) => r['id'] == id).firstOrNull;
+    final location = await store.locationResponse(const {}, id: id);
     final nonliving = accounts.where((r) => r['gis_premises_type'] == 'Нежилое помещение');
     final area = nonliving.fold(0.0, (sum, r) => sum + _num(r['area']));
     return {

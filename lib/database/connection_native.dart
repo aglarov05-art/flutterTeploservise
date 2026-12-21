@@ -15,9 +15,15 @@ QueryExecutor openAppDatabaseConnection(int? orgId, String suffix) {
     final name = orgId == null ? 'db$suffix.sqlite' : 'db_org_$orgId$suffix.sqlite';
     final file = File(p.join(dbFolder.path, name));
 
-    return NativeDatabase.createInBackground(file, setup: (db) {
-      // Enable Write-Ahead Logging to prevent SQLite lockups during concurrent read/writes
-      db.execute('PRAGMA journal_mode=WAL;');
-    });
+    return openNativeCache(file);
+  });
+}
+
+// Keep the last complete snapshot readable while a large offline refresh
+// holds the writer. Reads within a transaction still use that transaction.
+QueryExecutor openNativeCache(File file) {
+  return NativeDatabase.createInBackground(file, readPool: 1, setup: (db) {
+    db.execute('PRAGMA busy_timeout=5000;');
+    db.execute('PRAGMA journal_mode=WAL;');
   });
 }

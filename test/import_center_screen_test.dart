@@ -355,6 +355,60 @@ void main() {
     expect(find.textContaining('Шаг 1. Загрузите шаблон'), findsOneWidget);
   });
 
+  testWidgets('Краткий ответ МКД сохраняет полные итоги проверки и записи',
+      (tester) async {
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter);
+    adapter.on('POST', '/gis/import/houses', (opts) {
+      final dryRun = opts.queryParameters['dry_run'] == true;
+      return {
+        'dry_run': dryRun,
+        'created': 92715,
+        'created_houses_total': 92715,
+        'created_houses': [
+          {'address': 'ул. Первая, 1'},
+          {'address': 'ул. Вторая, 2'},
+        ],
+        if (!dryRun) ...{
+          'errors': ['Некорректная площадь'],
+          'errors_total': 88,
+          'reload_action_id': 123,
+        },
+      };
+    });
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialFiles: [UploadFile(name: 'МКД.xlsx', bytes: Uint8List(20))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final check = find.byKey(const ValueKey('import_center_dry_run_btn'));
+    await tester.ensureVisible(check);
+    await tester.pumpAndSettle();
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(find.text('Будут созданы новые дома (92715)'), findsOneWidget);
+    expect(find.text('Показано 2 из 92715.'), findsOneWidget);
+    expect(find.textContaining('привязаны к одной котельной'), findsNothing);
+    final apply = find.byKey(const ValueKey('import_center_apply_btn'));
+    await tester.ensureVisible(apply);
+    await tester.pumpAndSettle();
+    await tester.tap(apply);
+    await tester.pumpAndSettle();
+    expect(find.text('…и ещё 92713'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('import_apply_confirm_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('Созданы новые дома (92715)'), findsOneWidget);
+    expect(find.text('Загрузка завершена с ошибками'), findsOneWidget);
+    expect(find.text('Ошибок: 88'), findsOneWidget);
+    expect(find.byKey(const ValueKey('multi_house_boiler_warning')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'Multi-house Dry-Run shows warning, supports per-house house_boiler_map, and sends it on Apply',
       (tester) async {

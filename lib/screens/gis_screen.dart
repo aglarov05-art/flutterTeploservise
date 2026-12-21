@@ -201,9 +201,11 @@ final _gisOfflineSummary = FutureProvider.autoDispose.family<String, _GisSection
   switch (tab) {
     case _GisSectionTab.housesAndAccounts:
       if (grants.hasPermission(PermissionKey.savedLocationRead)) {
-        final houses = (await store.getSavedLocationsAsApiJson()).where((h) => h['is_off_balance'] != true);
-        final missing = houses.where((h) => '${h['fias_house_guid'] ?? ''}'.trim().isEmpty).length;
-        lines.add('Домов на балансе: ${houses.length}, без ФИАС: $missing');
+        final totals = await store.database.customSelect(
+          "SELECT COUNT(*) AS n, COUNT(CASE WHEN trim(coalesce(h.fias_house_guid,''))='' THEN 1 END) AS missing "
+          'FROM saved_locations h WHERE h.is_stub=0 AND h.backend_id <> 0 AND (${store.houseOffBalanceSql})=0',
+        ).getSingle();
+        lines.add('Домов на балансе: ${totals.read<int>('n')}, без ФИАС: ${totals.read<int>('missing')}');
       }
       if (grants.hasPermission(PermissionKey.accountRead)) {
         final accounts = await count("cached_records WHERE collection='account'");

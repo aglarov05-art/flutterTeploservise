@@ -11,7 +11,7 @@ import '../utils/error_message_mapper.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/cashier_financial_guard.dart';
 import '../widgets/debt_backfill_dialog.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
@@ -2267,15 +2267,16 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   Future<void> _selectLocation() async {
     try {
       final dio = ref.read(dioProvider);
-      final locations = await readDirectoryRows(
-        dio,
-        '/locations/',
-        // Для массового начисления сервер дополнительно требует котельную.
-        assignedOnly: true,
-        isCurrent: () => mounted,
-      );
-
+      final locations = await firstHouseMenuPage(dio, assignedOnly: true);
       if (!mounted) return;
+      if (locations.length >= billingHouseMenuLimit) {
+        return showPagedHouseFilter(
+          context,
+          selectedId: _selectedLocationId,
+          onSelect: _changeHouse,
+          assignedOnly: true,
+        );
+      }
       final searchCtrl = TextEditingController();
       var filtered = locations;
       await showControlledDialog(

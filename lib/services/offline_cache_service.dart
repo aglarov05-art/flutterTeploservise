@@ -5,6 +5,8 @@ import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
+import '../models/location_models.dart';
+import '../utils/api_json.dart';
 import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
 import 'background_process_gate.dart';
@@ -64,7 +66,7 @@ final offlineCacheServiceProvider = Provider<OfflineCacheService>((ref) {
       await ref.read(boilerHouseServiceProvider).getAllBoilerHouses();
     },
     warmLocations: () async {
-      await ref.read(locationServiceProvider).getAllSavedLocations();
+      await ref.read(locationServiceProvider).refreshMapLocations();
     },
     warmNetwork: () async {
       await ref.read(heatingNetworkServiceProvider).fetchFullNetwork();
@@ -297,7 +299,7 @@ class OfflineCacheService {
       if (_warmBoilerHousesFn != null && _hasPermission(PermissionKey.boilerHouseRead))
         ('boiler_houses', 'Котельные', _warmBoilerHousesFn),
       if (_warmLocationsFn != null && _hasPermission(PermissionKey.savedLocationRead))
-        ('locations', 'Дома', _warmLocationsFn),
+        ('locations', 'Дома', warmLocations),
       if (_warmIncidentsFn != null && _hasPermission(PermissionKey.incidentRead))
         ('incidents', 'Инциденты', _warmIncidentsFn),
       if (_hasPermission(PermissionKey.accountRead)) ...[
@@ -404,6 +406,132 @@ class OfflineCacheService {
       ]);
     } catch (e) {
       logDebug('⚠️ [OfflineCache] Essentials warm failed: $e');
+    }
+  }
+
+  // Отметка относится только к полной копии. Обновление точек на карте
+  // или отдельной карточки не подтверждает наличие всего справочника.
+  static const _locationSnapshots = 'offline_location_snapshots';
+  static const _locationSnapshotId = 'directory-v1';
+
+  Future<({int count, String? revision})> _locationManifest() async {
+    final response = await _dio.get(
+      '/locations/count',
+      queryParameters: {'off_balance': 'all', 'with_revision': true},
+      options: _noStore,
+      cancelToken: _token,
+    );
+    if (response.extra[offlineCacheExtraKey] == true) {
+      throw const SnapshotSuperseded('saved_location');
+    }
+    final data = response.data;
+    final revision = data is Map ? data['revision'] : null;
+    return (
+      count: parseApiCount(data),
+      revision: revision is String && revision.isNotEmpty ? revision : null,
+    );
+  }
+
+  Future<({int count, int sum})> _storedLocationIds() async {
+    // Учитываем только полученные с сервера карточки, без локальных созданий
+    // и заглушек инцидентов. Проверка не выгружает список ID в UI.
+    final row = await _store.database.customSelect(
+      'SELECT COUNT(*) AS n, COALESCE(SUM(backend_id), 0) AS ids '
+      'FROM saved_locations WHERE backend_id > 0 AND is_stub = 0',
+    ).getSingle();
+    return (count: row.read<int>('n'), sum: row.read<int>('ids'));
+  }
+
+  /// Stage individual pages, never a region-sized Dart list. The active
+  /// directory remains usable while pages are downloading. Roll back the
+  /// whole install on a stale session, a new WS event or a partial response.
+  Future<void> warmLocations() async {
+    if (await _repository.watchMapDirectory().first == null) {
+      // On first login the foreground map and background warm-up can
+      // start concurrently. Use the same capability check and map flight.
+      await _warmLocationsFn?.call();
+      if (_isAborted || await _repository.watchMapDirectory().first == null) return;
+    }
+    final session = TenantService.sessionGeneration;
+    const scope = 'saved_location';
+    final version = _repository.snapshotVersion(scope);
+    final stage = 'stage:${const Uuid().v4()}';
+    final cursor = SnapshotCursor(limit: 500);
+    final ids = <int>[];
+    void checkCurrent() {
+      if (_isAborted || session != TenantService.sessionGeneration ||
+          _repository.snapshotVersion(scope) != version) {
+        throw const SnapshotSuperseded(scope);
+      }
+    }
+    final manifest = await _locationManifest();
+    checkCurrent();
+    final total = manifest.count;
+    if (manifest.revision != null) {
+      final saved = await _store.getRecord(_locationSnapshots, _locationSnapshotId);
+      if (saved != null && saved['revision'] == manifest.revision && saved['count'] == total) {
+        final local = await _storedLocationIds();
+        checkCurrent();
+        if (local.count == total && local.sum == saved['ids']) return;
+      }
+    }
+    checkCurrent();
+    try {
+      int pages = 0;
+      while (true) {
+        final response = await _dio.get(
+          '/locations/',
+          queryParameters: {...cursor.parameters, 'off_balance': 'all', 'compact': true},
+          options: _noStore, cancelToken: _token,
+        );
+        checkCurrent();
+        if (response.extra[offlineCacheExtraKey] == true) throw const SnapshotSuperseded(scope);
+        final page = response.data as List;
+        final more = cursor.advance(page);
+        ids.addAll(page.map((r) => r['id'] as int));
+        await _store.putRecords(stage, [OfflineRecord('${pages++}', {'items': page})]);
+        _emitProgress('Дома (${ids.length} из $total)');
+        if (!more) break;
+        await Future<void>.delayed(_pageYield);
+        checkCurrent();
+      }
+      if (ids.length != total) throw StateError('Неполный список домов (${ids.length} из $total)');
+      if (manifest.revision != null && await _locationManifest() != manifest) {
+        throw const SnapshotSuperseded(scope);
+      }
+      checkCurrent();
+      final installed = await _repository.applySnapshotIfCurrent(scope, version, () async {
+        for (var i = 0; i < pages; i++) {
+          checkCurrent();
+          final staged = await _store.getRecord(stage, '$i');
+          final rows = (staged!['items'] as List)
+              .cast<Map<String, dynamic>>().map(SavedLocationResponse.fromJson).toList();
+          await _repository.upsertSavedLocations(rows);
+        }
+        await _repository.reconcileSavedLocations(ids);
+        // Если остались несохранённые правки, часть серверных карточек
+        // специально пропущена. Не подтверждаем для них полную версию.
+        if (manifest.revision != null &&
+            !(await _repository.pendingIds(scope)).any((id) => id > 0)) {
+          final local = await _storedLocationIds();
+          if (local.count != total || local.sum != ids.fold<int>(0, (a, b) => a + b)) {
+            throw StateError('Неполная локальная копия домов');
+          }
+          await _store.putRecords(_locationSnapshots, [
+            OfflineRecord(_locationSnapshotId, {
+              'revision': manifest.revision,
+              'count': total,
+              'ids': local.sum,
+            }),
+          ]);
+        } else {
+          await _store.deleteRecord(_locationSnapshots, _locationSnapshotId);
+        }
+        checkCurrent();
+      });
+      if (!installed) throw const SnapshotSuperseded(scope);
+    } finally {
+      await _store.discardStaged(stage);
     }
   }
 

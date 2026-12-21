@@ -7,6 +7,7 @@ import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
+import '../widgets/paged_incident_houses.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../widgets/base_card.dart';
@@ -2039,6 +2040,21 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
   ) {
     final mapData = ref.read(mapDataProvider);
     final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (mapData.directory != null) {
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => PagedIncidentHouses(
+          incident: widget.initialIncident,
+          boilerHouseId: hasRso ? state.boilerHouseId : null,
+          assignedOnly: hasRso && state.boilerHouseId == null,
+          boilerAddresses: {
+            if (hasRso) for (final bh in mapData.boilerHouses) bh.id: bh.address,
+          },
+        ),
+      );
+      return;
+    }
     final boilerHouseById = {
       if (hasRso)
         for (final bh in mapData.boilerHouses) bh.id: bh.address,

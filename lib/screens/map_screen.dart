@@ -31,6 +31,8 @@ import '../providers/incident_providers.dart';
 import '../models/boiler_house_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
+import '../models/location_directory.dart';
+import '../widgets/paged_house_list.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
@@ -837,7 +839,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// Долгое удержание на доме в таблице — свернуть шторку, плавно
   /// приблизить карту к пину и подсветить карточку на карте.
   void _flyToLocationFromTable(SavedLocationResponse loc) {
-    if (loc.latitude == 0 && loc.longitude == 0) {
+    if (!hasHouseCoordinates(loc.latitude, loc.longitude)) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text('У дома «${loc.name}» не заданы координаты'),
@@ -1125,6 +1127,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
     }
 
     if (linkedHouses.isEmpty) {
+      if ((rawData.directory?.boilerCounts[bh.id] ?? 0) > 0) {
+        _expandSheet();
+        return;
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -3370,7 +3376,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     ref.watch(incidentScheduleManagerProvider);
 
     final rawMapData = ref.watch(mapDataProvider);
-    final mapData = ref.watch(filteredMapDataProvider);
+    final mapData = _selectedBoilerHouse == null ? ref.watch(filteredMapDataProvider) : rawMapData;
     final sections = ref.watch(mapSectionsProvider);
     final editorState = ref.watch(networkEditorProvider);
     final permState = ref.watch(permissionStateProvider);
@@ -3419,7 +3425,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // ввод поискового запроса по домам не стирал котельную и трубы с карты.
     _selectedScope = !hasRso || _selectedBoilerHouse == null ? null
         : _computeHoverScopeForBoilerHouse(rawMapData, _selectedBoilerHouse!.id);
-    final MapDataState mapVisualData = _selectedScope == null
+    var mapVisualData = _selectedScope == null
         ? mapData
         : rawMapData.copyWith(
             boilerHouses: rawMapData.boilerHouses
@@ -3435,6 +3441,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 .toList(),
           );
 
+    // A house in an incident can be in the list without a real map point.
+    if (mapVisualData.locations.any((h) => !hasHouseCoordinates(h.latitude, h.longitude))) {
+      mapVisualData = mapVisualData.copyWith(locations: mapVisualData.locations
+          .where((h) => hasHouseCoordinates(h.latitude, h.longitude)).toList());
+    }
     _visibleMapData = mapVisualData;
 
     // Синхронизируем выбранную котельную с живыми данными Drift (обновление/удаление).
@@ -3962,10 +3973,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                       autoDetectedPolygons: _autoDetectedBuildingPolygons,
                       autoDetectedHeightsM: _autoDetectedBuildingHeightsM,
                       houses: mapVisualData.locations,
-                      houseColorStatuses: {
-                        for (final loc in mapVisualData.locations)
-                          loc.id: mapVisualData.colorStatusForLocation(loc.id),
-                      },
+                      houseColorStatuses: mapVisualData.locationColorStatuses,
                       autoDetectedHousePolygons: _autoDetectedHousePolygons,
                       autoDetectedHouseHeightsM: _autoDetectedHouseHeightsM,
                       selectedBoilerHouseId: _tappedItem is BoilerHouseResponse
@@ -4214,7 +4222,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
           if (!editorState.isActive && _selectedBoilerHouse != null)
             _buildBoilerHousesFilterBanner(
               _selectedBoilerHouse!,
-              housesCount: mapVisualData.locations.length,
+              housesCount: !_onlyHousesWithIncidents
+                  ? rawMapData.directory?.boilerCounts[_selectedBoilerHouse?.id] ?? mapVisualData.locations.length
+                  : mapVisualData.locations.length,
             ),
 
           // 3d. Оверлей «Режима конструктора тепловых сетей» (подсказки, прицел, кисть, стык, счётчик L)
@@ -5688,7 +5698,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
 
   Widget _buildInfoPopup({required bool canReadNetwork}) {
     final rawData = ref.watch(mapDataProvider);
-    final data = ref.watch(filteredMapDataProvider);
+    final data = _selectedBoilerHouse == null ? ref.watch(filteredMapDataProvider) : rawData;
     final isBoilerHouse = _tappedItem is BoilerHouseResponse;
 
     if (isBoilerHouse) {
@@ -6285,6 +6295,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         name: loc.name,
         managementCompany: loc.managementCompanyName,
         cadastralNumber: loc.cadastralNumber,
+        fiasHouseGuid: loc.fiasHouseGuid,
       );
 
   void _open2GIS(double lat, double lng) async {
@@ -6606,6 +6617,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
       });
 
       final slivers = <Widget>[];
+      final count = rawData.directory == null || query.isNotEmpty
+          ? queryFiltered.length
+          : hasRso ? rawData.directory!.boilerCounts[_selectedBoilerHouse?.id] ?? 0
+                   : rawData.directory!.activeCount;
 
       if (incidentHousesCount > 0 || onlyIncidents) {
         slivers.add(
@@ -6618,7 +6633,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   constraints: const BoxConstraints(maxWidth: 420),
                   child: IosSegmentedControl<bool>(
                     segments: {
-                      false: 'Все (${queryFiltered.length})',
+                      false: 'Все ($count)',
                       true: 'С инцидентами ($incidentHousesCount)',
                     },
                     selected: onlyIncidents,
@@ -6638,6 +6653,22 @@ class _MapScreenState extends ConsumerState<MapScreen>
         );
       }
 
+      if (rawData.directory != null && !onlyIncidents) {
+        slivers.add(SliverPadding(
+          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 40),
+          sliver: PagedHouseList(
+            boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
+            query: query,
+            itemBuilder: (context, loc) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _buildLocationItem(
+                context, loc, _activeIncidentsForHouse(rawData, loc.id), isWide: isWide,
+              ),
+            ),
+          ),
+        ));
+        return slivers;
+      }
       if (displayedLocations.isEmpty) {
         final Widget emptyWidget;
         if (onlyIncidents) {
@@ -6774,7 +6805,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final activeIncidents = _activeIncidentsForBoilerHouse(data, bh.id);
     final incidentCount = activeIncidents.length;
     final hasIncident = incidentCount > 0;
-    final houseCount =
+    final houseCount = data.directory?.boilerCounts[bh.id] ??
         data.locations.where((loc) => loc.boilerHouseId == bh.id).length;
     final statusColor = hasIncident
         ? _statusColorForIncidents(
@@ -7188,7 +7219,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         : null;
 
     void openHouse() {
-      if (loc.latitude != 0 || loc.longitude != 0) {
+      if (hasHouseCoordinates(loc.latitude, loc.longitude)) {
         _animateCameraTo(LatLng(loc.latitude, loc.longitude), 16.5);
       }
       _showHouseDetailSheet(loc);
@@ -7656,7 +7687,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final rawData = ref.watch(mapDataProvider);
     final activeIncidents = _activeIncidentsForBoilerHouse(rawData, bh.id);
     final incidentCount = activeIncidents.length;
-    final houseCount = rawData.locations
+    final houseCount = (!_onlyHousesWithIncidents ? rawData.directory?.boilerCounts[bh.id] : null) ??
+        rawData.locations
         .where(
           (loc) =>
               loc.boilerHouseId == bh.id &&

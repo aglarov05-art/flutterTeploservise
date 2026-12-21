@@ -23,6 +23,7 @@ import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/meter_number.dart';
+import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
@@ -161,7 +162,7 @@ class _MeterBulkReadingsScreenState
       !_refreshFailed && !_refreshing && _error == null && _sheet != null &&
       !_editors.values.any((ed) => ed.conflicts.isNotEmpty);
 
-  Future<void> _switchSheet({int? location, DateTime? period, String? scope}) async {
+  Future<void> _switchSheet({int? location, String? name, DateTime? period, String? scope}) async {
     if (_saving) return;
     if (_editors.values.any((e) => e.isDirty)) {
       final discard = await showIosConfirmDialog(
@@ -180,6 +181,11 @@ class _MeterBulkReadingsScreenState
     if (location != null) {
       _houseRemoved = false;
       _locationId = location;
+      if (name != null) {
+        _locationsSeq++;
+        _locations = [..._locations.take(MeterService.bulkMenuLimit)];
+        if (!_locations.any((row) => row['id'] == location)) _locations.add({'id': location, 'name': name});
+      }
     }
     _period = period ?? _period;
     _scope = scope ?? _scope;
@@ -287,7 +293,7 @@ class _MeterBulkReadingsScreenState
       });
     }
     try {
-      final list = await ref.read(meterServiceProvider).listLocations();
+      final list = await ref.read(meterServiceProvider).pickerLocations([?_locationId], bulk: true);
       if (!mounted || request != _locationsSeq) return;
       int? targetLoc = _locationId;
       if (targetLoc == null && list.isNotEmpty) {
@@ -969,7 +975,15 @@ class _MeterBulkReadingsScreenState
             SizedBox(
               key: const Key('bulk_location_dropdown'),
               width: 360,
-              child: DropdownButtonFormField<int?>(
+              child: _locations.length >= MeterService.bulkMenuLimit
+                  ? HousePickerButton(
+                      label: _locations.where((r) => r['id'] == _locationId).firstOrNull?['name']?.toString()
+                          ?? 'Выбрать дом',
+                      onSelected: _saving ? null : (house) {
+                        if (house.id != _locationId) _switchSheet(location: house.id, name: house.name);
+                      },
+                    )
+                  : DropdownButtonFormField<int?>(
                 key: _locationField,
                 isExpanded: true,
                 initialValue: _locations.any(

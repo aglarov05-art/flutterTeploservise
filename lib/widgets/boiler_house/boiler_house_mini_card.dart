@@ -46,6 +46,7 @@ String formatNetworkLength(double meters) {
 /// Агрегированные живые метрики котельной из `MapDataState` (работают офлайн из Drift).
 class BoilerHouseMetrics {
   final List<SavedLocationResponse> linkedHouses;
+  final int? directoryCount;
   final int totalResidents;
   final List<IncidentResponse> allIncidents;
   final List<IncidentResponse> activeIncidents;
@@ -63,6 +64,7 @@ class BoilerHouseMetrics {
 
   const BoilerHouseMetrics({
     required this.linkedHouses,
+    this.directoryCount,
     required this.totalResidents,
     required this.allIncidents,
     required this.activeIncidents,
@@ -77,7 +79,7 @@ class BoilerHouseMetrics {
     required this.problematicSegmentsCount,
   });
 
-  int get housesCount => linkedHouses.length;
+  int get housesCount => directoryCount ?? linkedHouses.length;
   int get activeIncidentsCount => activeIncidents.length;
   int get nodesCount => networkNodes.length;
   int get segmentsCount => pipeSegments.length;
@@ -204,6 +206,7 @@ class BoilerHouseMetrics {
 
     return BoilerHouseMetrics(
       linkedHouses: houses,
+      directoryCount: data.directory?.boilerCounts[bh.id],
       totalResidents: residents,
       allIncidents: bhIncidents,
       activeIncidents: activeIncs,

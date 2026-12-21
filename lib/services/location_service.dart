@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
+import '../models/location_directory.dart';
 import '../models/incident_models.dart';
 import '../repositories/sync_repository.dart';
 import 'base_api_service.dart';
@@ -29,6 +30,7 @@ class LocationService {
   final SyncRepository _syncRepository;
   final bool _hasRso;
   final SnapshotLoader<List<SavedLocationResponse>> _allLocationsFlight;
+  final SnapshotLoader<({LocationDirectory directory, List<SavedLocationResponse> rows})> _mapFlight;
 
   LocationService(
     this._dio,
@@ -37,6 +39,12 @@ class LocationService {
     Duration singleFlightTtl = const Duration(seconds: 3),
     DateTime Function()? clock,
   }) : _hasRso = hasRso ?? TenantService.currentOrganizationFunction.hasRso,
+       _mapFlight = SnapshotLoader(
+          _syncRepository,
+          'saved_location',
+          ttl: singleFlightTtl,
+          clock: clock,
+        ),
        _allLocationsFlight = SnapshotLoader<List<SavedLocationResponse>>(
           _syncRepository,
           'saved_location',
@@ -44,13 +52,72 @@ class LocationService {
           clock: clock,
         );
 
-  void invalidateAllLocationsCache() => _allLocationsFlight.invalidate();
+  void invalidateAllLocationsCache() {
+    _mapFlight.invalidate();
+    _allLocationsFlight.invalidate();
+  }
 
   // MARK: - Saved Location Methods
 
   Future<int> countSavedLocations({bool useCache = true}) async {
     final response = await _dio.get('/locations/count', queryParameters: {'use_cache': useCache});
     return parseApiCount(response.data);
+  }
+
+  Future<LocationDirectory?> directoryCounts({String? query}) async {
+    final session = TenantService.sessionGeneration;
+    try {
+      final response = await _dio.get('/locations/count', queryParameters: {
+        'off_balance': 'all',
+        'with_boiler_counts': true,
+        if (query != null && query.isNotEmpty) 'q': query,
+      });
+      if (session != TenantService.sessionGeneration) {
+        throw StateError('Session changed during location count');
+      }
+      final data = response.data;
+      if (data is! Map || data['supports_map_only'] != true) return null;
+      if (query == null && parseApiCount(data) <= LocationDirectory.pageThreshold) {
+        return null;
+      }
+      return LocationDirectory.fromApi(data);
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404 || error.response?.statusCode == 422) {
+        return null;
+      }
+      rethrow;
+    }
+  }
+
+  /// The map only needs geocoded houses. Keep the offline copy independent:
+  /// a successful map refresh must never remove non-geocoded cached houses.
+  Future<void> refreshMapLocations({bool forceRefresh = false}) async {
+    final directory = await directoryCounts();
+    if (directory == null) {
+      await getAllSavedLocations(forceRefresh: forceRefresh);
+      return;
+    }
+    await _mapFlight.run(
+      forceRefresh: forceRefresh,
+      fetch: (checkCurrent) async {
+        final rows = await readServerSnapshot(
+          _dio,
+          '/locations/',
+          checkCurrent: checkCurrent,
+          decode: SavedLocationResponse.fromJson,
+          query: {'off_balance': 'all', 'map_only': true, 'compact': true},
+        );
+        return (directory: directory, rows: rows);
+      },
+      install: (snapshot) async {
+        await _syncRepository.saveMapDirectory(snapshot.directory);
+        await _syncRepository.upsertSavedLocations(snapshot.rows);
+        await _syncRepository.reconcileSavedLocations(
+          snapshot.rows.map((row) => row.id).toList(),
+          mapOnly: true,
+        );
+      },
+    );
   }
 
   Future<List<SavedLocationResponse>> getAllSavedLocations({bool forceRefresh = false}) {
@@ -61,17 +128,57 @@ class LocationService {
         checkCurrent: checkCurrent,
         decode: SavedLocationResponse.fromJson,
         query: {
+          'compact': true,
           // Reconciliation includes off-balance houses for offline access.
           'off_balance': 'all',
           if (forceRefresh) 'force_refresh': true,
         },
       ),
       install: (rows) async {
+        if (rows.length <= LocationDirectory.pageThreshold) {
+          await _syncRepository.saveMapDirectory(null);
+        }
         await _syncRepository.upsertSavedLocations(rows);
         await _syncRepository.reconcileSavedLocations(rows.map((row) => row.id).toList());
       },
       forceRefresh: forceRefresh,
     );
+  }
+
+  /// Bound each page independently, including address searches. The caller
+  /// discards stale pages when the user changes organisation, boiler or query.
+  Future<List<SavedLocationResponse>> mapHousePage({
+    required int? boilerHouseId,
+    bool assignedOnly = false,
+    required String query,
+    required int skip,
+    required int afterId,
+    required int limit,
+  }) async {
+    final session = TenantService.sessionGeneration;
+    final response = await _dio.get('/locations/', queryParameters: {
+      'boiler_house_id': ?boilerHouseId,
+      if (assignedOnly) 'assigned_only': true,
+      if (query.isNotEmpty) 'q': query,
+      'off_balance': 'exclude',
+      'compact': true,
+      'skip': skip,
+      'after_id': afterId,
+      'limit': limit,
+    });
+    if (session != TenantService.sessionGeneration) {
+      throw StateError('Session changed during map search');
+    }
+    final rows = (response.data as List)
+        .cast<Map<String, dynamic>>()
+        .map(SavedLocationResponse.fromJson)
+        .toList();
+    if (rows.length > limit || rows.any((row) =>
+        (boilerHouseId != null && row.boilerHouseId != boilerHouseId) ||
+        row.isOffBalance == true)) {
+      throw const FormatException('Invalid map directory page');
+    }
+    return rows;
   }
 
   Future<List<SavedLocationResponse>> searchHouses({

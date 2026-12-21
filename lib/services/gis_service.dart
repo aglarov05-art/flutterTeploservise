@@ -646,6 +646,7 @@ class GisService {
     bool? createMissingAccounts,
     bool dryRun = false,
     int? previewLimit,
+    ProgressCallback? onSendProgress,
   }) async {
     final endpoint = {
       'mkd': '/gis/import/houses',
@@ -689,6 +690,7 @@ class GisService {
     final response = await _dio.post(
       endpoint,
       data: form,
+      onSendProgress: onSendProgress,
       queryParameters: {
         'fill_empty_only': fillEmptyOnly,
         // `?` — элемент опускается, когда значение null: котельную

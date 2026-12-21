@@ -864,14 +864,151 @@ class OfflineCacheStore {
     return all.first;
   }
 
+  // SQLite NOCASE is ASCII-only. A bound GLOB pattern handles either case
+  // for Cyrillic letters as well, without downloading the whole directory.
+  static String _housePattern(String value) {
+    final out = StringBuffer('*');
+    for (final rune in value.runes) {
+      final letter = String.fromCharCode(rune);
+      final lower = letter.toLowerCase(), upper = letter.toUpperCase();
+      if (lower != upper) {
+        out.write('[$lower$upper]');
+      } else if ('[*?'.contains(letter)) {
+        out.write('[$letter]');
+      } else {
+        out.write(letter);
+      }
+    }
+    return (out..write('*')).toString();
+  }
+
+  Future<bool> hasSavedLocations() async =>
+      (await _db.customSelect(
+        'SELECT 1 FROM saved_locations WHERE backend_id <> 0 AND is_stub=0 LIMIT 1',
+      ).get()).isNotEmpty;
+
+  /// Narrow projections for work templates and summaries. SQLite does the
+  /// matching and ordering before any rows cross the isolate boundary.
+  Future<List<Map<String, dynamic>>> activeHouseOptions({
+    String query = '',
+    int? limit,
+    Iterable<int>? ids,
+  }) async {
+    if (ids != null && ids.isEmpty) return [];
+    final words = query.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty).take(5);
+    final filters = [
+      'h.is_stub=0', 'h.backend_id <> 0', '($houseOffBalanceSql)=0',
+      if (ids != null) 'h.backend_id IN (SELECT value FROM json_each(?))',
+      for (final _ in words) 'h.name GLOB ?',
+    ];
+    final rows = await _db.customSelect(
+      'SELECT h.backend_id AS id, h.name, h.fias_house_guid FROM saved_locations h '
+      'WHERE ${filters.join(' AND ')} ORDER BY h.name COLLATE NOCASE, h.backend_id LIMIT ?',
+      variables: [
+        if (ids != null) Variable.withString(jsonEncode(ids.toList())),
+        for (final word in words) Variable.withString(_housePattern(word)),
+        Variable.withInt(limit ?? -1),
+      ],
+    ).get();
+    return [for (final row in rows) row.data];
+  }
+
+  /// Apply the balance and boiler filters BEFORE the page boundary, in
+  /// the SQLite worker. This also keeps local search and detail reads bounded.
+  Future<dynamic> locationResponse(Map<String, String> query, {bool count = false, int? id}) async {
+    final where = ['backend_id <> 0', 'is_stub = 0'];
+    final args = <Variable>[];
+    void equal(String column, int value) {
+      where.add('$column = ?');
+      args.add(Variable.withInt(value));
+    }
+    if (id != null) equal('backend_id', id);
+    final boiler = int.tryParse(query['boiler_house_id'] ?? '');
+    if (boiler != null) equal('boiler_house_id', boiler);
+    if (query['unassigned_only'] == 'true') {
+      where.add('COALESCE(boiler_house_id,0) = 0');
+    } else if (query['assigned_only'] == 'true') {
+      where.add('COALESCE(boiler_house_id,0) <> 0');
+    }
+    final balance = query['off_balance'] ?? 'exclude';
+    if (id == null && balance != 'all') {
+      where.add('($houseOffBalanceSql) = ${balance == 'only' ? 1 : 0}');
+    }
+    final q = (query['q'] ?? '').trim();
+    if (q.isNotEmpty) {
+      final tokens = q.split(RegExp(r'\s+'));
+      final address = [for (final _ in tokens) 'name GLOB ?'].join(' AND ');
+      args.addAll(tokens.map((s) => Variable.withString(_housePattern(s))));
+      final fields = ['management_company_name', 'cadastral_number', if (q.length >= 5) 'fias_house_guid'];
+      final alternatives = [for (final f in fields) '$f GLOB ?'].join(' OR ');
+      args.addAll(fields.map((_) => Variable.withString(_housePattern(q))));
+      where.add('(($address) OR $alternatives)');
+    }
+    final clauses = 'FROM saved_locations h WHERE ${where.join(' AND ')}';
+    final grouped = query['with_boiler_counts'] == 'true';
+    if (count && !grouped) {
+      final total = await _db.customSelect('SELECT COUNT(*) AS n $clauses', variables: args).getSingle();
+      return total.read<int>('n');
+    }
+    if (count) {
+      final totals = await _db.customSelect(
+        'SELECT boiler_house_id, $houseOffBalanceSql AS off, COUNT(*) AS n $clauses GROUP BY boiler_house_id, off',
+        variables: args,
+      ).get();
+      final byBoiler = <String, int>{};
+      int active = 0, total = 0;
+      for (final row in totals) {
+        final n = row.read<int>('n');
+        total += n;
+        if (row.read<int>('off') == 1) continue;
+        active += n;
+        final bid = row.readNullable<int>('boiler_house_id');
+        if (bid != null && bid > 0) byBoiler['$bid'] = n;
+      }
+      return {'count': total, 'active_count': active, 'boiler_counts': byBoiler, 'supports_map_only': true};
+    }
+    final limit = int.tryParse(query['limit'] ?? '') ?? -1;
+    final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+    if (query['directory'] == 'true') {
+      final rows = await _db.customSelect(
+        'SELECT backend_id AS id, name, boiler_house_id, fias_house_guid, accounts AS accounts_count '
+        '$clauses ORDER BY backend_id LIMIT ? OFFSET ?',
+        variables: [...args, Variable.withInt(limit), Variable.withInt(skip)],
+      ).get();
+      return <Map<String, dynamic>>[for (final row in rows) row.data];
+    }
+    final order = query['after_id'] != null ? 'backend_id' : 'name COLLATE NOCASE, backend_id';
+    final results = await _db.customSelect(
+      'SELECT * $clauses ORDER BY $order LIMIT ? OFFSET ?',
+      variables: [...args, Variable.withInt(limit), Variable.withInt(skip)],
+    ).get();
+    final rows = results.map((r) => _db.savedLocations.map(r.data));
+    final api = _locationsToApi(rows);
+    return id == null ? api : api.firstOrNull;
+  }
+
   /// Дома из Drift в JSON-формате API (для экранов, которые вызывают `GET /locations/`
   /// напрямую, и для построения списка домов в «Платёжных документах» офлайн).
   Future<List<Map<String, dynamic>>> getSavedLocationsAsApiJson({
+    Set<int>? ids,
     String? query,
     bool assignedOnly = false,
     bool unassignedOnly = false,
   }) async {
-    final rows = await _db.select(_db.savedLocations).get();
+    final selection = _db.select(_db.savedLocations);
+    if (ids != null) selection.where((h) => h.backendId.isIn(ids));
+    final rows = await selection.get();
+    final result = _locationsToApi(rows, query: query, assignedOnly: assignedOnly, unassignedOnly: unassignedOnly);
+    result.sort((a, b) => '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
+    return result;
+  }
+
+  List<Map<String, dynamic>> _locationsToApi(
+    Iterable<SavedLocationDb> rows, {
+    String? query,
+    bool assignedOnly = false,
+    bool unassignedOnly = false,
+  }) {
     final q = (query ?? '').trim().toLowerCase();
     final result = <Map<String, dynamic>>[];
     for (final loc in rows) {
@@ -923,7 +1060,6 @@ class OfflineCacheStore {
         'updated_at': loc.updatedAt?.toUtc().toIso8601String().replaceFirst('.000Z', 'Z'),
       });
     }
-    result.sort((a, b) => '${a['name'] ?? ''}'.toLowerCase().compareTo('${b['name'] ?? ''}'.toLowerCase()));
     return result;
   }
 

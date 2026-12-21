@@ -1895,8 +1895,19 @@ class ImportExecutionResult {
     this.raw = const {},
   });
 
-  /// Дома, которые будут созданы (из `created_houses`) либо отсутствуют в БД (`missing_houses`).
-  int get totalHousesAttention => missingHouses.length + ambiguousHouses.length;
+  // Большие ответы содержат лишь примеры. Для старого API без счётчика
+  // и локально созданных результатов используем длину списка.
+  int _total(String key, int shown) {
+    final total = raw[key];
+    return total is num && total > shown ? total.toInt() : shown;
+  }
+
+  int get createdHousesTotal => _total('created_houses_total', createdHouses.length);
+  int get missingHousesTotal => _total('missing_houses_total', missingHouses.length);
+  int get ambiguousHousesTotal => _total('ambiguous_houses_total', ambiguousHouses.length);
+  int get keyCollisionsTotal => _total('key_collisions_total', keyCollisions.length);
+  int get errorsTotal => _total('errors_total', errors.length);
+  int get totalHousesAttention => missingHousesTotal + ambiguousHousesTotal;
 
   bool get hasInteractivePreview =>
       dryRun && !reconcileOnly && (previewItems.isNotEmpty || previewMeta != null);

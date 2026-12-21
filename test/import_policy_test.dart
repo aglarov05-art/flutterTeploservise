@@ -149,6 +149,8 @@ void main() {
       expect(res.missingHouses.single.addressKey, 'новая7');
       expect(res.createdHouses.single.boilerHouseId, 11);
       expect(res.createdHouses.single.addressKey, 'мира2');
+      expect(res.createdHousesTotal, 1);
+      expect(res.missingHousesTotal, 1);
       expect(res.keyCollisions.single.existingId, 42);
       expect(res.byFieldUpdated['accounts.area'], 4);
       expect(res.byFieldSkipped['accounts.fio'], 2);
@@ -211,6 +213,72 @@ void main() {
   });
 
   group('Dry-Run -> Apply recreates fresh MultipartFile on every request', () {
+    test('МКД передаёт большой файл и сообщает прогресс проверки и записи', () async {
+      final adapter = _RecordingAdapter();
+      final dio = makeDio(adapter);
+      final center = ImportCenterService(
+        dio: dio,
+        gisService: GisService(dio),
+        accountsBulkService: AccountsBulkService(dio),
+        importXlsService: ImportXlsService(dio),
+        dataImportService: DataImportService(dio),
+      );
+      final upload = UploadFile(name: 'МКД.xlsx', bytes: Uint8List(8 * 1024 * 1024));
+      const policy = ImportUpdatePolicy(
+        missing: MissingEntityPolicy(
+          createMissingHouses: true,
+          requireBoilerHouseForNewHouse: false,
+          createMissingAccounts: false,
+        ),
+      );
+      for (final dryRun in [true, false]) {
+        adapter.replyBody = {
+          'dry_run': dryRun,
+          'created': 92715,
+          'created_houses': [{'address': 'ул. Первая, 1'}],
+          'created_houses_total': 92715,
+          'errors': ['неверное значение'],
+          'errors_total': 117,
+        };
+        final progress = <(int, int)>[];
+        final result = await center.execute(
+          scenario: ImportScenario.mkdTemplate,
+          files: [upload],
+          policy: policy,
+          dryRun: dryRun,
+          onSendProgress: (sent, total) => progress.add((sent, total)),
+        );
+        final request = adapter.requests.last;
+        final form = request.data as FormData;
+        expect(request.path, '/gis/import/houses');
+        expect(request.queryParameters['dry_run'] == true, dryRun);
+        expect(form.files.single.value.length, upload.bytes!.length);
+        expect(progress.last, (form.length, form.length));
+        expect(result.createdHousesTotal, 92715);
+        expect(result.createdHouses.length, 1);
+        expect(result.errorsTotal, 117);
+      }
+      expect(adapter.requests.length, 2);
+    });
+
+    test('МКД не дублирует перезагрузку домов из журнала и учитывает ЛС', () {
+      List<String>? scopes(Map<String, dynamic> raw, {bool createAccounts = false}) {
+        return ImportCenterService.reloadScopes(
+          ImportScenario.mkdTemplate,
+          ImportExecutionResult.fromJson(raw),
+          ImportUpdatePolicy(
+            missing: MissingEntityPolicy(createMissingAccounts: createAccounts),
+          ),
+        );
+      }
+      expect(scopes({'reload_action_id': 123}), isNull);
+      expect(scopes({}), ['saved_location']);
+      expect(scopes({'reload_action_id': 0}), ['saved_location']);
+      expect(scopes({'reload_action_id': 123}, createAccounts: true), ['account']);
+      expect(scopes({'by_field_updated': {'accounts.area': 4}}),
+          ['saved_location', 'account']);
+    });
+
     test('ImportXlsService rebuilds MultipartFile for Web bytes on repeated calls', () async {
       final adapter = _RecordingAdapter()
         ..replyBody = {'status': 'success', 'dry_run': true, 'statistics': {'accounts_updated': 1}};

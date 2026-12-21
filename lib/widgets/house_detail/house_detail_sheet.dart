@@ -319,6 +319,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
       }
     }
     if (liveLoc == null &&
+        data.directory == null &&
         initialLocation.isOffBalance != true &&
         !data.isLoading &&
         !_closedOnDelete) {

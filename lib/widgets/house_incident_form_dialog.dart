@@ -11,6 +11,7 @@ import '../models/permission_key.dart';
 import '../models/user_role.dart';
 import '../providers/incident_form_controller.dart';
 import '../providers/map_providers.dart';
+import '../widgets/paged_incident_houses.dart';
 import '../providers/user_presence_provider.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
@@ -2040,6 +2041,21 @@ class _HouseIncidentFormDialogState
   ) async {
     final mapData = ref.read(mapDataProvider);
     final hasRso = ref.read(currentOrganizationFunctionProvider).hasRso;
+    if (mapData.directory != null) {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => PagedIncidentHouses(
+          incident: null,
+          boilerHouseId: hasRso ? state.boilerHouseId : null,
+          assignedOnly: hasRso && state.boilerHouseId == null,
+          boilerAddresses: {
+            if (hasRso) for (final bh in mapData.boilerHouses) bh.id: bh.address,
+          },
+        ),
+      );
+      return;
+    }
     final relevantHouses = !hasRso
         ? mapData.locations.toList()
         : (state.boilerHouseId != null

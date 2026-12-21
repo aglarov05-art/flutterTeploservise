@@ -76,6 +76,7 @@ class ImportCenterScreen extends ConsumerStatefulWidget {
 
 class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     with RealtimeScreenMixin<ImportCenterScreen> {
+  static const _houseRowsShown = 20;
   late ImportScenario _scenario;
   late String _gisExtraKind;
 
@@ -124,7 +125,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   bool _busy = false;
   bool _busyDryRun = false;
   bool _busyReconcileOnly = false;
-  double _uploadProgress = 0;
+  final _uploadProgress = ValueNotifier<double>(0);
   String? _error;
   ImportExecutionResult? _result;
   String? _lastDryRunSignature;
@@ -297,6 +298,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   @override
   void dispose() {
+    _uploadProgress.dispose();
     _scrollController.dispose();
     _numberTemplate.dispose();
     _jkuTemplate.dispose();
@@ -863,7 +865,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               autoBackfill: _autoBackfill,
               onSendProgress: (sent, total) {
                 if (total > 0 && mounted) {
-                  setState(() => _uploadProgress = sent / total);
+                  _uploadProgress.value = (sent / total).clamp(0.0, 1.0);
                 }
               },
             );
@@ -882,7 +884,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         _busy = true;
         _busyDryRun = true;
         _busyReconcileOnly = false;
-        _uploadProgress = 0;
+        _uploadProgress.value = 0;
         _error = null;
       });
       try {
@@ -963,7 +965,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _busy = true;
       _busyDryRun = dryRun;
       _busyReconcileOnly = reconcileOnly;
-      _uploadProgress = 0;
+      _uploadProgress.value = 0;
       _error = null;
     });
 
@@ -996,9 +998,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           return result;
         }
         _loadOverview();
-        final scopes = _scenario == ImportScenario.legacyMigration
-            ? const <String>[]
-            : const ['saved_location', 'account', 'payment_document', 'tariff'];
+        final scopes = ImportCenterService.reloadScopes(_scenario, result, policy);
         // Фоново очищаем локальный кэш и подтягиваем инкрементальный срез,
         // не блокируя отображение уже полученного результата импорта.
         final dataSync = ref.read(dataSyncServiceProvider);
@@ -1006,9 +1006,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         unawaited(
           Future<void>(() async {
             try {
-              await dataSync.performSystemReload(scopes: scopes);
-              await sync.incrementalSync();
+              if (scopes != null) await dataSync.performSystemReload(scopes: scopes);
             } catch (_) {}
+            await sync.incrementalSync();
           }),
         );
       }
@@ -1301,28 +1301,6 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final counts = policy.countModes(entities);
     final hasOverwrite = counts.overwrite > 0;
     final createsHouses = policy.missing.createMissingHouses;
-    final previewCreated = _result?.createdHouses ?? const <CreatedHouseItem>[];
-    final previewMissing = _result?.missingHouses ?? const <MissingHouseItem>[];
-
-    // Собираем список домов, которые создадутся при Apply.
-    final plannedNewHouses = <(String addr, String key, int? bhId)>[];
-    if (createsHouses) {
-      if (previewCreated.isNotEmpty) {
-        for (final h in previewCreated) {
-          final mapped = policy.missing.houseBoilerMap[h.addressKey] ??
-              h.boilerHouseId ??
-              _selectedBoilerHouseId;
-          plannedNewHouses.add((h.address, h.addressKey, mapped));
-        }
-      } else if (previewMissing.isNotEmpty) {
-        for (final m in previewMissing) {
-          final mapped = policy.missing.houseBoilerMap[m.addressKey] ??
-              _selectedBoilerHouseId;
-          plannedNewHouses.add((m.address, m.addressKey, mapped));
-        }
-      }
-    }
-
     final needsConfirm = hasOverwrite ||
         createsHouses ||
         _replaceExisting ||
@@ -1330,9 +1308,30 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         _scenario == ImportScenario.legacyMigration;
     if (!needsConfirm) return true;
 
-    final distinctBoilers = plannedNewHouses.map((e) => e.$3).toSet();
-    final multiHouseSameBoiler =
-        plannedNewHouses.length > 1 && distinctBoilers.length <= 1;
+    final preview = _result;
+    final plannedNewHouses = <(String, int?)>[];
+    var plannedTotal = 0;
+    if (createsHouses && preview != null && preview.dryRun) {
+      if (preview.createdHousesTotal > 0) {
+        plannedTotal = preview.createdHousesTotal;
+        for (final h in preview.createdHouses.take(_houseRowsShown)) {
+          final boiler = policy.missing.houseBoilerMap[h.addressKey] ??
+              h.boilerHouseId ??
+              _selectedBoilerHouseId;
+          plannedNewHouses.add((h.address, boiler));
+        }
+      } else {
+        plannedTotal = preview.missingHousesTotal;
+        for (final m in preview.missingHouses.take(_houseRowsShown)) {
+          final boiler = policy.missing.houseBoilerMap[m.addressKey] ??
+              _selectedBoilerHouseId;
+          plannedNewHouses.add((m.address, boiler));
+        }
+      }
+    }
+    final distinctBoilers = plannedNewHouses.map((e) => e.$2).toSet();
+    final multiHouseSameBoiler = plannedTotal == plannedNewHouses.length &&
+        distinctBoilers.length == 1 && distinctBoilers.first != null;
 
     final ok = await showDialog<bool>(
       context: context,
@@ -1422,7 +1421,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       ),
                     ),
                   if (createsHouses) ...[
-                    if (plannedNewHouses.length > 1)
+                    if (plannedTotal > 1)
                       Container(
                         key: const ValueKey('confirm_multi_house_warning'),
                         padding: const EdgeInsets.all(10),
@@ -1434,8 +1433,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         ),
                         child: Text(
                           multiHouseSameBoiler
-                              ? 'Внимание: будет создано ${plannedNewHouses.length} новых домов, и ВСЕ они привяжутся к одной котельной (${_boilerName(distinctBoilers.firstOrNull)}). Если дома относятся к разным котельным — назначьте их в предпросмотре Dry-Run.'
-                              : 'Внимание: будет создано ${plannedNewHouses.length} новых домов. Проверьте привязку котельных ниже.',
+                              ? 'Все новые дома ($plannedTotal) будут привязаны к одной котельной (${_boilerName(distinctBoilers.first)}). Проверьте привязку перед загрузкой.'
+                              : 'Новых домов по результатам проверки — $plannedTotal. Проверьте привязку котельных перед загрузкой.',
                           style: TextStyle(fontSize: 12, color: orange),
                         ),
                       ),
@@ -1448,17 +1447,17 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         ),
                       ),
                       const SizedBox(height: 4),
-                      for (final h in plannedNewHouses.take(20))
+                      for (final h in plannedNewHouses)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 3),
                           child: Text(
-                            '• ${h.$1} → ${_boilerName(h.$3)}',
+                            '• ${h.$1} → ${_boilerName(h.$2)}',
                             style: const TextStyle(fontSize: 12),
                           ),
                         ),
-                      if (plannedNewHouses.length > 20)
+                      if (plannedTotal > plannedNewHouses.length)
                         Text(
-                          '…и ещё ${plannedNewHouses.length - 20}',
+                          '…и ещё ${plannedTotal - plannedNewHouses.length}',
                           style: const TextStyle(fontSize: 11.5),
                         ),
                     ] else
@@ -1918,13 +1917,19 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   },
                 ),
               ],
-              if (_busy && _uploadProgress > 0 && _uploadProgress < 1) ...[
-                const SizedBox(height: 12),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(4),
-                  child: LinearProgressIndicator(value: _uploadProgress),
+              if (_busy)
+                ValueListenableBuilder<double>(
+                  valueListenable: _uploadProgress,
+                  builder: (context, progress, _) {
+                    if (progress <= 0) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: progress < 1
+                          ? LinearProgressIndicator(value: progress)
+                          : const Text('Файл отправлен. Сервер обрабатывает данные…'),
+                    );
+                  },
                 ),
-              ],
               if (_error != null) ...[
                 const SizedBox(height: 12),
                 IosGlassCard(
@@ -2949,17 +2954,22 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
 
-    final headerColor = res.reconcileOnly
-        ? accent
-        : (res.dryRun ? AppTheme.systemIndigo : green);
-    final headerText = res.reconcileOnly
-        ? 'Сверка с ГИС ЖКХ готова (БД не изменялась)'
-        : (res.dryRun
-            ? 'Предпросмотр Dry-Run (БД не изменялась)'
-            : 'Загрузка успешно выполнена');
-
-    final multiHouseWarning = res.createdHouses.length > 1;
-    final createdBoilerIds = res.createdHouses
+    final hasErrors = res.errorsTotal > 0;
+    final (headerText, statusColor, statusIcon) = switch (res) {
+      _ when res.reconcileOnly => (
+          'Сверка с ГИС ЖКХ готова (БД не изменялась)', accent, Icons.compare_arrows_rounded,
+        ),
+      _ when res.dryRun => (
+          'Предпросмотр Dry-Run (БД не изменялась)', AppTheme.systemIndigo, Icons.fact_check_rounded,
+        ),
+      _ when hasErrors => ('Загрузка завершена с ошибками', red, Icons.error_outline_rounded),
+      _ => ('Загрузка успешно выполнена', green, Icons.check_circle_rounded),
+    };
+    final headerColor = hasErrors ? red : statusColor;
+    final shownCreated = res.createdHouses.take(_houseRowsShown);
+    final shownMissing = res.missingHouses.take(_houseRowsShown);
+    final multiHouseWarning = res.dryRun && res.createdHousesTotal > 1;
+    final createdBoilerIds = shownCreated
         .map(
           (h) =>
               _currentPolicy.missing.houseBoilerMap[h.addressKey] ??
@@ -2967,7 +2977,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               _selectedBoilerHouseId,
         )
         .toSet();
-    final sameBoilerForAll = multiHouseWarning && createdBoilerIds.length <= 1;
+    final sameBoilerForAll = res.createdHousesTotal == shownCreated.length &&
+        createdBoilerIds.length == 1 &&
+        createdBoilerIds.first != null;
 
     return IosGlassCard(
       key: const ValueKey('import_result_card'),
@@ -2979,11 +2991,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           Row(
             children: [
               IosSquircleIcon(
-                icon: res.reconcileOnly
-                    ? Icons.compare_arrows_rounded
-                    : (res.dryRun
-                        ? Icons.fact_check_rounded
-                        : Icons.check_circle_rounded),
+                icon: hasErrors ? Icons.error_outline_rounded : statusIcon,
                 color: headerColor,
                 size: 32,
               ),
@@ -3006,6 +3014,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               spacing: 6,
               runSpacing: 6,
               children: [
+                if (hasErrors)
+                  IosStatusPill(label: 'Ошибок: ${res.errorsTotal}', color: red),
                 if (res.hasBillingXlsBreakdown) ...[
                   if (res.paymentDocsCreated > 0 || res.paymentDocsUpdated == 0)
                     IosStatusPill(
@@ -3099,7 +3109,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           ],
 
           // Отсутствующие дома (при create_missing_houses=False)
-          if (res.missingHouses.isNotEmpty) ...[
+          if (res.missingHousesTotal > 0) ...[
             const Divider(height: 22),
             Container(
               key: const ValueKey('import_missing_houses_card'),
@@ -3118,7 +3128,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Отсутствующие дома в базе (${res.missingHouses.length})',
+                          'Отсутствующие дома в базе (${res.missingHousesTotal})',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
@@ -3137,7 +3147,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     ),
                   ),
                   const SizedBox(height: 8),
-                  for (final m in res.missingHouses.take(20))
+                  for (final m in shownMissing)
                     _houseBoilerOverrideRow(
                       address: m.address,
                       addressKey: m.addressKey,
@@ -3147,6 +3157,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                               _selectedBoilerHouseId,
                       keyPrefix: 'missing_house_boiler',
                     ),
+                  if (res.missingHousesTotal > shownMissing.length)
+                    Text('Показано ${shownMissing.length} из ${res.missingHousesTotal}.'),
                   if (!widget.lockedSingleScenario) ...[
                     const SizedBox(height: 8),
                     Wrap(
@@ -3169,7 +3181,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           ],
 
           // Создаваемые / созданные дома + предупреждение при >1 новом доме + per-house котельная
-          if (res.createdHouses.isNotEmpty) ...[
+          if (res.createdHousesTotal > 0) ...[
             const Divider(height: 22),
             Container(
               key: const ValueKey('import_created_houses_card'),
@@ -3183,7 +3195,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '${res.dryRun ? 'Будут созданы новые дома' : 'Созданы новые дома'} (${res.createdHouses.length})',
+                    '${res.dryRun ? 'Будут созданы новые дома' : 'Созданы новые дома'} (${res.createdHousesTotal})',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
@@ -3208,8 +3220,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                           Expanded(
                             child: Text(
                               sameBoilerForAll
-                                  ? 'Все ${res.createdHouses.length} новых дома привяжутся к одной котельной (${_boilerName(createdBoilerIds.firstOrNull)}). Вы можете указать свою котельную для каждого дома ниже перед нажатием «Применить загрузку».'
-                                  : 'Будет создано ${res.createdHouses.length} новых домов. Проверьте назначение котельной для каждого дома ниже.',
+                                  ? 'Все новые дома будут привязаны к одной котельной (${_boilerName(createdBoilerIds.first)}). Ниже можно изменить привязку.'
+                                  : 'Проверьте назначение котельных до загрузки.',
                               style: TextStyle(fontSize: 11.5, color: orange),
                             ),
                           ),
@@ -3218,7 +3230,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     ),
                   ],
                   const SizedBox(height: 8),
-                  for (final h in res.createdHouses.take(20))
+                  for (final h in shownCreated)
                     _houseBoilerOverrideRow(
                       address: h.address,
                       addressKey: h.addressKey,
@@ -3231,6 +3243,8 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       readOnly: !res.dryRun,
                       fallbackName: h.boilerHouseName,
                     ),
+                  if (res.createdHousesTotal > shownCreated.length)
+                    Text('Показано ${shownCreated.length} из ${res.createdHousesTotal}.'),
                 ],
               ),
             ),
@@ -3240,7 +3254,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           if (res.ambiguousHouses.isNotEmpty) ...[
             const Divider(height: 20),
             Text(
-              'Неоднозначные адреса (${res.ambiguousHouses.length}) — дубли НЕ созданы',
+              'Неоднозначные адреса (${res.ambiguousHousesTotal}) — дубли НЕ созданы',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -3262,7 +3276,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           if (res.keyCollisions.isNotEmpty) ...[
             const Divider(height: 20),
             Text(
-              'Коллизии уникальных ключей (${res.keyCollisions.length}) — поля пропущены без ошибки',
+              'Коллизии уникальных ключей (${res.keyCollisionsTotal}) — поля пропущены без ошибки',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
@@ -3355,6 +3369,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
             CopyableReasons(
               title: 'Ошибки',
               items: res.errors,
+              total: res.errorsTotal,
             ),
           ],
 

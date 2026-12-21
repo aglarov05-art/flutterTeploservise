@@ -6,7 +6,7 @@ import 'tenant_service.dart';
 /// after_id has priority on current servers. Older servers ignore it and
 /// honour skip, so fallback does not require a duplicate first-page request.
 class SnapshotCursor {
-  final int limit;
+  int limit;
   final bool company;
   int? _afterId = 0;
   int _skip = 0;
@@ -82,10 +82,13 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
   bool Function()? isCurrent,
   void Function()? onOffline,
   bool assignedOnly = false,
+  int? boilerHouseId,
+  String? query,
+  int pageSize = 500,
 }) async {
   final session = TenantService.sessionGeneration;
   final company = path == '/management-companies/';
-  final cursor = SnapshotCursor(company: company);
+  final cursor = SnapshotCursor(company: company, limit: pageSize);
   final result = <Map<String, dynamic>>[];
   final ids = <Object>{};
   bool? offline;
@@ -93,7 +96,11 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
     final response = await dio.get(
       path,
       queryParameters: {
-        if (path == '/locations/') 'off_balance': 'exclude',
+        if (path == '/locations/') ...{
+          'off_balance': 'exclude', 'directory': true,
+          'boiler_house_id': ?boilerHouseId,
+          if (query != null && query.isNotEmpty) 'q': query,
+        },
         if (path == '/locations/' && assignedOnly) 'assigned_only': true,
         if (offline == true) ...{
           'skip': result.length,
@@ -128,6 +135,12 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
         throw const FormatException('Missing or repeated directory id');
       }
       result.add(Map<String, dynamic>.from(item));
+    }
+    // Older servers only accept up to 1000 full cards. Only increase
+    // the cursor window after the server returned the compact directory.
+    if (path == '/locations/' && more && result.length >= 5000 &&
+        cursor.limit == 500 && (cached || !page.first.containsKey('latitude'))) {
+      cursor.limit = 2500;
     }
     if (!more) {
       if (cached) onOffline?.call();

@@ -161,6 +161,28 @@ class ImportCenterService {
         _importXlsService = importXlsService,
         _dataImportService = dataImportService;
 
+  /// Области, которые нужно перечитать помимо событий журнала. Если сервер
+  /// записал reload МКД, его доставит WS или incrementalSync с дедупликацией.
+  /// null пропускает отдельный запрос, пустой список означает полную загрузку.
+  static List<String>? reloadScopes(
+    ImportScenario scenario,
+    ImportExecutionResult result,
+    ImportUpdatePolicy policy,
+  ) {
+    if (scenario == ImportScenario.legacyMigration) return const [];
+    if (scenario != ImportScenario.mkdTemplate) {
+      return const ['saved_location', 'account', 'payment_document', 'tariff'];
+    }
+    final actionId = result.raw['reload_action_id'];
+    final scopes = [
+      if (actionId is! int || actionId <= 0) 'saved_location',
+      if (policy.missing.createMissingAccounts ||
+          result.byFieldUpdated.keys.any((key) => key.startsWith('accounts.')))
+        'account',
+    ];
+    return scopes.isEmpty ? null : scopes;
+  }
+
   Future<ImportPolicySchema> getPolicySchema() async {
     try {
       final response = await _dio.get('/import/policy-schema');
@@ -243,6 +265,7 @@ class ImportCenterService {
           createMissingAccounts: policy.missing.createMissingAccounts,
           dryRun: dryRun,
           previewLimit: previewLimit,
+          onSendProgress: onSendProgress,
         );
         return ImportExecutionResult.fromJson(raw, fallbackDryRun: dryRun);
 

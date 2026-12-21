@@ -90,6 +90,14 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
   String _searchQuery = '';
   String? _selectedItemKey;
 
+  // Выбор строки и обновления прогресса не меняют состав предпросмотра.
+  // Не фильтруем и не сортируем заново тысячи адресов при каждом build.
+  (String, String, Set<String>?)? _filterKey;
+  late List<PreviewItem> _filtered;
+  List<_HousePreviewGroup>? _groups;
+  PreviewLiveSummary? _summary;
+  List<PreviewItem>? _conflicts;
+
   @override
   void initState() {
     super.initState();
@@ -103,6 +111,9 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
   void didUpdateWidget(covariant ImportPreviewManager oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.result, widget.result)) {
+      _filterKey = null;
+      _conflicts = null;
+      _summary = null;
       final hasSelected = _selectedItemKey != null &&
           widget.result.previewItems
               .any((e) => e.itemKey == _selectedItemKey);
@@ -110,6 +121,7 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
         _selectedItemKey = null;
       }
     }
+    if (!identical(oldWidget.overrides, widget.overrides)) _summary = null;
   }
 
   @override
@@ -181,13 +193,22 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
   }
 
   List<PreviewItem> _filteredItems() {
-    return _allItems
-        .where(
-          (item) =>
-              _matchesTab(item, _activeFilter) &&
-              _matchesSearch(item, _searchQuery),
-        )
-        .toList();
+    final key = (
+      _activeFilter,
+      _searchQuery,
+      _activeFilter == PreviewFilterKeys.skip ? widget.overrides.excludedItems : null,
+    );
+    if (_filterKey != key) {
+      _filtered = _activeFilter == PreviewFilterKeys.all && _searchQuery.isEmpty
+          ? _allItems
+          : _allItems
+              .where((item) => _matchesTab(item, _activeFilter) &&
+                  _matchesSearch(item, _searchQuery))
+              .toList(growable: false);
+      _filterKey = key;
+      _groups = null;
+    }
+    return _filtered;
   }
 
   int _tabTotalCount(String tab) {
@@ -229,8 +250,13 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
     var remainingProblems = 0;
 
     final ovr = widget.overrides;
+    final meta = widget.result.previewMeta;
+    final shown = <String, int>{};
 
     for (final item in _allItems) {
+      if (meta?.truncated == true) {
+        shown[item.status] = (shown[item.status] ?? 0) + 1;
+      }
       if (ovr.isExcluded(item.itemKey)) {
         willSkip++;
         continue;
@@ -317,21 +343,19 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
       }
     }
 
-    // Если бэкенд усекал обычные строки (truncated == true), добавляем скрытый хвост
-    // из точных `preview_meta.counts_by_status`, чтобы сводка оставалась честной.
-    final meta = widget.result.previewMeta;
+    // У проблемных строк тоже есть серверный лимит. Неразрешённые
+    // конфликты и отсутствующие дома вне выборки остаются пропущенными.
     if (meta != null && meta.truncated) {
-      int shownCount(String st) =>
-          _allItems.where((it) => it.status == st).length;
-      final hiddenCreate =
-          (meta.countStatus('create') - shownCount('create')).clamp(0, 1000000);
-      final hiddenUpdate =
-          (meta.countStatus('update') - shownCount('update')).clamp(0, 1000000);
-      final hiddenSkip =
-          (meta.countStatus('skip') - shownCount('skip')).clamp(0, 1000000);
-      willCreate += hiddenCreate;
-      willUpdate += hiddenUpdate;
-      willSkip += hiddenSkip;
+      int hidden(String status) {
+        final count = meta.countStatus(status) - (shown[status] ?? 0);
+        return count > 0 ? count : 0;
+      }
+      final hiddenProblems = hidden('missing_house') + hidden('ambiguous') +
+          hidden('duplicate') + hidden('conflict');
+      willCreate += hidden('create');
+      willUpdate += hidden('update');
+      willSkip += hidden('skip') + hiddenProblems;
+      remainingProblems += hiddenProblems;
     }
 
     return PreviewLiveSummary(
@@ -472,10 +496,10 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
     final meta = widget.result.previewMeta;
     final truncated = meta?.truncated ?? false;
     final filtered = _filteredItems();
-    final summary = _computeLiveSummary();
+    final summary = _summary ??= _computeLiveSummary();
     final tabTotal = _tabTotalCount(_activeFilter);
 
-    final conflictItems =
+    final conflictItems = _conflicts ??=
         _allItems.where((e) => e.isConflictOrDuplicate).toList();
 
     final tabs = <ReviewFilterTab>[
@@ -648,6 +672,7 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
                               tooltip: 'Очистить',
                               icon: const Icon(Icons.close_rounded, size: 16),
                               onPressed: () {
+                                _searchDebounce?.cancel();
                                 _searchCtrl.clear();
                                 setState(() => _searchQuery = '');
                               },
@@ -703,8 +728,8 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
                     Expanded(
                       child: Text(
                         'Показаны ${meta.returnedItems} из ${meta.totalItems} записей (лимит обычных строк: ${meta.previewLimit}). '
-                        'Все конфликты, дубли, неоднозначные и отсутствующие дома показаны полностью. '
-                        'Массовые действия применяются только к показанным строкам.',
+                        'Поиск и массовые действия доступны для показанных строк. '
+                        'При загрузке обрабатывается весь файл.',
                         style: TextStyle(
                           fontSize: 12,
                           height: 1.32,
@@ -778,7 +803,9 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
                       ),
                       icon: Icon(Icons.block_rounded, size: 16, color: red),
                       label: Text(
-                        'Исключить все конфликты (${conflictItems.length})',
+                        truncated
+                            ? 'Исключить показанные конфликты (${conflictItems.length})'
+                            : 'Исключить все конфликты (${conflictItems.length})',
                         style: TextStyle(fontSize: 12, color: red),
                       ),
                     ),
@@ -943,7 +970,7 @@ class _ImportPreviewManagerState extends State<ImportPreviewManager> {
     }
 
     if (_viewMode == PreviewViewMode.byHouse) {
-      final groups = _buildHouseGroups(filtered);
+      final groups = _groups ??= _buildHouseGroups(filtered);
       return ListView.separated(
         itemCount: groups.length,
         separatorBuilder: (_, _) => const SizedBox(height: 8),

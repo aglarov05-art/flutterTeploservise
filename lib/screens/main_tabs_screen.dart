@@ -80,7 +80,10 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
     return Scaffold(
       body: IndexedStack(
         index: _currentIndex,
-        children: _screens,
+        children: [
+          for (var i = 0; i < _screens.length; i++)
+            TickerMode(enabled: i == _currentIndex, child: _screens[i]),
+        ],
       ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(

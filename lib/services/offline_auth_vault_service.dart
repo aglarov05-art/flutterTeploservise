@@ -307,6 +307,9 @@ class OfflineAuthVaultService {
     final entries = await _loadAll();
     final existing = entries[key];
     if (existing == null) return;
+    // Логин мог перейти новому сотруднику до ответа старого /users/me.
+    final subject = OfflineIdentityNotifier.subject(existing.accessToken);
+    if (subject != null && user.id != subject) return;
     entries[key] = existing.copyWith(
       organizationName: user.organizationName ?? existing.organizationName,
       organizationFunction:
@@ -347,6 +350,10 @@ class OfflineAuthVaultService {
     final entries = await _loadAll();
     final existing = entries[activeKey];
     if (existing == null) return;
+    final subject = OfflineIdentityNotifier.subject(existing.accessToken);
+    if (subject != null && OfflineIdentityNotifier.subject(accessToken) != subject) {
+      return;
+    }
     entries[activeKey] = existing.copyWith(
       accessToken: accessToken,
       refreshToken: refreshToken ?? existing.refreshToken,
@@ -393,8 +400,10 @@ class OfflineAuthVaultService {
       }
     }
 
+    final subject = OfflineIdentityNotifier.subject(entry.accessToken);
     if (user != null &&
-        user.username.trim().toLowerCase() != username.trim().toLowerCase()) {
+        (user.username.trim().toLowerCase() != username.trim().toLowerCase() ||
+            (subject != null && user.id != subject))) {
       user = null;
     }
 

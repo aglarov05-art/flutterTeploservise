@@ -85,7 +85,7 @@ class OfflineBulkAccounts {
           ? (request['location_ids'] as List).cast<int>().toSet()
           : {request['location_id'] as int};
       if (ids.isEmpty || ids.length > 500) throw ArgumentError('Выберите от 1 до 500 домов.');
-      final houses = (await store.getSavedLocationsAsApiJson())
+      final houses = (await store.getSavedLocationsAsApiJson(ids: ids))
           .where((h) => ids.contains(h['id']) && h['is_off_balance'] != true)
           .toList();
       if (houses.length != ids.length) {

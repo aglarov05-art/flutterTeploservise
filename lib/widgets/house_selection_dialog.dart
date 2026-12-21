@@ -5,11 +5,126 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/location_models.dart';
 import '../services/location_service.dart';
 import '../services/tenant_service.dart';
-import '../database/database.dart';
-import '../utils/address_search_helper.dart';
+import '../services/offline_cache_store.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import 'ios_ui.dart';
+import 'paged_house_list.dart';
+
+const houseMenuLimit = 150;
+const billingHouseMenuLimit = 600;
+
+/// Preserve compact menus for small organisations. Billing supports a
+/// second page of assigned houses, with a fixed upper bound on the menu.
+Future<List<Map<String, dynamic>>> firstHouseMenuPage(Dio dio, {bool assignedOnly = false}) async {
+  final session = TenantService.sessionGeneration;
+  final maxRows = assignedOnly ? billingHouseMenuLimit : houseMenuLimit;
+  final result = <Map<String, dynamic>>[];
+  while (result.length < maxRows) {
+    final limit = (maxRows - result.length).clamp(1, 500);
+    final response = await dio.get('/locations/', queryParameters: {
+      'directory': true, 'off_balance': 'exclude', 'skip': result.length,
+      'after_id': result.isEmpty ? 0 : result.last['id'],
+      'limit': limit, if (assignedOnly) 'assigned_only': true,
+    });
+    if (session != TenantService.sessionGeneration) throw StateError('Session changed during house selection');
+    final data = response.data;
+    final rows = (data is Map ? data['items'] ?? data['locations'] : data) as List;
+    result.addAll(rows.take(limit).map((r) => Map<String, dynamic>.from(r as Map)));
+    if (rows.length < limit) break;
+  }
+  return result;
+}
+
+Future<void> showPagedHouseFilter(
+  BuildContext context, {
+  required int? selectedId,
+  required void Function(int?, String) onSelect,
+  bool assignedOnly = false,
+}) async {
+  var query = '';
+  final choice = await showDialog<(int?, String)>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, update) => AlertDialog(
+        title: const Text('Выбор дома'),
+        content: SizedBox(
+          width: 420,
+          height: 440,
+          child: Column(children: [
+            TextField(
+              decoration: const InputDecoration(hintText: 'Адрес, ФИАС или УК', prefixIcon: Icon(Icons.search)),
+              onChanged: (v) => update(() => query = v.trim()),
+            ),
+            if (query.isEmpty)
+              ListTile(
+                leading: const Icon(Icons.public_rounded),
+                title: const Text('Все дома'),
+                trailing: selectedId == null ? const Icon(Icons.check) : null,
+                onTap: () => Navigator.pop(ctx, (null, 'Все дома')),
+              ),
+            Expanded(
+              child: CustomScrollView(
+                key: ValueKey(query),
+                slivers: [
+                  PagedHouseList(
+                    boilerHouseId: null,
+                    assignedOnly: assignedOnly,
+                    query: query,
+                    itemBuilder: (_, house) => ListTile(
+                      title: Text(house.name),
+                      subtitle: house.fiasHouseGuid == null ? null : Text(house.fiasHouseGuid!),
+                      trailing: selectedId == house.id ? const Icon(Icons.check) : null,
+                      onTap: () => Navigator.pop(ctx, (house.id, house.name)),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Закрыть'))],
+      ),
+    ),
+  );
+  if (context.mounted && choice != null) onSelect(choice.$1, choice.$2);
+}
+
+/// Open the directory only on demand. A nullable callback clears the
+/// filter explicitly, whereas dismissing the dialog keeps the selection.
+class HousePickerButton extends StatelessWidget {
+  final String label;
+  final ValueChanged<SavedLocationResponse>? onSelected;
+  final VoidCallback? onClear;
+
+  const HousePickerButton({
+    super.key,
+    required this.label,
+    required this.onSelected,
+    this.onClear,
+  });
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: OutlinedButton.icon(
+          onPressed: onSelected == null ? null : () async {
+            final house = await showDialog<SavedLocationResponse>(
+              context: context,
+              builder: (_) => const HouseSelectionDialog(),
+            );
+            if (context.mounted && house != null) onSelected?.call(house);
+          },
+          icon: const Icon(Icons.search, size: 18),
+          label: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
+        ),
+      ),
+      if (onClear != null)
+        IconButton(icon: const Icon(Icons.close), tooltip: 'Сбросить выбор дома', onPressed: onClear),
+    ],
+  );
+}
 
 class HouseSelectionDialog extends ConsumerStatefulWidget {
   final bool unassignedOnly;
@@ -58,7 +173,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
 
   void _onScroll() {
     if (_scrollController.position.pixels >= _scrollController.position.maxScrollExtent * 0.8) {
-      if (!_isMoreLoading && _hasMore && !_isOfflineMode) {
+      if (!_isMoreLoading && _hasMore && !_isLoading) {
         _loadMore();
       }
     }
@@ -89,6 +204,10 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
       setState(() => _isMoreLoading = true);
     }
 
+    if (!isInitial && _isOfflineMode) {
+      await _loadFromLocalDb(request, skip: requestSkip);
+      return;
+    }
     try {
       final service = ref.read(locationServiceProvider);
       final results = await service.searchHouses(
@@ -137,89 +256,28 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
     }
   }
 
-  /// Offline fallback: поиск по локальной Drift БД с AddressSearchHelper
-  Future<void> _loadFromLocalDb(int request) async {
+  /// Use the same SQL filters as the offline API. On a network loss
+  /// restart from page one, since local and server ordering can differ.
+  Future<void> _loadFromLocalDb(int request, {int skip = 0}) async {
+    const limit = 150;
     try {
-      final db = ref.read(databaseProvider);
       final mode = ref.read(currentOrganizationFunctionProvider);
-      final rawLocal = await db.select(db.savedLocations).get();
+      final rows = await ref.read(offlineCacheStoreProvider).locationResponse({
+        'limit': '$limit',
+        'skip': '$skip',
+        'q': _query,
+        'unassigned_only': '${widget.unassignedOnly}',
+        'off_balance': widget.unassignedOnly && mode.hasRso ? 'all' : 'exclude',
+      }) as List;
       if (!mounted || request != _request) return;
-      final balances = {
-        for (final loc in rawLocal)
-          if (!loc.isStub)
-            loc.id: houseBalance(
-              isRsoOnly: mode.isRsoOnly,
-              boilerHouseId: loc.boilerHouseId,
-              isOffBalance: loc.isOffBalance,
-              manual: loc.offBalanceManual,
-              reason: loc.offBalanceReason,
-              since: loc.offBalanceSince,
-            ),
-      };
-      final allLocal = rawLocal.where((loc) {
-        if (loc.isStub) return false;
-        if (widget.unassignedOnly) {
-          return (loc.boilerHouseId ?? 0) == 0 && (mode.hasRso || !balances[loc.id]!.off);
-        }
-        return !balances[loc.id]!.off;
-      }).toList();
-
-      List<SavedLocationDb> filtered;
-      if (_query.isNotEmpty) {
-        // Нечёткий поиск через AddressSearchHelper
-        filtered = allLocal.where((loc) {
-          final name = loc.name ?? '';
-          final mc = loc.managementCompany ?? '';
-
-          // Fuzzy по имени ИЛИ точный по УК
-          return AddressSearchHelper.fuzzyMatch(_query, name) ||
-              mc.toLowerCase().contains(_query.toLowerCase());
-        }).toList();
-
-        // Сортировка по релевантности
-        filtered.sort((a, b) {
-          final scoreA = AddressSearchHelper.matchScore(_query, a.name ?? '');
-          final scoreB = AddressSearchHelper.matchScore(_query, b.name ?? '');
-          return scoreB.compareTo(scoreA);
-        });
-      } else {
-        filtered = allLocal;
-      }
-
-      // Конвертируем все подходящие Drift-модели в API-модели без жёсткого лимита 100
-      final asApiModels = filtered
-          .map(
-            (loc) => SavedLocationResponse(
-              id: loc.backendId ?? loc.id,
-              name: loc.name ?? '',
-              latitude: loc.latitude ?? 0.0,
-              longitude: loc.longitude ?? 0.0,
-              fiasHouseGuid: loc.fiasHouseGuid,
-              floors: loc.floors,
-              rooms: loc.rooms,
-              totalArea: loc.totalArea,
-              yearBuilt: loc.yearBuilt,
-              residentsCount: loc.residentsCount,
-              managementCompanyId: loc.managementCompany,
-              managementCompanyName: loc.managementCompanyName,
-              boilerHouseId: loc.boilerHouseId,
-              accountsCount: loc.accounts,
-              isOffBalance: balances[loc.id]!.off,
-              offBalanceReason: balances[loc.id]!.reason,
-              offBalanceManual: loc.offBalanceManual,
-              offBalanceSince: balances[loc.id]!.since,
-              updatedAt: loc.updatedAt?.toUtc().toIso8601String(),
-              createdAt: loc.updatedAt?.toIso8601String() ?? '',
-            ),
-          )
-          .toList();
-
-      if (!mounted || request != _request) return;
+      final models = rows.cast<Map<String, dynamic>>().map(SavedLocationResponse.fromJson);
       setState(() {
-        _houses = asApiModels;
+        if (skip == 0) _houses = [];
+        _houses.addAll(models);
+        _skip = _houses.length;
         _isLoading = false;
         _isMoreLoading = false;
-        _hasMore = false; // Локальные данные — пагинация не нужна
+        _hasMore = rows.length == limit;
         _isOfflineMode = true;
         _errorMessage = null;
       });
@@ -473,6 +531,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                       letterSpacing: -0.15,
                     ),
                   ),
+                  if (house.fiasHouseGuid?.isNotEmpty == true)
+                    Text('ФИАС ${house.fiasHouseGuid}', style: Theme.of(context).textTheme.bodySmall),
                   if (widget.unassignedOnly && house.isOffBalance == true) ...[
                     const SizedBox(height: 4),
                     Text(

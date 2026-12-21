@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/database.dart';
+import '../models/location_directory.dart';
 import '../providers/cached_tile_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/map_tile_provider.dart';
@@ -192,8 +193,10 @@ class OfflineTileWarmer {
   Future<List<(double, double, bool)>> _objectPoints() async {
     final db = _db();
     final boilers = await db.select(db.boilerHouses).get();
-    final houses = await (db.select(db.savedLocations)
-          ..where((t) => t.isStub.equals(false)))
+    final t = db.savedLocations;
+    final houses = await (db.selectOnly(t, distinct: true)
+          ..addColumns([t.latitude, t.longitude])
+          ..where(t.isStub.equals(false)))
         .get();
     final nodes = await (db.select(db.networkNodes)..where((t) => t.isDeleted.equals(false))).get();
     bool valid(double? lat, double? lon) =>
@@ -202,7 +205,8 @@ class OfflineTileWarmer {
       for (final b in boilers)
         if (valid(b.latitude, b.longitude)) (b.latitude!, b.longitude!, true),
       for (final h in houses)
-        if (valid(h.latitude, h.longitude)) (h.latitude!, h.longitude!, false),
+        if ((h.read(t.latitude), h.read(t.longitude)) case (final double lat, final double lon))
+          if (valid(lat, lon) && hasHouseCoordinates(lat, lon)) (lat, lon, false),
       for (final n in nodes)
         if (valid(n.latitude, n.longitude)) (n.latitude, n.longitude, false),
     ];

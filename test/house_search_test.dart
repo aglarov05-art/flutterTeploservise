@@ -5,12 +5,15 @@
 // котельной (на карте так и нужно), и в списке это выглядело как
 // неработающий поиск — что бы оператор ни набрал, список не менялся.
 import 'package:flutter/material.dart';
+import 'package:teploservice_flutter/models/location_directory.dart';
+import 'package:teploservice_flutter/services/location_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/app_update_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/providers/map_tile_provider.dart';
@@ -50,6 +53,38 @@ class _NoopUsersPresence extends UsersNotifier {
 }
 
 class _NoopScheduleManager extends Fake implements IncidentScheduleManager {}
+
+class _DirectoryPages extends Fake implements LocationService {
+  final counts = <String?>[];
+  final pages = <(int?, String)>[];
+
+  @override
+  Future<LocationDirectory?> directoryCounts({String? query}) async {
+    counts.add(query);
+    return const LocationDirectory(1, {2573: 1});
+  }
+
+  @override
+  Future<List<SavedLocationResponse>> mapHousePage({
+    required int? boilerHouseId,
+    bool assignedOnly = false,
+    required String query,
+    required int skip,
+    required int afterId,
+    required int limit,
+  }) async {
+    pages.add((boilerHouseId, query));
+    return [
+      SavedLocationResponse(
+        id: 92715,
+        name: 'Дом 92715',
+        latitude: 0,
+        longitude: 0,
+        createdAt: '',
+      ),
+    ];
+  }
+}
 
 void main() {
   group('AddressSearchHelper.matchesHouse', () {
@@ -170,30 +205,42 @@ void main() {
       );
     });
 
-    test('не вырезает буквы д/г/ул/пер внутри слов и снимает пр-кт и слитное д.19б', () {
-      expect(AddressSearchHelper.normalize('Даганова, д.19б'), 'даганова 19б');
-      expect(AddressSearchHelper.normalize('ул Даганова, д. 19А'), 'даганова 19а');
-      expect(
-        AddressSearchHelper.normalize('пр-кт Али-Гаджи Акушинского, д. 150А'),
-        'али гаджи акушинского 150а',
-      );
-      expect(AddressSearchHelper.normalize('ул. Гагарина, д. 11а'), 'гагарина 11а');
-      expect(AddressSearchHelper.normalize('ул. Булача, 5'), 'булача 5');
-      expect(
-        AddressSearchHelper.matchesHouse(
-          'Акушинского 150А',
-          name: 'пр-кт Али-Гаджи Акушинского, д. 150А',
-        ),
-        isTrue,
-      );
-      expect(
-        AddressSearchHelper.matchesHouse(
-          'Даганова 19б',
-          name: 'Даганова, д.19б',
-        ),
-        isTrue,
-      );
-    });
+    test(
+      'не вырезает буквы д/г/ул/пер внутри слов и снимает пр-кт и слитное д.19б',
+      () {
+        expect(
+          AddressSearchHelper.normalize('Даганова, д.19б'),
+          'даганова 19б',
+        );
+        expect(
+          AddressSearchHelper.normalize('ул Даганова, д. 19А'),
+          'даганова 19а',
+        );
+        expect(
+          AddressSearchHelper.normalize('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          'али гаджи акушинского 150а',
+        );
+        expect(
+          AddressSearchHelper.normalize('ул. Гагарина, д. 11а'),
+          'гагарина 11а',
+        );
+        expect(AddressSearchHelper.normalize('ул. Булача, 5'), 'булача 5');
+        expect(
+          AddressSearchHelper.matchesHouse(
+            'Акушинского 150А',
+            name: 'пр-кт Али-Гаджи Акушинского, д. 150А',
+          ),
+          isTrue,
+        );
+        expect(
+          AddressSearchHelper.matchesHouse(
+            'Даганова 19б',
+            name: 'Даганова, д.19б',
+          ),
+          isTrue,
+        );
+      },
+    );
   });
 
   group('MapScreen: вход в котельную (кейс Даганова 19А, школа №40)', () {
@@ -256,31 +303,96 @@ void main() {
       return MapDataState(boilerHouses: bhs, locations: locs);
     }
 
-    test('filteredMapData находит дома по нечёткому адресу и кадастровому номеру', () {
-      final state = buildTestMapState();
-      final container = ProviderContainer(
-        overrides: [
-          mapDataProvider.overrideWith(() => _FakeMapData(state)),
-        ],
+    test(
+      'filteredMapData находит дома по нечёткому адресу и кадастровому номеру',
+      () {
+        final state = buildTestMapState();
+        final container = ProviderContainer(
+          overrides: [mapDataProvider.overrideWith(() => _FakeMapData(state))],
+        );
+        addTearDown(container.dispose);
+
+        container
+            .read(mapSearchQueryProvider.notifier)
+            .update('Акушинского 150А');
+        var filtered = container.read(filteredMapDataProvider);
+        expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
+        expect(filtered.locations.map((l) => l.id), contains(37378));
+
+        container.read(mapSearchQueryProvider.notifier).update('Даганова 19б');
+        filtered = container.read(filteredMapDataProvider);
+        expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
+        expect(filtered.locations.map((l) => l.id), contains(38750));
+
+        container
+            .read(mapSearchQueryProvider.notifier)
+            .update('05:40:000041:150');
+        filtered = container.read(filteredMapDataProvider);
+        expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
+        expect(filtered.locations.map((l) => l.id), contains(37378));
+      },
+    );
+
+    testWidgets('Внутри котельной поиск загружает только страницу домов', (
+      tester,
+    ) async {
+      final service = _DirectoryPages();
+      final state = MapDataState(
+        boilerHouses: [buildTestMapState().boilerHouses.last],
+        directory: const LocationDirectory(92715, {2573: 92715}),
       );
-      addTearDown(container.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            // Поиск по локальному набору домов не требует сетевого подбора контуров.
+            isOfflineProvider.overrideWithValue(true),
+            locationServiceProvider.overrideWithValue(service),
+            appUpdateVersionProvider.overrideWithValue(null),
+            mapDataProvider.overrideWith(() => _FakeMapData(state)),
+            allIncidentsProvider.overrideWith(
+              (ref) => Stream.value(const <IncidentResponse>[]),
+            ),
+            unreadCountsProvider.overrideWith(_NoopUnreadCounts.new),
+            permissionStateProvider.overrideWith(_NoopPermissionNotifier.new),
+            usersWithPresenceProvider.overrideWith(_NoopUsersPresence.new),
+            pendingCountsProvider.overrideWith(
+              (ref) => Stream.value(const PendingCounts()),
+            ),
+            syncActivityProvider.overrideWith(
+              (ref) => Stream.value(const SyncActivity(isSyncing: false)),
+            ),
+            incidentScheduleManagerProvider.overrideWithValue(
+              _NoopScheduleManager(),
+            ),
+            resolvedMapTileSourceProvider.overrideWithValue(
+              const MapTileConfig(
+                urlTemplate: 'https://example.invalid/{z}/{x}/{y}.png',
+              ),
+            ),
+          ],
+          child: const MaterialApp(home: MapScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
 
-      container.read(mapSearchQueryProvider.notifier).update('Акушинского 150А');
-      var filtered = container.read(filteredMapDataProvider);
-      expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
-      expect(filtered.locations.map((l) => l.id), contains(37378));
-
-      container.read(mapSearchQueryProvider.notifier).update('Даганова 19б');
-      filtered = container.read(filteredMapDataProvider);
-      expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
-      expect(filtered.locations.map((l) => l.id), contains(38750));
-
-      container.read(mapSearchQueryProvider.notifier).update('05:40:000041:150');
-      filtered = container.read(filteredMapDataProvider);
-      expect(filtered.boilerHouses.map((b) => b.id), contains(2573));
-      expect(filtered.locations.map((l) => l.id), contains(37378));
+      await tester.tap(find.text('Домов: 92715'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'ФИАС');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(service.pages, [(2573, ''), (2573, 'фиас')]);
+      expect(service.counts, isEmpty);
+      expect(find.text('Дом 92715'), findsOneWidget);
+      await tester.tap(find.byTooltip('К списку котельных'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, 'ФИАС');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(service.counts, ['фиас']);
+      expect(find.text('Домов: 92715'), findsOneWidget);
     });
-
     testWidgets(
       'после поиска котельной «школа №40» и входа в неё видны все 3 дома, поиск внутри работает, а Назад возвращает прежний поиск',
       (tester) async {
@@ -297,6 +409,7 @@ void main() {
             overrides: [
               // Поиск по локальному набору домов не требует сетевого подбора контуров.
               isOfflineProvider.overrideWithValue(true),
+              appUpdateVersionProvider.overrideWithValue(null),
               mapDataProvider.overrideWith(() => _FakeMapData(state)),
               allIncidentsProvider.overrideWith(
                 (ref) => Stream.value(const <IncidentResponse>[]),
@@ -338,14 +451,23 @@ void main() {
 
         expect(find.text('Дома не найдены'), findsNothing);
         expect(find.text('Домов: 3'), findsOneWidget);
-        expect(find.text('пр-кт Али-Гаджи Акушинского, д. 150А'), findsOneWidget);
+        expect(
+          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          findsOneWidget,
+        );
         expect(find.text('ул Даганова, д. 19А'), findsOneWidget);
         expect(find.text('Даганова, д.19б'), findsOneWidget);
 
         // 3. Поиск внутри котельной по нечёткому адресу дома работает и не ломает счётчик в шапке
-        await tester.enterText(find.byType(TextField).first, 'Акушинского 150А');
+        await tester.enterText(
+          find.byType(TextField).first,
+          'Акушинского 150А',
+        );
         await tester.pumpAndSettle();
-        expect(find.text('пр-кт Али-Гаджи Акушинского, д. 150А'), findsOneWidget);
+        expect(
+          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          findsOneWidget,
+        );
         expect(find.text('Даганова, д.19б'), findsNothing);
         expect(find.text('Домов: 3'), findsOneWidget);
 
@@ -371,7 +493,10 @@ void main() {
         await tester.pumpAndSettle();
 
         // После входа из глубины списка шторка прокручена к началу — все 3 дома видны
-        expect(find.text('пр-кт Али-Гаджи Акушинского, д. 150А'), findsOneWidget);
+        expect(
+          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          findsOneWidget,
+        );
         expect(find.text('ул Даганова, д. 19А'), findsOneWidget);
         expect(find.text('Даганова, д.19б'), findsOneWidget);
       },

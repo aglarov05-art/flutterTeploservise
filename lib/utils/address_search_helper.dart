@@ -96,6 +96,7 @@ class AddressSearchHelper {
     required String name,
     String? managementCompany,
     String? cadastralNumber,
+    String? fiasHouseGuid,
   }) {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return true;
@@ -103,6 +104,9 @@ class AddressSearchHelper {
     if (fuzzyMatch(trimmed, name)) return true;
 
     final lower = trimmed.toLowerCase();
+    if (lower.length >= 5 && (fiasHouseGuid?.toLowerCase().contains(lower) ?? false)) {
+      return true;
+    }
     if (managementCompany != null &&
         managementCompany.toLowerCase().contains(lower)) {
       return true;

@@ -6,7 +6,6 @@ import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
-import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
@@ -42,11 +41,10 @@ class _CountingLocationService extends Fake implements LocationService {
   int getAllCalls = 0;
 
   @override
-  Future<List<SavedLocationResponse>> getAllSavedLocations({
+  Future<void> refreshMapLocations({
     bool forceRefresh = false,
   }) async {
     getAllCalls++;
-    return const [];
   }
 }
 

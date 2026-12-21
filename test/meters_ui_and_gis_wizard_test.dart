@@ -11,6 +11,7 @@ import 'package:teploservice_flutter/screens/meters/meter_bulk_readings_screen.d
 import 'package:teploservice_flutter/screens/meters/meter_detail_screen.dart';
 import 'package:teploservice_flutter/screens/meters/meters_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/meter_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_event_bus.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
@@ -171,6 +172,24 @@ void main() {
   // ═══════════════════════════════════════════════════════════════════════
 
   group('MetersScreen registry', () {
+    test('Большой справочник для формы загружает одну страницу и выбранный дом по ID', () async {
+      final adapter = _MockAdapter();
+      adapter.jsonHandlers['GET /locations/'] = (request) => List.generate(
+        request.queryParameters['limit'] as int,
+        (i) => {'id': i + 1, 'name': 'Дом ${i + 1}'},
+      );
+      adapter.jsonHandlers['GET /locations/92715'] = (_) => {'id': 92715, 'name': 'Дом 92715'};
+      adapter.jsonHandlers['GET /locations/92000'] = (_) => {'id': 92000, 'is_off_balance': true};
+      final dio = Dio()..httpClientAdapter = adapter;
+      final rows = await MeterService(dio).pickerLocations([1, 92715, 92000]);
+      expect(adapter.calls.map((c) => c.path), ['/locations/', '/locations/92715', '/locations/92000']);
+      expect(adapter.calls.first.query['off_balance'], 'exclude');
+      expect(adapter.calls.first.query['directory'], isTrue);
+      expect(adapter.calls.first.query['limit'], lessThanOrEqualTo(200));
+      expect(rows, hasLength(MeterService.locationMenuLimit + 1));
+      expect(rows.last['name'], 'Дом 92715');
+    });
+
     testWidgets('renders tabs, KPI, filters, RBAC gating, multi-select and realtime patch', (tester) async {
       tester.view.physicalSize = const Size(1200, 860);
       tester.view.devicePixelRatio = 1.0;
@@ -238,6 +257,7 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
+      expect(adapter.calls.where((c) => c.path == '/locations/'), isEmpty);
       expect(find.text('ИПУ (4)'), findsOneWidget);
       expect(find.text('ОДПУ (1)'), findsOneWidget);
       expect(find.text('Поверка (2)'), findsOneWidget);

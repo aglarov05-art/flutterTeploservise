@@ -19,6 +19,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/meter_number.dart';
 import '../../utils/realtime_screen_mixin.dart';
 import '../../services/realtime_event_bus.dart';
+import '../house_selection_dialog.dart';
 import '../live_conflict_guard.dart';
 import 'meter_help_sheet.dart';
 
@@ -553,11 +554,26 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
     return parts.join(' · ');
   }
 
+  void _selectLocation(int? id, {String? name}) {
+    if (id == _locationId) return;
+    setState(() {
+      _locationId = id;
+      if (name != null) {
+        _locations = [..._locations.take(MeterService.locationMenuLimit)];
+        if (!_locations.any((row) => row['id'] == id)) _locations.add({'id': id, 'name': name});
+      }
+      _accountIds.clear();
+      _accountLabels.clear();
+      _locationAccounts = const [];
+    });
+    if (id != null) _loadAccountsForLocation(id);
+  }
+
   Future<void> _loadReferences() async {
     final request = ++_locationsRequest;
     setState(() => _loadingRefs = true);
     try {
-      final locs = await ref.read(meterServiceProvider).listLocations();
+      final locs = await ref.read(meterServiceProvider).pickerLocations([?_locationId]);
       if (!mounted || request != _locationsRequest) return;
       setState(() {
         _locations = locs;
@@ -1093,7 +1109,15 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                 const SizedBox(height: 12),
 
                 // ── Дом (МКД/ЖД) ──
-                if (_locations.isNotEmpty)
+                if (_locations.length >= MeterService.locationMenuLimit)
+                  HousePickerButton(
+                    key: const Key('meter_form_location_dropdown'),
+                    label: _locations.where((r) => r['id'] == _locationId).firstOrNull?['name']?.toString()
+                        ?? (_isOdpu ? 'Выбрать дом (МКД) *' : 'Выбрать дом'),
+                    onSelected: (house) => _selectLocation(house.id, name: house.name),
+                    onClear: _locationId == null ? null : () => _selectLocation(null),
+                  )
+                else if (_locations.isNotEmpty)
                   DropdownButtonFormField<int?>(
                     key: const Key('meter_form_location_dropdown'),
                     isExpanded: true,
@@ -1136,16 +1160,7 @@ class _MeterFormSheetState extends ConsumerState<MeterFormSheet>
                             ),
                           ),
                     ],
-                    onChanged: (v) {
-                      if (v == _locationId) return;
-                      setState(() {
-                        _locationId = v;
-                        _accountIds.clear();
-                        _accountLabels.clear();
-                        _locationAccounts = const [];
-                      });
-                      if (v != null) _loadAccountsForLocation(v);
-                    },
+                    onChanged: _selectLocation,
                   ),
 
                 // ── Лицевые счета (только для не-ОДПУ) ──

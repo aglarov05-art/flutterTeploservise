@@ -31,10 +31,6 @@ class OfflineBilling {
   }) async {
     final source = DateTime(month.year, month.month - (copyPrevious ? 1 : 0));
     final date = source.toIso8601String().substring(0, 10);
-    final activeByHouse = {
-      for (final h in await store.getSavedLocationsAsApiJson())
-        h['id']: h['is_off_balance'] != true && (h['boiler_house_id'] ?? 0) != 0,
-    };
     final docs = <Object?, _Row>{};
     final result = await store.database
         .customSelect(
@@ -78,14 +74,20 @@ class OfflineBilling {
     }
     var total = 0, count = 0, documents = 0;
     double amount(Object? v) => double.tryParse('$v') ?? 0;
-    for (final a in await store.getRecords(OfflineCollections.account)) {
-      final houseId = a['location_id'];
-      if (houseId == null || (location != null && location != houseId)) continue;
-      // При наличии только прав на ЛС статус и привязка приходят в снимке
-      // самого счёта. Отсутствие подтверждённого статуса исключает счёт.
-      final active = activeByHouse[houseId] ??
-          (a['is_off_balance'] == false && (a['boiler_house_id'] ?? 0) != 0);
-      if (!active) continue;
+    // Resolve only the houses referenced by the billed accounts. For a
+    // missing or stub card the account snapshot must attest both fields.
+    final accounts = await store.database.customSelect('''
+      SELECT a.body FROM cached_records a
+      LEFT JOIN saved_locations h ON h.backend_id=json_extract(a.body,'\$.location_id')
+           AND h.backend_id <> 0 AND h.is_stub=0
+      WHERE a.collection='account' AND json_extract(a.body,'\$.location_id') IS NOT NULL
+        ${location == null ? '' : "AND json_extract(a.body,'\$.location_id')=?"}
+        AND CASE WHEN h.backend_id IS NULL THEN
+          json_type(a.body,'\$.is_off_balance')='false' AND coalesce(json_extract(a.body,'\$.boiler_house_id'),0)<>0
+        ELSE (${store.houseOffBalanceSql})=0 AND coalesce(h.boiler_house_id,0)<>0 END
+    ''', variables: [if (location != null) Variable.withInt(location)]).get();
+    for (final row in accounts) {
+      final a = jsonDecode(row.read<String>('body')) as _Row;
       count++;
       final doc = docs[a['id']];
       if (doc != null) documents++;

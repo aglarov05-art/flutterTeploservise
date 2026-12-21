@@ -302,6 +302,7 @@ void main() {
           boilers++;
           return [];
         }
+        if (request.path == '/locations/count') return {'count': 1};
         expect(request.path, '/locations/');
         if (++houses == 1) {
           started.complete();

@@ -5,6 +5,7 @@
 /// список обслуживаемых домов и инцидентов, а также RBAC-защищённые действия.
 library;
 
+import '../paged_house_list.dart';
 import '../offline_photo_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -294,6 +295,50 @@ class _BoilerHouseDetailSheetState
     final displayedHouses = _showAllHouses
         ? filteredHouses
         : filteredHouses.take(10).toList();
+
+    Widget houseTile(SavedLocationResponse loc) {
+      final locColorStatus = mapData.colorStatusForLocation(loc.id);
+      final locHasInc = locColorStatus != 'normal';
+      final inGraph = mapData.connectedLocationIds.contains(loc.id);
+      return ListTile(
+        dense: true,
+        leading: Icon(
+          Icons.home_rounded,
+          size: 20,
+          color: locHasInc
+              ? (locColorStatus == 'full'
+                  ? AppTheme.red(context)
+                  : AppTheme.orange(context))
+              : AppTheme.green(context),
+        ),
+        title: Text(
+          loc.name,
+          softWrap: true,
+          style: const TextStyle(
+            fontSize: 12.8,
+            height: 1.2,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        subtitle: Text(
+          [
+            if (loc.residentsCount != null && loc.residentsCount! > 0)
+              'Жильцов: ${loc.residentsCount}',
+            if (inGraph) 'В графе сети',
+            if (loc.isOffBalance == true) 'Вне баланса',
+          ].join(' • '),
+          style: TextStyle(
+            fontSize: 11.5,
+            color: cs.onSurface.withAlpha(150),
+          ),
+        ),
+        trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+        onTap: () {
+          Navigator.of(context).pop();
+          widget.onOpenHouse(loc);
+        },
+      );
+    }
 
     final recentIncidents = <IncidentResponse>[
       ...metrics.activeIncidents,
@@ -1038,7 +1083,21 @@ class _BoilerHouseDetailSheetState
                                 onChanged: (v) => setState(() => _houseQuery = v),
                               ),
                             ),
-                          if (displayedHouses.isEmpty)
+                          if (mapData.directory != null)
+                            SizedBox(
+                              height: 320,
+                              child: CustomScrollView(
+                                primary: false,
+                                slivers: [
+                                  PagedHouseList(
+                                    boilerHouseId: bh.id,
+                                    query: _houseQuery.trim(),
+                                    itemBuilder: (_, loc) => houseTile(loc),
+                                  ),
+                                ],
+                              ),
+                            )
+                          else if (displayedHouses.isEmpty)
                             Padding(
                               padding: const EdgeInsets.all(14),
                               child: Text(
@@ -1051,49 +1110,7 @@ class _BoilerHouseDetailSheetState
                               ),
                             )
                           else ...[
-                            ...displayedHouses.map((loc) {
-                              final locColorStatus = mapData.colorStatusForLocation(loc.id);
-                              final locHasInc = locColorStatus != 'normal';
-                              final inGraph = mapData.connectedLocationIds.contains(loc.id);
-                              return ListTile(
-                                dense: true,
-                                leading: Icon(
-                                  Icons.home_rounded,
-                                  size: 20,
-                                  color: locHasInc
-                                      ? (locColorStatus == 'full'
-                                          ? AppTheme.red(context)
-                                          : AppTheme.orange(context))
-                                      : AppTheme.green(context),
-                                ),
-                                title: Text(
-                                  loc.name,
-                                  softWrap: true,
-                                  style: const TextStyle(
-                                    fontSize: 12.8,
-                                    height: 1.2,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  [
-                                    if (loc.residentsCount != null && loc.residentsCount! > 0)
-                                      'Жильцов: ${loc.residentsCount}',
-                                    if (inGraph) 'В графе сети',
-                                    if (loc.isOffBalance == true) 'Вне баланса',
-                                  ].join(' • '),
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: cs.onSurface.withAlpha(150),
-                                  ),
-                                ),
-                                trailing: const Icon(Icons.chevron_right_rounded, size: 18),
-                                onTap: () {
-                                  Navigator.of(context).pop();
-                                  widget.onOpenHouse(loc);
-                                },
-                              );
-                            }),
+                            ...displayedHouses.map(houseTile),
                             if (filteredHouses.length > 10 && !_showAllHouses)
                               Padding(
                                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),

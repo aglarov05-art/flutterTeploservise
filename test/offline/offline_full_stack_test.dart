@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
@@ -267,6 +269,34 @@ void main() {
       expect(ok.entry?.accessToken, 'acc-1');
       expect(ok.user?.canEditOffline, isTrue);
       expect(ok.permissions?.hasPermission(PermissionKey.accountRead), isTrue);
+    });
+
+    test('повторно созданный логин не наследует профиль, токены и права', () async {
+      const url = 'https://server.example.com';
+      String token(int id) =>
+          'header.${base64Url.encode(utf8.encode(jsonEncode({'sub': '$id'})))}.sig';
+      Future<void> login(int id) => vault.saveOnlineLogin(
+        serverBaseUrl: url, username: 'cashier1', password: 'SamePassword1!',
+        accessToken: token(id), refreshToken: 'refresh$id', organizationId: 5,
+      );
+      Future<OfflineLoginResult> offline() => vault.verifyOfflineLogin(
+        serverBaseUrl: url, username: 'cashier1', password: 'SamePassword1!',
+      );
+      await login(7);
+      await vault.updateUserProfile(serverBaseUrl: url, user: _makeUser(role: UserRole.admin));
+      await vault.updatePermissions(const PermissionSnapshot(
+        permissions: {PermissionKey.accountRead: true}, isLoaded: true, isAdmin: true,
+      ));
+      expect((await offline()).user?.id, 7);
+      await login(8);
+      await vault.updateTokens(accessToken: token(7), refreshToken: 'refresh7');
+      await vault.updateUserProfile(serverBaseUrl: url, user: _makeUser(role: UserRole.admin));
+      expect((await offline()).status, OfflineLoginStatus.noCachedProfile);
+      await vault.updateUserProfile(serverBaseUrl: url, user: _makeUser(id: 8));
+      final result = await offline();
+      expect(result.user?.id, 8);
+      expect(result.permissions, isNull);
+      expect(result.entry?.refreshToken, 'refresh8');
     });
 
     test('разрешает автономное чтение без права записи, запрещает вход неактивным', () async {

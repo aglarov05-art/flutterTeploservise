@@ -401,6 +401,60 @@ void main() {
     expect(find.text('Снять показанные (5 из 1500)'), findsOneWidget);
   });
 
+  testWidgets('Поиск и исключение дома в выборке из большого импорта МКД',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var overrides = const ItemOverrides();
+    ImportExecutionResult sample(String street) => ImportExecutionResult(
+      dryRun: true,
+      previewItems: List.generate(1000, (i) => PreviewItem(
+        itemKey: 'row$i',
+        entity: 'house',
+        status: 'create',
+        title: '$street дом $i',
+        houseKey: 'house$i',
+      )),
+      previewMeta: const PreviewMeta(
+        totalItems: 92715,
+        returnedItems: 1000,
+        truncated: true,
+        countsByStatus: {'create': 92715},
+      ),
+    );
+    Widget preview(ImportExecutionResult result) => MaterialApp(
+      theme: AppTheme.darkTheme,
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (_, setState) => ImportPreviewManager(
+            result: result,
+            overrides: overrides,
+            fullScreen: true,
+            onOverridesChanged: (next) => setState(() => overrides = next),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(preview(sample('Первая')));
+    await tester.pumpAndSettle();
+    expect(find.text('Создать: 92715'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('preview_search_field')), 'первая дом 999',
+    );
+    await tester.pump(const Duration(milliseconds: 220));
+    await tester.pumpAndSettle();
+    expect(find.text('Снять показанные (1 из 92715)'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('preview_bulk_deselect_btn')));
+    await tester.pumpAndSettle();
+    expect(overrides.excludedItems, {'row999'});
+    expect(find.text('Создать: 92714'), findsOneWidget);
+    expect(find.text('Пропустить: 1'), findsOneWidget);
+    await tester.pumpWidget(preview(sample('Вторая')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('записей не найдено'), findsOneWidget);
+  });
+
   testWidgets(
       'Mobile layout (<960px): hides split drawer and opens DraggableScrollableSheet on row tap',
       (tester) async {

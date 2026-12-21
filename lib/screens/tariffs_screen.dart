@@ -10,7 +10,7 @@ import '../utils/tariff_rates.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
-import '../services/snapshot_pagination.dart';
+import '../widgets/house_selection_dialog.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
@@ -1103,14 +1103,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
   ) async {
     try {
       final dio = ref.read(dioProvider);
-      final locations = await readDirectoryRows(
-        dio,
-        '/locations/',
-        isCurrent: () => mounted && ctx.mounted,
-      );
-
+      final locations = await firstHouseMenuPage(dio);
       if (!ctx.mounted) return;
-
+      if (locations.length >= houseMenuLimit) {
+        return showPagedHouseFilter(ctx, selectedId: currentId, onSelect: onSelect);
+      }
       final searchCtrl = TextEditingController();
       var filtered = locations;
       await showControlledDialog(

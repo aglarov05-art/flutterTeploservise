@@ -25,6 +25,7 @@ import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/realtime_screen_mixin.dart';
+import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_form_sheet.dart';
 import '../../widgets/meters/meter_gis_exchange_sheet.dart';
@@ -63,7 +64,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   String? _filterResource;
   int? _filterLocationId;
   bool _includeArchived = false;
-  List<Map<String, dynamic>> _locations = const [];
+  String? _filterLocationName;
 
   bool _selectionMode = false;
   final Set<int> _selectedIds = {};
@@ -71,7 +72,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   static const int _pageSize = 50;
   int _loadSeq = 0;
   int _statsSeq = 0;
-  int _locationsSeq = 0;
   bool _refreshing = false;
 
   @override
@@ -89,7 +89,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       }
     });
 
-    _loadLocations();
     _loadStats();
     _load(reset: true);
 
@@ -97,7 +96,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       const {'meter', 'meter_value', 'meter_settings', 'meter_gis_batch', 'saved_location', 'account'},
       readsFromServer: true,
       onEvents: (events) {
-        if (events.any((e) => e.matchesEntity('saved_location'))) _loadLocations();
         if (events.any((e) => e.matchesEntity('meter') || e.matchesEntity('meter_value') ||
             e.matchesEntity('meter_settings') || e.matchesEntity('meter_gis_batch'))) {
           _loadStats();
@@ -176,14 +174,6 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
       if (!hay.contains(needle)) return false;
     }
     return true;
-  }
-
-  Future<void> _loadLocations() async {
-    final request = ++_locationsSeq;
-    try {
-      final list = await ref.read(meterServiceProvider).listLocations();
-      if (mounted && request == _locationsSeq) setState(() => _locations = list);
-    } catch (_) {}
   }
 
   Future<void> _loadStats() async {
@@ -663,8 +653,17 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     );
   }
 
+  void _setHouse(int? id, String? name) {
+    setState(() {
+      _filterLocationId = id;
+      _filterLocationName = name;
+    });
+    _load(reset: true);
+  }
+
   Future<void> _editFilters() async {
     var house = _filterLocationId;
+    var houseName = _filterLocationName;
     var resource = _filterResource;
     var archived = _includeArchived;
     final apply = await showDialog<bool>(
@@ -679,24 +678,18 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_locations.isNotEmpty)
-                  DropdownButton<int>(
-                    key: const Key('meters_location_filter'),
-                    isExpanded: true,
-                    itemHeight: null,
-                    value: _locations.any((h) => h['id'] == house) ? house : null,
-                    hint: const Text('Все дома'),
-                    items: [
-                      const DropdownMenuItem(value: -1, child: Text('Все дома')),
-                      for (final h in _locations)
-                        if (h['id'] is int)
-                          DropdownMenuItem(
-                            value: h['id'] as int,
-                            child: Text(h['name']?.toString() ?? 'Дом №${h['id']}'),
-                          ),
-                    ],
-                    onChanged: (id) => update(() => house = id == -1 ? null : id),
-                  ),
+                HousePickerButton(
+                  key: const Key('meters_location_filter'),
+                  label: houseName ?? 'Все дома',
+                  onSelected: (value) => update(() {
+                    house = value.id;
+                    houseName = value.name;
+                  }),
+                  onClear: house == null ? null : () => update(() {
+                    house = null;
+                    houseName = null;
+                  }),
+                ),
                 Wrap(spacing: 6, runSpacing: 4, children: [
                   ChoiceChip(
                     label: const Text('Все ресурсы'),
@@ -739,6 +732,7 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
     if (!mounted || apply != true) return;
     setState(() {
       _filterLocationId = house;
+      _filterLocationName = houseName;
       _filterResource = resource;
       _includeArchived = archived;
     });
@@ -746,9 +740,8 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
   }
 
   Widget _compactFilters(bool canGis, {required bool inline}) {
-    final house = _locations.where((h) => h['id'] == _filterLocationId).firstOrNull;
     final active = [
-      if (_filterLocationId != null) house?['name']?.toString() ?? 'Дом №$_filterLocationId',
+      if (_filterLocationId != null) _filterLocationName ?? 'Дом №$_filterLocationId',
       if (_filterResource != null) MeterUiHelper.resourceShortLabel(_filterResource!),
       if (_includeArchived && _tabController.index < 2) 'С архивными',
     ];
@@ -832,38 +825,16 @@ class _MetersScreenState extends ConsumerState<MetersScreen>
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                if (_locations.isNotEmpty) ...[
-                  DropdownButton<int?>(
+                SizedBox(
+                  width: _filterLocationId == null ? 160 : 300,
+                  child: HousePickerButton(
                     key: const Key('meters_location_filter'),
-                    value: _locations.any(
-                      (l) => (l['id'] as num?)?.toInt() == _filterLocationId,
-                    )
-                        ? _filterLocationId
-                        : null,
-                    hint: const Text('Все дома'),
-                    underline: const SizedBox.shrink(),
-                    items: [
-                      const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('Все дома'),
-                      ),
-                      for (final l in _locations)
-                        if (l['id'] != null)
-                          DropdownMenuItem<int?>(
-                            value: (l['id'] as num).toInt(),
-                            child: Text(
-                              l['name']?.toString() ?? 'Дом #${l['id']}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                    ],
-                    onChanged: (v) {
-                      setState(() => _filterLocationId = v);
-                      _load(reset: true);
-                    },
+                    label: _filterLocationName ?? 'Все дома',
+                    onSelected: (house) => _setHouse(house.id, house.name),
+                    onClear: _filterLocationId == null ? null : () => _setHouse(null, null),
                   ),
-                  const SizedBox(width: 8),
-                ],
+                ),
+                const SizedBox(width: 8),
                 ChoiceChip(
                   label: const Text('Все ресурсы'),
                   selected: _filterResource == null,

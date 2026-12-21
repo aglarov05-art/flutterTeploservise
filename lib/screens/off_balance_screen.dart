@@ -465,7 +465,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     final locService = ref.read(locationServiceProvider);
     locService.invalidateAllLocationsCache();
     unawaited(
-      locService.getAllSavedLocations(forceRefresh: true).then<void>((_) {}, onError: (_) {}),
+      locService.refreshMapLocations(forceRefresh: true).then<void>((_) {}, onError: (_) {}),
     );
   }
 
