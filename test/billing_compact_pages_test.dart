@@ -434,6 +434,34 @@ void main() {
     });
   }
 
+  testWidgets('Помещения без ЛС показывают номер и источник вместо ACC-id', (t) async {
+    routes['/accounts/'] = (_) => [
+      {
+        'id': 42,
+        'account_number': 'ACC-42',
+        'gis_premises_number': '004Б/2',
+        'gis_premises_type': 'Жилое помещение',
+        'gis_registry_source': 'public',
+        'gis_registry_date': '2026-12-13',
+      },
+      {
+        'id': 43,
+        'account_number': null,
+        'gis_premises_number': '15А',
+        'gis_premises_type': 'Нежилое помещение',
+        'gis_registry_source': 'export',
+        'gis_registry_date': '2026-12-21',
+      },
+    ];
+    await start(t, const AccountsListScreen(), size: _small);
+    expect(find.text('Квартира № 004Б/2'), findsOneWidget);
+    expect(find.text('Открытый реестр ГИС ЖКХ · 13.12.2026'), findsOneWidget);
+    expect(find.text('Нежилое помещение № 15А'), findsOneWidget);
+    expect(find.text('Выгрузка ГИС ЖКХ · 21.12.2026'), findsOneWidget);
+    expect(find.textContaining('ACC-'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('Помещение без платёжных реквизитов видно по номеру ГИС', (t) async {
     routes['/accounts/'] = (_) => [
       for (final id in [42, 43])

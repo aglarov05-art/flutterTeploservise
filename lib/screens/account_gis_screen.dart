@@ -20,6 +20,7 @@ import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../utils/gis_registry.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
 ///
@@ -629,9 +630,11 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('ЛС ${widget.account.accountNumber}',
+                            Text(widget.account.premiseTitle ?? 'ЛС ${widget.account.accountNumber}',
                                 style: const TextStyle(
                                     fontSize: 15, fontWeight: FontWeight.w700)),
+                            if (widget.account.registrySourceLabel case final source?)
+                              Text(source, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
                             if (widget.account.fio != null)
                               Text(widget.account.fio!,
                                   style: TextStyle(
@@ -807,7 +810,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => AccountDetailsScreen(
                     accountId: widget.account.id,
-                    accountTitle: 'ЛС ${widget.account.accountNumber}',
+                    accountTitle: widget.account.premiseTitle ?? 'ЛС ${widget.account.accountNumber}',
                     premisesType: _premisesType.text.trim().isEmpty
                         ? null
                         : _premisesType.text.trim(),

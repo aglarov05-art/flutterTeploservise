@@ -44,6 +44,7 @@ import 'dossier_review_queue_screen.dart';
 import 'gis_contact_transfer_screen.dart';
 import 'payment_documents_screen.dart';
 import '../utils/directory_search.dart';
+import '../utils/gis_registry.dart';
 
 /// Экран лицевых счетов (по дому или по всей организации) с поиском,
 /// редактированием офлайн и навигацией к платёжным документам.
@@ -1393,6 +1394,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
     final cs = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final accountNumber = account['account_number'] ?? '-';
+    final premiseTitle = gisPremiseRowTitle(account);
+    final source = gisRegistrySourceLabel(account['gis_registry_source'], account['gis_registry_date']);
+    final showPremiseFirst = premiseTitle != null &&
+        (account['fio'] ?? '').toString().trim().isEmpty;
     final premiseUid = (account['gis_premise_unique_number'] ?? '').toString().trim();
     final fio = account['fio'] ?? 'Без имени';
     final address = account['address'] ?? '';
@@ -1448,7 +1453,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
               MaterialPageRoute(
                 builder: (_) => AccountDossier360Screen(
                   accountId: accountId,
-                  accountTitle: 'Л/С $accountNumber · $fio',
+                  accountTitle: premiseTitle ?? 'Л/С $accountNumber · $fio',
                 ),
               ),
             );
@@ -1537,14 +1542,14 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                           semanticLabel: 'Ожидает синхронизации'),
                     Expanded(
                       child: Text(
-                        fio,
+                        showPremiseFirst ? premiseTitle : fio,
                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14.5),
-                        overflow: compact ? TextOverflow.visible : TextOverflow.ellipsis,
+                        overflow: compact || showPremiseFirst ? TextOverflow.visible : TextOverflow.ellipsis,
                       ),
                     ),
                     if (compact && !_selectMode)
                       PopupMenuButton<VoidCallback>(
-                        tooltip: 'Действия с Л/С $accountNumber',
+                        tooltip: premiseTitle == null ? 'Действия с Л/С $accountNumber' : 'Действия · $premiseTitle',
                         icon: const Icon(Icons.more_horiz_rounded),
                         onSelected: (action) => action(),
                         itemBuilder: (_) => [
@@ -1563,7 +1568,10 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                   ],
                 ),
                 const SizedBox(height: 2),
-                if (compact) ...[
+                if (premiseTitle != null) ...[
+                  if (!showPremiseFirst) Text(premiseTitle, style: const TextStyle(fontSize: 13)),
+                  if (jku.isNotEmpty) Text('ЖКУ: $jku', style: const TextStyle(fontSize: 12)),
+                ] else if (compact) ...[
                   Text(
                     'Л/С: $accountNumber',
                     style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
@@ -1606,7 +1614,12 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                     ],
                   ),
                 ),
-                if (premiseUid.isNotEmpty)
+                if (source != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(source, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  ),
+                if (premiseTitle == null && premiseUid.isNotEmpty)
                   Text('ГИС № помещения $premiseUid',
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 if (cadastral.isNotEmpty)
@@ -1745,7 +1758,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                             MaterialPageRoute(
                               builder: (_) => AccountDossier360Screen(
                                 accountId: accountId,
-                                accountTitle: 'Л/С $accountNumber · $fio',
+                                accountTitle: premiseTitle ?? 'Л/С $accountNumber · $fio',
                                 initialTab: 1,
                               ),
                             ),
@@ -1770,7 +1783,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                             MaterialPageRoute(
                               builder: (_) => AccountDossier360Screen(
                                 accountId: accountId,
-                                accountTitle: 'Л/С $accountNumber · $fio',
+                                accountTitle: premiseTitle ?? 'Л/С $accountNumber · $fio',
                                 initialTab: 0,
                               ),
                             ),
@@ -1809,7 +1822,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       accountId: accountId,
       currentPhone: account['phone']?.toString(),
       accountLabel:
-          'Л/С ${account['account_number'] ?? '-'} · ${account['fio'] ?? ''}',
+          gisPremiseRowTitle(account) ?? 'Л/С ${account['account_number'] ?? '-'} · ${account['fio'] ?? ''}',
     );
     if (res == null || !mounted) return;
     if (res.extraPhonesChanged) {
@@ -1905,7 +1918,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
   /// Удаление с подтверждением: вместе со счётом уходят его платёжные
   /// документы и история операций, восстановить это из интерфейса нельзя.
   Future<bool> _confirmDelete(Map<String, dynamic> account) async {
-    final number = account['account_number'] ?? '—';
+    final number = gisPremiseRowTitle(account) ?? account['account_number'] ?? '—';
     final fio = account['fio'] ?? 'без имени';
 
     final confirmed = await showIosConfirmDialog(

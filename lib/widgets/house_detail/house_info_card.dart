@@ -4,6 +4,7 @@ import '../../models/location_models.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
+import '../../utils/gis_registry.dart';
 
 /// Карточка «Информация о доме» в стиле iOS 27.2.1 Liquid Glass.
 class HouseInfoCard extends StatelessWidget {
@@ -56,6 +57,11 @@ class HouseInfoCard extends StatelessWidget {
     final red = AppTheme.red(context);
     final glassBorder = AppTheme.glassBorder(context);
     final subtleFill = AppTheme.subtleFill(context);
+
+    final registry = location.additionalData?['gis_registry'];
+    final premisesSource = registry is Map
+        ? gisRegistrySourceLabel(registry['premises_source'], registry['premises_date'])
+        : null;
 
     final hasHotWater = showThermalServices && location.providesHotWater == true;
     final hasHeating = showThermalServices && location.providesHeating == true;
@@ -285,6 +291,9 @@ class HouseInfoCard extends StatelessWidget {
                     fontSize: 14,
                   ),
                 ),
+                if (premisesSource != null)
+                  Text('Помещения · $premisesSource',
+                      style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                 const SizedBox(height: 12),
 
                 // Сетка характеристик (2–3 колонки адаптивно)

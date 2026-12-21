@@ -395,6 +395,9 @@ class AccountResponse {
   final String? gisPremisesType;
   final String? gisPremisesNumber;
   final String? gisPremiseUniqueNumber;
+  final String? gisPremiseGuid;
+  final String? gisRegistrySource;
+  final String? gisRegistryDate;
   final String? gisRoomNumber;
   final double? gisPaymentShare;
   // Листы «Жилые помещения» и «Нежилые помещения» шаблона МКД.
@@ -452,6 +455,9 @@ class AccountResponse {
     this.gisPremisesType,
     this.gisPremisesNumber,
     this.gisPremiseUniqueNumber,
+    this.gisPremiseGuid,
+    this.gisRegistrySource,
+    this.gisRegistryDate,
     this.gisRoomNumber,
     this.gisPaymentShare,
     this.gisPremisesCharacteristic,
@@ -467,7 +473,11 @@ class AccountResponse {
     this.locationUUID,
   });
 
-  factory AccountResponse.fromJson(Map<String, dynamic> json) => _$AccountResponseFromJson(json);
+  // В старом офлайн-снимке у помещения без ЛС может быть null.
+  factory AccountResponse.fromJson(Map<String, dynamic> json) =>
+      _$AccountResponseFromJson(json['account_number'] == null
+          ? {...json, 'account_number': ''}
+          : json);
   Map<String, dynamic> toJson() => _$AccountResponseToJson(this);
 }
 

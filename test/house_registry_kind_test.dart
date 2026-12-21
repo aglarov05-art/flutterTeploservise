@@ -6,6 +6,7 @@ import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/utils/directory_search.dart';
+import 'package:teploservice_flutter/utils/gis_registry.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_info_card.dart';
 
 SavedLocationResponse _house(int id, String? kind) => SavedLocationResponse(
@@ -16,11 +17,30 @@ SavedLocationResponse _house(int id, String? kind) => SavedLocationResponse(
   floors: 1,
   gisHouseKind: kind,
   gisUniqueNumber: '05-0000$id',
-  additionalData: const {'building_kind': 'private', 'building_height_m': 5},
+  additionalData: const {
+    'building_kind': 'private',
+    'building_height_m': 5,
+    'gis_registry': {
+      'premises_source': 'public',
+      'premises_date': '2026-12-13',
+    },
+  },
   createdAt: '2026-12-21',
 );
 
 void main() {
+  test('Не подменяем реальный ЛС, не придумываем номер, источник или дату', () {
+    final old = AccountResponse.fromJson({
+      'id': 11,
+      'created_at': '2026-01-01',
+      'account_number': null,
+    });
+    expect(old.premiseTitle, 'Помещение без номера');
+    expect(old.registrySourceLabel, isNull);
+    expect(gisPremiseRowTitle({'id': 11, 'account_number': 'ACC-12'}), isNull);
+    expect(gisRegistrySourceLabel('unknown', '2026-12-21'), isNull);
+    expect(gisRegistrySourceLabel('public', '2026-02-31'), 'Открытый реестр ГИС ЖКХ');
+  });
   test(
     'Тип берётся из реестра независимо от этажности и старого 3D-контура',
     () {
@@ -132,6 +152,7 @@ void main() {
       find.text('Дом блокированной застройки · ГИС № 05-00003'),
       findsOneWidget,
     );
+    expect(find.text('Помещения · Открытый реестр ГИС ЖКХ · 13.12.2026'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

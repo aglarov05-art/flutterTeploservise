@@ -140,6 +140,9 @@ Future<void> _seedOnlineAndWarm({
         'gis_els': '10АА111111',
         'gis_entrance_number': '1',
         'gis_premises_number': '1',
+        'gis_premise_guid': '11111111-2222-4333-8444-555555555555',
+        'gis_registry_source': 'public',
+        'gis_registry_date': '2026-12-13',
         'created_at': '2026-01-10T10:00:00Z',
         'updated_at': '2026-11-01T10:00:00Z',
       },
@@ -503,12 +506,15 @@ void main() {
         expect(find.text('Иванов Пётр Сергеевич'), findsOneWidget);
         expect(find.text('Петрова Анна Ивановна'), findsOneWidget);
         expect(find.text('Новый Офлайн Абонент'), findsOneWidget);
+        const source = 'Открытый реестр ГИС ЖКХ · 13.12.2026';
+        expect(find.text(source), findsOneWidget);
 
         // 3. Нажимаем явную кнопку редактирования ЛС #101 → открывается AccountFormScreen
         await tester.tap(find.byKey(const Key('edit_account_101')));
         await tester.pumpAndSettle();
 
         expect(find.text('Лицевой счёт'), findsOneWidget);
+        expect(find.text(source), findsOneWidget);
         // Меняем ФИО и сохраняем офлайн
         final fioField = find.widgetWithText(TextFormField, 'Иванов Пётр Сергеевич');
         await tester.enterText(fioField, 'Иванов Пётр Офлайнович');
@@ -530,6 +536,8 @@ void main() {
           () => store.getRecord(OfflineCollections.account, '101'),
         );
         final acc101 = AccountResponse.fromJson(acc101Map!);
+        expect(acc101.gisPremiseGuid, '11111111-2222-4333-8444-555555555555');
+        expect(acc101.toJson()['gis_registry_source'], 'public');
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -548,6 +556,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.text(source), findsOneWidget);
         await tester.tap(find.text('Сохранить'));
         await tester.pumpAndSettle();
 

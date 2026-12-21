@@ -30,6 +30,7 @@ import 'account_gis_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'cashier_detail_screen.dart';
 import 'resident_dossier_screen.dart';
+import '../utils/gis_registry.dart';
 
 /// Создание и правка лицевого счёта вручную.
 ///
@@ -107,13 +108,19 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
 
   bool get _isEditing => widget.account != null;
 
+  String _fieldText(String field, String raw) {
+    if (field == 'phone') return formatRuPhoneDisplay(raw);
+    if (field == 'account_number' && raw == 'ACC-${widget.account?.id}') return '';
+    return raw;
+  }
+
   static const _statuses = ['Активный', 'Закрыт', 'Приостановлен'];
 
   @override
   void initState() {
     super.initState();
     final a = widget.account;
-    _number = TextEditingController(text: a?.accountNumber ?? '');
+    _number = TextEditingController(text: a?.premiseTitle == null ? a?.accountNumber : null);
     _fio = TextEditingController(text: a?.fio ?? '');
     _address = TextEditingController(text: a?.address ?? '');
     _phone = TextEditingController(text: formatRuPhoneDisplay(a?.phone));
@@ -178,7 +185,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           if (ctrl != null) {
             _suppressDirty = true;
             final raw = (val ?? '').toString();
-            ctrl.text = field == 'phone' ? formatRuPhoneDisplay(raw) : raw;
+            ctrl.text = _fieldText(field, raw);
             _suppressDirty = false;
           }
         },
@@ -187,8 +194,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           for (final e in ctrlMap.entries) {
             if (data.containsKey(e.key)) {
               final raw = (data[e.key] ?? '').toString();
-              e.value.text =
-                  e.key == 'phone' ? formatRuPhoneDisplay(raw) : raw;
+              e.value.text = _fieldText(e.key, raw);
             }
           }
           _suppressDirty = false;
@@ -430,6 +436,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final perms = ref.watch(permissionStateProvider);
+    final premiseTitle = widget.account?.premiseTitle;
+    final source = widget.account?.registrySourceLabel;
     final canSave = _isEditing
         ? perms.hasPermission(PermissionKey.accountUpdate) && _conflictCtrl?.hasWarning != true
         : perms.hasPermission(PermissionKey.accountCreate);
@@ -469,6 +477,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
               children: [
             if (widget.locationName != null) _buildHouseBadge(cs),
+            if (premiseTitle != null)
+              Text(premiseTitle, style: Theme.of(context).textTheme.titleMedium),
+            if (source != null)
+              Text(source, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
 
             if (_isEditing) ...[
               const SizedBox(height: 8),
@@ -487,7 +499,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                           builder: (_) => AccountDossier360Screen(
                             accountId: widget.account!.id,
                             accountTitle:
-                                'Л/С ${widget.account!.accountNumber}',
+                                premiseTitle ?? 'Л/С ${widget.account!.accountNumber}',
                           ),
                         ),
                       ),
@@ -502,7 +514,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                         MaterialPageRoute(
                           builder: (_) => ResidentDossierScreen(
                             accountId: widget.account!.id,
-                            accountTitle: 'ЛС ${widget.account!.accountNumber}',
+                            accountTitle: premiseTitle ?? 'ЛС ${widget.account!.accountNumber}',
                           ),
                         ),
                       ),
@@ -519,7 +531,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                             initialTargetType: 'account',
                             initialAccountId: widget.account!.id,
                             initialAccountLabel:
-                                'ЛС ${widget.account!.accountNumber}${widget.account!.fio != null ? ' · ${widget.account!.fio}' : ''}',
+                                premiseTitle ?? 'ЛС ${widget.account!.accountNumber}${widget.account!.fio != null ? ' · ${widget.account!.fio}' : ''}',
                           ),
                         ),
                       ),
@@ -541,10 +553,10 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
             _card([
               _field(_number, 'Номер лицевого счёта',
                   icon: Icons.pin, iconColor: Colors.blue,
-                  hint: '00102900170',
-                  required: true,
+                  hint: premiseTitle == null ? '00102900170' : 'Номер не присвоен',
+                  required: premiseTitle == null,
                   help: 'Уникален внутри организации',
-                  validator: (v) => (v == null || v.trim().isEmpty)
+                  validator: (v) => premiseTitle == null && (v == null || v.trim().isEmpty)
                       ? 'Укажите номер счёта'
                       : null),
               _divider(),
@@ -1233,7 +1245,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               children: [
                 IosSheetHeader(
                   title: 'Платёжные документы',
-                  subtitle: 'Л/С ${model.accountNumber}',
+                  subtitle: model.premiseTitle ?? 'Л/С ${model.accountNumber}',
                   icon: Icons.receipt_long_rounded,
                   iconColor: AppTheme.green(ctx),
                   onClose: () => Navigator.pop(ctx),
@@ -1323,7 +1335,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => AccountDetailsScreen(
         accountId: model.id,
-        accountTitle: 'ЛС ${model.accountNumber}',
+        accountTitle: model.premiseTitle ?? 'ЛС ${model.accountNumber}',
         premisesType: _premisesType,
       ),
     ));
