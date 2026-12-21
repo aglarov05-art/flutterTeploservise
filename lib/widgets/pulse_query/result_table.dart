@@ -3,10 +3,16 @@ import 'package:flutter/material.dart';
 import '../../models/pulse_query_result.dart';
 
 class QueryTable extends StatefulWidget {
-  const QueryTable(this.result, {super.key, required this.asList});
+  const QueryTable(
+    this.result, {
+    super.key,
+    required this.asList,
+    this.onDrill,
+  });
 
   final PulseQueryResult result;
   final bool asList;
+  final ValueChanged<int>? onDrill;
 
   @override
   State<QueryTable> createState() => _QueryTableState();
@@ -70,6 +76,12 @@ class _QueryTableState extends State<QueryTable> {
                             ? theme.textTheme.titleSmall
                             : theme.textTheme.bodyMedium,
                       ),
+                    if (widget.onDrill != null)
+                      TextButton.icon(
+                        onPressed: () => widget.onDrill!(i),
+                        icon: const Icon(Icons.manage_search),
+                        label: const Text('Показать записи'),
+                      ),
                   ],
                 ),
               ),
@@ -105,6 +117,8 @@ class _QueryTableState extends State<QueryTable> {
                         numeric: column.measure,
                         onSort: _sort,
                       ),
+                    if (widget.onDrill != null)
+                      const DataColumn(label: Text('Записи')),
                   ],
                   rows: [
                     for (final i in page)
@@ -127,6 +141,14 @@ class _QueryTableState extends State<QueryTable> {
                                         : theme.textTheme.bodyMedium,
                                   ),
                                 ),
+                              ),
+                            ),
+                          if (widget.onDrill != null)
+                            DataCell(
+                              IconButton(
+                                tooltip: 'Показать записи',
+                                onPressed: () => widget.onDrill!(i),
+                                icon: const Icon(Icons.manage_search),
                               ),
                             ),
                         ],

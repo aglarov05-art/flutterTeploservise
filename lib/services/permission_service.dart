@@ -61,7 +61,13 @@ class PermissionSnapshot {
       hasPermission(PermissionKey.accountRead);
 
   bool get canSearchAiRecords =>
-      isLoaded && isAdmin && hasPermission(PermissionKey.scopeAllObjects);
+      isLoaded &&
+      (permissions[PermissionKey.pulseSearchRead] ??
+          (isAdmin && hasPermission(PermissionKey.scopeAllObjects)));
+
+  /// The original /direct and /query routes are restricted to administrators.
+  bool get canSearchLegacyAiRecords =>
+      canSearchAiRecords && isAdmin && hasPermission(PermissionKey.scopeAllObjects);
 
   PermissionSnapshot copyWith({
     Map<String, bool>? permissions,

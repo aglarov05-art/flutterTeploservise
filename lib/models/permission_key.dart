@@ -56,6 +56,22 @@ class PermissionKey {
   static const managementCompanyImport = 'management_company.import';
   static const managementCompanyExport = 'management_company.export';
 
+  // ─── Поиск Pulse и аналитика ───
+  static const pulseSearchRead = 'pulse_search.read';
+  static const pulseSearchContacts = 'pulse_search.contacts';
+  static const pulseSearchDocuments = 'pulse_search.documents';
+  static const pulseSearchMessages = 'pulse_search.messages';
+  static const pulseSearchIdentity = 'pulse_search.identity';
+  static const pulseSearchAudit = 'pulse_search.audit';
+  static const pulseSearchExport = 'pulse_search.export';
+  static const pulseSearchExternalRaw = 'pulse_search.external_raw';
+  static const pulseSearchSave = 'pulse_search.save';
+  static const pulseSearchShare = 'pulse_search.share';
+  static const pulseSearchManage = 'pulse_search.manage';
+  static const pulseAnalyticsDashboard = 'pulse_analytics.dashboard';
+  static const pulseAnalyticsSchedule = 'pulse_analytics.schedule';
+  static const pulseAnalyticsAlerts = 'pulse_analytics.alerts';
+
   // ─── Отчёты ───
   static const reportRead = 'report.read';
   static const reportCreate = 'report.create';
@@ -150,6 +166,11 @@ class PermissionKey {
     equipmentRead, equipmentWrite, equipmentDelete,
     managementCompanyRead, managementCompanyCreate, managementCompanyUpdate,
     managementCompanyDelete, managementCompanyImport, managementCompanyExport,
+    pulseSearchRead, pulseSearchContacts, pulseSearchDocuments,
+    pulseSearchMessages, pulseSearchIdentity, pulseSearchAudit,
+    pulseSearchExport, pulseSearchExternalRaw, pulseSearchSave,
+    pulseSearchShare, pulseSearchManage, pulseAnalyticsDashboard,
+    pulseAnalyticsSchedule, pulseAnalyticsAlerts,
     reportRead, reportCreate, reportApprove,
     operationLogRead, operationLogCreate, operationLogUpdate,
     userRead, userCreate, userUpdate, userDelete,

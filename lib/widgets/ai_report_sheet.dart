@@ -149,10 +149,10 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       (_queryTask ?? widget.assistant)?.format == AssistantFormat.answer;
   bool _allowed(PermissionSnapshot rights) {
     if (!rights.isLoaded) return false;
-    if (_records.isNotEmpty && !rights.canSearchAiRecords) return false;
+    if (_records.isNotEmpty && !rights.canSearchLegacyAiRecords) return false;
     if (widget.kind == 'direct') {
       return widget.topics.isEmpty
-          ? rights.canSearchAiRecords
+          ? rights.canSearchLegacyAiRecords
           : widget.topics.every((t) => t.allows(rights.hasPermission));
     }
     return widget.analysis?.allows(rights.hasPermission) ??
@@ -329,7 +329,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         if ((preview.localRecords.isNotEmpty ||
                 preview.localAnswer.isNotEmpty ||
                 preview.queryResult != null) &&
-            !ref.read(permissionStateProvider).canSearchAiRecords) {
+            !ref.read(permissionStateProvider).canSearchLegacyAiRecords) {
           return _expire();
         }
         if ((preview.queryResult != null &&
@@ -469,7 +469,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       ModalRoute.isCurrentOf(context) == true &&
       !_needsRefresh &&
       _records.isNotEmpty &&
-      ref.read(permissionStateProvider).canSearchAiRecords;
+      ref.read(permissionStateProvider).canSearchLegacyAiRecords;
 
   void _notify(String message) {
     if (!_active()) return;
@@ -552,7 +552,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   }
 
   Future<void> _phoneAction(String number, {required bool call}) async {
-    if (!_active() || !ref.read(permissionStateProvider).canSearchAiRecords) {
+    if (!_active() ||
+        !ref.read(permissionStateProvider).canSearchLegacyAiRecords) {
       return;
     }
     try {
@@ -764,7 +765,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               else
                 const Text('Готовим список…'),
             ] else if (!_needsRefresh &&
-                ref.read(permissionStateProvider).canSearchAiRecords)
+                ref.read(permissionStateProvider).canSearchLegacyAiRecords)
               Wrap(
                 spacing: 8,
                 children: [

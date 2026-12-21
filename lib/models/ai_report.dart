@@ -50,6 +50,36 @@ class AssistantTask {
 /// A read-only server snapshot. Only its encrypted token is sent back to
 /// generate the text, even if the user spends several minutes checking figures.
 class AiReportPreview {
+  /// A search response can contain an aggregate without a generation snapshot.
+  /// Its continuation belongs to /search and cannot authorize /direct actions.
+  AiReportPreview.fromSearch(Map json)
+    : title =
+          json['local_result']['title'] as String? ??
+          json['title'] as String? ??
+          'Показатели',
+      period = json['period'] as String? ?? '',
+      preparedAt =
+          DateTime.tryParse(json['prepared_at'] as String? ?? '') ??
+          DateTime.now(),
+      localLabels = Map<String, String>.unmodifiable(
+        json['local_labels'] as Map? ?? const {},
+      ),
+      localAnswer = json['answer'] as String,
+      queryResult = PulseQueryResult.fromJson(json['local_result'] as Map),
+      hasData =
+          json['has_data'] as bool? ??
+          (json['local_result']['rows'] as List).isNotEmpty,
+      metrics = const {},
+      notes = const [],
+      localRecords = const [],
+      localTotal = 0,
+      nextOffset = null,
+      assistant = null,
+      organizationFunction = null,
+      topics = const [],
+      snapshot = null,
+      unavailable = null;
+
   AiReportPreview.fromJson(Map<String, dynamic> json)
     : title = json['title'] as String,
       topics = List<String>.unmodifiable(json['topics'] as List? ?? const []),

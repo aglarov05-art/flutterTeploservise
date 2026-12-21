@@ -11,6 +11,7 @@ class AiAnalyticsCatalog {
       houseCoordinates = data['house_coordinates'] == true,
       houseCoordinateIntent = data['house_coordinate_intent'] == true,
       queryEngine = data['query_engine'] == true,
+      searchV2 = data['search_v2'] == true,
       queryMode = QueryMode.parse(data['pulse_query_llm_mode']),
       recordSearch = data['record_search'] == true,
       recordSources = List<String>.unmodifiable(
@@ -29,6 +30,7 @@ class AiAnalyticsCatalog {
   final bool houseCoordinates;
   final bool houseCoordinateIntent;
   final bool recordSearch;
+  final bool searchV2;
   final bool queryEngine;
   final QueryMode? queryMode;
   final List<String> recordSources;

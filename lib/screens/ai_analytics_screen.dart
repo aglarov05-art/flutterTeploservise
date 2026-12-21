@@ -8,6 +8,7 @@ import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/permission_key.dart';
 import '../models/pulse_query_result.dart';
+import '../models/pulse_search.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
@@ -17,6 +18,7 @@ import '../widgets/ai_report_sheet.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/pulse_assistant_composer.dart';
+import '../widgets/pulse_search/workspace.dart';
 import '../widgets/pulse_house_coordinates.dart';
 import 'reports/report_scope.dart';
 
@@ -127,10 +129,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
                         .where((item) => data.assistant || !item.forecast)
                         .toList();
                     final canSearch =
-                        data.assistant &&
-                        data.direct &&
-                        data.recordSearch &&
-                        rights.canSearchAiRecords;
+                        (data.searchV2 && rights.canSearchAiRecords) ||
+                        (data.assistant &&
+                            data.direct &&
+                            data.recordSearch &&
+                            rights.canSearchLegacyAiRecords);
                     final canLocate =
                         data.assistant &&
                         data.houseCoordinates &&
@@ -164,7 +167,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
                               style: Theme.of(context).textTheme.titleMedium,
                             ),
                             const SizedBox(height: 4),
-                            if (data.assistant)
+                            if (data.assistant || canSearch)
                               IosGlassCard(
                                 tintColor: AppTheme.accent(context),
                                 margin: const EdgeInsets.symmetric(
@@ -185,13 +188,34 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                     canLocate && reports.isEmpty && !canSearch
                                         ? 'Заполнить координаты домов организации'
                                         : canSearch
-                                        ? 'Найти данные по жильцам, сотрудникам и другим разделам организации'
+                                        ? data.searchV2
+                                              ? 'Поиск по базе, расчёты и избранные запросы'
+                                              : 'Найти данные по жильцам, сотрудникам и другим разделам организации'
                                         : 'Задать вопрос, составить отчёт или служебную записку',
                                   ),
                                   trailing: const Icon(
                                     Icons.chevron_right_rounded,
                                   ),
                                   onTap: () => _ask(context, data, reports),
+                                ),
+                              ),
+                            if (data.searchV2 &&
+                                canSearch &&
+                                rights.isAdmin &&
+                                rights.hasPermission(
+                                  PermissionKey.pulseSearchManage,
+                                ))
+                              ListTile(
+                                leading: const Icon(Icons.settings_outlined),
+                                title: const Text('Настройки поиска'),
+                                subtitle: const Text(
+                                  'Передача вопросов в Google',
+                                ),
+                                onTap: () => _ask(
+                                  context,
+                                  data,
+                                  reports,
+                                  settingsOnly: true,
                                 ),
                               ),
                             if (reports.isNotEmpty)
@@ -267,69 +291,93 @@ class AiAnalyticsScreen extends ConsumerWidget {
   void _ask(
     BuildContext context,
     AiAnalyticsCatalog catalog,
-    List<AnalysisType> topics,
-  ) {
+    List<AnalysisType> topics, {
+    bool settingsOnly = false,
+  }) {
     final session = TenantService.sessionGeneration;
     Navigator.push(
       context,
       MaterialPageRoute<void>(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: const Text('Pulse AI')),
-          body: Consumer(
-            builder: (context, ref, _) {
-              // Перезагрузка каталога после смены организации, прав или сессии
-              // уничтожает черновик и прерывает активную диктовку.
-              if (ref.watch(_catalog).asData?.value != catalog ||
-                  ref.watch(isOfflineProvider) ||
-                  session != TenantService.sessionGeneration) {
-                return const Center(child: Text('Откройте каталог заново.'));
-              }
-              final rights = ref.watch(permissionStateProvider);
-              final canLocate =
-                  catalog.houseCoordinates && _canUpdateAllHouses(rights);
-              return PulseAssistantComposer(
-                voice: catalog.voice,
-                topics: topics,
-                recordSearch: catalog.recordSearch && rights.canSearchAiRecords,
-                recordSources: catalog.recordSources,
-                queryEngine: catalog.queryEngine,
-                queryMode: catalog.queryMode,
-                onHouseCoordinates: canLocate
-                    ? () => _houseCoordinates(context, catalog)
-                    : null,
-                onHouseCoordinateIntent:
-                    canLocate && catalog.houseCoordinateIntent
-                    ? (question, token) async {
-                        bool active() =>
-                            context.mounted &&
-                            !token.isCancelled &&
-                            session == TenantService.sessionGeneration &&
-                            !ref.read(isOfflineProvider) &&
-                            ref.read(_catalog).asData?.value == catalog;
-                        if (!active()) return null;
-                        final result = await ref
-                            .read(incidentAiReplyServiceProvider)
-                            .houseCoordinateIntent(question, token);
-                        return active() ? result : null;
-                      }
-                    : null,
-                onDirect: catalog.direct
-                    ? (items, task, send, token) =>
-                          _direct(context, ref, items, task, send, token)
-                    : null,
-                onContinue: (topic, assistant) => Navigator.push(
-                  context,
-                  MaterialPageRoute<void>(
-                    builder: (_) => _Selection(
-                      type: topic,
-                      today: catalog.today,
-                      assistant: assistant,
-                    ),
+        builder: (context) => Consumer(
+          builder: (context, ref, _) {
+            // Перезагрузка каталога после смены организации, прав или сессии
+            // уничтожает черновик и прерывает активную диктовку.
+            if (ref.watch(_catalog).asData?.value != catalog ||
+                ref.watch(isOfflineProvider) ||
+                session != TenantService.sessionGeneration) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Pulse AI')),
+                body: const Center(child: Text('Откройте каталог заново.')),
+              );
+            }
+            final rights = ref.watch(permissionStateProvider);
+            final canLocate =
+                catalog.houseCoordinates && _canUpdateAllHouses(rights);
+            Widget compose(
+              BuildContext context, [
+              PulseSearchCatalog? search,
+              Widget? tools,
+              Future<void> Function(AssistantTask, String?)? onSearch,
+            ]) => PulseAssistantComposer(
+              searchCatalog: search,
+              searchTools: tools,
+              onSearch: onSearch,
+              voice: catalog.voice,
+              topics: topics,
+              recordSearch:
+                  search != null ||
+                  (catalog.recordSearch && rights.canSearchLegacyAiRecords),
+              recordSources: catalog.recordSources,
+              queryEngine: catalog.queryEngine,
+              queryMode: catalog.queryMode,
+              onHouseCoordinates: canLocate
+                  ? () => _houseCoordinates(context, catalog)
+                  : null,
+              onHouseCoordinateIntent:
+                  canLocate && catalog.houseCoordinateIntent
+                  ? (question, token) async {
+                      bool active() =>
+                          context.mounted &&
+                          !token.isCancelled &&
+                          session == TenantService.sessionGeneration &&
+                          !ref.read(isOfflineProvider) &&
+                          ref.read(_catalog).asData?.value == catalog;
+                      if (!active()) return null;
+                      final result = await ref
+                          .read(incidentAiReplyServiceProvider)
+                          .houseCoordinateIntent(question, token);
+                      return active() ? result : null;
+                    }
+                  : null,
+              onDirect: catalog.direct || search != null
+                  ? (items, task, send, token) =>
+                        _direct(context, ref, items, task, send, token)
+                  : null,
+              onContinue: (topic, assistant) => Navigator.push(
+                context,
+                MaterialPageRoute<void>(
+                  builder: (_) => _Selection(
+                    type: topic,
+                    today: catalog.today,
+                    assistant: assistant,
                   ),
                 ),
+              ),
+            );
+            if (catalog.searchV2 && rights.canSearchAiRecords) {
+              return PulseSearchWorkspace(
+                settingsOnly: settingsOnly,
+                compose: compose,
+                onDenied: () {
+                  if (context.mounted) ref.invalidate(_catalog);
+                },
               );
-            },
-          ),
+            }
+            return Scaffold(
+              appBar: AppBar(title: const Text('Pulse AI')),
+              body: compose(context),
+            );
+          },
         ),
       ),
     );

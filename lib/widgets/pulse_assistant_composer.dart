@@ -6,10 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/pulse_query_result.dart';
+import '../models/pulse_search.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/pulse_intent.dart';
 import '../services/pulse_voice_service.dart';
 import 'pulse_voice_input.dart';
+import 'pulse_search/notice.dart';
 import 'ios_ui.dart';
 
 /// Подбор темы выполняется на устройстве. Загрузку записи для распознавания
@@ -22,6 +24,9 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
     this.queryEngine = false,
     this.queryMode,
     this.recordSources = const [],
+    this.searchCatalog,
+    this.onSearch,
+    this.searchTools,
     this.pickVoice = PulseVoiceService.pick,
     required this.topics,
     required this.onContinue,
@@ -30,6 +35,9 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
     this.onHouseCoordinateIntent,
   });
 
+  final PulseSearchCatalog? searchCatalog;
+  final Future<void> Function(AssistantTask task, String? source)? onSearch;
+  final Widget? searchTools;
   final bool voice;
   final bool recordSearch;
   final bool queryEngine;
@@ -59,7 +67,8 @@ class _PulseAssistantComposerState
   final _question = TextEditingController();
   bool _recording = false;
   bool _manual = false;
-  bool _searchOnly = false;
+  late bool _searchOnly =
+      widget.searchCatalog != null && widget.topics.isNotEmpty;
   PulseQueryView _view = PulseQueryView.auto;
   String? _source;
   Set<String>? _chosen;
@@ -86,7 +95,12 @@ class _PulseAssistantComposerState
     final token = CancelToken();
     setState(() => _active = token);
     try {
-      await widget.onDirect!(topics, task, send, token);
+      if (topics.isEmpty && widget.onSearch != null) {
+        final selected = _searchOnly || widget.topics.isEmpty ? _source : null;
+        await widget.onSearch!(task, selected);
+      } else {
+        await widget.onDirect!(topics, task, send, token);
+      }
     } finally {
       if (mounted) setState(() => _active = null);
     }
@@ -147,7 +161,9 @@ class _PulseAssistantComposerState
 
   Future<void> _pickSource() async {
     FocusScope.of(context).unfocus();
-    final available = widget.recordSources;
+    final available =
+        widget.searchCatalog?.sources ??
+        [for (final name in widget.recordSources) (id: name, title: name)];
     String normalized(String text) =>
         text.trim().toLowerCase().replaceAll('ё', 'е');
     var filter = '';
@@ -159,9 +175,9 @@ class _PulseAssistantComposerState
       builder: (context) => StatefulBuilder(
         builder: (context, update) {
           final matches = [
-            if (filter.isEmpty) '',
-            for (final title in available)
-              if (normalized(title).contains(filter)) title,
+            if (filter.isEmpty) (id: '', title: 'Все доступные разделы'),
+            for (final source in available)
+              if (normalized(source.title).contains(filter)) source,
           ];
           return Padding(
             padding: EdgeInsets.only(
@@ -191,13 +207,9 @@ class _PulseAssistantComposerState
                             itemBuilder: (context, index) {
                               final value = matches[index];
                               return ListTile(
-                                title: Text(
-                                  value.isEmpty
-                                      ? 'Все доступные разделы'
-                                      : value,
-                                ),
-                                selected: value == (_source ?? ''),
-                                onTap: () => Navigator.pop(context, value),
+                                title: Text(value.title),
+                                selected: value.id == (_source ?? ''),
+                                onTap: () => Navigator.pop(context, value.id),
                               );
                             },
                           ),
@@ -251,7 +263,10 @@ class _PulseAssistantComposerState
         source == null &&
         _chosen == null &&
         question.isNotEmpty;
-    final requestText = source == null
+    final v2 = widget.searchCatalog;
+    final requestText = v2 != null
+        ? (question.isEmpty && source != null ? 'Покажи все записи' : question)
+        : source == null
         ? question
         : 'Раздел: $source. $question'.trimRight();
     final overLimit = requestText.runes.length > AssistantTask.limit;
@@ -263,18 +278,22 @@ class _PulseAssistantComposerState
     final topics = widget.topics.where((e) => kinds.contains(e.kind)).toList();
     final search =
         canSearch && (searchOnly || (_chosen == null && topics.isEmpty));
-    final querySearch = search && source == null && widget.queryEngine;
+    final querySearch =
+        search && (v2 != null || (source == null && widget.queryEngine));
     final query = querySearch && searchOnly;
-    final autoRephrase = querySearch && widget.queryMode == QueryMode.chromium;
+    final autoRephrase =
+        v2 == null && querySearch && widget.queryMode == QueryMode.chromium;
     final task = AssistantTask(
       requestText,
-      format,
+      v2 != null && search ? AssistantFormat.answer : format,
       view: query ? _view : PulseQueryView.auto,
     );
-    final localAnswer = search && (format == AssistantFormat.answer || query);
+    final localAnswer =
+        search && (v2 != null || format == AssistantFormat.answer || query);
     final promises =
         canSearch &&
         (source == 'Обещания оплаты' ||
+            source == 'promises' ||
             (source == null && isPulsePaymentPromise(question)));
     final ask =
         !busy &&
@@ -340,19 +359,29 @@ class _PulseAssistantComposerState
                 ),
                 const SizedBox(height: 12),
               ],
-              if (searchOnly && widget.recordSources.isNotEmpty) ...[
+              if (searchOnly &&
+                  (v2?.sources.isNotEmpty ??
+                      widget.recordSources.isNotEmpty)) ...[
                 OutlinedButton.icon(
                   onPressed: busy ? null : _pickSource,
                   icon: const Icon(Icons.filter_list),
-                  label: Text(source ?? 'Все доступные разделы'),
+                  label: Text(
+                    v2?.titleOf(source) ?? source ?? 'Все доступные разделы',
+                  ),
                 ),
                 const SizedBox(height: 12),
+              ],
+              if (v2 != null && canSearch && !coordinates) ...[
+                ?widget.searchTools,
+                SearchNotice(v2),
               ],
               PulseVoiceInput(
                 key: const ValueKey('pulse_input'),
                 controller: _question,
                 serverVoice: widget.voice,
-                guidance: coordinates
+                guidance: v2?.raw == true && search
+                    ? 'Проверьте вопрос перед отправкой.'
+                    : coordinates
                     ? 'Адреса берём из карточек. На следующем экране выберите параметры и запустите поиск.'
                     : searchOnly
                     ? source == null
@@ -372,7 +401,9 @@ class _PulseAssistantComposerState
                 Wrap(
                   spacing: 6,
                   children: [
-                    for (final example in const [
+                    for (final example in [
+                      if (v2?.titleOf('houses') != null)
+                        'Какие дома без кадастровых номеров?',
                       'Общая площадь квартир',
                       'Средний долг по домам',
                       'Динамика оплат за год по месяцам',
@@ -535,7 +566,25 @@ class _PulseAssistantComposerState
               ],
               if (!coordinates) ...[
                 const SizedBox(height: 20),
-                if (query) ...[
+                if (v2 != null && query)
+                  DropdownButtonFormField<PulseQueryView>(
+                    initialValue: _view,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Вид результата',
+                    ),
+                    items: [
+                      for (final option in PulseQueryView.values)
+                        DropdownMenuItem(
+                          value: option,
+                          child: Text(option.label),
+                        ),
+                    ],
+                    onChanged: busy
+                        ? null
+                        : (value) => setState(() => _view = value!),
+                  )
+                else if (query) ...[
                   const IosSectionHeader('Вид'),
                   Wrap(
                     spacing: 8,
@@ -552,21 +601,23 @@ class _PulseAssistantComposerState
                   ),
                   const SizedBox(height: 12),
                 ],
-                const IosSectionHeader('Формат'),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final item in AssistantFormat.values)
-                      ChoiceChip(
-                        selected: format == item,
-                        label: Text(item.label),
-                        onSelected: busy
-                            ? null
-                            : (_) => setState(() => _manualFormat = item),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 18),
+                if (v2 == null || !search) ...[
+                  const IosSectionHeader('Формат'),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final item in AssistantFormat.values)
+                        ChoiceChip(
+                          selected: format == item,
+                          label: Text(item.label),
+                          onSelected: busy
+                              ? null
+                              : (_) => setState(() => _manualFormat = item),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                ],
               ],
               if (!coordinates && direct) ...[
                 if (autoRephrase) ...[
@@ -577,7 +628,9 @@ class _PulseAssistantComposerState
                   ),
                   const SizedBox(height: 8),
                 ],
-                if (querySearch && localAnswer)
+                if (v2 != null && search)
+                  const SizedBox(height: 8)
+                else if (querySearch && localAnswer)
                   Text(
                     widget.queryMode?.manual == true
                         ? 'Сервер организации выполняет расчёты и готовит документы. Для разбора сложного вопроса можно отдельно вызвать модель.'

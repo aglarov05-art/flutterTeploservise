@@ -17,15 +17,31 @@ class PulseQueryResultView extends StatefulWidget {
     required this.onAccessLost,
     required this.onPlan,
     this.autoRephrase = false,
-  });
+  }) : embedded = false,
+       onDrill = null;
+
+  /// Search v2 owns its actions, confirmation and continuation contracts.
+  const PulseQueryResultView.search({
+    super.key,
+    required this.preview,
+    this.onDrill,
+  }) : embedded = true,
+       question = '',
+       autoRephrase = false,
+       onQuestion = null,
+       onDocument = null,
+       onAccessLost = null,
+       onPlan = null;
 
   final AiReportPreview preview;
-  final ValueChanged<String> onQuestion;
+  final ValueChanged<String>? onQuestion;
   final String question;
-  final void Function(AssistantFormat, PulseQueryView) onDocument;
-  final VoidCallback onAccessLost;
-  final ValueChanged<QueryMode> onPlan;
+  final void Function(AssistantFormat, PulseQueryView)? onDocument;
+  final VoidCallback? onAccessLost;
+  final ValueChanged<QueryMode>? onPlan;
   final bool autoRephrase;
+  final bool embedded;
+  final ValueChanged<int>? onDrill;
 
   @override
   State<PulseQueryResultView> createState() => _PulseQueryResultViewState();
@@ -44,7 +60,7 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
 
   void _ask(String text) {
     FocusScope.of(context).unfocus();
-    widget.onQuestion(text.trim());
+    widget.onQuestion!(text.trim());
   }
 
   @override
@@ -126,7 +142,11 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
             RepaintBoundary(key: _chart, child: QueryChart(result, view)),
           ],
           if (table && !longTable)
-            QueryTable(result, asList: view == PulseQueryView.list),
+            QueryTable(
+              result,
+              onDrill: widget.onDrill,
+              asList: view == PulseQueryView.list,
+            ),
           if (result.totalRows > result.rows.length)
             Text(
               'Показано ${result.rows.length} групп из ${result.totalRows}.',
@@ -144,20 +164,21 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
                   child: Text(line),
                 ),
               Text('Сформировано ${preview.preparedLabel}', style: small),
-              if (result.containsPii)
+              if (!widget.embedded && result.containsPii)
                 const Text(
                   'Документы содержат только сводные показатели. В выгрузке могут быть личные данные.',
                 ),
             ],
           ),
         ],
-        QueryActions(
-          preview: preview,
-          chart: _chart,
-          onDocument: (format) => widget.onDocument(format, view),
-          onAccessLost: widget.onAccessLost,
-        ),
-        if (options.isNotEmpty) ...[
+        if (!widget.embedded)
+          QueryActions(
+            preview: preview,
+            chart: _chart,
+            onDocument: (format) => widget.onDocument!(format, view),
+            onAccessLost: widget.onAccessLost!,
+          ),
+        if (!widget.embedded && options.isNotEmpty) ...[
           const SizedBox(height: 6),
           Wrap(
             spacing: 6,
@@ -170,7 +191,8 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
             ],
           ),
         ],
-        if (result.planToken != null || clarify != null) ...[
+        if (!widget.embedded &&
+            (result.planToken != null || clarify != null)) ...[
           const SizedBox(height: 10),
           TextField(
             key: const ValueKey('pulse_query_follow_up'),
@@ -209,7 +231,7 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
               ),
             ),
         ],
-        if (clarify != null && clarify.mode.manual) ...[
+        if (!widget.embedded && clarify != null && clarify.mode.manual) ...[
           const Divider(height: 32),
           Text(
             'Дополнительный разбор вопроса',
@@ -230,7 +252,7 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
             builder: (_, value, _) => OutlinedButton.icon(
               onPressed: value.text.trim().isNotEmpty
                   ? null
-                  : () => widget.onPlan(clarify.mode),
+                  : () => widget.onPlan!(clarify.mode),
               label: Text(
                 clarify.mode == QueryMode.external
                     ? 'Уточнить с Gemini'
@@ -246,10 +268,16 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
             ExpansionTile(
               title: Text('Таблица · ${result.rows.length}'),
               tilePadding: EdgeInsets.zero,
-              children: [QueryTable(result, asList: false)],
+              children: [
+                QueryTable(result, onDrill: widget.onDrill, asList: false),
+              ],
             )
           else
-            QueryTable(result, asList: view == PulseQueryView.list),
+            QueryTable(
+              result,
+              onDrill: widget.onDrill,
+              asList: view == PulseQueryView.list,
+            ),
         ],
       ],
     );
