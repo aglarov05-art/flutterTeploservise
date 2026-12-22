@@ -389,7 +389,10 @@ class OfflineCacheService {
       final revision = status?['billing_revision'];
       if (revision is String && revision.isNotEmpty) {
         await _store.putRecords(OfflineBilling.revisionKey, [
-          OfflineRecord('complete', {'revision': revision}),
+          OfflineRecord('complete', {
+            'revision': revision,
+            'billing_resource_scopes': status?['billing_resource_scopes'],
+          }),
         ]);
       } else {
         await _store.deleteRecord(OfflineBilling.revisionKey, 'complete');

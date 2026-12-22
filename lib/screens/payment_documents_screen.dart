@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/legal_case_models.dart';
 import '../models/permission_key.dart';
+import '../widgets/charge_breakdown.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/offline_edit_permission.dart';
 import '../repositories/offline_outbox_repository.dart';
@@ -3621,7 +3622,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                   spacing: 10,
                   runSpacing: 4,
                   children: [
-                    _miniTag('Начисл.', effectiveCharged, orange),
+                    InkWell(
+                      onTap: docId == null ? null : () => showChargeBreakdown(
+                        context, ref, documentId: docId, snapshot: doc['charge_breakdown'],
+                        pending: pendingOpsCount > 0,
+                      ),
+                      child: _miniTag('Начисл.', effectiveCharged, orange),
+                    ),
                     _miniTag('Оплач.', effectivePaid, green),
                     if (lastPayDateFormatted != null)
                       _sortBy == 'last_payment'

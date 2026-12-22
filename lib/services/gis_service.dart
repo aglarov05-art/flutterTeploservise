@@ -12,6 +12,7 @@ import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 
 import 'base_api_service.dart';
+import 'gis_pd_components.dart';
 import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
 
 final gisServiceProvider = Provider<GisService>((ref) {
@@ -64,6 +65,7 @@ class GisPreflight {
     int total,
     int ready,
     int problems,
+    int componentMappingProblems,
     int withAdvance,
     int withRecalculation,
   }) documents;
@@ -88,6 +90,7 @@ class GisPreflight {
           total: json['documents']['total'] as int,
           ready: json['documents']['ready'] as int,
           problems: json['documents']['problems'] as int,
+          componentMappingProblems: json['documents']['component_mapping_problems'] as int? ?? 0,
           withAdvance: json['documents']['with_advance'] as int,
           withRecalculation: json['documents']['with_recalculation'] as int,
         );
@@ -205,16 +208,34 @@ class GisService {
         .toList();
   }
 
+  Future<GisPdCatalog> pdComponentCatalog(
+    GisPdTemplate template, {
+    CancelToken? cancelToken,
+  }) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/gis/pd-components/catalog',
+      data: template.form(),
+      cancelToken: cancelToken,
+      options: Options(
+        extra: const {offlineNoStoreExtraKey: true},
+        receiveTimeout: const Duration(minutes: 2),
+      ),
+    );
+    return GisPdCatalog.fromApi(template, response.data?['entries']);
+  }
+
   Future<GisPreflight> preflight({
     DateTime? period,
     DateTime? periodFrom,
     DateTime? periodTo,
     List<int>? accountIds,
     Map<String, dynamic> pdFilters = const {},
+    GisPdComponents? components,
     CancelToken? cancelToken,
   }) async {
-    final response = await _dio.get<Map<String, dynamic>>(
+    final response = await _dio.request<Map<String, dynamic>>(
       '/gis/preflight',
+      data: components?.catalog.template.form(components.mapping),
       queryParameters: {
         ...pdFilters,
         ..._pdPeriod(period, periodFrom, periodTo),
@@ -222,6 +243,7 @@ class GisService {
       },
       cancelToken: cancelToken,
       options: Options(
+        method: components == null ? 'GET' : 'POST',
         extra: const {offlineNoStoreExtraKey: true},
         receiveTimeout: const Duration(minutes: 2),
       ),
@@ -234,11 +256,16 @@ class GisService {
   /// Файл приходит как байты: шаблон ГИС собран на сервере поверх
   /// оригинала, и его нельзя пересобирать на клиенте — портал
   /// отвергает файлы с изменённым форматом.
-  Future<GisExportResult> _download(String path, {Map<String, dynamic>? query}) async {
-    final response = await _dio.get<List<int>>(
+  Future<GisExportResult> _download(String path, {
+    Map<String, dynamic>? query,
+    GisPdComponents? components,
+  }) async {
+    final response = await _dio.request<List<int>>(
       path,
+      data: components?.catalog.template.form(components.mapping),
       queryParameters: query,
       options: Options(
+        method: components == null ? 'GET' : 'POST',
         responseType: ResponseType.bytes,
         receiveTimeout: const Duration(minutes: 3),
         // Старый файл из кэша может содержать уже исправленные реквизиты
@@ -368,8 +395,9 @@ class GisService {
     DateTime? periodTo,
     List<int>? accountIds,
     Map<String, dynamic> pdFilters = const {},
+    GisPdComponents? components,
   }) =>
-      _download('/gis/export/payment-documents', query: {
+      _download('/gis/export/payment-documents', components: components, query: {
         ...pdFilters,
         ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),
@@ -383,8 +411,9 @@ class GisService {
     DateTime? periodTo,
     List<int>? accountIds,
     Map<String, dynamic> pdFilters = const {},
+    GisPdComponents? components,
   }) =>
-      _download('/gis/export/payment-documents/problems', query: {
+      _download('/gis/export/payment-documents/problems', components: components, query: {
         ...pdFilters,
         ..._pdPeriod(period, periodFrom, periodTo),
         ..._ids('account_ids', accountIds),

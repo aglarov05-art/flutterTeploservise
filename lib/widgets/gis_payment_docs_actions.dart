@@ -6,10 +6,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/import_policy_models.dart';
 import '../screens/import_center/import_center_screen.dart';
 import '../services/file_export_helper.dart';
+import '../services/gis_pd_components.dart';
 import '../services/gis_service.dart';
+import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/upload_file.dart';
 import 'gis_appeals_actions.dart';
+import 'gis_pd_components.dart';
+import 'gis_preflight_card.dart';
 import 'ios_ui.dart';
 import 'month_year_picker_dialog.dart';
 
@@ -38,8 +42,9 @@ String _formatMonthYear(DateTime d) => '${_monthNamesRu[d.month]} ${d.year}';
 /// [period] == `null` означает выгрузку за все доступные периоды.
 class GisPaymentDocsExportOptions {
   final DateTime? period;
+  final int? confirmedSession;
 
-  const GisPaymentDocsExportOptions({this.period});
+  const GisPaymentDocsExportOptions({this.period, this.confirmedSession});
 }
 
 /// Загрузить платёжные документы через «Импорт XLS» напрямую с экрана
@@ -103,6 +108,8 @@ Future<GisPaymentDocsExportOptions?> pickGisPaymentDocsExportOptions(
   uniquePeriods.sort((a, b) => b.compareTo(a));
 
   var byMonth = initialPeriod != null;
+  final session = TenantService.sessionGeneration;
+  var componentTotalsConfirmed = false;
   var selectedMonth = initialPeriod != null
       ? DateTime(initialPeriod.year, initialPeriod.month, 1)
       : (uniquePeriods.isNotEmpty
@@ -294,6 +301,11 @@ Future<GisPaymentDocsExportOptions?> pickGisPaymentDocsExportOptions(
                               ],
                             ),
                           ),
+                        GisComponentTotalsCheck(
+                          value: componentTotalsConfirmed,
+                          onChanged: (v) => setSheet(() => componentTotalsConfirmed = v),
+                        ),
+                        const GisPdComponentsControl(),
                         const SizedBox(height: 18),
                         SizedBox(
                           height: 48,
@@ -302,6 +314,7 @@ Future<GisPaymentDocsExportOptions?> pickGisPaymentDocsExportOptions(
                             onPressed: () => Navigator.of(ctx).pop(
                               GisPaymentDocsExportOptions(
                                 period: byMonth ? selectedMonth : null,
+                                confirmedSession: componentTotalsConfirmed ? session : null,
                               ),
                             ),
                             style: FilledButton.styleFrom(
@@ -358,15 +371,20 @@ Future<void> runGisPaymentDocsExport(
         availablePeriods: availablePeriods,
       );
   if (options == null || !context.mounted) return;
+  final session = TenantService.sessionGeneration;
+  if (options.confirmedSession != null && options.confirmedSession != session) return;
+  final filters = gisPdFilters(options.confirmedSession == session, pdFilters);
 
   try {
     final service = ref.read(gisServiceProvider);
+    final components = ref.read(gisPdComponentsProvider);
     final check = await service.preflight(
+      components: components,
       period: options.period,
       accountIds: accountIds,
-      pdFilters: pdFilters,
+      pdFilters: filters,
     );
-    if (!context.mounted) return;
+    if (!context.mounted || session != TenantService.sessionGeneration) return;
     final docs = check.documents;
     final decision = await showDialog<String>(
       context: context,
@@ -376,7 +394,13 @@ Future<void> runGisPaymentDocsExport(
           child: Text([
             selection,
             options.period == null ? 'Все периоды' : _formatMonthYear(options.period!),
+            if (options.confirmedSession != null)
+              'Подтверждена выгрузка итоговой суммы для ЛС РЦ и РСО.',
+            if (components != null)
+              'Компоненты УК и ТСЖ · ${components.description} · ${components.catalog.template.name}',
             'Готово ${docs.ready} из ${docs.total}. С проблемами ${docs.problems}.',
+            if (docs.componentMappingProblems > 0)
+              gisComponentProblem(docs.componentMappingProblems),
             if (docs.total == 0) 'За выбранный период и с этими фильтрами нет документов.',
             ...check.errors,
             ...check.warnings,
@@ -387,6 +411,11 @@ Future<void> runGisPaymentDocsExport(
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Закрыть'),
           ),
+          if (docs.componentMappingProblems > 0)
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'components'),
+              child: const Text('Настроить компоненты'),
+            ),
           if (docs.problems > 0)
             TextButton(
               onPressed: () => Navigator.pop(ctx, 'problems'),
@@ -400,17 +429,28 @@ Future<void> runGisPaymentDocsExport(
         ],
       ),
     );
-    if (!context.mounted || decision == null) return;
+    if (!context.mounted || decision == null || session != TenantService.sessionGeneration) return;
+    if (decision == 'components') {
+      final changed = await configureGisPdComponents(context);
+      if (!changed || !context.mounted || session != TenantService.sessionGeneration) return;
+      // Новое сопоставление требует повторной проверки той же выборки.
+      return runGisPaymentDocsExport(context, ref,
+          title: title, preselectedOptions: options, accountIds: accountIds,
+          pdFilters: pdFilters, selection: selection);
+    }
+    if (!identical(components, ref.read(gisPdComponentsProvider))) return;
     if (decision == 'problems') {
       await _downloadPdProblems(context, ref, period: options.period,
-          accountIds: accountIds, pdFilters: pdFilters);
+          accountIds: accountIds, pdFilters: filters, components: components);
       return;
     }
     final result = await service.exportPaymentDocuments(
+      components: components,
       period: options.period,
       accountIds: accountIds,
-      pdFilters: pdFilters,
+      pdFilters: filters,
     );
+    if (!context.mounted || session != TenantService.sessionGeneration) return;
     final mime = result.isArchive
         ? 'application/zip'
         : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -562,12 +602,15 @@ Future<void> runGisPaymentDocsExport(
                             child: OutlinedButton.icon(
                               onPressed: () async {
                                 Navigator.pop(ctx);
+                                if (session != TenantService.sessionGeneration) return;
+                                if (!identical(components, ref.read(gisPdComponentsProvider))) return;
                                 await _downloadPdProblems(
                                   context,
                                   ref,
                                   period: options.period,
+                                  components: components,
                                   accountIds: accountIds,
-                                  pdFilters: pdFilters,
+                                  pdFilters: filters,
                                 );
                               },
                               icon: const Icon(
@@ -624,6 +667,7 @@ Future<void> _downloadPdProblems(
   BuildContext context,
   WidgetRef ref, {
   DateTime? period,
+  GisPdComponents? components,
   List<int>? accountIds,
   Map<String, dynamic> pdFilters = const {},
 }) async {
@@ -631,6 +675,7 @@ Future<void> _downloadPdProblems(
     final result = await ref
         .read(gisServiceProvider)
         .exportPaymentDocumentsProblems(
+          components: components,
           period: period,
           accountIds: accountIds,
           pdFilters: pdFilters,

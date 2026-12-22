@@ -14,6 +14,7 @@ import 'package:teploservice_flutter/models/cashier_detail_models.dart';
 import 'package:teploservice_flutter/screens/cashier_detail/cashier_receipt_dialog.dart';
 import 'package:teploservice_flutter/screens/receipt_generation_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/print_service.dart';
 import 'package:teploservice_flutter/services/receipt_pdf_generator.dart';
 import 'package:teploservice_flutter/utils/error_message_mapper.dart';
@@ -133,6 +134,69 @@ ReceiptDataModel _sampleReceipt({bool offline = false}) => ReceiptDataModel(
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+  });
+
+  test('Квитанции из batch-data сохраняют суммы, включая перерасчёт и аванс', () {
+    const batch = {
+      'totals': {
+        'debt_start': '7.01',
+        'charged': '99.90',
+        'recalc': '-5.00',
+        'paid': '111.91',
+        'debt_end': '-10.00',
+      },
+      'overpayment': 10,
+      'total_debt': 0,
+    };
+    final receipt = ReceiptDataModel.fromJson(batch);
+    expect(receipt.totalDebtStart, 7.01);
+    expect(receipt.totalCharged, 99.90);
+    expect(receipt.totalRecalc, -5);
+    expect(receipt.totalPaid, 111.91);
+    expect(receipt.totalDebt, 0);
+    expect(receipt.overpayment, 10);
+    final operation = ReceiptDataModel.fromJson({...batch, 'total_paid': 0});
+    expect(operation.totalPaid, 0);
+  });
+
+  test('Offline receipts preserve zero usage, extra resources and all N-up layouts', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final details = CashierDocumentDetails.fromJson(
+      OfflineResolver.buildFallbackDocDetails({
+        'id': 42,
+        'period_date': '2026-07-01',
+        'charged_hot_water': 0,
+        'charged_extra': 12,
+        'extra_charges': [
+          {'code': 'gas', 'name': 'Газ', 'charged': 12, 'debt_end': 12},
+        ],
+        'charge_breakdown': {
+          'hot_water': {
+            'amount': '0.00',
+            'summary': 'ИПУ (2) · 0 м³ × 55 ₽',
+            'reading_summary': 'ИПУ №012 · 123,0000001 → 123,0000001 м³',
+            'formula': '0 × 55 = 0 ₽',
+          },
+          'gas': {
+            'amount': '12.00',
+            'summary': 'Норм. (1) · 1 м³ × 12 ₽',
+          },
+        },
+      }),
+    );
+    final receipt = ReceiptDataModel.fromLocalDetails(details);
+    expect(receipt.services.map((s) => s.key), ['hot_water', 'gas']);
+    expect(receipt.services.first.readings, contains('123,0000001'));
+    expect(receipt.services.last.summary, contains('Норм.'));
+    expect(details.receiptBreakdown(details.services.last.copyWith(charged: 13)), isNull);
+    for (final template in ['standard', 'compact', 'bank', 'epd43']) {
+      for (final count in [1, 2, 4, 6, 8]) {
+        final bytes = await ReceiptPdfGenerator.generateBatch(
+          List.filled(count, receipt), template: template, perPage: count,
+        );
+        expect(String.fromCharCodes(bytes!.take(4)), '%PDF');
+      }
+    }
   });
 
   test('ReceiptPdfGenerator generates valid PDF bytes for all 7 layouts and sectors (including 8-month advance + overpayment)', () async {

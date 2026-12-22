@@ -117,8 +117,10 @@ List<dynamic> _overridesFor({
 }
 
 void main() {
-  for (final problems in [false, true]) {
-    testWidgets('Проверка и выгрузка ПД сохраняют дом и месяц, отчёт = $problems', (tester) async {
+  for (final (problems, confirmed) in [
+    (false, false), (true, false), (false, true), (true, true),
+  ]) {
+    testWidgets('Проверка и выгрузка ПД сохраняют дом и месяц, отчёт = $problems, итог по услуге = $confirmed', (tester) async {
       tester.view.physicalSize = const Size(1200, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -138,6 +140,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('За месяц'));
       await tester.pumpAndSettle();
+      final check = find.byKey(const ValueKey('gis_component_totals'));
+      expect(tester.widget<CheckboxListTile>(check).value, isFalse);
+      if (confirmed) {
+        await tester.tap(check);
+        await tester.pumpAndSettle();
+        expect(tester.widget<CheckboxListTile>(check).value, isTrue);
+      }
       await tester.tap(find.byKey(const ValueKey('gis_pd_export_confirm_btn')));
       // Пока открыт диалог проверки, под ним работает индикатор экспорта.
       await tester.pump();
@@ -154,6 +163,7 @@ void main() {
       for (final request in requests) {
         expect(request.queryParameters['period'], '2026-03-01');
         expect(request.queryParameters['location_id'], 7);
+        expect(request.queryParameters['component_totals_confirmed'], confirmed ? true : null);
       }
     });
   }

@@ -781,6 +781,7 @@ class OfflineResolver {
       ('odn_water', 'ОДН Вода'),
     ];
     final services = <Map<String, dynamic>>[];
+    final breakdown = doc['charge_breakdown'];
     double sumDebtStart = 0, sumCharged = 0, sumPaid = 0, sumRecalc = 0, sumDebtEnd = 0;
     for (final (key, label) in baseServices) {
       final ds = _num(doc['debt_${key}_start']);
@@ -788,7 +789,8 @@ class OfflineResolver {
       final pd = _num(doc['paid_$key']);
       final rc = _num(doc['recalc_$key']);
       final de = _num(doc['debt_${key}_end']);
-      if (ds.abs() > 0.001 ||
+      if ((breakdown is Map && breakdown[key] is Map) ||
+          ds.abs() > 0.001 ||
           ch.abs() > 0.001 ||
           pd.abs() > 0.001 ||
           rc.abs() > 0.001 ||
@@ -813,7 +815,7 @@ class OfflineResolver {
     // Сохраняем дополнительные услуги в офлайн-fallback:
     // если документ уже хранит массив extra_services / service_charges — восстанавливаем
     // каждую доп. услугу; иначе добавляем сводную строку из *_extra колонок.
-    final rawExtras = doc['extra_services'] ?? doc['service_charges'];
+    final rawExtras = doc['extra_charges'] ?? doc['extra_services'] ?? doc['service_charges'];
     if (rawExtras is List && rawExtras.isNotEmpty) {
       for (final item in rawExtras.whereType<Map>()) {
         final key = (item['key'] ?? item['service'] ?? item['code'] ?? '').toString();

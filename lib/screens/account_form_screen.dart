@@ -25,6 +25,7 @@ import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'account_details_screen.dart';
+import 'resource_rules_screen.dart';
 import 'account_dossier_360_screen.dart';
 import 'account_gis_screen.dart';
 import 'announcement_editor_screen.dart';
@@ -786,6 +787,18 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
                   'Дополнительные услуги',
                   _extraSubtitle,
                   _openExtraServices,
+                ),
+                _divider(),
+                _buildLinkRow(
+                  Icons.calculate_outlined,
+                  Colors.blue,
+                  'Режимы и расчёт начислений',
+                  'формулы по услугам, нормативы, показания',
+                  () => Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => ResourceRulesScreen(
+                      accountId: widget.account!.id, accountTitle: 'ЛС ${_number.text}',
+                    ),
+                  )),
                 ),
                 _divider(),
                 _buildLinkRow(

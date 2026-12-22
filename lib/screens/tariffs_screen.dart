@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../services/resource_billing_service.dart';
+import 'resource_rules_screen.dart';
 import '../services/base_api_service.dart';
 import '../utils/api_json.dart';
 import '../utils/app_theme.dart';
@@ -36,14 +38,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
 
   Map<String, String> _extraServices = {};
 
-  static const Map<String, String> serviceLabels = {
-    'heating': 'Отопление',
-    'hot_water': 'Горячая вода',
-    'maintenance': 'Техобслуживание',
-    'waste': 'ТБО',
-    'odn_electricity': 'ОДН Электричество',
-    'odn_water': 'ОДН Вода',
-  };
+  static const serviceLabels = basicBillingServices;
 
   static const Map<String, IconData> serviceIcons = {
     'heating': Icons.whatshot_rounded,
@@ -168,6 +163,13 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       appBar: AppBar(
         title: const Text('Тарифы'),
         actions: [
+          IosCircleIconButton(
+            icon: Icons.speed_outlined,
+            tooltip: 'Ресурсные тарифы и нормативы',
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => const ResourceRulesScreen(),
+            )),
+          ),
           IosCircleIconButton(
             icon: _showInactive
                 ? Icons.visibility_rounded

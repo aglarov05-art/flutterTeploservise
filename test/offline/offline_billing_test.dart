@@ -26,6 +26,82 @@ void main() {
   });
   tearDown(() => db.close());
 
+  test('Разделённые ЛС не дублируют площадь в офлайн-предпросмотре', () async {
+    await store.putRecords(OfflineCollections.account, [
+      for (final id in [1, 2, 3])
+        OfflineRecord('$id', {
+          'id': id,
+          'location_id': 2,
+          'boiler_house_id': 3,
+          'is_off_balance': false,
+          'area': 63,
+          'gis_is_split': id != 1,
+        }),
+    ]);
+    await store.putRecords(OfflineCollections.tariff, const [
+      OfflineRecord('1', {
+        'id': 1, 'service': 'maintenance', 'unit': 'per_sqm', 'rate': '19.31',
+      }),
+      OfflineRecord('2', {
+        'id': 2, 'service': 'waste', 'unit': 'fixed', 'rate': '2.87',
+      }),
+    ]);
+    final month = DateTime(2026, 3);
+    final whole = await billing.preview(
+      month, 2, {'maintenance', 'waste'}, copyPrevious: false,
+    );
+    expect(whole.accounts, 3);
+    expect(whole.estimatedCents, isNull);
+    final fixed = await billing.preview(month, 2, {'waste'}, copyPrevious: false);
+    expect(fixed.estimatedCents, 3 * 287);
+  });
+
+  test('Half-up is applied once per line, incomplete estimates are hidden', () async {
+    await store.putRecords(OfflineCollections.account, const [
+      OfflineRecord('1', {
+        'id': 1,
+        'location_id': 2,
+        'is_off_balance': false,
+        'boiler_house_id': 3,
+        'area': '0.5',
+      }),
+    ]);
+    Future<int?> estimate(String rate, {String unit = 'per_sqm'}) async {
+      await store.putRecords(OfflineCollections.tariff, [
+        OfflineRecord('1', {
+          'id': 1, 'service': 'heating', 'unit': unit, 'rate': rate,
+        }),
+      ]);
+      final result = await billing.preview(
+        DateTime(2026, 9), 2, {'heating'}, copyPrevious: false,
+      );
+      expect(result.accounts, 1);
+      return result.estimatedCents;
+    }
+
+    expect(await estimate('2.01'), 101);
+    expect(await estimate('2.0099999'), 100);
+    expect(await estimate('2.01', unit: 'resource'), isNull);
+    await store.putRecords(OfflineBilling.revisionKey, const [
+      OfflineRecord('complete', {
+        'revision': 'v2',
+        'billing_resource_scopes': [
+          {'service': 'heating', 'location_id': 2, 'effective_from': '2026-09-01'},
+        ],
+      }),
+    ]);
+    expect(await estimate('2.01'), isNull);
+    final august = await billing.preview(
+      DateTime(2026, 8), 2, {'heating'}, copyPrevious: false,
+    );
+    expect(august.estimatedCents, 101);
+    await store.putRecords(OfflineCollections.account, const [
+      OfflineRecord('1', {'id': 1, 'location_id': 2, 'is_off_balance': false}),
+    ]);
+    expect(await estimate('2.01'), isNull);
+    expect(await billing.revision(), 'v2');
+  });
+
   test(
     'Preview respects house overrides, effective dates and inactive houses',
     () async {

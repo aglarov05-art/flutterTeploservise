@@ -19,6 +19,8 @@ class CashierServicesTable extends StatefulWidget {
   final CashierTotals totals;
   final String? selectedServiceKey;
   final ValueChanged<CashierServiceRow>? onServiceTap;
+  final Map<String, String> chargeModes;
+  final ValueChanged<String>? onChargeTap;
   final bool isolateScroll;
   final bool compact;
   final double? maxRowsHeight;
@@ -29,6 +31,8 @@ class CashierServicesTable extends StatefulWidget {
     required this.totals,
     this.selectedServiceKey,
     this.onServiceTap,
+    this.chargeModes = const {},
+    this.onChargeTap,
     this.isolateScroll = false,
     this.compact = false,
     this.maxRowsHeight,
@@ -341,11 +345,11 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             ),
             Expanded(
               flex: 13,
-              child: Text(
+              child: _charge(s, Text(
                 formatMoneyNumber(s.charged),
                 textAlign: TextAlign.right,
                 style: const TextStyle(fontSize: 12),
-              ),
+              )),
             ),
             Expanded(
               flex: 13,
@@ -449,6 +453,22 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     );
   }
 
+  Widget _charge(CashierServiceRow service, Widget child) {
+    final mode = widget.chargeModes[service.key];
+    if (mode == null || widget.onChargeTap == null) return child;
+    return InkWell(
+      onTap: () => widget.onChargeTap!(service.key),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          child,
+          Text(mode, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10, color: AppTheme.accent(context))),
+        ],
+      ),
+    );
+  }
+
   Widget _mobileCard(
     BuildContext context,
     CashierServiceRow s,
@@ -527,7 +547,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                 runSpacing: compact ? 2 : 4,
                 children: [
                   _mobileMetric(cs, 'Нач.', formatRub(s.debtStart)),
-                  _mobileMetric(cs, 'Начис.', formatRub(s.charged)),
+                  _charge(s, _mobileMetric(cs, 'Начис.', formatRub(s.charged))),
                   if (s.recalc.abs() >= 0.005)
                     _mobileMetric(cs, 'Перер.', formatRub(s.recalc, showSign: true)),
                   if (s.paid >= 0.005)

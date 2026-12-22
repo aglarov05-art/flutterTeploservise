@@ -14,6 +14,7 @@ import '../services/offline_resolver_domains.dart';
 import '../services/base_api_service.dart';
 import '../services/boiler_house_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/gis_pd_components.dart';
 import '../services/gis_service.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -247,6 +248,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   DateTime? _pdPeriod;
   DateTime? _pdPeriodFrom;
   DateTime? _pdPeriodTo;
+  int? _componentSession;
   _GisSectionTab _activeTab = _GisSectionTab.housesAndAccounts;
   int _templatesRefreshToken = 0;
 
@@ -258,8 +260,13 @@ class _GisScreenState extends ConsumerState<GisScreen> {
 
   bool get _busy => _busyKind != null;
 
-  GisPdPeriod get _selection =>
-      (period: _pdPeriod, from: _pdPeriodFrom, to: _pdPeriodTo);
+  GisPdSelection get _selection => (
+    dates: (period: _pdPeriod, from: _pdPeriodFrom, to: _pdPeriodTo),
+    confirmedSession: _componentSession,
+  );
+
+  bool get _componentTotalsConfirmed =>
+      _componentSession == TenantService.sessionGeneration;
 
   void _refreshPreflight() {
     ref.invalidate(gisPreflightProvider(_selection));
@@ -291,9 +298,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
           break;
         case 'pd':
           result = await service.exportPaymentDocuments(
+            components: ref.read(gisPdComponentsProvider),
             period: _pdPeriod,
             periodFrom: _pdPeriodFrom,
             periodTo: _pdPeriodTo,
+            pdFilters: gisPdFilters(_componentTotalsConfirmed),
           );
           break;
         case 'payments':
@@ -562,9 +571,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
       final result = await ref
           .read(gisServiceProvider)
           .exportPaymentDocumentsProblems(
+            components: ref.read(gisPdComponentsProvider),
             period: _pdPeriod,
             periodFrom: _pdPeriodFrom,
             periodTo: _pdPeriodTo,
+            pdFilters: gisPdFilters(_componentTotalsConfirmed),
           );
       await FileExportHelper.exportBytes(
         bytes: result.bytes,
@@ -1308,6 +1319,7 @@ class _GisScreenState extends ConsumerState<GisScreen> {
   @override
   Widget build(BuildContext context) {
     final templates = ref.watch(gisTemplatesProvider);
+    final session = ref.watch(tenantSessionProvider);
     final perms = ref.watch(permissionStateProvider);
     final offline = ref.watch(isOfflineProvider);
     final canExport = !offline && perms.hasPermission(PermissionKey.dataExport);
@@ -1377,7 +1389,11 @@ class _GisScreenState extends ConsumerState<GisScreen> {
                   if (offline) _offlineOverview(perms),
                   if (check != null && (!financialTab || blocked))
                     GisPreflightCard(
-                      selection: _selection,
+                      selection: _selection.dates,
+                      componentTotalsConfirmed: _componentSession == session,
+                      onComponentTotalsChanged: (v) => setState(() {
+                        _componentSession = v ? session : null;
+                      }),
                       check: check,
                       busy: _busy,
                       requisitesOnly: financialTab,

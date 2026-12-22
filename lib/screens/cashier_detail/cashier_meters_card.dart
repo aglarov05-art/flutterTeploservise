@@ -31,6 +31,7 @@ class CashierMetersCard extends ConsumerStatefulWidget {
   final bool initiallyExpanded;
   final ValueNotifier<int>? expandTrigger;
   final ValueChanged<AccountMetersChipSummary?>? onSummaryChanged;
+  final ValueChanged<MeterValueModel>? onReadingSaved;
 
   const CashierMetersCard({
     super.key,
@@ -42,6 +43,7 @@ class CashierMetersCard extends ConsumerStatefulWidget {
     this.initiallyExpanded = true,
     this.expandTrigger,
     this.onSummaryChanged,
+    this.onReadingSaved,
   });
 
   @override
@@ -177,6 +179,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           backgroundColor: AppTheme.green(context),
         ),
       );
+      widget.onReadingSaved?.call(saved);
       await _load(silent: true);
     }
   }

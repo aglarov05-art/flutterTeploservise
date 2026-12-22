@@ -8,6 +8,11 @@ import '../services/offline_billing.dart';
 import '../services/offline_cache_store.dart';
 import '../services/permission_service.dart';
 import '../utils/error_message_mapper.dart';
+import '../utils/meter_number.dart';
+
+String _formatCents(int cents) => MeterNumber.fromScaled(
+  BigInt.from(cents) * (MeterNumber.scaleFactor ~/ BigInt.from(100)),
+).format(comma: true, minFrac: 2, maxFrac: 2);
 
 Future<void> showOfflineBillingDialog(
   BuildContext context,
@@ -42,6 +47,8 @@ Future<void> showOfflineBillingDialog(
       location,
       serviceKeys,
       copyPrevious: !closing && copyPrevious,
+      closing: closing,
+      allServices: selected == null,
     );
     if (!context.mounted) return;
     final permitted = allowed();
@@ -65,12 +72,15 @@ Future<void> showOfflineBillingDialog(
               else ...[
                 const SizedBox(height: 8),
                 Text(serviceKeys.map((k) => serviceLabels[k] ?? k).join(', ')),
-                Text(
-                  'Предварительно по основным услугам — ${(preview.estimatedCents / 100).toStringAsFixed(2)} ₽',
-                ),
-                const Text(
-                  'Оценка не учитывает допуслуги и индивидуальные ставки. Окончательную сумму рассчитает сервер.',
-                ),
+                if (preview.estimatedCents case final cents?) ...[
+                  Text('Предварительно по основным услугам — ${_formatCents(cents)} ₽'),
+                  const Text(
+                    'Оценка не учитывает допуслуги и индивидуальные ставки. Окончательную сумму рассчитает сервер.',
+                  ),
+                ] else
+                  const Text(
+                    'Сумму рассчитает сервер при подключении. Для проверки показаний, нормативов и распределения по дому откройте предпросмотр онлайн.',
+                  ),
               ],
               const SizedBox(height: 12),
               Text(

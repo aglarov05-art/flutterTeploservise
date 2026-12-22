@@ -788,6 +788,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                   const SizedBox(height: 8),
                                   _buildPartialOperationHint(context, activeData!),
                                   _buildMobileReadableReceiptSheet(context, activeData),
+                                  _chargeDetails(activeData),
                                   const SizedBox(height: 10),
                                   InkWell(
                                     onTap: () => setState(() => _mobileTab = 1),
@@ -938,7 +939,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       if (d.receiptScope == 'operation' && hasPayment) {
         return s.paid >= 0.005;
       }
-      return s.debtStart.abs() >= 0.005 ||
+      return s.breakdown != null || s.debtStart.abs() >= 0.005 ||
           s.charged.abs() >= 0.005 ||
           s.recalc.abs() >= 0.005 ||
           s.paid.abs() >= 0.005 ||
@@ -1121,8 +1122,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             else
               const Divider(height: 18, color: Color(0xFFD9DEE7)),
 
+            if (isEpdStyle && svcs.any((s) => s.readings.isNotEmpty)) ...[
+              sectionBar('Раздел 2. Показания приборов учёта'),
+              for (final s in svcs)
+                if (s.readings.isNotEmpty) Text(s.readings),
+            ],
             if (isEpdStyle)
-              sectionBar('Раздел 2. Расчёт размера платы по услугам'),
+              sectionBar('Раздел 3. Расчёт размера платы по услугам'),
 
             // Услуги (адаптивно по выбранному стандарту)
             if (isCompactStyle) ...[
@@ -1272,7 +1278,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             if (d.effectivePaymentPeriodDisplay != null) ...[
               const SizedBox(height: 10),
               if (isEpdStyle)
-                sectionBar('Раздел 3. Период оплаты, аванс и справочные сведения'),
+                sectionBar('Раздел 4. Период оплаты, аванс и справочные сведения'),
               () {
                 final ppd = d.effectivePaymentPeriodDisplay!;
                 final showRows = !isCompactStyle && !isPd4Style;
@@ -1615,6 +1621,34 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     );
   }
 
+  Widget _chargeDetails(ReceiptDataModel d) {
+    final lines = _visibleServicesForPreview(d).where((s) => s.breakdown != null);
+    if (lines.isEmpty) return const SizedBox.shrink();
+    return IosGlassCard(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: ExpansionTile(
+        key: const Key('receipt_charge_details'),
+        tilePadding: EdgeInsets.zero,
+        leading: const Icon(Icons.calculate_outlined),
+        title: const Text('Как рассчитана плата'),
+        childrenPadding: const EdgeInsets.only(bottom: 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final service in lines) ...[
+            const Divider(),
+            Text(service.label, style: const TextStyle(fontWeight: FontWeight.w700)),
+            if (service.readings.isNotEmpty) Text(service.readings),
+            if (service.summary.isNotEmpty) Text(service.summary),
+            if (service.formula.isNotEmpty) SelectableText(service.formula),
+            if (service.recalc.abs() >= 0.005)
+              Text('Перерасчёт ${formatRub(service.recalc, showSign: true)}'),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildControlsColumn(BuildContext context) {
     final d = _data!;
     final accent = AppTheme.accent(context);
@@ -1625,6 +1659,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildPartialOperationHint(context, d),
+        _chargeDetails(d),
         // ── Блок оплаченных месяцев, переплаты и итогового сальдо ──
         Container(
           key: const Key('receipt_breakdown_card'),
@@ -2254,6 +2289,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
     }
     final nonZero = d.services
         .where((s) =>
+            s.breakdown != null ||
             s.debtStart.abs() >= 0.005 ||
             s.charged.abs() >= 0.005 ||
             s.recalc.abs() >= 0.005 ||
@@ -2889,9 +2925,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                           style: TextStyle(fontSize: fs - 0.7, color: Colors.black54),
                         ),
                       ),
-                    secBar('Раздел 2. Расчёт платы по услугам'),
+                    secBar('Раздел 3. Расчёт платы по услугам'),
                     _miniServicesTable(d, compact: compact, numbered: true),
-                    secBar('Раздел 3. Период оплаты и справочные сведения'),
+                    secBar('Раздел 4. Период оплаты и справочные сведения'),
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

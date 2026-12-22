@@ -3,19 +3,56 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../database/offline_identity.dart';
+import '../services/gis_pd_components.dart';
 import '../services/gis_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import 'gis_appeals_actions.dart';
+import 'gis_pd_components.dart';
 import 'ios_ui.dart';
 import 'month_year_picker_dialog.dart';
 
 typedef GisPdPeriod = ({DateTime? period, DateTime? from, DateTime? to});
+typedef GisPdSelection = ({GisPdPeriod dates, int? confirmedSession});
+
+/// Старые фильтры списка ПД не могут подтвердить настройку портала.
+Map<String, dynamic> gisPdFilters(bool confirmed, [Map<String, dynamic> filters = const {}]) {
+  const flag = 'component_totals_confirmed';
+  return {
+    for (final e in filters.entries)
+      if (e.key != flag) e.key: e.value,
+    if (confirmed) flag: true,
+  };
+}
+
+class GisComponentTotalsCheck extends StatelessWidget {
+  const GisComponentTotalsCheck({super.key, required this.value, required this.onChanged});
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => CheckboxListTile(
+    key: const ValueKey('gis_component_totals'),
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    controlAffinity: ListTileControlAffinity.leading,
+    value: value,
+    onChanged: onChanged == null ? null : (v) => onChanged!(v == true),
+    title: const Text('Подтверждаю настройку итоговой суммы для ЛС РЦ и РСО'),
+    subtitle: const Text(
+      'В ГИС ЖКХ у нашей организации включено указание итоговой суммы '
+      'для ГВС с двумя компонентами и электроэнергии с несколькими тарифными зонами. '
+      'На услугу будет одна строка с формулой без общей ставки.',
+    ),
+  );
+}
 
 final gisPreflightProvider = FutureProvider.autoDispose
-    .family<GisPreflight, GisPdPeriod>((ref, selection) {
+    .family<GisPreflight, GisPdSelection>((ref, selection) {
       ref.watch(offlineIdentityProvider);
       ref.watch(currentOrganizationProvider);
+      final session = ref.watch(tenantSessionProvider);
       final token = CancelToken();
       ref.onDispose(token.cancel);
       final changes = ref
@@ -40,9 +77,11 @@ final gisPreflightProvider = FutureProvider.autoDispose
       return ref
           .watch(gisServiceProvider)
           .preflight(
-            period: selection.period,
-            periodFrom: selection.from,
-            periodTo: selection.to,
+            components: ref.watch(gisPdComponentsProvider),
+            period: selection.dates.period,
+            periodFrom: selection.dates.from,
+            periodTo: selection.dates.to,
+            pdFilters: gisPdFilters(selection.confirmedSession == session),
             cancelToken: token,
           );
     }, retry: (_, _) => null);
@@ -58,12 +97,16 @@ class GisPreflightCard extends StatelessWidget {
     required this.onProblems,
     required this.onPickMonth,
     this.requisitesOnly = false,
+    this.componentTotalsConfirmed = false,
+    this.onComponentTotalsChanged,
   });
 
   final GisPdPeriod selection;
   final AsyncValue<GisPreflight> check;
   final bool busy;
   final bool requisitesOnly;
+  final bool componentTotalsConfirmed;
+  final ValueChanged<bool>? onComponentTotalsChanged;
   final VoidCallback onRefresh;
   final VoidCallback? onRequisites;
   final VoidCallback onProblems;
@@ -120,8 +163,13 @@ class GisPreflightCard extends StatelessWidget {
             ),
             if (check.isLoading)
               const LinearProgressIndicator()
-            else if (summary == null)
-              const Text('Не удалось проверить данные. Повторите проверку.')
+            else if (summary == null) ...[
+              Text(check.error is DioException
+                  ? gisErrorText(check.error!)
+                  : 'Не удалось проверить данные. Повторите проверку.'),
+              if (!requisitesOnly && onComponentTotalsChanged != null)
+                GisPdComponentsControl(busy: busy),
+            ]
             else ...[
               if (!summary.valid)
                 Text(
@@ -186,12 +234,22 @@ class GisPreflightCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (onComponentTotalsChanged != null)
+                  GisComponentTotalsCheck(
+                    value: componentTotalsConfirmed,
+                    onChanged: busy ? null : onComponentTotalsChanged,
+                  ),
                 Text(
                   'Готово ${summary.documents.ready} из ${summary.documents.total} · С проблемами ${summary.documents.problems}',
                 ),
                 Text(
                   'С авансом ${summary.documents.withAdvance} · С перерасчётом ${summary.documents.withRecalculation}',
                 ),
+                if (summary.documents.componentMappingProblems > 0)
+                  Text(gisComponentProblem(summary.documents.componentMappingProblems),
+                      style: TextStyle(color: orange)),
+                if (onComponentTotalsChanged != null)
+                  GisPdComponentsControl(busy: busy),
                 if (summary.documents.problems > 0) ...[
                   const SizedBox(height: 8),
                   OutlinedButton.icon(

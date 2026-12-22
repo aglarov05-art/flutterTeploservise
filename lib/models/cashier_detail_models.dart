@@ -4,6 +4,7 @@ import '../database/database.dart';
 import '../utils/api_json.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../utils/gost_qr_builder.dart';
+import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
 import 'legal_case_models.dart';
 
@@ -460,6 +461,20 @@ class CashierOperationsPage {
 
 /// Полная модель карточки платёжного документа (`GET /payment-documents/{id}/details`).
 class CashierDocumentDetails {
+  // Локальная кассовая корректировка могла изменить начисленную сумму
+  // после последней синхронизации, не изменяя серверный снимок формулы.
+  Map<String, dynamic>? receiptBreakdown(CashierServiceRow row) {
+    final snapshots = raw['charge_breakdown'];
+    if (snapshots is! Map) return null;
+    final line = snapshots[row.key];
+    if (line is! Map) return null;
+    final saved = MeterNumber.tryParse(line['amount']?.toString());
+    if (saved == null || saved != MeterNumber.tryParse(row.charged.toString())) {
+      return null;
+    }
+    return Map<String, dynamic>.from(line);
+  }
+
   final int id;
   final int? accountId;
   final String? accountNumber;
@@ -1736,6 +1751,11 @@ class BalanceAfterPayment {
 class ReceiptServiceLine {
   final String key;
   final String label;
+  final Map<String, dynamic>? breakdown;
+
+  String get summary => breakdown?['summary']?.toString() ?? '';
+  String get formula => breakdown?['formula']?.toString() ?? '';
+  String get readings => breakdown?['reading_summary']?.toString() ?? '';
   final double debtStart;
   final double charged;
   final double recalc;
@@ -1745,6 +1765,7 @@ class ReceiptServiceLine {
   const ReceiptServiceLine({
     required this.key,
     required this.label,
+    this.breakdown,
     this.debtStart = 0.0,
     required this.charged,
     this.recalc = 0.0,
@@ -1754,6 +1775,9 @@ class ReceiptServiceLine {
 
   factory ReceiptServiceLine.fromJson(Map<String, dynamic> j) =>
       ReceiptServiceLine(
+        breakdown: j['breakdown'] is Map
+            ? Map<String, dynamic>.from(j['breakdown'] as Map)
+            : null,
         key: (j['key'] ?? '').toString(),
         label: (j['label'] ?? j['key'] ?? '').toString(),
         debtStart: _toDouble(j['debt_start']),
@@ -1977,6 +2001,9 @@ class ReceiptDataModel {
     Map<String, dynamic> j, {
     bool isOfflinePending = false,
   }) {
+    // В batch-data итоги лежат в totals. У чека по операции приоритет
+    // имеют его собственные суммы, даже если операция нулевая.
+    final totals = j['totals'] is Map ? j['totals'] as Map : const {};
     final orgRaw = j['org'] is Map
         ? Map<String, dynamic>.from(j['org'] as Map)
         : const <String, dynamic>{};
@@ -2015,13 +2042,13 @@ class ReceiptDataModel {
           .whereType<Map>()
           .map((e) => ReceiptServiceLine.fromJson(Map<String, dynamic>.from(e)))
           .toList(),
-      totalDebtStart: _toDouble(j['total_debt_start']),
-      totalPaid: _toDouble(j['total_paid']),
+      totalDebtStart: _toDouble(j['total_debt_start'] ?? totals['debt_start']),
+      totalPaid: _toDouble(j['total_paid'] ?? totals['paid']),
       documentTotalPaid: j['document_total_paid'] != null
           ? _toDouble(j['document_total_paid'])
           : null,
-      totalCharged: _toDouble(j['total_charged']),
-      totalRecalc: _toDouble(j['total_recalc']),
+      totalCharged: _toDouble(j['total_charged'] ?? totals['charged']),
+      totalRecalc: _toDouble(j['total_recalc'] ?? totals['recalc']),
       totalDebt: _toDouble(j['total_debt']),
       overpayment: _toDouble(j['overpayment']),
       penaltiesTotal: _toDouble(j['penalties_total']),
@@ -2139,7 +2166,8 @@ class ReceiptDataModel {
 
     final lines = <ReceiptServiceLine>[
       for (final s in details.services)
-        if (s.debtStart.abs() > 0.004 ||
+        if (details.receiptBreakdown(s) != null ||
+            s.debtStart.abs() > 0.004 ||
             s.charged.abs() > 0.004 ||
             s.recalc.abs() > 0.004 ||
             s.paid.abs() > 0.004 ||
@@ -2147,6 +2175,7 @@ class ReceiptDataModel {
           ReceiptServiceLine(
             key: s.key,
             label: s.label,
+            breakdown: details.receiptBreakdown(s),
             debtStart: s.debtStart,
             charged: s.charged,
             recalc: s.recalc,

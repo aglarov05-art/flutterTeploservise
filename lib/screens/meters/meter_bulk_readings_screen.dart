@@ -17,8 +17,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
+import '../../providers/connectivity_provider.dart';
 import '../../providers/meter_providers.dart';
 import '../../services/meter_service.dart';
+import '../../services/resource_billing_service.dart';
+import '../charge_preview_screen.dart';
 import '../../services/permission_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/realtime_screen_mixin.dart';
@@ -29,17 +32,20 @@ import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
 import '../../widgets/month_year_picker_dialog.dart';
+import '../../widgets/skipped_charges_report.dart';
 
 class MeterBulkReadingsScreen extends ConsumerStatefulWidget {
   final int? initialLocationId;
   final DateTime? initialPeriod;
   final String initialScope;
+  final bool fromChargePreview;
 
   const MeterBulkReadingsScreen({
     super.key,
     this.initialLocationId,
     this.initialPeriod,
     this.initialScope = 'ipu',
+    this.fromChargePreview = false,
   });
 
   @override
@@ -804,6 +810,32 @@ class _MeterBulkReadingsScreenState
     }
   }
 
+  Future<void> _previewHouse() async {
+    final sheet = _sheet;
+    if (sheet == null || sheet.locationId != _locationId || sheet.locationId <= 0 ||
+        !_canSave || _dirtyCount > 0 || ref.read(isOfflineProvider)) {
+      return;
+    }
+    final result = await Navigator.of(context).push<BillingRow>(MaterialPageRoute(
+      builder: (_) => ChargePreviewScreen(
+        scope: sheet.locationName ?? 'Дом №${sheet.locationId}',
+        selection: {
+          ...billingSelection(month: _period, locationId: sheet.locationId),
+          'resource_only': true,
+        },
+      ),
+    ));
+    if (mounted && result != null) {
+      if (result['ready_only'] == true && (result['skipped_count'] ?? 0) > 0) {
+        await showSkippedCharges(context, result);
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ресурсные начисления дома обновлены')),
+      );
+    }
+  }
+
   Future<void> _confirmExit() async {
     if (_saving) return;
     final canEdit = ref.read(permissionStateProvider).hasPermission(PermissionKey.meterReadings);
@@ -872,6 +904,13 @@ class _MeterBulkReadingsScreenState
               ? _buildKeyboardControls()
               : Text(compactBar ? 'Ведомость' : 'Ведомость показаний'),
           actions: [
+            if (!showKeyboardControls && !widget.fromChargePreview &&
+                perms.hasPermission(PermissionKey.accountCreate) && !ref.watch(isOfflineProvider))
+              IconButton(
+                tooltip: dirty > 0 ? 'Сначала сохраните показания' : 'Расчёт ресурсов по дому',
+                onPressed: dirty == 0 && _canSave ? _previewHouse : null,
+                icon: const Icon(Icons.calculate_outlined),
+              ),
             if (!showKeyboardControls)
               const MeterHelpButton(initialSection: MeterHelpSection.readings),
             if (canReadings)

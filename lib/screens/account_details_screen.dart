@@ -19,6 +19,7 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/private_document_viewer.dart';
 import 'account_dossier_360_screen.dart';
+import 'resource_rules_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
 import 'resident_dossier_screen.dart';
@@ -308,6 +309,21 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
                       child: ListView(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
                         children: [
+                          if (perms.hasPermission(PermissionKey.accountRead))
+                            IosGlassCard(
+                              margin: const EdgeInsets.only(bottom: 14),
+                              child: IosNavTile(
+                                icon: Icons.calculate_outlined,
+                                iconColor: AppTheme.accent(context),
+                                title: 'Режимы и расчёт начислений',
+                                subtitle: 'Формулы последнего документа и правила по услугам',
+                                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                                  builder: (_) => ResourceRulesScreen(
+                                    accountId: widget.accountId, accountTitle: widget.accountTitle,
+                                  ),
+                                )),
+                              ),
+                            ),
                           if (canDossier || canLegal || canAnnouncement)
                             IosGlassCard(
                               margin: const EdgeInsets.only(bottom: 14),

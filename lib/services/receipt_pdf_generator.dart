@@ -5,6 +5,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../models/cashier_detail_models.dart';
+import '../utils/meter_number.dart';
 import '../utils/money_format.dart';
 import '../utils/pdf_qr.dart';
 import 'print_service.dart';
@@ -148,7 +149,9 @@ class ReceiptPdfGenerator {
               child: pw.SizedBox(
                 width: w - 8,
                 height: h - 8,
-                child: pw.FittedBox(
+                child: style == ReceiptDisplayStyle.epd43 && size >= 4
+                    ? _epd43Sector(receipts[offset + i], w - 8, h - 8)
+                    : pw.FittedBox(
                   fit: pw.BoxFit.scaleDown,
                   child: pw.SizedBox(
                     width: (w - 8).clamp(270.0, 550.0),
@@ -648,9 +651,16 @@ class ReceiptPdfGenerator {
             pw.SizedBox(height: 3),
             isKktStyle ? _dashedHorizontal(widthMm * 2.2) : _thermalRule(),
             pw.SizedBox(height: 2.5),
+            for (final service in svcs)
+              if (service.summary.isNotEmpty)
+                pw.Text(
+                  '${service.label} · ${service.summary}'
+                  '${service.readings.isEmpty ? '' : '\n${service.readings.replaceAll('→', '->')}'}',
+                  style: pw.TextStyle(fontSize: fs - 0.6),
+                ),
             if (isEpdStyle) ...[
               pw.Text(
-                'РАЗДЕЛ 2. РАСЧЁТ ПЛАТЫ ПО УСЛУГАМ',
+                'РАЗДЕЛ 3. РАСЧЁТ ПЛАТЫ ПО УСЛУГАМ',
                 style: pw.TextStyle(
                   fontSize: fs - 0.6,
                   fontWeight: pw.FontWeight.bold,
@@ -787,7 +797,7 @@ class ReceiptPdfGenerator {
               pw.SizedBox(height: 4),
               if (isEpdStyle) ...[
                 pw.Text(
-                  'РАЗДЕЛ 3. ПЕРИОД ОПЛАТЫ И СПРАВКА',
+                  'РАЗДЕЛ 4. ПЕРИОД ОПЛАТЫ И СПРАВКА',
                   style: pw.TextStyle(
                     fontSize: fs - 0.6,
                     fontWeight: pw.FontWeight.bold,
@@ -925,6 +935,38 @@ class ReceiptPdfGenerator {
 
   // ─────────────────────────── Листовые шаблоны A4 ───────────────────────────
 
+  // Даже длинный список приборов ограничен размерами сектора A4.
+  static pw.Widget _chargeInfo(
+    List<ReceiptServiceLine> services,
+    double fs, {
+    bool readings = true,
+    bool rates = true,
+    bool formulas = false,
+  }) {
+    final lines = [
+      for (final service in services) ...[
+        if (formulas && service.formula.isNotEmpty)
+          _printFormula(service)
+        else if (rates && service.summary.isNotEmpty)
+          '${service.label} · ${service.summary}',
+        if (readings && service.readings.isNotEmpty)
+          '${rates ? '' : '${service.label} · '}${service.readings}',
+      ],
+    ];
+    if (lines.isEmpty) return pw.SizedBox();
+    return pw.ConstrainedBox(
+      constraints: pw.BoxConstraints(maxHeight: fs * (formulas ? 18 : 6)),
+      child: pw.FittedBox(
+        alignment: pw.Alignment.centerLeft,
+        fit: pw.BoxFit.scaleDown,
+        child: pw.Text(
+          lines.join('\n').replaceAll('→', '->'),
+          style: pw.TextStyle(fontSize: fs - 0.4, color: _ink),
+        ),
+      ),
+    );
+  }
+
   static List<ReceiptServiceLine> _visibleServices(ReceiptDataModel data) {
     if (data.receiptScope == 'operation') {
       final paidOnes = data.services.where((s) => s.paid >= 0.005).toList();
@@ -932,6 +974,7 @@ class ReceiptPdfGenerator {
     }
     final nonZero = data.services
         .where((s) =>
+            s.breakdown != null ||
             s.debtStart.abs() >= 0.005 ||
             s.charged.abs() >= 0.005 ||
             s.recalc.abs() >= 0.005 ||
@@ -943,9 +986,9 @@ class ReceiptPdfGenerator {
 
   static String _bankFooterLine(Map<String, String> org) {
     final parts = <String>[];
-    final bank = (org['bank_name'] ?? '').trim();
+    final bank = (org['bank_name'] ?? org['bank'] ?? '').trim();
     final bik = (org['bik'] ?? '').trim();
-    final acc = (org['account_number'] ?? '').trim();
+    final acc = (org['account_number'] ?? org['account'] ?? '').trim();
     final corr = (org['corr_account'] ?? '').trim();
     if (bank.isNotEmpty) parts.add('Банк: $bank');
     if (bik.isNotEmpty) parts.add('БИК $bik');
@@ -1170,6 +1213,7 @@ class ReceiptPdfGenerator {
           pw.SizedBox(height: compact ? 3.5 : 5.5),
 
           // ── 3. Таблица услуг ──
+          _chargeInfo(svcs, fs),
           if (svcs.isNotEmpty) ...[
             pw.Table(
               border: pw.TableBorder.all(color: _tableBorder, width: 0.7),
@@ -1591,6 +1635,7 @@ class ReceiptPdfGenerator {
           pw.SizedBox(height: compact ? 3.5 : 5.5),
 
           // Сводка сальдо в одну полосу (без громоздкой таблицы)
+          _chargeInfo(svcs, fs),
           pw.Container(
             padding: pw.EdgeInsets.symmetric(
               horizontal: compact ? 4 : 6,
@@ -1710,6 +1755,149 @@ class ReceiptPdfGenerator {
   }
 
   // ─────────────────── Стандарт 3: ЕПД (Приказ Минстроя РФ № 43/пр) ───────────────────
+
+  static String _printFormula(ReceiptServiceLine s) {
+    final method = s.summary.split(' · ').first;
+    // В формуле разделённого помещения исходные кубометры общие, а в
+    // многозонной формуле нет общего кВт·ч. Выводим также объём самого ЛС.
+    final snapshot = s.breakdown;
+    final zones = snapshot?['zones'];
+    final volume = MeterNumber.tryParse(snapshot?['volume']?.toString());
+    final showVolume = snapshot?['total_weight'] != null ||
+        (zones is List && zones.length > 1);
+    return [
+      s.label,
+      if (method.isNotEmpty) method,
+      if (showVolume && volume != null)
+        'На ЛС ${volume.toDisplayString()} ${snapshot?['unit'] ?? ''}',
+      s.formula,
+    ]
+        .join(' · ')
+        .replaceAll('→', '->');
+  }
+
+  /// На 4/6/8 секторах резервируем место под QR до раскладки таблицы.
+  /// Длинная формула или новый вид услуги уменьшают свой блок, но не
+  /// вытесняют платёжный код и не заходят на соседнюю квитанцию.
+  static pw.Widget _epd43Sector(ReceiptDataModel data, double w, double h) {
+    final small = h < 240;
+    final fs = small ? 5.2 : 6.1;
+    final services = _visibleServices(data);
+    final width = w - 8;
+    final topHeight = small ? 116.0 : (h * 0.47).clamp(128.0, 170.0);
+    final qrWidth = small || w < 220 ? 77.0 : 90.0;
+    final tableWidth = width - qrWidth - 4;
+    final hasRecalc = services.any((s) => s.recalc.abs() >= 0.005);
+    final closing = data.overpayment > 0 ? -data.overpayment : data.totalDebt;
+    final balance = closing < 0
+        ? 'Аванс ${formatRub(data.overpayment)}'
+        : 'К оплате ${formatRub(data.totalDebt)}';
+
+    pw.Widget fitted(double width, double height, List<pw.Widget> contents) =>
+        pw.SizedBox(
+          width: width,
+          height: height,
+          // У старых офлайн-документов нет расшифровки. Пустая колонка
+          // имеет нулевую высоту и при масштабировании даёт 0/0 в PDF.
+          child: contents.isEmpty ? null : pw.FittedBox(
+            alignment: pw.Alignment.topLeft,
+            fit: pw.BoxFit.scaleDown,
+            child: pw.SizedBox(
+              width: width,
+              child: pw.Column(
+                mainAxisSize: pw.MainAxisSize.min,
+                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                children: contents,
+              ),
+            ),
+          ),
+        );
+    pw.Widget text(String value, {bool bold = false}) => pw.Text(
+          value,
+          style: pw.TextStyle(
+            fontSize: bold ? fs + 0.5 : fs - 0.4,
+            color: bold ? _accentBlue : _ink,
+            fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
+          ),
+        );
+    pw.TableRow row(List<String> cells, {bool bold = false}) => pw.TableRow(
+          decoration: bold ? const pw.BoxDecoration(color: _tintHeader) : null,
+          children: [
+            for (final (i, cell) in cells.indexed)
+              pw.SizedBox(
+                height: fs + (small ? 2 : 3.5),
+                child: _cell(cell, fs, fitSingleLine: true, bold: bold, padH: 1,
+                    padV: small ? 0.55 : 1,
+                    align: i == 0 ? pw.TextAlign.left : pw.TextAlign.right),
+              ),
+          ],
+        );
+
+    final details = <String>[
+      for (final s in services)
+        if (s.formula.isNotEmpty)
+          _printFormula(s)
+        else if (s.summary.isNotEmpty)
+          '${s.label} · ${s.summary}',
+    ];
+    final bank = _bankFooterLine(data.org);
+    return pw.Container(
+      padding: const pw.EdgeInsets.all(3),
+      decoration: pw.BoxDecoration(border: pw.Border.all(width: 0.5, color: _ink)),
+      child: pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.start,
+        children: [
+          pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+            fitted(tableWidth, topHeight, [
+              text('ЕПД · ${data.periodLabel} · ЛС ${data.accountNumber ?? '—'} · Локальная копия', bold: true),
+              text('${data.fio ?? ''} · ${data.address ?? ''}'
+                  '${data.area == null ? '' : ' · ${data.area} м²'}'),
+              text('${data.org['name'] ?? ''} · ИНН ${data.org['inn'] ?? '—'}'),
+              if (bank.isNotEmpty) text(bank),
+              if (data.isOfflinePending) _offlineStampPdf(fs),
+              pw.SizedBox(height: 1),
+              pw.Table(
+                border: pw.TableBorder.all(color: _tableBorder, width: 0.35),
+                defaultColumnWidth: const pw.FlexColumnWidth(1),
+                columnWidths: const {0: pw.FlexColumnWidth(1.7)},
+                children: [
+                  row(['Услуга', 'На начало', 'Начисл.', if (hasRecalc) 'Перерасч.', 'Оплата', 'Итого'], bold: true),
+                  for (final s in services)
+                    row([
+                      s.label, formatMoneyNumber(s.debtStart), formatMoneyNumber(s.charged),
+                      if (hasRecalc) formatMoneyNumber(s.recalc, showSign: true),
+                      formatMoneyNumber(s.paid), formatMoneyNumber(s.debtEnd),
+                    ]),
+                  row([
+                    'ИТОГО', formatMoneyNumber(data.totalDebtStart), formatMoneyNumber(data.totalCharged),
+                    if (hasRecalc) formatMoneyNumber(data.totalRecalc, showSign: true),
+                    formatMoneyNumber(data.totalPaid), formatMoneyNumber(closing),
+                  ], bold: true),
+                ],
+              ),
+              text(balance, bold: true),
+            ]),
+            pw.SizedBox(width: 4),
+            fitted(qrWidth, topHeight, [
+              if (data.totalDebt >= 0.005)
+                _qrSection(data, small ? 62 : qrWidth - 15, fs - 0.3)
+              else
+                text('Задолженности нет', bold: true),
+              if (data.effectiveInfoQrs.isNotEmpty)
+                _infoQrStripPdf(data, qrSize: small ? 20 : 23, fs: 4.4),
+            ]),
+          ]),
+          fitted(width, h - topHeight - 8, [
+            if (details.isNotEmpty) text(details.join('\n')),
+            if (!small)
+              for (final s in services)
+                if (s.readings.isNotEmpty)
+                  text('${s.label} · ${s.readings.replaceAll('→', '->')}'),
+          ]),
+        ],
+      ),
+    );
+  }
 
   static pw.Widget _epd43ReceiptBlock(
     ReceiptDataModel data, {
@@ -1920,8 +2108,12 @@ class ReceiptPdfGenerator {
           ),
           pw.SizedBox(height: compact ? 2.5 : 4.5),
 
-          // Раздел 2. Расчёт размера платы
-          sectionHeader('Раздел 2. Расчёт размера платы за содержание и коммунальные услуги'),
+          if (svcs.any((s) => s.readings.isNotEmpty)) ...[
+            sectionHeader('Раздел 2. Показания приборов учёта'),
+            _chargeInfo(svcs, fs, rates: false),
+          ],
+          sectionHeader('Раздел 3. Расчёт размера платы за содержание и коммунальные услуги'),
+          _chargeInfo(svcs, fs, readings: false, formulas: fullPage),
           if (svcs.isNotEmpty)
             pw.Table(
               border: pw.TableBorder.all(color: _tableBorder, width: 0.7),
@@ -1966,7 +2158,7 @@ class ReceiptPdfGenerator {
                   decoration: const pw.BoxDecoration(color: _tintHeader),
                   children: [
                     _cell('', tableFs, padH: padH, padV: padV),
-                    _cell('ИТОГО ПО РАЗДЕЛУ 2', tableFs, bold: true, padH: padH, padV: padV),
+                    _cell('ИТОГО ПО РАЗДЕЛУ 3', tableFs, bold: true, padH: padH, padV: padV),
                     _cell(formatMoneyNumber(sumStart), tableFs, bold: true, align: pw.TextAlign.right, padH: padH, padV: padV),
                     _cell(formatMoneyNumber(sumCharged), tableFs, bold: true, align: pw.TextAlign.right, padH: padH, padV: padV),
                     if (hasRecalc)
@@ -1988,8 +2180,7 @@ class ReceiptPdfGenerator {
             ),
           pw.SizedBox(height: compact ? 2.5 : 4.5),
 
-          // Раздел 3. Сведения о периоде оплаты, авансе и задолженности
-          sectionHeader('Раздел 3. Период оплаты, аванс и справочные сведения'),
+          sectionHeader('Раздел 4. Период оплаты, аванс и справочные сведения'),
           pw.SizedBox(height: compact ? 2 : 3.5),
           pw.Expanded(
             child: pw.Row(
@@ -2398,6 +2589,7 @@ class ReceiptPdfGenerator {
                               ],
                               if (svcs.isNotEmpty) ...[
                                 pw.SizedBox(height: compact ? 2 : 3),
+                                _chargeInfo(svcs, fs),
                                 pw.Text(
                                   'Услуги: ${svcs.map((s) => '${s.label} — ${formatMoneyNumber(s.paid >= 0.005 ? s.paid : s.debtEnd)} ₽').join('; ')}',
                                   style: pw.TextStyle(fontSize: fs - 0.7, color: _muted),

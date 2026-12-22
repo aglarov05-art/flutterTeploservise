@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../services/base_api_service.dart';
+import '../services/resource_billing_service.dart';
+import '../services/tenant_service.dart';
+import 'charge_preview_screen.dart';
 import '../providers/connectivity_provider.dart';
 import 'offline_billing_dialog.dart';
 import '../utils/app_theme.dart';
@@ -15,7 +19,13 @@ import '../widgets/house_selection_dialog.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import '../widgets/skipped_charges_report.dart';
 import '../utils/directory_search.dart';
+
+// После закрытия предпросмотра не удерживаем в памяти формулы всех ЛС.
+typedef _PreviewSummary = ({
+  String scope, String readinessText, int session, BillingRow? command,
+});
 
 /// Экран массового начисления — аналог nachtm.prg / NACHIK.PRG из FoxPro.
 /// Позволяет выбрать период, дом и услуги, запустить массовое начисление
@@ -75,14 +85,65 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     return null;
   }
 
-  static const Map<String, String> serviceLabels = {
-    'heating': 'Отопление',
-    'hot_water': 'Горячая вода',
-    'maintenance': 'Техобслуживание',
-    'waste': 'ТБО',
-    'odn_electricity': 'ОДН Электричество',
-    'odn_water': 'ОДН Вода',
-  };
+  Map<String, String> serviceLabels = basicBillingServices;
+  _PreviewSummary? _preview;
+  String? _readingsChangedFor;
+  int _catalogRequest = 0;
+
+  BillingRow get _selection => billingSelection(
+        month: _selectedDate, locationId: _selectedLocationId,
+        services: _selectAll ? null : _selectedServices,
+        copyPrevious: _copyPrevious,
+      );
+
+  _PreviewSummary? get _currentPreview =>
+      _preview?.scope == jsonEncode(_selection)
+          ? _preview : null;
+
+  Future<void> _loadServiceLabels() async {
+    final request = ++_catalogRequest;
+    final session = TenantService.sessionGeneration;
+    try {
+      final extra = await ResourceBillingService(ref.read(dioProvider)).extraServices();
+      if (!mounted || request != _catalogRequest || session != TenantService.sessionGeneration) return;
+      setState(() {
+        serviceLabels = {...basicBillingServices, ...extra};
+        _selectedServices.removeWhere((s) => !serviceLabels.containsKey(s));
+      });
+    } catch (_) {
+      // Список встроенных услуг доступен и без справочника доп. услуг.
+    }
+  }
+
+  Future<void> _openPreview() async {
+    final selection = _selection;
+    final result = await Navigator.of(context).push<BillingRow>(MaterialPageRoute(
+      builder: (_) => ChargePreviewScreen(
+        scope: _selectedLocationName,
+        selection: selection,
+        onLoaded: (preview) {
+          if (mounted && !preview.readyOnly) {
+            setState(() {
+              _preview = (
+                scope: jsonEncode(preview.selection),
+                readinessText: preview.readinessText,
+                session: preview.session,
+                command: preview.canApply ? preview.toCommand() : null,
+              );
+              _readingsChangedFor = null;
+            });
+          }
+        },
+      ),
+    ));
+    if (result == null || !mounted) return;
+    setState(() {
+      _result = result;
+      _error = null;
+      _preview = null;
+    });
+    await _loadRecentPeriods();
+  }
 
   static const Map<String, IconData> serviceIcons = {
     'heating': Icons.whatshot_rounded,
@@ -106,6 +167,18 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   void initState() {
     super.initState();
     _loadRecentPeriods();
+    _loadServiceLabels();
+    subscribeRealtime(
+      const {'meter', 'meter_value'},
+      readsFromServer: true,
+      where: (e) {
+        final period = e.entityData?['period'] ?? e.changes?['period'];
+        return (_selectedLocationId == null || e.locationId == null ||
+                e.locationId == _selectedLocationId) &&
+            (period == null || period.toString().startsWith(billingDate(_selectedDate).substring(0, 7)));
+      },
+      onEvents: (_) => setState(() => _readingsChangedFor = jsonEncode(_selection)),
+    );
     subscribeRealtime(
       const {
         'tariff',
@@ -117,7 +190,12 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         'subsidy',
       },
       readsFromServer: true,
-      onEvents: (_) => _loadRecentPeriods(silent: true),
+      onEvents: (events) {
+        if (events.any((e) => e.entityType == 'extra_service' || e.isSystemReload)) {
+          _loadServiceLabels();
+        }
+        _loadRecentPeriods(silent: true);
+      },
     );
   }
 
@@ -215,7 +293,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
   }
 
   Future<void> _runMassCharge() async {
-    final services = _selectAll ? null : _selectedServices.toList();
+    final selection = _selection;
+    final session = TenantService.sessionGeneration;
 
     if (!_selectAll && _selectedServices.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -228,6 +307,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     }
 
     if (ref.read(isOfflineProvider)) return _planOffline(closing: false);
+    final preview = _currentPreview;
+    if (preview != null && (preview.command == null || preview.session != session) ||
+        _readingsChangedFor == jsonEncode(selection)) {
+      return _openPreview();
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -269,10 +353,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               ctx,
               AppTheme.orange(ctx),
               _copyPrevious
-                  ? 'Начисление скопирует суммы из предыдущего периода. '
-                      'Долг увеличится на сумму начислений.'
-                  : 'Начисление добавит суммы к существующим документам. '
-                      'Убедитесь, что тарифы настроены корректно.',
+                  ? 'Копирование доступно для услуг с плоской ставкой. '
+                      'Расход ресурсов за текущий месяц нужно рассчитать отдельно.'
+                  : 'Суммы выбранных услуг будут заменены в документах этого периода. '
+                      'Убедитесь, что тарифы и показания проверены.',
             ),
           ],
         ),
@@ -296,26 +380,16 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     });
 
     try {
-      final dio = ref.read(dioProvider);
-      final body = <String, dynamic>{
-        'period_date': _selectedDate.toIso8601String().substring(0, 10),
-      };
-      if (_selectedLocationId != null) {
-        body['location_id'] = _selectedLocationId;
+      if (session != TenantService.sessionGeneration || jsonEncode(selection) != jsonEncode(_selection)) {
+        throw const FormatException();
       }
-      if (services != null) body['services'] = services;
-      if (_copyPrevious) body['copy_previous'] = true;
-
-      final resp = await dio.post(
-        '/tariffs/mass-charge',
-        data: body,
-        options: Options(
-          sendTimeout: const Duration(seconds: 180),
-          receiveTimeout: const Duration(seconds: 180),
-        ),
-      );
-      if (resp.statusCode == 200 && mounted) {
-        setState(() => _result = resp.data as Map<String, dynamic>);
+      final result = await ResourceBillingService(ref.read(dioProvider))
+          .apply(preview?.command ?? selection);
+      if (mounted) {
+        setState(() {
+          _result = result;
+          _preview = null;
+        });
         _loadRecentPeriods();
       }
     } catch (e) {
@@ -1078,6 +1152,33 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   final indigo = AppTheme.systemIndigo;
 
                   return <Widget>[
+                    if (!offline) ...[
+                      IosGlassCard(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text('Готовность приборов учёта',
+                                style: TextStyle(fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(_readingsChangedFor == jsonEncode(_selection)
+                                ? (_currentPreview != null || docsCount > 0
+                                    ? 'Показания изменились после расчёта. Обновите предпросмотр.'
+                                    : 'Данные приборов обновлены. Проверьте расчёт.')
+                                : _currentPreview?.readinessText ??
+                                    'Проверьте заполнение ИПУ и ОДПУ до записи в документы.'),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: busy || (!_selectAll && _selectedServices.isEmpty)
+                                  ? null : _openPreview,
+                              icon: const Icon(Icons.preview_outlined),
+                              label: const Text('Предпросмотр расчёта'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
                     SizedBox(
                       width: double.infinity,
                       height: 52,
@@ -1340,11 +1441,17 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
             borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius),
             onTap: _isDeletingPeriods ? null : _selectLocation,
             child: InputDecorator(
-              decoration: const InputDecoration(
+              decoration: InputDecoration(
                 labelText: 'Дом',
                 isDense: true,
-                prefixIcon: Icon(Icons.home_outlined, size: 20),
-                suffixIcon: Icon(Icons.chevron_right_rounded, size: 20),
+                prefixIcon: const Icon(Icons.home_outlined, size: 20),
+                suffixIcon: IconButton(
+                  tooltip: 'Найти адрес в том числе без котельной',
+                  onPressed: _isDeletingPeriods ? null : () => showPagedHouseFilter(
+                    context, selectedId: _selectedLocationId, onSelect: _changeHouse,
+                  ),
+                  icon: const Icon(Icons.travel_explore_outlined, size: 20),
+                ),
               ),
               child: Text(
                 _selectedLocationName,
@@ -1374,8 +1481,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               ),
               subtitle: Text(
                 _copyPrevious
-                    ? 'Суммы копируются из предыдущего периода'
-                    : 'Расчёт по текущим тарифам и площади',
+                    ? 'Копирование только услуг с плоской ставкой'
+                    : 'Показания, нормативы и действующие тарифы',
                 style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(140)),
               ),
               secondary: IosSquircleIcon(
@@ -1460,7 +1567,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     final green = AppTheme.green(context);
     final result = _result!;
     final details = (result['details'] as Map<String, dynamic>?) ?? {};
-    final totalCharged = (result['total_charged'] as num?)?.toDouble() ?? 0;
+    final totalCharged = result['total_exact'] ?? result['total_charged'] ?? 0;
     final chargesMade = result['charges_made'] as int? ?? 0;
     final docsProcessed = result['docs_processed'] as int? ?? 0;
 
@@ -1483,7 +1590,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Начисление завершено',
+                      result['ready_only'] == true ? 'Готовые ЛС проведены' : 'Начисление завершено',
                       style: TextStyle(
                         fontSize: 15.5,
                         fontWeight: FontWeight.w700,
@@ -1498,16 +1605,23 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                   ],
                 ),
               ),
-              Text(
-                '${totalCharged.toStringAsFixed(2)} ₽',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: green,
+              Flexible(child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  billingNumber(totalCharged, money: true),
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: green,
+                  ),
                 ),
-              ),
+              )),
             ],
           ),
+          SkippedChargesReport(result),
+          if (result['recalc_exact'] != null)
+            Text('Перерасчёт ${billingNumber(result['recalc_exact'], money: true)}'
+                '${result['payable_exact'] != null ? ' · Итого ${billingNumber(result['payable_exact'], money: true)}' : ''}'),
           if (details.isNotEmpty) ...[
             Divider(
               height: 22,
@@ -1545,7 +1659,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                     ),
                     const SizedBox(width: 12),
                     Text(
-                      '${(data['total'] as num).toStringAsFixed(2)} ₽',
+                      billingNumber(data['total_exact'] ?? data['total'], money: true),
                       style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,

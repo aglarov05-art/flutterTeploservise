@@ -1404,7 +1404,7 @@ class _ReceiptGenerationScreenState
                                     padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
                                     color: const Color(0xFFEEF4FB),
                                     child: Text(
-                                      'ЕПД · Минстрой РФ № 43/пр (разделы 1–2)',
+                                      'ЕПД · Минстрой РФ № 43/пр',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
@@ -1414,29 +1414,38 @@ class _ReceiptGenerationScreenState
                                       ),
                                     ),
                                   ),
-                                  for (final s in svcs.take(micro ? 2 : (compact ? 4 : 7)))
-                                    Text(
-                                      '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: fs - 0.6),
-                                    ),
-                                ] else if (_selectedTemplate == 'compact') ...[
+                                ] else if (_selectedTemplate == 'compact' &&
+                                    !svcs.any((s) => s['breakdown'] is Map)) ...[
                                   Text(
                                     'Сводка сальдо (без таблицы услуг)',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(fontSize: fs - 0.6, color: Colors.black54),
                                   ),
-                                ] else ...[
-                                  for (final s in svcs.take(micro ? 3 : (compact ? 5 : 8)))
+                                ],
+                                for (final s in svcs)
+                                  if (s['breakdown'] case final Map breakdown)
+                                    Tooltip(
+                                      message: [
+                                        breakdown['formula'],
+                                        breakdown['reading_summary'],
+                                      ].whereType<String>().join('\n').trim(),
+                                      child: Text(
+                                        '${s['label']} · начислено ${breakdown['amount'].toString().replaceAll('.', ',')} ₽'
+                                        ' · ${breakdown['summary']}'
+                                        '${(breakdown['reading_summary'] ?? '').isEmpty ? '' : '\n${breakdown['reading_summary']}'}',
+                                        maxLines: micro ? 2 : 4,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(fontSize: fs - 0.6),
+                                      ),
+                                    )
+                                  else if (_selectedTemplate == 'standard' || _selectedTemplate == 'epd43')
                                     Text(
                                       '${s['label']}: ${formatMoneyNumber((s['debt_end'] as num?) ?? 0)}',
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: fs - 0.6),
                                     ),
-                                ],
                               ],
                             ),
                           ),

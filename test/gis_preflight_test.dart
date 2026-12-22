@@ -87,6 +87,53 @@ class _Requests {
 }
 
 void main() {
+  test('Настройка итоговой суммы не наследуется от фильтров списка', () {
+    expect(gisPdFilters(false, {'component_totals_confirmed': true, 'location_id': 3}), {'location_id': 3});
+  });
+
+  testWidgets('Подтверждение РЦ и РСО действует на проверку ПД и оба файла', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final log = _Requests()..valid = true;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        permissionStateProvider.overrideWith(_Rights.new),
+        gisServiceProvider.overrideWithValue(log.service),
+        gisTemplatesProvider.overrideWith((_) async => [
+          const GisTemplateInfo(kind: 'pd', title: 'ПД', available: true),
+        ]),
+      ],
+      child: const MaterialApp(home: GisScreen()),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gis_tab_billingPd')));
+    await tester.pumpAndSettle();
+    final check = find.byKey(const ValueKey('gis_component_totals'));
+    expect(tester.widget<CheckboxListTile>(check).value, isFalse);
+    expect(log.calls.single.queryParameters, isEmpty);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<CheckboxListTile>(check).value, isTrue);
+    await tester.tap(find.text('Скачать список проблем'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Выгрузить'));
+    await tester.pumpAndSettle();
+    expect(log.calls.skip(1).map((r) => r.path), [
+      '/gis/preflight',
+      '/gis/export/payment-documents/problems',
+      '/gis/export/payment-documents',
+      '/gis/preflight', // После 422 проверка автоматически обновляется.
+    ]);
+    for (final request in log.calls.skip(1)) {
+      expect(request.queryParameters, {'component_totals_confirmed': true});
+    }
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(log.calls.last.path, '/gis/preflight');
+    expect(log.calls.last.queryParameters, isEmpty);
+  });
+
   test('Пустой файл и отсутствие сводки не считаются готовой выгрузкой', () {
     GisExportResult result(int count, {bool known = true, int warnings = 0}) =>
         GisExportResult(

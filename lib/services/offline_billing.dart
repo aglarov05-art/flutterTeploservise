@@ -3,7 +3,7 @@ import 'package:drift/drift.dart' show Variable;
 
 import '../models/permission_key.dart';
 import '../repositories/offline_outbox_repository.dart';
-import '../utils/tariff_rates.dart';
+import '../utils/meter_number.dart';
 import 'offline_cache_store.dart';
 
 typedef _Row = Map<String, dynamic>;
@@ -23,11 +23,22 @@ class OfflineBilling {
     return saved?['revision'] as String?;
   }
 
-  Future<({int accounts, int documents, int estimatedCents})> preview(
+  // Считаем сразу в копейках, без промежуточного округления произведения
+  // двух десятичных чисел до 7 разрядов.
+  static BigInt _cents(MeterNumber rate, MeterNumber units) {
+    final product = rate.scaled * units.scaled;
+    if (product <= BigInt.zero) return BigInt.zero;
+    final divisor = MeterNumber.scaleFactor.pow(2) ~/ BigInt.from(100);
+    return (product + divisor ~/ BigInt.two) ~/ divisor;
+  }
+
+  Future<({int accounts, int documents, int? estimatedCents})> preview(
     DateTime month,
     int? location,
     Set<String> services, {
     required bool copyPrevious,
+    bool closing = false,
+    bool allServices = false,
   }) async {
     final source = DateTime(month.year, month.month - (copyPrevious ? 1 : 0));
     final date = source.toIso8601String().substring(0, 10);
@@ -72,8 +83,35 @@ class OfflineBilling {
       }
       tariffs[key] = t;
     }
-    var total = 0, count = 0, documents = 0;
-    double amount(Object? v) => double.tryParse('$v') ?? 0;
+    var count = 0, documents = 0;
+    var total = BigInt.zero;
+    final snapshot = await store.getRecord(revisionKey, 'complete');
+    // У ПУ нет полного локального снимка истории, статусов, нормативов
+    // и расчётов всех помещений. Частичный итог вводил бы кассира в заблуждение.
+    var serverOnly = false;
+    final resourceHouses = <int>{};
+    final scopes = snapshot?['billing_resource_scopes'];
+    if (scopes is List) {
+      final period = DateTime(month.year, month.month);
+      for (final scope in scopes.whereType<Map>()) {
+        if (!allServices && !services.contains(scope['service'])) continue;
+        final house = scope['location_id'] as int?;
+        if (house != null && location != null && location != house) continue;
+        final start = DateTime.tryParse('${scope['effective_from']}');
+        final end = DateTime.tryParse('${scope['effective_to']}');
+        if (start != null && period.isBefore(start)) continue;
+        if (end != null && period.isAfter(end)) continue;
+        if (house != null) resourceHouses.add(house);
+        serverOnly = true;
+      }
+    }
+
+    MeterNumber amount(Object? v) {
+      if (v == null) return MeterNumber.zero;
+      final parsed = MeterNumber.tryParse(v.toString());
+      if (parsed == null) serverOnly = true;
+      return parsed ?? MeterNumber.zero;
+    }
     // Resolve only the houses referenced by the billed accounts. For a
     // missing or stub card the account snapshot must attest both fields.
     final accounts = await store.database.customSelect('''
@@ -83,30 +121,66 @@ class OfflineBilling {
       WHERE a.collection='account' AND json_extract(a.body,'\$.location_id') IS NOT NULL
         ${location == null ? '' : "AND json_extract(a.body,'\$.location_id')=?"}
         AND CASE WHEN h.backend_id IS NULL THEN
-          json_type(a.body,'\$.is_off_balance')='false' AND coalesce(json_extract(a.body,'\$.boiler_house_id'),0)<>0
-        ELSE (${store.houseOffBalanceSql})=0 AND coalesce(h.boiler_house_id,0)<>0 END
-    ''', variables: [if (location != null) Variable.withInt(location)]).get();
+          json_type(a.body,'\$.is_off_balance')='false'
+        ELSE (${store.houseOffBalanceSql})=0 END
+        AND (? OR CASE WHEN h.backend_id IS NULL THEN
+          coalesce(json_extract(a.body,'\$.boiler_house_id'),0)<>0
+        ELSE coalesce(h.boiler_house_id,0)<>0 END
+        OR json_extract(a.body,'\$.location_id') IN (SELECT value FROM json_each(?)))
+    ''', variables: [
+      if (location != null) Variable.withInt(location),
+      Variable.withInt(closing ? 1 : 0),
+      Variable.withString(jsonEncode(resourceHouses.toList())),
+    ]).get();
     for (final row in accounts) {
       final a = jsonDecode(row.read<String>('body')) as _Row;
       count++;
       final doc = docs[a['id']];
       if (doc != null) documents++;
+      if (serverOnly || closing) continue;
       for (final s in services) {
         final t = tariffs[(a['location_id'], s)] ?? tariffs[(null, s)];
-        final units = switch (t?['unit']) {
+        // Площадь у разделённых ЛС относится ко всему помещению. Доли и
+        // распределение остатка в копейках проверяет сервер при синхронизации.
+        if (a['gis_is_split'] == true && t?['unit'] == 'per_sqm') {
+          serverOnly = true;
+          break;
+        }
+        if (copyPrevious) {
+          final previous = doc?['charge_breakdown'];
+          if (previous is Map && previous[s] is Map && previous[s]['resource'] != null) {
+            serverOnly = true;
+            break;
+          }
+          total += _cents(amount(doc?['charged_$s']), MeterNumber.one);
+          continue;
+        }
+        if (t == null) continue;
+        final units = switch (t['unit']) {
           'per_sqm' => amount(a['area']),
           'per_person' => amount(
             doc?['residents_count'] ?? a['residents_count'],
           ),
-          _ => 1.0,
+          'fixed' => MeterNumber.one,
+          _ => null,
         };
-        final value = copyPrevious
-            ? amount(doc?['charged_$s'])
-            : resolveTariffRate(t, month.month) * units;
-        if (value > 0) total += (value * 100).round();
+        if (units == null) {
+          serverOnly = true;
+          break;
+        }
+        final monthly = t['monthly_rates'];
+        final rate = monthly is Map && monthly.isNotEmpty
+            ? monthly['${month.month}']
+            : t['rate'];
+        total += _cents(amount(rate), units);
       }
     }
-    return (accounts: count, documents: documents, estimatedCents: total);
+    // На Web int не сохраняет каждую копейку за границей точных целых JS.
+    return (
+      accounts: count,
+      documents: documents,
+      estimatedCents: serverOnly || total.bitLength > 53 ? null : total.toInt(),
+    );
   }
 
   static bool blocksBilling(String type) =>

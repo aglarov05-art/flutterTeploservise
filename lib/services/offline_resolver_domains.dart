@@ -1302,10 +1302,11 @@ abstract final class OfflineResolverDomains {
         'total_recalc': totals.recalc,
         'services': [
           for (final r in details.services)
-            if (!r.isAllZero)
+            if (!r.isAllZero || details.receiptBreakdown(r) != null)
               {
                 'key': r.key,
                 'label': r.label,
+                'breakdown': ?details.receiptBreakdown(r),
                 'is_extra': r.isExtra,
                 'debt_start': r.debtStart,
                 'charged': r.charged,

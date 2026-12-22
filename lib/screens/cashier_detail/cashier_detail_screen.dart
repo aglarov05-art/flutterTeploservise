@@ -9,6 +9,9 @@ import '../../database/database.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../models/meter_models.dart';
 import '../../models/permission_key.dart';
+import '../../services/resource_billing_service.dart';
+import '../../widgets/charge_breakdown.dart';
+import '../charge_preview_screen.dart';
 import '../../providers/connectivity_provider.dart';
 import '../../repositories/offline_outbox_repository.dart';
 import '../../services/cashier_service.dart';
@@ -1412,6 +1415,45 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     final pendingCard =
         pendingOps.isNotEmpty ? _buildPendingOutboxCard(context, pendingOps) : null;
 
+    final stored = effectiveDetails.raw['charge_breakdown'];
+    // В формуле сохранён только автоматический зачёт. В кассе нужен итог
+    // строки ПД с ручными корректировками за тот же месяц.
+    final snapshot = stored is Map
+        ? {
+            for (final row in effectiveDetails.services)
+              if (stored[row.key] is Map)
+                row.key: {...stored[row.key] as Map, 'recalc': row.recalc.toString()},
+          }
+        : null;
+    final chargeModes = billingDetails(snapshot).map((key, line) => MapEntry(key, chargeMode(line)));
+
+    void showCalculation([String? service]) => showChargeBreakdown(
+      context, ref, documentId: effectiveDetails.id, snapshot: snapshot,
+      service: service, pending: pendingOps.isNotEmpty,
+    );
+
+    Future<void> previewAfterReading(MeterValueModel value) async {
+      final month = DateTime.tryParse(value.period ?? value.readingDate ?? '');
+      final docMonth = DateTime.tryParse(effectiveDetails.periodDate ?? '');
+      final accountId = effectiveDetails.accountId;
+      final resource = value.resource;
+      if (value.id <= 0 || value.status != 'active' ||
+          resource == null || !MeterUiHelper.resourceCodes.contains(resource) ||
+          month == null || docMonth == null || month.year != docMonth.year ||
+          month.month != docMonth.month || accountId == null ||
+          _refreshRequired || ref.read(isOfflineProvider) ||
+          !ref.read(permissionStateProvider).hasPermission(PermissionKey.accountCreate)) {
+        return;
+      }
+      final result = await Navigator.of(context).push<BillingRow>(MaterialPageRoute(
+        builder: (_) => ChargePreviewScreen(
+          selection: billingSelection(month: month, accountId: accountId, resource: resource),
+          scope: 'ЛС ${effectiveDetails.accountNumber ?? accountId} · ${MeterUiHelper.resourceLabel(resource)}',
+        ),
+      ));
+      if (mounted && result != null) _refreshAfterSuccess();
+    }
+
     void handleServiceTap(CashierServiceRow row) {
       setState(() {
         _selectedServiceKey = row.key;
@@ -1436,6 +1478,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               ? null
               : () => _openPeriodDoc(effectiveDetails.latestDocId),
           onOpenPenalties: _openGisExtras,
+          onChargeTap: showCalculation,
           onOpenLegalCase: (canReadLegal && effectiveDetails.accountId != null)
               ? _openLegalCaseSheet
               : null,
@@ -1469,6 +1512,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           canAddReadings: canAddMeterReadings,
           initiallyExpanded: initiallyExpanded,
           expandTrigger: _metersExpandTrigger,
+          onReadingSaved: canCreate && pendingOps.isEmpty && !effectiveDetails.isOffBalance &&
+                  !_servedFromCache && effectiveDetails.raw['is_closed'] != true
+              ? previewAfterReading : null,
           onSummaryChanged: (summary) {
             if (_metersChipNotifier.value != summary) {
               _metersChipNotifier.value = summary;
@@ -1488,6 +1534,8 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           isolateScroll: isolateScroll,
           compact: compact,
           maxRowsHeight: maxRowsHeight,
+          chargeModes: chargeModes,
+          onChargeTap: showCalculation,
           onServiceTap: (canCreate || canUpdate) ? handleServiceTap : null,
         );
 

@@ -20,6 +20,7 @@ class CashierHeaderKpi extends StatelessWidget {
   final double pendingPaidSum;
   final VoidCallback? onOpenLatestPeriod;
   final VoidCallback? onOpenPenalties;
+  final VoidCallback? onChargeTap;
   final VoidCallback? onOpenLegalCase;
   final VoidCallback? onPreviewDecisionFile;
   final ValueListenable<AccountMetersChipSummary?>? metersSummaryListenable;
@@ -34,6 +35,7 @@ class CashierHeaderKpi extends StatelessWidget {
     this.pendingPaidSum = 0.0,
     this.onOpenLatestPeriod,
     this.onOpenPenalties,
+    this.onChargeTap,
     this.onOpenLegalCase,
     this.onPreviewDecisionFile,
     this.metersSummaryListenable,
@@ -259,7 +261,10 @@ class CashierHeaderKpi extends StatelessWidget {
                   children: [
                     tile(0, totals.debtStart <= -0.005 ? 'Аванс на начало' : 'На начало',
                         cs.onSurface.withAlpha(190)),
-                    tile(1, 'Начислено', accent),
+                    InkWell(
+                      onTap: onChargeTap,
+                      child: tile(1, 'Начислено', accent),
+                    ),
                     tile(2, 'Оплачено', green),
                     tile(3, 'Перерасчёт', totals.recalc < -0.005
                         ? green
