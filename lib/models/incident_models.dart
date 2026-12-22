@@ -358,6 +358,16 @@ class IncidentResponse {
       isGisCompletionConfirmed ||
       isGisWithdrawn;
 
+  /// На карте показываем только текущие работы из журнала. У отозванного
+  /// обращения ГИС внутренний статус может по-прежнему быть open.
+  bool get isActiveNow => !isDoneInJournal && !isScheduledLocal;
+
+  String? get journalStatusTitle {
+    if (isGisWithdrawn || isGisCompletionConfirmed) return gisAppealStatus!.trim();
+    if (status == IncidentStatus.resolved) return 'Решён';
+    return status?.title;
+  }
+
   bool gisReplyOverdueAt(DateTime now) {
     if (!needsGisReply) return false;
     final deadline = gisReplyDeadline;

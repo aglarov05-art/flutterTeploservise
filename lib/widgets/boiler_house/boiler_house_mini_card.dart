@@ -127,14 +127,7 @@ class BoilerHouseMetrics {
     }).toList()
       ..sort((a, b) => (b.createdAt ?? '').compareTo(a.createdAt ?? ''));
 
-    final activeIncs = bhIncidents
-        .where(
-          (inc) =>
-              inc.status != IncidentStatus.resolved &&
-              inc.status != IncidentStatus.closed &&
-              !inc.isScheduledLocal,
-        )
-        .toList();
+    final activeIncs = bhIncidents.where((inc) => inc.isActiveNow).toList();
 
     // Дедуплицированный подсчёт жильцов без отопления / без ГВС по уникальным домам
     // (2 одновременных инцидента на одном доме не удваивают число пострадавших).

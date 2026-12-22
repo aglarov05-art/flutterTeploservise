@@ -1169,7 +1169,7 @@ List<Marker> buildEmergencyDefectMarkers({
   for (final inc in activeIncidents) {
     final st = inc.status;
     if (st != IncidentStatus.open && st != IncidentStatus.inProgress) continue;
-    if (inc.isScheduled == true) continue;
+    if (inc.isScheduled == true || !inc.isActiveNow) continue;
     if (inc.pipeSegmentId == null && inc.networkNodeId == null) continue;
     if (filterBoilerHouseId != null && inc.boilerHouseId != filterBoilerHouseId) {
       continue;

@@ -44,6 +44,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
   final Map<String, dynamic>? initialAdditionalData;
   final int? initialFloors;
   final HouseBuildingKind? initialHouseKind;
+  final bool pickHouseKindOnOpen;
 
   const HouseFormDialog({
     super.key,
@@ -53,6 +54,7 @@ class HouseFormDialog extends ConsumerStatefulWidget {
     this.initialAdditionalData,
     this.initialFloors,
     this.initialHouseKind,
+    this.pickHouseKindOnOpen = false,
   });
 
   @override
@@ -185,6 +187,13 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     _registryNumber = initial?.gisUniqueNumber;
     _storedHouseKind = HouseBuildingKind.fromGis(initial?.gisHouseKind);
     _selectedHouseKind = widget.initialHouseKind ?? _storedHouseKind;
+    if (widget.pickHouseKindOnOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedHouseKind == HouseBuildingKind.unknown) {
+          _pickHouseKind();
+        }
+      });
+    }
     // Счётчик «заполнено N из M» в заголовке секции ГИС должен
     // меняться сразу при вводе. Пикеры вызывают setState сами, а поля
     // с клавиатуры — нет, поэтому слушаем их контроллеры.
@@ -1349,21 +1358,23 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     'Тип дома',
     _selectedHouseKind.label,
     isEmpty: _selectedHouseKind == HouseBuildingKind.unknown,
-    onTap: () async {
-      final code = await _pickOne(
-        title: 'Тип дома',
-        current: _selectedHouseKind.gisCode ?? '',
-        emptyLabel: HouseBuildingKind.unknown.label,
-        options: [
-          for (final kind in HouseBuildingKind.values)
-            if (kind.gisCode != null) _Option(kind.gisCode!, kind.label),
-        ],
-      );
-      if (!mounted || code == null) return;
-      setState(() => _selectedHouseKind = HouseBuildingKind.fromGis(code));
-      _syncDirtyState();
-    },
+    onTap: _pickHouseKind,
   );
+
+  Future<void> _pickHouseKind() async {
+    final code = await _pickOne(
+      title: 'Тип дома',
+      current: _selectedHouseKind.gisCode ?? '',
+      emptyLabel: HouseBuildingKind.unknown.label,
+      options: [
+        for (final kind in HouseBuildingKind.values)
+          if (kind.gisCode != null) _Option(kind.gisCode!, kind.label),
+      ],
+    );
+    if (!mounted || code == null) return;
+    setState(() => _selectedHouseKind = HouseBuildingKind.fromGis(code));
+    _syncDirtyState();
+  }
 
   /// Есть ли несохранённые изменения.
   bool get _isDirty => _snapshot() != _initialSnapshot;

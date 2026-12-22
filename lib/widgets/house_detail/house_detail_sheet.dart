@@ -343,11 +343,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
     final boilerActiveIncidents = linkedBH == null
         ? const <IncidentResponse>[]
         : data.incidents
-            .where((inc) =>
-                inc.boilerHouseId == linkedBH!.id &&
-                inc.status != IncidentStatus.resolved &&
-                inc.status != IncidentStatus.closed &&
-                !inc.isScheduledLocal)
+            .where((inc) => inc.boilerHouseId == linkedBH!.id && inc.isActiveNow)
             .toList();
 
     final houseAllIncidents = data.incidents
@@ -358,12 +354,7 @@ class _HouseDetailSheetState extends ConsumerState<_HouseDetailSheet> {
                 false))
         .toList();
 
-    final houseActiveIncidents = houseAllIncidents
-        .where((inc) =>
-            inc.status != IncidentStatus.resolved &&
-            inc.status != IncidentStatus.closed &&
-            !inc.isScheduledLocal)
-        .toList();
+    final houseActiveIncidents = houseAllIncidents.where((inc) => inc.isActiveNow).toList();
 
     final hasCriticalActiveIncident = houseActiveIncidents.any((inc) =>
         inc.severity?.trim() == '1' ||

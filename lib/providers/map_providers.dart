@@ -19,6 +19,7 @@ import '../utils/directory_search.dart';
 import '../utils/app_logger.dart';
 import '../utils/ui_update_coalescer.dart';
 import 'connectivity_provider.dart';
+import 'house_directory_providers.dart';
 
 part 'map_providers.g.dart';
 
@@ -125,17 +126,21 @@ class MapDataState {
 class MapFilterState {
   final String? selectedSection;
   final bool showOnlyIncidents;
+  final HouseBuildingKind? houseKind;
 
   MapFilterState({
     this.selectedSection,
+    this.houseKind,
     this.showOnlyIncidents = false,
   });
 
   MapFilterState copyWith({
     Object? selectedSection = _sentinel,
+    Object? houseKind = _sentinel,
     bool? showOnlyIncidents,
   }) {
     return MapFilterState(
+      houseKind: houseKind == _sentinel ? this.houseKind : houseKind as HouseBuildingKind?,
       selectedSection: selectedSection == _sentinel ? this.selectedSection : (selectedSection as String?),
       showOnlyIncidents: showOnlyIncidents ?? this.showOnlyIncidents,
     );
@@ -251,7 +256,13 @@ class MapData extends _$MapData {
 
     // При выходе ещё смонтированная карта может перестроиться на гостевой БД.
     // Защищённые запросы разрешены только после активации новой учётной записи.
-    if (identity.user != null) unawaited(_fetchInitialData());
+    if (identity.user != null) {
+      // Register before the first await (including SQLite preparation).
+      // A failed request or a sign-out must also release queued changes.
+      final finish = syncRepo.beginMapLoad();
+      ref.onDispose(finish);
+      unawaited(_fetchInitialData().whenComplete(finish));
+    }
 
     return MapDataState(isLoading: true);
   }
@@ -454,14 +465,36 @@ class MapFilter extends _$MapFilter {
   MapFilterState build() => MapFilterState();
 
   void setSection(String? section) => state = state.copyWith(selectedSection: section);
+  void setHouseKind(HouseBuildingKind? kind) {
+    if (kind != state.houseKind) state = state.copyWith(houseKind: kind);
+  }
   void toggleOnlyIncidents() => state = state.copyWith(showOnlyIncidents: !state.showOnlyIncidents);
 }
 
-final matchingHouseCountsProvider = FutureProvider.autoDispose.family<LocationDirectory?, String>((ref, query) async {
+// Only complete local maps use this. Keep camera moves and address edits
+// from repeating the same classification pass over the directory.
+final localMapHouseKindCountsProvider =
+    Provider.autoDispose.family<Map<HouseBuildingKind, int>, int?>((ref, boilerId) {
+  final houses = ref.watch(mapDataProvider.select((data) => data.locations));
+  final counts = <HouseBuildingKind, int>{};
+  for (final house in houses) {
+    if (boilerId != null &&
+        (house.boilerHouseId != boilerId || house.isOffBalanceFor(isRsoOnly: true))) {
+      continue;
+    }
+    final kind = resolveHouseBuildingKind(house);
+    counts[kind] = (counts[kind] ?? 0) + 1;
+  }
+  return counts;
+});
+
+final matchingHouseCountsProvider = FutureProvider.autoDispose
+    .family<LocationDirectory?, ({String query, HouseBuildingKind? kind})>((ref, search) async {
   final service = ref.watch(locationServiceProvider);
+  watchHouseDirectoryChanges(ref);
   await Future<void>.delayed(const Duration(milliseconds: 300));
   if (!ref.mounted) return null;
-  return service.directoryCounts(query: query);
+  return service.directoryCounts(query: search.query, houseKind: search.kind);
 });
 
 @Riverpod(keepAlive: true)
@@ -475,6 +508,9 @@ MapDataState filteredMapData(Ref ref) {
       ? dataState.boilerHouses.toList()
       : <BoilerHouseResponse>[];
   var locations = dataState.locations;
+  if (!hasRso && filter.houseKind != null) {
+    locations = locations.where((h) => resolveHouseBuildingKind(h) == filter.houseKind).toList();
+  }
 
   final boilerScores = <int, double>{};
   // 1. Filter by Query
@@ -484,7 +520,7 @@ MapDataState filteredMapData(Ref ref) {
     // с фильтром внутри котельной).
     final matchedBhIdsByHouse = <int>{};
     if (hasRso && dataState.directory != null) {
-      final counts = ref.watch(matchingHouseCountsProvider(query)).asData?.value;
+      final counts = ref.watch(matchingHouseCountsProvider((query: query, kind: null))).asData?.value;
       if (counts != null) matchedBhIdsByHouse.addAll(counts.boilerCounts.keys);
     }
     final houseScores = ref.watch(mapHouseScoresProvider);
@@ -531,11 +567,7 @@ MapDataState filteredMapData(Ref ref) {
   //    2) среди инцидентных: самые новые инциденты первыми
   //    3) по названию (locale-aware)
   //    4) по id как tie-breaker
-  final activeIncidents = dataState.incidents.where((inc) =>
-    inc.status != IncidentStatus.resolved &&
-    inc.status != IncidentStatus.closed &&
-    !inc.isScheduledLocal
-  ).toList();
+  final activeIncidents = dataState.incidents.where((inc) => inc.isActiveNow);
 
   // Вычисляем дату самого свежего инцидента для каждой котельной
   final mostRecentDate = <int, DateTime>{};
@@ -659,11 +691,7 @@ String computeIncidentColorStatus(
   IncidentResponse inc, {
   int? totalBoilersCount,
 }) {
-  if (inc.status == IncidentStatus.resolved ||
-      inc.status == IncidentStatus.closed ||
-      inc.isScheduledLocal) {
-    return 'normal';
-  }
+  if (!inc.isActiveNow) return 'normal';
   if (inc.supplyFullyStopped == true) return 'full';
 
   final hotWaterStopped = inc.resourceHotWaterStopped == 1;
@@ -718,14 +746,7 @@ MapIncidentHighlights computeMapIncidentHighlights({
   required List<PipeSegmentModel> pipeSegments,
   required List<NetworkNodeModel> networkNodes,
 }) {
-  final activeIncidents = incidents
-      .where(
-        (inc) =>
-            inc.status != IncidentStatus.resolved &&
-            inc.status != IncidentStatus.closed &&
-            !inc.isScheduledLocal,
-      )
-      .toList();
+  final activeIncidents = incidents.where((inc) => inc.isActiveNow);
 
   final totalBoilersByBhId = <int, int>{
     for (final bh in boilerHouses)

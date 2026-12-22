@@ -40,7 +40,7 @@ final class MapDataProvider extends $NotifierProvider<MapData, MapDataState> {
   }
 }
 
-String _$mapDataHash() => r'447a5a478a3358c03d8e891c4880eb6bbfa2d1a7';
+String _$mapDataHash() => r'0fb92957f6604c26ecfcabe228167a8874bcb2ce';
 
 abstract class _$MapData extends $Notifier<MapDataState> {
   MapDataState build();
@@ -144,7 +144,7 @@ final class MapFilterProvider
   }
 }
 
-String _$mapFilterHash() => r'1223cd3a818566654be21488d244643e76cef88d';
+String _$mapFilterHash() => r'a4ce7775b520ae91e479914c378670663395c230';
 
 abstract class _$MapFilter extends $Notifier<MapFilterState> {
   MapFilterState build();
@@ -203,7 +203,7 @@ final class FilteredMapDataProvider
   }
 }
 
-String _$filteredMapDataHash() => r'f7f85195873eec11bf20ba8f7bf84ce9e82dbf09';
+String _$filteredMapDataHash() => r'f07fcafee6308896e6bed6ecf51a9e02648cccae';
 
 @ProviderFor(mapSections)
 final mapSectionsProvider = MapSectionsProvider._();

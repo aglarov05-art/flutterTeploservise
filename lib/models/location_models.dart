@@ -649,6 +649,19 @@ class AccountUpdate {
       };
 }
 
+/// Explicit ordering for the address book. Omit for the default search ranking.
+enum HouseDirectorySort {
+  nameAsc('name_asc'),
+  nameDesc('name_desc'),
+  areaAsc('area_asc'),
+  areaDesc('area_desc'),
+  floorsAsc('floors_asc'),
+  floorsDesc('floors_desc');
+
+  final String code;
+  const HouseDirectorySort(this.code);
+}
+
 /// Тип объекта в реестре. Высота, число квартир и старое оформление
 /// 3D-контура не определяют, относится ли дом к ИЖС.
 enum HouseBuildingKind {
@@ -661,6 +674,9 @@ enum HouseBuildingKind {
   final String additionalDataKey;
   final String? gisCode;
   const HouseBuildingKind(this.label, this.additionalDataKey, this.gisCode);
+
+  /// UNKNOWN is only a query value. An unclassified house is stored as null.
+  String get filterCode => gisCode ?? 'UNKNOWN';
 
   static HouseBuildingKind fromGis(Object? code) =>
       switch (code?.toString().trim().toUpperCase()) {

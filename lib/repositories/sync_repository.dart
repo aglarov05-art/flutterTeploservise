@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:universal_io/universal_io.dart';
 import 'dart:developer' as dev;
@@ -137,6 +138,20 @@ class SyncRepository {
 
   bool _retired = false;
   final _installedSnapshots = <String>{};
+
+  // Only the first map load competes with replay of the previous history
+  // on a newly opened database. Never share this barrier across employees.
+  Completer<void>? _openingMap;
+  Future<void>? get openingMap => _openingMap?.future;
+
+  void Function() beginMapLoad() {
+    final pending = Completer<void>();
+    _openingMap = pending;
+    return () {
+      if (identical(_openingMap, pending)) _openingMap = null;
+      if (!pending.isCompleted) pending.complete();
+    };
+  }
 
   /// Полная коллекция уже установлена в этой сессии, включая пустой список.
   bool hasInstalledSnapshot(String scope) => !_retired && _installedSnapshots.contains(scope);

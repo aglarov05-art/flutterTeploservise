@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../models/location_models.dart';
 import 'offline_cache_interceptor.dart';
 import 'tenant_service.dart';
 
@@ -58,6 +59,9 @@ Future<List<T>> readServerSnapshot<T>(
     final response = await dio.get(
       path,
       queryParameters: {...query, ...cursor.parameters},
+      // A local page cannot authorize reconciliation (including deletes).
+      // Use the normal network deadline, not the short interactive fallback.
+      options: Options(extra: const {offlineNoStoreExtraKey: true}),
     );
     if (session != TenantService.sessionGeneration) {
       throw StateError('Session changed during snapshot');
@@ -83,6 +87,7 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
   void Function()? onOffline,
   bool assignedOnly = false,
   int? boilerHouseId,
+  HouseBuildingKind? houseKind,
   String? query,
   int pageSize = 500,
 }) async {
@@ -102,6 +107,7 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
         if (path == '/locations/') ...{
           'off_balance': 'exclude', 'directory': true,
           'boiler_house_id': ?boilerHouseId,
+          'gis_house_kind': ?houseKind?.filterCode,
           if (ranked) 'q': query!.trim(),
         },
         if (path == '/locations/' && assignedOnly) 'assigned_only': true,
@@ -136,6 +142,9 @@ Future<List<Map<String, dynamic>>> readDirectoryRows(
         ? !company && page.length == cursor.limit
         : cursor.advance(page);
     for (final item in page.cast<Map>()) {
+      if (houseKind != null && HouseBuildingKind.fromGis(item['gis_house_kind']) != houseKind) {
+        throw const FormatException('Unexpected house type in directory');
+      }
       final id = item['id'];
       if (id == null || id == '' || !ids.add(id)) {
         throw const FormatException('Missing or repeated directory id');

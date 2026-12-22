@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/base_api_service.dart';
 import '../../services/tenant_service.dart';
+import '../../utils/compact_house_address.dart';
 import '../../utils/app_theme.dart';
 import '../../widgets/ios_ui.dart';
 import '../../utils/directory_search.dart';
@@ -251,6 +252,7 @@ class _ObjectSheetState extends State<_ObjectSheet> {
   Widget build(BuildContext context) {
     final scope = widget.value;
     final query = _options.query;
+    final kind = _options.selectedKind;
     final search = AddressSearchQuery(query);
     final groups = <int?, List<Map<String, dynamic>>>{};
     final houses = _options.rows;
@@ -282,7 +284,10 @@ class _ObjectSheetState extends State<_ObjectSheet> {
       ].join(' · ');
       return ListTile(
         dense: true,
-        title: Text(name),
+        title: Text(
+          compactHouseAddress(name, query: query).label,
+          semanticsLabel: name,
+        ),
         subtitle: subtitle.isEmpty ? null : Text(subtitle),
         leading: const Icon(Icons.home_outlined),
         selected: scope.locationId == id,
@@ -295,13 +300,14 @@ class _ObjectSheetState extends State<_ObjectSheet> {
     }
 
     final grouped = !_flat && boilers.isNotEmpty;
+    final compact = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 420;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: FractionallySizedBox(
-        heightFactor: .9,
+        heightFactor: compact ? 1 : .9,
         child: Column(
           children: [
-            IosSheetHeader(
+            if (!compact) IosSheetHeader(
               title: 'Объект отчёта',
               icon: Icons.apartment,
               iconColor: AppTheme.accent(context),
@@ -318,7 +324,8 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                 onClear: () => _options.search(''),
               ),
             ),
-            if (boilers.isNotEmpty)
+            _options.kindFilter(padding: const EdgeInsets.fromLTRB(16, 0, 16, 6)),
+            if (boilers.isNotEmpty && !compact)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: IosSegmentedControl<bool>(
@@ -332,10 +339,11 @@ class _ObjectSheetState extends State<_ObjectSheet> {
               ),
             Expanded(
               child: CustomScrollView(
+                key: ValueKey((query, kind, _flat)),
                 slivers: [
                   SliverList.list(
                     children: [
-                      ListTile(
+                      if (kind == null) ListTile(
                         dense: true,
                         leading: const Icon(Icons.public_rounded),
                         title: const Text('Все дома'),
@@ -344,7 +352,7 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                             scope.boilerHouseId == null,
                         onTap: () => choose(),
                       ),
-                      ListTile(
+                      if (kind == null) ListTile(
                         dense: true,
                         leading: const Icon(Icons.link_off_rounded),
                         title: const Text('Без привязки к дому'),
@@ -355,9 +363,9 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                       if (grouped)
                         for (final entry in boilers.entries)
                           if (groups.containsKey(entry.key) ||
-                              search.matches(entry.value))
+                              (kind == null && search.matches(entry.value)))
                             ExpansionTile(
-                              key: ValueKey((entry.key, query)),
+                              key: ValueKey((entry.key, query, kind)),
                               initiallyExpanded:
                                   query.isNotEmpty ||
                                   boilers.length <= 5 ||
@@ -369,7 +377,7 @@ class _ObjectSheetState extends State<_ObjectSheet> {
                                   fontSize: 14,
                                 ),
                               ),
-                              trailing: TextButton(
+                              trailing: kind != null ? null : TextButton(
                                 onPressed: () => choose(boiler: entry.key),
                                 child: Text(
                                   scope.locationId == null &&

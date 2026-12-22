@@ -6,6 +6,7 @@
 library;
 
 import '../paged_house_list.dart';
+import '../house_kind_filter.dart';
 import '../offline_photo_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,7 @@ import '../equipment/equipment_unit_detail_sheet.dart';
 import '../fullscreen_image_viewer.dart';
 import '../ios_ui.dart';
 import 'boiler_house_mini_card.dart';
+import '../../utils/compact_house_address.dart';
 import '../../utils/directory_search.dart';
 
 /// Проверяет, является ли ключ `additionalData` внутренним техническим полем
@@ -139,6 +141,7 @@ class _BoilerHouseDetailSheetState
   }
 
   String _houseQuery = '';
+  HouseBuildingKind? _houseKind;
   bool _showAllHouses = false;
   bool _exportingPassport = false;
 
@@ -288,9 +291,12 @@ class _BoilerHouseDetailSheetState
         )
         .toList();
 
-    final filteredHouses = _houseQuery.trim().isEmpty
+    final byKind = _houseKind == null
         ? metrics.linkedHouses
-        : AddressSearchQuery(_houseQuery).houses(metrics.linkedHouses);
+        : metrics.linkedHouses.where((h) => resolveHouseBuildingKind(h) == _houseKind).toList();
+    final filteredHouses = _houseQuery.trim().isEmpty
+        ? byKind
+        : AddressSearchQuery(_houseQuery).houses(byKind);
     final displayedHouses = _showAllHouses
         ? filteredHouses
         : filteredHouses.take(10).toList();
@@ -311,7 +317,8 @@ class _BoilerHouseDetailSheetState
               : AppTheme.green(context),
         ),
         title: Text(
-          loc.name,
+          compactHouseAddress(loc.name, query: _houseQuery).label,
+          semanticsLabel: loc.name,
           softWrap: true,
           style: const TextStyle(
             fontSize: 12.8,
@@ -1007,13 +1014,13 @@ class _BoilerHouseDetailSheetState
                             )
                           else
                             ...recentIncidents.map((inc) {
-                              final isActive = inc.status != IncidentStatus.resolved &&
-                                  inc.status != IncidentStatus.closed;
-                              final dotColor = isActive
+                              final dotColor = inc.isActiveNow
                                   ? (inc.colorStatus == 'full'
                                       ? AppTheme.red(context)
                                       : AppTheme.orange(context))
-                                  : AppTheme.green(context);
+                                  : inc.isScheduledLocal
+                                      ? AppTheme.systemIndigo
+                                      : AppTheme.green(context);
                               return ListTile(
                                 dense: true,
                                 leading: Container(
@@ -1034,7 +1041,7 @@ class _BoilerHouseDetailSheetState
                                   ),
                                 ),
                                 subtitle: Text(
-                                  '${inc.status?.title ?? ''} • ${_formatIsoDate(inc.createdAt)}',
+                                  '${inc.journalStatusTitle ?? ''} • ${_formatIsoDate(inc.createdAt)}',
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     color: cs.onSurface.withAlpha(150),
@@ -1083,6 +1090,17 @@ class _BoilerHouseDetailSheetState
                                 onChanged: (v) => setState(() => _houseQuery = v),
                               ),
                             ),
+                          if (metrics.housesCount > 1 || _houseKind != null)
+                            HouseKindFilter(
+                              value: _houseKind,
+                              boilerHouseId: bh.id,
+                              kinds: mapData.directory == null ? houseKindsOf(metrics.linkedHouses) : null,
+                              padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
+                              onChanged: (value) => setState(() {
+                                _houseKind = value;
+                                _showAllHouses = false;
+                              }),
+                            ),
                           if (mapData.directory != null)
                             SizedBox(
                               height: 320,
@@ -1091,6 +1109,7 @@ class _BoilerHouseDetailSheetState
                                 slivers: [
                                   PagedHouseList(
                                     boilerHouseId: bh.id,
+                                    houseKind: _houseKind,
                                     query: _houseQuery.trim(),
                                     itemBuilder: (_, loc) => houseTile(loc),
                                   ),

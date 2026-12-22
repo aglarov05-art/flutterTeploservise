@@ -1,7 +1,6 @@
-import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:universal_io/universal_io.dart';
 
 // Используем системные корни и стандартную проверку сертификатов даже при
 // установленном в debug глобальном SecureHttpOverrides.

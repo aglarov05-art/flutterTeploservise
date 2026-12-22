@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/database.dart';
-import '../models/location_models.dart' show noBoilerBalanceReason, houseBalance;
+import '../models/location_models.dart' show HouseBuildingKind, HouseDirectorySort, noBoilerBalanceReason, houseBalance;
 import '../utils/address_search_helper.dart';
 import '../utils/app_logger.dart';
 import 'offline_blob_store.dart';
@@ -1040,7 +1040,79 @@ class OfflineCacheStore {
     return [for (final row in rows) row.data];
   }
 
-  /// Apply the balance and boiler filters BEFORE the page boundary, in
+  static const _kindSql = "upper(trim(coalesce(h.gis_house_kind, '')))";
+  static final _knownKinds = HouseBuildingKind.values.map((kind) => kind.gisCode).whereType<String>().toList();
+  static final _kindPlaceholders = _knownKinds.map((_) => '?').join(', ');
+
+  static String get _classifiedKindSql =>
+      'CASE WHEN $_kindSql IN ($_kindPlaceholders) THEN $_kindSql ELSE ? END';
+  static List<Variable> get _classificationArgs => [
+    ..._knownKinds.map(Variable.withString),
+    Variable.withString(HouseBuildingKind.unknown.filterCode),
+  ];
+
+  /// The calling directory supplies its own FROM/WHERE scope, including the
+  /// document, account and balance restrictions. Only type codes leave SQLite.
+  Future<Map<String, List<String>>> distinctHouseKinds(String source, List<Variable> args) async {
+    final rows = await _db.customSelect(
+      'SELECT DISTINCT $_classifiedKindSql AS kind $source',
+      variables: [..._classificationArgs, ...args],
+    ).get();
+    return {'house_kinds': [for (final row in rows) row.read<String>('kind')]};
+  }
+
+  static ({String sql, List<Variable> args}) houseKindCondition(String? code) {
+    if (code == null) return (sql: '1', args: const <Variable>[]);
+    if (code == HouseBuildingKind.unknown.filterCode) {
+      return (sql: '$_kindSql NOT IN ($_kindPlaceholders)', args: _knownKinds.map(Variable.withString).toList());
+    }
+    return (sql: '$_kindSql = ?', args: [Variable.withString(code)]);
+  }
+
+  // SQLite's lower()/NOCASE handle ASCII only. Split the fixed Russian
+  // alphabet between two SELECTs to stay within the native parser stack.
+  static String _foldLetters(String field, String letters) {
+    for (final letter in letters.split('')) {
+      final folded = letter.toLowerCase().replaceAll('ё', 'е');
+      field = "replace($field, '$letter', '$folded')";
+    }
+    return field;
+  }
+
+  static final _nameStart = _foldLetters('lower(trim(h.name))', 'АБВГДЕЁЖЗИЙКЛМНОП');
+  static final _nameEnd = _foldLetters('h.name_start', 'РСТУФХЦЧШЩЪЫЬЭЮЯё');
+
+  static String _sortedHouses(String source, String code) {
+    final sort = HouseDirectorySort.values.where((item) => item.code == code).firstOrNull;
+    if (sort == null) throw const FormatException('Unknown address book order');
+    final direction = switch (sort) {
+      HouseDirectorySort.nameAsc || HouseDirectorySort.areaAsc || HouseDirectorySort.floorsAsc => 'ASC',
+      _ => 'DESC',
+    };
+    final column = switch (sort) {
+      HouseDirectorySort.nameAsc || HouseDirectorySort.nameDesc => null,
+      HouseDirectorySort.areaAsc || HouseDirectorySort.areaDesc => 'total_area',
+      HouseDirectorySort.floorsAsc || HouseDirectorySort.floorsDesc => 'floors',
+    };
+    // Sort only IDs and keys, even deep into a large result set. Reading
+    // full cards (including GIS JSON) is bounded by the requested page.
+    final scope = column == null
+        ? 'FROM (SELECT h.backend_id, $_nameStart AS name_start $source) h'
+        : source;
+    final key = column == null
+        ? '$_nameEnd COLLATE BINARY'
+        : 'CASE WHEN $column > 0 THEN $column END';
+    final order = 'sort_key $direction NULLS LAST, house_id';
+    return '''
+      FROM saved_locations h JOIN (
+        SELECT h.backend_id AS house_id, $key AS sort_key $scope
+        ORDER BY $order LIMIT ? OFFSET ?
+      ) page ON h.backend_id = page.house_id
+      ORDER BY $order
+    ''';
+  }
+
+  /// Apply the type, balance and boiler filters BEFORE the page boundary, in
   /// the SQLite worker. This also keeps local search and detail reads bounded.
   Future<dynamic> locationResponse(Map<String, String> query, {bool count = false, int? id}) async {
     final where = ['backend_id <> 0', 'is_stub = 0'];
@@ -1052,6 +1124,11 @@ class OfflineCacheStore {
     if (id != null) equal('backend_id', id);
     final boiler = int.tryParse(query['boiler_house_id'] ?? '');
     if (boiler != null) equal('boiler_house_id', boiler);
+    if (query['gis_house_kind'] case final code?) {
+      final kind = houseKindCondition(code);
+      where.add(kind.sql);
+      args.addAll(kind.args);
+    }
     if (query['unassigned_only'] == 'true') {
       where.add('COALESCE(boiler_house_id,0) = 0');
     } else if (query['assigned_only'] == 'true') {
@@ -1066,43 +1143,70 @@ class OfflineCacheStore {
     args.addAll(search.whereArgs);
     final clauses = 'FROM saved_locations h WHERE ${where.join(' AND ')}';
     final grouped = query['with_boiler_counts'] == 'true';
-    if (count && !grouped) {
+    final kinds = query['with_house_kind_counts'] == 'true';
+    if (count && !grouped && !kinds) {
       final total = await _db.customSelect('SELECT COUNT(*) AS n $clauses', variables: args).getSingle();
       return total.read<int>('n');
     }
     if (count) {
+      final columns = [
+        if (grouped) 'boiler_house_id, $houseOffBalanceSql AS off',
+        if (kinds) '$_classifiedKindSql AS kind',
+      ];
+      final groups = [if (grouped) 'boiler_house_id, off', if (kinds) 'kind'];
       final totals = await _db.customSelect(
-        'SELECT boiler_house_id, $houseOffBalanceSql AS off, COUNT(*) AS n $clauses GROUP BY boiler_house_id, off',
-        variables: args,
+        "SELECT ${columns.join(', ')}, COUNT(*) AS n $clauses GROUP BY ${groups.join(', ')}",
+        variables: [
+          if (kinds) ..._classificationArgs,
+          ...args,
+        ],
       ).get();
       final byBoiler = <String, int>{};
+      final byKind = <String, int>{};
       int active = 0, total = 0;
       for (final row in totals) {
         final n = row.read<int>('n');
         total += n;
-        if (row.read<int>('off') == 1) continue;
+        if (kinds) {
+          final code = row.read<String>('kind');
+          byKind[code] = (byKind[code] ?? 0) + n;
+        }
+        if (!grouped || row.read<int>('off') == 1) continue;
         active += n;
         final bid = row.readNullable<int>('boiler_house_id');
-        if (bid != null && bid > 0) byBoiler['$bid'] = n;
+        if (bid != null && bid > 0) byBoiler['$bid'] = (byBoiler['$bid'] ?? 0) + n;
       }
-      return {'count': total, 'active_count': active, 'boiler_counts': byBoiler, 'supports_map_only': true};
+      return {
+        'count': total,
+        if (grouped) ...{'active_count': active, 'boiler_counts': byBoiler},
+        if (kinds) 'house_kind_counts': byKind,
+        'supports_map_only': true,
+      };
     }
     final limit = int.tryParse(query['limit'] ?? '') ?? -1;
     final skip = int.tryParse(query['skip'] ?? '') ?? 0;
+    final directory = query['directory'] == 'true';
+    final cursor = query['after_id'] != null;
     final rank = search.orderBy == 'NULL' ? '' : '${search.orderBy}, ';
-    if (query['directory'] == 'true') {
-      final rows = await _db.customSelect(
-        'SELECT backend_id AS id, name, boiler_house_id, fias_house_guid, gis_house_kind, gis_unique_number, accounts AS accounts_count '
-        '$clauses ORDER BY ${rank}backend_id LIMIT ? OFFSET ?',
-        variables: [...args, ...search.orderArgs, Variable.withInt(limit), Variable.withInt(skip)],
-      ).get();
-      return <Map<String, dynamic>>[for (final row in rows) row.data];
-    }
-    final order = query['after_id'] != null ? 'backend_id' : 'name COLLATE NOCASE, backend_id';
+    final order = directory || cursor ? 'backend_id' : 'name COLLATE NOCASE, backend_id';
+    final sort = query['house_sort'];
+    if (cursor && sort != null) throw const FormatException('Address sort cannot use an ID cursor');
+    final page = sort == null
+        ? '$clauses ORDER BY $rank$order LIMIT ? OFFSET ?'
+        : _sortedHouses(clauses, sort);
+    final fields = directory
+        ? 'backend_id AS id, name, boiler_house_id, fias_house_guid, gis_house_kind, gis_unique_number, accounts AS accounts_count'
+        : 'h.*';
     final results = await _db.customSelect(
-      'SELECT * $clauses ORDER BY $rank$order LIMIT ? OFFSET ?',
-      variables: [...args, ...search.orderArgs, Variable.withInt(limit), Variable.withInt(skip)],
+      'SELECT $fields $page',
+      variables: [
+        ...args,
+        if (sort == null) ...search.orderArgs,
+        Variable.withInt(limit),
+        Variable.withInt(skip),
+      ],
     ).get();
+    if (directory) return <Map<String, dynamic>>[for (final row in results) row.data];
     final rows = results.map((r) => _db.savedLocations.map(r.data));
     final api = _locationsToApi(rows);
     return id == null ? api : api.firstOrNull;

@@ -7,6 +7,7 @@ import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../widgets/house_selection_dialog.dart';
+import '../widgets/house_kind_filter.dart';
 import '../services/boiler_house_service.dart';
 import '../services/location_service.dart';
 import '../services/permission_service.dart';
@@ -21,6 +22,7 @@ import '../widgets/review_common_widgets.dart';
 import 'account_details_screen.dart';
 import 'cashier_detail_screen.dart';
 import '../utils/directory_search.dart';
+import '../utils/house_row_search.dart';
 
 /// Отдельный раздел «Снятые с баланса».
 ///
@@ -52,7 +54,9 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
   String? _error;
 
   Map<String, dynamic> _summary = {};
-  List<Map<String, dynamic>> _houses = [];
+  HouseRowSearch _houseSearch = HouseRowSearch(const []);
+  List<DirectoryRow> get _houses => _houseSearch.all;
+  HouseBuildingKind? _kind;
 
   // Вкладка «Лицевые счета»
   bool _loadingAccounts = false;
@@ -134,7 +138,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
       if (!mounted || request != _summaryRequest) return;
       setState(() {
         _summary = data;
-        _houses = parsedHouses;
+        _houseSearch = HouseRowSearch(parsedHouses);
         if (_selectedLocationId != null &&
             !parsedHouses.any((h) => h['id'] == _selectedLocationId)) {
           _invalidateHouseLists();
@@ -750,6 +754,13 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
                     ),
                   ),
 
+                  if (_activeTab == 'houses')
+                    HouseKindFilter(
+                      kinds: _houseSearch.kinds,
+                      value: _kind,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      onChanged: (value) => setState(() => _kind = value),
+                    ),
                   if (_selectedLocationId != null && _activeTab != 'houses')
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
@@ -857,7 +868,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     bool canAssign,
   ) {
     final q = _searchCtrl.text.trim().toLowerCase();
-    final filtered = q.isEmpty ? _houses : AddressSearchQuery(q).houseRows(_houses);
+    final filtered = _houseSearch.search(q, _kind);
 
     if (filtered.isEmpty) {
       return IosEmptyState(
@@ -876,6 +887,7 @@ class _OffBalanceScreenState extends ConsumerState<OffBalanceScreen>
     }
 
     return ListView.separated(
+      key: ValueKey((q, _kind)),
       primary: true,
       padding: const EdgeInsets.fromLTRB(12, 2, 12, 20),
       itemCount: filtered.length,

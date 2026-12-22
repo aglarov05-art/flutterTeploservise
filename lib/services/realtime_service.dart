@@ -223,6 +223,7 @@ class RealtimeService {
     if (_nudgePingCompleter != null && !_nudgePingCompleter!.isCompleted) {
       return;
     }
+    final generation = _connectionGeneration;
     final completer = Completer<bool>();
     _nudgePingCompleter = completer;
     try {
@@ -239,6 +240,7 @@ class RealtimeService {
       _nudgePingCompleter = null;
     }
 
+    if (generation != _connectionGeneration || _isBackgroundAllowed?.call() == false) return;
     if (!alive && !_disposed && !_forceLoggedOut) {
       dev.log(
         'RealtimeService: 💀 nudgedReconnect($reason) — no pong in ${_nudgePingTimeout.inSeconds}s, recycling zombie socket',
@@ -753,6 +755,7 @@ class RealtimeService {
     );
 
     _reconnectTimer?.cancel();
+    final generation = _connectionGeneration;
     _reconnectTimer = Timer(delay, () async {
       _retryCount++;
       // Частая причина разрыва — истёкший JWT: сервер закрывает соединение
@@ -762,6 +765,7 @@ class RealtimeService {
       if (_retryCount > 1) {
         await _refreshTokenIfNeeded();
       }
+      if (generation != _connectionGeneration) return;
       await connect();
     });
   }

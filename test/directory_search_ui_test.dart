@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/screens/reports/report_utils.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
@@ -169,6 +170,46 @@ void main() {
     },
   );
 
+  test('Массовый выбор проверяет тип дома на каждой странице', () async {
+    final dio = Dio();
+    addTearDown(dio.close);
+    var wrongKind = false;
+    final calls = <int>[];
+    dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (request, handler) {
+          final q = request.queryParameters;
+          expect(q['gis_house_kind'], 'BLOCK');
+          expect(q['q'], 'Мира');
+          expect(q['boiler_house_id'], 7);
+          final offset = q['skip'] as int;
+          calls.add(offset);
+          handler.resolve(
+            Response(
+              requestOptions: request,
+              data: [
+                if (offset == 0) {'id': 42, 'gis_house_kind': 'BLOCK'},
+                {'id': 5 + offset, 'gis_house_kind': wrongKind && offset > 0 ? 'ZHD' : 'BLOCK'},
+              ],
+            ),
+          );
+        },
+      ),
+    );
+    Future<List<DirectoryRow>> read() => readDirectoryRows(
+      dio,
+      '/locations/',
+      query: 'Мира',
+      boilerHouseId: 7,
+      houseKind: HouseBuildingKind.block,
+      pageSize: 2,
+    );
+    expect((await read()).map((row) => row['id']), [42, 5, 7]);
+    expect(calls, [0, 2]);
+    wrongKind = true;
+    await expectLater(read(), throwsFormatException);
+  });
+
   testWidgets(
     'ПД: печать не создаёт лишние запросы и поздний ответ не заменяет новый',
     (t) async {
@@ -251,8 +292,10 @@ void main() {
       WITH RECURSIVE seq(id) AS (
         SELECT 1 UNION ALL SELECT id+1 FROM seq WHERE id < 92715
       )
-      INSERT INTO saved_locations(backend_id,name,boiler_house_id)
-      SELECT id,'ул. Айвазовского, д. ' || id, CASE WHEN id=92715 THEN 7 ELSE 5 END FROM seq
+      INSERT INTO saved_locations(backend_id,name,boiler_house_id,gis_house_kind)
+      SELECT id,'ул. Айвазовского, д. ' || id, CASE WHEN id=92715 THEN 7 ELSE 5 END,
+        CASE WHEN id=92715 THEN ' block ' WHEN id=20 THEN 'ZHD' WHEN id=5 THEN NULL ELSE 'MKD' END
+      FROM seq
     ''');
       await store.putRecords(OfflineCollections.account, [
         for (final id in [20, 92715])
@@ -278,6 +321,27 @@ void main() {
       await store.markWarmed('payment_documents_full');
       Future<dynamic> local(String path, Map<String, String> query) =>
           OfflineResolver.resolve(store, path, query);
+      for (final path in [reportHousePath, documentHousePath]) {
+        final summary = await local(path, {'house_kinds_only': 'true', 'limit': '1'});
+        expect(
+          summary['house_kinds'],
+          unorderedEquals(path == documentHousePath
+              ? ['BLOCK', 'ZHD']
+              : ['MKD', 'BLOCK', 'ZHD', 'UNKNOWN']),
+        );
+        final byAddress = await local(path, {'house_kinds_only': 'true', 'q': 'Айвазовского 92715'});
+        expect(byAddress['house_kinds'], ['BLOCK']);
+        final other = await local(path, {'house_kinds_only': 'true', 'q': 'Айвазовского 92715', 'gis_house_kind': 'MKD'});
+        expect(other['house_kinds'], isEmpty);
+        Future<List> filtered(String code) async {
+          final result = await local(path, {'gis_house_kind': code, 'limit': '1'});
+          return (path == reportHousePath ? result['locations'] : result) as List;
+        }
+        expect((await filtered('BLOCK')).single['id'], 92715);
+        expect((await filtered('ZHD')).single['id'], 20);
+        final unknown = await filtered('UNKNOWN');
+        expect(unknown.map((row) => row['id']), path == reportHousePath ? [5] : isEmpty);
+      }
       final byBoiler = await local(reportHousePath, {
         'limit': '10',
         'q': 'Даганова 19б',

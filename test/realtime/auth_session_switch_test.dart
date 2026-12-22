@@ -11,6 +11,9 @@ import 'package:teploservice_flutter/database/offline_identity.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/providers/auth_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -292,11 +295,38 @@ void main() {
           return FakeReply(200, {
             'permissions': {
               'saved_location.read': true,
+              'incident.read': true,
               'heating_network.read': id == 1,
             },
             'version': id,
           });
         });
+        adapter.on(
+          'GET',
+          '/api/v1/locations/count',
+          (_) => const FakeReply(200, {'count': 1}),
+        );
+        adapter.on(
+          'GET',
+          '/api/v1/boiler-houses/',
+          (_) => const FakeReply(200, []),
+        );
+        for (final section in ['locations', 'incidents']) {
+          adapter.on('GET', '/api/v1/$section/', (request) {
+            expect(request.headers['Authorization'], 'Bearer ${_token(id)}');
+            return FakeReply(200, [
+              {
+                'id': id,
+                'title': 'Инцидент $id',
+                'name': 'Дом $id',
+                'latitude': 42.9,
+                'longitude': 47.5,
+                'boiler_house_id': 9,
+                'created_at': '2026-01-01T00:00:00Z',
+              },
+            ]);
+          });
+        }
         final ready = Completer<void>();
         container.listen(authProvider, (_, next) {
           if (next.status == AuthStatus.unauthenticated && !ready.isCompleted) {
@@ -304,10 +334,43 @@ void main() {
           }
         });
         await ready.future.timeout(const Duration(seconds: 3));
+        final gate = container.read(backgroundProcessGateProvider);
+        container.listen(authProvider, (_, next) {
+          if (next.status == AuthStatus.authenticated) {
+            gate.transitionTo(BackgroundProcessMode.active);
+          }
+        });
+        Future<void> checkData(int user) async {
+          for (var n = 0; n < 100; n++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            final map = container.read(mapDataProvider);
+            final incidents = container
+                .read(allIncidentsProvider)
+                .asData
+                ?.value;
+            if (map.locations.isNotEmpty &&
+                map.incidents.isNotEmpty &&
+                incidents != null &&
+                incidents.isNotEmpty) {
+              expect(map.locations.single.id, user);
+              expect(map.incidents.single.id, user);
+              expect(incidents.single.id, user);
+              return;
+            }
+          }
+          final map = container.read(mapDataProvider);
+          fail(
+            'user $user, houses ${map.locations.length}, incidents ${map.incidents.length}, error ${map.error}, ${adapter.calls}',
+          );
+        }
+
         final auth = container.read(authProvider.notifier);
         await auth.login('first', 'local');
         expect(container.read(authProvider).status, AuthStatus.authenticated);
         expect((await container.read(currentUserProvider.future)).id, 1);
+        container.listen(mapDataProvider, (_, _) {});
+        container.listen(allIncidentsProvider, (_, _) {});
+        await checkData(1);
         final first = container.read(databaseProvider);
         if (wasOffline) reachability.oldServerUnavailable();
         expect(container.read(isOfflineProvider), wasOffline);
@@ -318,6 +381,7 @@ void main() {
         expect(container.read(isOfflineProvider), isFalse);
         expect((await container.read(currentUserProvider.future)).id, 2);
         await container.read(permissionStateProvider.notifier).ensureLoaded();
+        await checkData(2);
         expect(container.read(permissionStateProvider).version, 2);
         expect(container.read(currentOrganizationProvider), 20);
         expect(
@@ -331,9 +395,13 @@ void main() {
         expect(closing, isNotEmpty);
         await Future.wait(closing);
         expect(
-          await container.read(databaseProvider).customSelect(
-            "SELECT last_action_id FROM sync_metadata WHERE sync_key='offline_owner'",
-          ).map((row) => row.read<int>('last_action_id')).getSingle(),
+          await container
+              .read(databaseProvider)
+              .customSelect(
+                "SELECT last_action_id FROM sync_metadata WHERE sync_key='offline_owner'",
+              )
+              .map((row) => row.read<int>('last_action_id'))
+              .getSingle(),
           2,
         );
         expect(UserCacheService.current?.id, 2);

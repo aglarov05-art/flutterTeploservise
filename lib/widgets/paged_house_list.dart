@@ -12,6 +12,7 @@ import '../utils/realtime_screen_mixin.dart';
 class PagedHouseList extends ConsumerStatefulWidget {
   final int? boilerHouseId;
   final String query;
+  final HouseBuildingKind? houseKind;
   final bool assignedOnly;
   final Widget Function(BuildContext, SavedLocationResponse) itemBuilder;
 
@@ -20,6 +21,7 @@ class PagedHouseList extends ConsumerStatefulWidget {
     required this.boilerHouseId,
     required this.query,
     required this.itemBuilder,
+    this.houseKind,
     this.assignedOnly = false,
   });
 
@@ -54,6 +56,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
   void didUpdateWidget(PagedHouseList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.boilerHouseId != oldWidget.boilerHouseId ||
+        widget.houseKind != oldWidget.houseKind ||
         widget.assignedOnly != oldWidget.assignedOnly ||
         widget.query != oldWidget.query) {
       _reset();
@@ -85,6 +88,7 @@ class _PagedHouseListState extends ConsumerState<PagedHouseList>
           .mapHousePage(
             boilerHouseId: widget.boilerHouseId,
             assignedOnly: widget.assignedOnly,
+            houseKind: widget.houseKind,
             query: widget.query,
             skip: _houses.length,
             afterId: _houses.isEmpty ? 0 : _houses.last.id,

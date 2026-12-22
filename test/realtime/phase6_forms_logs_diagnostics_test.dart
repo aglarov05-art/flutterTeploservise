@@ -64,10 +64,12 @@ class _StreamingActionLogService extends Fake implements ActionLogService {
 class _OfflineLocationService extends Fake implements LocationService {
   @override
   Future<List<SavedLocationResponse>> searchHouses({
+    HouseBuildingKind? houseKind,
     int skip = 0,
     int limit = 100,
     String? q,
     bool unassignedOnly = false,
+    HouseDirectorySort? sort,
   }) async {
     throw DioException(
       requestOptions: RequestOptions(path: '/saved-locations/'),
@@ -312,6 +314,7 @@ void main() {
           ProviderScope(
             overrides: [
               databaseProvider.overrideWithValue(db),
+              isOfflineProvider.overrideWithValue(true),
               locationServiceProvider.overrideWithValue(_OfflineLocationService()),
             ],
             child: const MaterialApp(

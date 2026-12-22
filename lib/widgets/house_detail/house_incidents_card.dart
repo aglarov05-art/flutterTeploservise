@@ -44,12 +44,8 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
   bool _showAll = false;
   final Set<int> _expandedDescriptions = <int>{};
 
-  static bool _isResolved(IncidentResponse inc) =>
-      inc.status == IncidentStatus.resolved ||
-      inc.status == IncidentStatus.closed;
-
   static int _sortPriority(IncidentResponse inc) {
-    if (_isResolved(inc)) return 2;
+    if (inc.isDoneInJournal) return 2;
     if (inc.isScheduledLocal) return 1;
     return 0;
   }
@@ -125,9 +121,9 @@ class _HouseIncidentsCardState extends ConsumerState<HouseIncidentsCard> {
     final allIncidents = List<IncidentResponse>.from(widget.incidents)
       ..sort(_compareIncidents);
     final activeIncidents =
-        allIncidents.where((inc) => !_isResolved(inc)).toList();
+        allIncidents.where((inc) => !inc.isDoneInJournal).toList();
     final resolvedIncidents =
-        allIncidents.where((inc) => _isResolved(inc)).toList();
+        allIncidents.where((inc) => inc.isDoneInJournal).toList();
 
     final totalCount = allIncidents.length;
     final activeCount = activeIncidents.length;
@@ -546,8 +542,7 @@ class _IncidentListItem extends ConsumerWidget {
     final subtleFill = AppTheme.subtleFill(context);
     final glassBorder = AppTheme.glassBorder(context);
 
-    final isResolved = incident.status == IncidentStatus.resolved ||
-        incident.status == IncidentStatus.closed;
+    final isResolved = incident.isDoneInJournal;
     final isScheduled = !isResolved && incident.isScheduledLocal;
     final isInProgress =
         !isResolved && !isScheduled && incident.status == IncidentStatus.inProgress;
@@ -565,9 +560,7 @@ class _IncidentListItem extends ConsumerWidget {
             ? 'В работе'
             : isActive
                 ? 'Активен'
-                : (incident.status == IncidentStatus.closed
-                    ? 'Закрыт'
-                    : 'Решён');
+                : incident.journalStatusTitle ?? 'Завершён';
 
     final (String, Color)? severityBadge = switch (incidentSeverityCode(incident.severity)) {
       1 => ('Критическая', red),

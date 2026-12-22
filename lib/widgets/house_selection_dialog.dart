@@ -6,8 +6,10 @@ import '../models/location_models.dart';
 import '../services/location_service.dart';
 import '../services/tenant_service.dart';
 import '../services/offline_cache_store.dart';
+import '../utils/compact_house_address.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
+import 'house_kind_filter.dart';
 import 'ios_ui.dart';
 import 'paged_house_list.dart';
 
@@ -36,13 +38,23 @@ Future<List<Map<String, dynamic>>> firstHouseMenuPage(Dio dio, {bool assignedOnl
   return result;
 }
 
+/// Keep the original value in the row and in screen-reader output.
+Widget directoryHouseTitle(Map row, {required String query}) {
+  final name = row['name']?.toString() ?? 'ID: ${row['id']}';
+  return Text(
+    compactHouseAddress(name, query: query).label,
+    semanticsLabel: name,
+    style: const TextStyle(fontSize: 14),
+  );
+}
+
 /// Подпись не меняет адрес, который уходит в карточку или документ.
-String? directoryHouseSubtitle(Map row) {
+String? directoryHouseSubtitle(Map row, {String query = ''}) {
   final details = [
     if (row.containsKey('gis_house_kind') || row['gis_unique_number'] != null)
       houseRegistryText(row['gis_house_kind'], row['gis_unique_number']),
     if (row['address'] != null && row['address'] != row['name'])
-      row['address'].toString(),
+      compactHouseAddress(row['address'].toString(), query: query).label,
   ];
   return details.isEmpty ? null : details.join('\n');
 }
@@ -71,36 +83,56 @@ Future<void> showPagedHouseFilter(
   int? boilerHouseId,
 }) async {
   var query = '';
+  HouseBuildingKind? houseKind;
   final choice = await showDialog<(int?, String)>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, update) => AlertDialog(
-        title: const Text('Выбор дома'),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        title: const Text('Выбор дома', maxLines: 1, overflow: TextOverflow.ellipsis),
+        contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         content: SizedBox(
           width: 420,
           height: 440,
           child: Column(children: [
             TextField(
-              decoration: const InputDecoration(hintText: 'Адрес, ФИАС или УК', prefixIcon: Icon(Icons.search)),
+              decoration: const InputDecoration(
+                hintText: 'Адрес, ФИАС или УК',
+                hintMaxLines: 1,
+                prefixIcon: Icon(Icons.search),
+              ),
               onChanged: (v) => update(() => query = v.trim()),
             ),
-            if (query.isEmpty)
-              ListTile(
-                leading: const Icon(Icons.public_rounded),
-                title: const Text('Все дома'),
-                trailing: selectedId == null ? const Icon(Icons.check) : null,
-                onTap: () => Navigator.pop(ctx, (null, 'Все дома')),
-              ),
+            HouseKindFilter(
+              padding: const EdgeInsets.only(top: 6),
+              value: houseKind,
+              boilerHouseId: boilerHouseId,
+              assignedOnly: assignedOnly,
+              onChanged: (kind) => update(() => houseKind = kind),
+            ),
             Expanded(
               child: CustomScrollView(
-                key: ValueKey(query),
+                key: ValueKey((query, houseKind)),
                 slivers: [
+                  if (query.isEmpty && houseKind == null)
+                    SliverToBoxAdapter(
+                      child: ListTile(
+                        leading: const Icon(Icons.public_rounded),
+                        title: const Text('Все дома'),
+                        trailing: selectedId == null ? const Icon(Icons.check) : null,
+                        onTap: () => Navigator.pop(ctx, (null, 'Все дома')),
+                      ),
+                    ),
                   PagedHouseList(
                     boilerHouseId: boilerHouseId,
                     assignedOnly: assignedOnly,
                     query: query,
+                    houseKind: houseKind,
                     itemBuilder: (_, house) => ListTile(
-                      title: Text(house.name),
+                      title: Text(
+                        compactHouseAddress(house.name, query: query).label,
+                        semanticsLabel: house.name,
+                      ),
                       subtitle: Text([
                         houseRegistryLabel(house),
                         if (house.fiasHouseGuid != null) house.fiasHouseGuid!,
@@ -179,6 +211,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   int _request = 0;
   final int _limit = 100;
   String _query = '';
+  HouseBuildingKind? _houseKind;
   Timer? _debounce;
   bool _isOfflineMode = false;
   String? _errorMessage;
@@ -224,6 +257,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
       if (!silent) {
         setState(() {
           _isLoading = true;
+          _isMoreLoading = false;
           _skip = 0;
           _hasMore = true;
           _houses = [];
@@ -246,6 +280,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
         limit: targetLimit,
         q: _query,
         unassignedOnly: widget.unassignedOnly,
+        houseKind: _houseKind,
       );
 
       if (!mounted || request != _request) return;
@@ -297,6 +332,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
         'limit': '$limit',
         'skip': '$skip',
         'q': _query,
+        'gis_house_kind': ?_houseKind?.filterCode,
         'unassigned_only': '${widget.unassignedOnly}',
         'off_balance': widget.unassignedOnly && mode.hasRso ? 'all' : 'exclude',
       }) as List;
@@ -341,8 +377,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
   }
 
   void _onSearchChanged(String value) {
-    _debounce?.cancel();
     if (_query == value.trim()) return;
+    _debounce?.cancel();
     ++_request;
     setState(() {
       _query = value.trim();
@@ -352,6 +388,13 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
     _debounce = Timer(const Duration(milliseconds: 300), () {
       if (mounted) _loadHouses();
     });
+  }
+
+  void _changeKind(HouseBuildingKind? kind) {
+    if (kind == _houseKind) return;
+    _debounce?.cancel();
+    _houseKind = kind;
+    _loadHouses();
   }
 
   void _clearSearch() {
@@ -379,20 +422,30 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
     final accent = AppTheme.accent(context);
     final orange = AppTheme.orange(context);
     final red = AppTheme.red(context);
+    final compact = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom < 400;
+    final shortOfflineNotice = compact ||
+        MediaQuery.sizeOf(context).width < 400 * MediaQuery.textScalerOf(context).scale(13) / 13;
+    final hasFilters = _query.isNotEmpty || _houseKind != null;
 
     return IosDialogShell(
       maxWidth: 620,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
+      insetPadding: EdgeInsets.symmetric(horizontal: 16, vertical: compact ? 8 : 28),
       child: Column(
         children: [
           IosSheetHeader(
             title: 'Выбрать дом',
-            subtitle: _headerSubtitle(),
+            subtitle: compact ? null : _headerSubtitle(),
             icon: Icons.home_work_rounded,
             iconColor: accent,
             showHandle: false,
             actions: [
-              if (_isOfflineMode)
+              if (_isOfflineMode && shortOfflineNotice)
+                IconButton(
+                  icon: Icon(Icons.wifi_off_rounded, color: orange),
+                  tooltip: 'Офлайн. Повторить загрузку',
+                  onPressed: () => _loadHouses(),
+                )
+              else if (_isOfflineMode)
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
                   child: IosStatusPill(
@@ -404,7 +457,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
             ],
             onClose: () => Navigator.pop(context),
           ),
-          if (_isOfflineMode)
+          if (_isOfflineMode && !shortOfflineNotice)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
               child: IosGlassCard(
@@ -444,13 +497,19 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
               ),
             ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             child: IosSearchBar(
               controller: _searchController,
               hintText: 'Поиск по адресу, УК или ЛС...',
               onChanged: _onSearchChanged,
               onClear: _clearSearch,
             ),
+          ),
+          HouseKindFilter(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            value: _houseKind,
+            unassignedOnly: widget.unassignedOnly,
+            onChanged: _changeKind,
           ),
           Expanded(
             child: _isLoading
@@ -469,21 +528,24 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                       ))
                     : _houses.isEmpty
                         ? SingleChildScrollView(child: IosEmptyState(
-                            icon: _query.isNotEmpty
+                            icon: hasFilters
                                 ? Icons.search_off_rounded
                                 : Icons.home_work_outlined,
                             iconColor: accent,
-                            title: _query.isNotEmpty
+                            title: hasFilters
                                 ? 'Дома не найдены'
                                 : 'Список домов пуст',
-                            subtitle: _query.isNotEmpty
-                                ? 'По запросу «$_query» ничего не найдено'
+                            subtitle: hasFilters
+                                ? 'Попробуйте изменить адрес или тип дома'
                                 : (widget.unassignedOnly
                                     ? 'Все дома уже привязаны к котельным'
                                     : 'Нет доступных домов для выбора'),
-                            action: _query.isNotEmpty
+                            action: hasFilters
                                 ? OutlinedButton.icon(
-                                    onPressed: _clearSearch,
+                                    onPressed: () {
+                                      _houseKind = null;
+                                      _clearSearch();
+                                    },
                                     icon: const Icon(Icons.close_rounded, size: 18),
                                     label: const Text('Сбросить поиск'),
                                   )
@@ -494,6 +556,7 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                                   ),
                           ))
                         : ListView.builder(
+                            key: ValueKey((_query, _houseKind)),
                             controller: _scrollController,
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                             itemCount: _houses.length + (_hasMore ? 1 : 0),
@@ -547,9 +610,8 @@ class _HouseSelectionDialogState extends ConsumerState<HouseSelectionDialog>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    house.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    compactHouseAddress(house.name, query: _query).label,
+                    semanticsLabel: house.name,
                     style: TextStyle(
                       color: cs.onSurface,
                       fontSize: 15,

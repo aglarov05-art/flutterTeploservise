@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+import '../models/location_models.dart';
 import '../services/base_api_service.dart';
 import '../services/resource_billing_service.dart';
 import '../services/tenant_service.dart';
@@ -17,11 +18,12 @@ import '../utils/realtime_screen_mixin.dart';
 import '../widgets/cashier_financial_guard.dart';
 import '../widgets/debt_backfill_dialog.dart';
 import '../widgets/house_selection_dialog.dart';
+import '../widgets/house_kind_filter.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/skipped_charges_report.dart';
-import '../utils/directory_search.dart';
+import '../utils/house_row_search.dart';
 
 // После закрытия предпросмотра не удерживаем в памяти формулы всех ЛС.
 typedef _PreviewSummary = ({
@@ -2395,6 +2397,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         );
       }
       final searchCtrl = TextEditingController();
+      final search = HouseRowSearch(locations);
+      HouseBuildingKind? kind;
       var filtered = locations;
       await showControlledDialog(
         controllers: [searchCtrl],
@@ -2402,7 +2406,9 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         builder: (ctx) {
           return StatefulBuilder(
             builder: (ctx, setDialogState) => AlertDialog(
-              title: const Text('Выбор дома'),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              title: const Text('Выбор дома', maxLines: 1, overflow: TextOverflow.ellipsis),
+              contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               content: SizedBox(
                 width: 400,
                 height: 420,
@@ -2411,20 +2417,26 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                     IosSearchBar(
                       controller: searchCtrl,
                       hintText: 'Поиск по адресу...',
-                      onChanged: (q) {
-                        setDialogState(() {
-                          filtered = AddressSearchQuery(q).houseRows(locations);
-                        });
-                      },
+                      onChanged: (q) => setDialogState(() => filtered = search.search(q, kind)),
+                    ),
+                    HouseKindFilter(
+                      kinds: search.kinds,
+                      value: kind,
+                      padding: const EdgeInsets.only(top: 8),
+                      onChanged: (value) => setDialogState(() {
+                        kind = value;
+                        filtered = search.search(searchCtrl.text, kind);
+                      }),
                     ),
                     const SizedBox(height: 10),
                     Expanded(
                       child: ListView(
+                        key: ValueKey((searchCtrl.text.trim(), kind)),
                         children: [
                           if (filtered.isEmpty &&
                               searchCtrl.text.trim().isNotEmpty)
                             const ListTile(title: Text('Дома не найдены')),
-                          if (searchCtrl.text.trim().isEmpty) ...[
+                          if (searchCtrl.text.trim().isEmpty && kind == null) ...[
                             ListTile(
                               leading: IosSquircleIcon(
                                 icon: Icons.public_rounded,
@@ -2459,14 +2471,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                                 color: AppTheme.accent(ctx),
                                 size: 28,
                               ),
-                              subtitle: switch (directoryHouseSubtitle(l)) {
+                              subtitle: switch (directoryHouseSubtitle(l, query: searchCtrl.text)) {
                                 final String text => Text(text),
                                 _ => null,
                               },
-                              title: Text(
-                                l['name'] ?? 'ID: ${l['id']}',
-                                style: const TextStyle(fontSize: 14),
-                              ),
+                              title: directoryHouseTitle(l, query: searchCtrl.text),
                               trailing: l['id'] == _selectedLocationId
                                   ? Icon(
                                       Icons.check_rounded,

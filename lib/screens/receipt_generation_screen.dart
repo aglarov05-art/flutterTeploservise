@@ -11,10 +11,12 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/cashier_detail_models.dart';
 import '../services/base_api_service.dart';
 import '../widgets/house_selection_dialog.dart';
+import '../widgets/house_kind_filter.dart';
 import '../services/location_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/print_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../utils/compact_house_address.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/money_format.dart';
@@ -23,7 +25,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/print_preview_pane.dart';
 import '../widgets/printer_selector_bar.dart';
 import '../widgets/review_common_widgets.dart';
-import '../utils/directory_search.dart';
+import '../utils/house_row_search.dart';
 import '../models/location_models.dart';
 import 'accountant_help_screen.dart';
 
@@ -635,6 +637,7 @@ class _ReceiptGenerationScreenState
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => _HousePickerSheet(
         locations: _allLocations,
@@ -1654,13 +1657,9 @@ class _HousePickerSheet extends StatefulWidget {
 
 class _HousePickerSheetState extends State<_HousePickerSheet> {
   final TextEditingController _searchCtrl = TextEditingController();
-  late List<Map<String, dynamic>> _filtered;
-
-  @override
-  void initState() {
-    super.initState();
-    _filtered = List.from(widget.locations);
-  }
+  late final _houses = HouseRowSearch(widget.locations);
+  HouseBuildingKind? _kind;
+  String _query = '';
 
   @override
   void dispose() {
@@ -1672,8 +1671,11 @@ class _HousePickerSheetState extends State<_HousePickerSheet> {
   Widget build(BuildContext context) {
     final accent = AppTheme.accent(context);
     final cs = Theme.of(context).colorScheme;
+    final filtered = _houses.search(_query, _kind);
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
     return Container(
-      height: MediaQuery.sizeOf(context).height * 0.76,
+      height: MediaQuery.sizeOf(context).height * (keyboard > 0 ? 1 : 0.76),
+      padding: EdgeInsets.only(bottom: keyboard),
       decoration: BoxDecoration(
         color: Theme.of(context).scaffoldBackgroundColor,
         borderRadius: const BorderRadius.vertical(
@@ -1682,34 +1684,46 @@ class _HousePickerSheetState extends State<_HousePickerSheet> {
       ),
       child: Column(
         children: [
-          IosSheetHeader(
-            title: 'Выбор дома',
-            subtitle: pluralRu(_filtered.length, 'дом', 'дома', 'домов'),
-            icon: Icons.apartment_rounded,
-            iconColor: accent,
-          ),
+          if (keyboard == 0)
+            IosSheetHeader(
+              title: 'Выбор дома',
+              subtitle: pluralRu(filtered.length, 'дом', 'дома', 'домов'),
+              icon: Icons.apartment_rounded,
+              iconColor: accent,
+            ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
             child: IosSearchBar(
               controller: _searchCtrl,
               hintText: 'Поиск дома…',
-              onChanged: (v) {
-                setState(() => _filtered = AddressSearchQuery(v).houseRows(widget.locations));
-              },
+              onChanged: (value) => setState(() => _query = value),
             ),
           ),
+          HouseKindFilter(
+            kinds: _houses.kinds,
+            value: _kind,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+            onChanged: (value) => setState(() => _kind = value),
+          ),
           Expanded(
-            child: _filtered.isEmpty
-                ? const IosEmptyState(
-                    icon: Icons.search_off_rounded,
-                    title: 'Дома не найдены',
+            child: filtered.isEmpty
+                ? const SingleChildScrollView(
+                    child: IosEmptyState(
+                      icon: Icons.search_off_rounded,
+                      title: 'Дома не найдены',
+                    ),
                   )
                 : ListView.separated(
+                    key: ValueKey((_query.trim(), _kind)),
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-                    itemCount: _filtered.length,
+                    itemCount: filtered.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 6),
                     itemBuilder: (_, i) {
-                      final loc = _filtered[i];
+                      final loc = filtered[i];
+                      final address = loc['address']?.toString() ?? '';
+                      final registry = loc.containsKey('gis_house_kind') || loc['gis_unique_number'] != null
+                          ? '\n${houseRegistryText(loc['gis_house_kind'], loc['gis_unique_number'])}'
+                          : '';
                       final isSelected = widget.selectedId == loc['id'];
                       return IosGlassCard(
                         tintColor: isSelected ? accent : null,
@@ -1728,11 +1742,8 @@ class _HousePickerSheetState extends State<_HousePickerSheet> {
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
-                                [
-                                  loc['address']?.toString() ?? '',
-                                  if (loc.containsKey('gis_house_kind') || loc['gis_unique_number'] != null)
-                                    houseRegistryText(loc['gis_house_kind'], loc['gis_unique_number']),
-                                ].join('\n'),
+                                '${compactHouseAddress(address, query: _query).label}$registry',
+                                semanticsLabel: '$address$registry',
                                 style: TextStyle(
                                   fontSize: 14,
                                   fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,

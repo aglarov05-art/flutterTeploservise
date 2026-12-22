@@ -24,6 +24,9 @@ import 'package:teploservice_flutter/services/chat_read_service.dart';
 import 'package:teploservice_flutter/services/incident_schedule_manager.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/sync_worker.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/utils/address_search_helper.dart';
 
 class _FakeMapData extends MapData {
@@ -54,18 +57,40 @@ class _NoopUsersPresence extends UsersNotifier {
 
 class _NoopScheduleManager extends Fake implements IncidentScheduleManager {}
 
+class _Uk extends CurrentOrganizationFunction {
+  @override
+  OrganizationFunction build() => OrganizationFunction.uk;
+}
+
 class _DirectoryPages extends Fake implements LocationService {
   final counts = <String?>[];
   final pages = <(int?, String)>[];
+  final scopes = <int?>[];
+  final types = <HouseBuildingKind?>[];
+  int mkdCount = 2;
 
   @override
-  Future<LocationDirectory?> directoryCounts({String? query}) async {
+  Future<Map<HouseBuildingKind, int>> houseKindCounts({
+    int? boilerHouseId,
+    bool assignedOnly = false,
+    bool unassignedOnly = false,
+  }) async {
+    scopes.add(boilerHouseId);
+    return {
+      if (mkdCount > 0) HouseBuildingKind.mkd: mkdCount,
+      HouseBuildingKind.privateHouse: 92715 - mkdCount,
+    };
+  }
+
+  @override
+  Future<LocationDirectory?> directoryCounts({String? query, HouseBuildingKind? houseKind}) async {
     counts.add(query);
     return const LocationDirectory(1, {2573: 1});
   }
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    HouseBuildingKind? houseKind,
     required int? boilerHouseId,
     bool assignedOnly = false,
     required String query,
@@ -74,10 +99,12 @@ class _DirectoryPages extends Fake implements LocationService {
     required int limit,
   }) async {
     pages.add((boilerHouseId, query));
+    types.add(houseKind);
     return [
       SavedLocationResponse(
         id: 92715,
         name: 'Дом 92715',
+        gisHouseKind: houseKind?.gisCode,
         latitude: 0,
         longitude: 0,
         createdAt: '',
@@ -270,6 +297,7 @@ void main() {
       final locs = <SavedLocationResponse>[
         SavedLocationResponse(
           id: 37378,
+          gisHouseKind: 'MKD',
           name: 'пр-кт Али-Гаджи Акушинского, д. 150А',
           latitude: 42.976029,
           longitude: 47.43553,
@@ -283,6 +311,7 @@ void main() {
         ),
         SavedLocationResponse(
           id: 37689,
+          gisHouseKind: 'ZHD',
           name: 'ул Даганова, д. 19А',
           latitude: 42.976675,
           longitude: 47.435961,
@@ -333,9 +362,38 @@ void main() {
       },
     );
 
+    test('УК применяет тип вместе с адресом и сохраняет исходный список', () {
+      final state = buildTestMapState();
+      final container = ProviderContainer(
+        overrides: [
+          mapDataProvider.overrideWith(() => _FakeMapData(state)),
+          currentOrganizationFunctionProvider.overrideWith(_Uk.new),
+        ],
+      );
+      addTearDown(container.dispose);
+      final filter = container.read(mapFilterProvider.notifier);
+      final search = container.read(mapSearchQueryProvider.notifier);
+      Iterable<int> visible() => container.read(filteredMapDataProvider).locations.map((h) => h.id);
+      search.update('Даганова');
+      filter.setHouseKind(HouseBuildingKind.privateHouse);
+      expect(visible(), [37689]);
+      filter.setHouseKind(HouseBuildingKind.mkd);
+      expect(visible(), isEmpty);
+      filter.setHouseKind(HouseBuildingKind.unknown);
+      expect(visible(), [38750]);
+      filter.setHouseKind(null);
+      expect(visible(), unorderedEquals([37689, 38750]));
+      search.update('');
+      expect(visible(), hasLength(3));
+      expect(state.locations, hasLength(3));
+    });
+
     testWidgets('Внутри котельной поиск загружает только страницу домов', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final service = _DirectoryPages();
       final state = MapDataState(
         boilerHouses: [buildTestMapState().boilerHouses.last],
@@ -384,6 +442,44 @@ void main() {
       expect(service.pages, [(2573, ''), (2573, 'фиас')]);
       expect(service.counts, isEmpty);
       expect(find.text('Дом 92715'), findsOneWidget);
+      expect(find.text('Блок. застр.'), findsNothing);
+      await tester.tap(find.text('МКД'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(service.pages.last, (2573, 'фиас'));
+      expect(service.types.last, HouseBuildingKind.mkd);
+      expect(find.text('Домов: 2'), findsOneWidget);
+      expect(service.scopes, [2573]);
+      expect(service.counts, isEmpty);
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(MapScreen)));
+      Future<void> reclassify(int mkdCount) async {
+        service.mkdCount = mkdCount;
+        container.read(realtimeEventBusProvider).publish(
+          RealtimeDomainEvent.fromActionMap({
+            'action_type': 'update',
+            'entity_type': 'saved_location',
+            'entity_id': '92715',
+          }),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+      }
+
+      await reclassify(3);
+      expect(find.text('Домов: 3'), findsOneWidget);
+      await reclassify(0);
+      expect(find.text('МКД'), findsNothing);
+      expect(find.text('ИЖС'), findsNothing);
+      expect(find.text('Домов: 92715'), findsOneWidget);
+      expect(container.read(mapFilterProvider).houseKind, isNull);
+      expect(service.types.last, isNull);
+      expect(service.pages.last, (2573, 'фиас'));
+      expect(service.counts, isEmpty);
       await tester.tap(find.byTooltip('К списку котельных'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).first, 'ФИАС');
@@ -452,10 +548,10 @@ void main() {
         expect(find.text('Дома не найдены'), findsNothing);
         expect(find.text('Домов: 3'), findsOneWidget);
         expect(
-          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          find.text('пр-кт А. Акушинского, д. 150А'),
           findsOneWidget,
         );
-        expect(find.text('ул Даганова, д. 19А'), findsOneWidget);
+        expect(find.text('ул. Даганова, д. 19А'), findsOneWidget);
         expect(find.text('Даганова, д.19б'), findsOneWidget);
 
         // 3. Поиск внутри котельной по нечёткому адресу дома работает и не ломает счётчик в шапке
@@ -465,7 +561,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(
-          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          find.text('пр-кт А. Акушинского, д. 150А'),
           findsOneWidget,
         );
         expect(find.text('Даганова, д.19б'), findsNothing);
@@ -494,10 +590,10 @@ void main() {
 
         // После входа из глубины списка шторка прокручена к началу — все 3 дома видны
         expect(
-          find.text('пр-кт Али-Гаджи Акушинского, д. 150А'),
+          find.text('пр-кт А. Акушинского, д. 150А'),
           findsOneWidget,
         );
-        expect(find.text('ул Даганова, д. 19А'), findsOneWidget);
+        expect(find.text('ул. Даганова, д. 19А'), findsOneWidget);
         expect(find.text('Даганова, д.19б'), findsOneWidget);
       },
     );

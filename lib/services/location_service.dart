@@ -144,16 +144,65 @@ class LocationService {
 
   // MARK: - Saved Location Methods
 
-  Future<int> countSavedLocations({bool useCache = true}) async {
-    final response = await _dio.get('/locations/count', queryParameters: {'use_cache': useCache});
+  Future<int> countSavedLocations({
+    bool useCache = true,
+    HouseBuildingKind? houseKind,
+    String? query,
+  }) async {
+    final session = TenantService.sessionGeneration;
+    final response = await _dio.get('/locations/count', queryParameters: {
+      'use_cache': useCache,
+      if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+      'gis_house_kind': ?houseKind?.filterCode,
+    });
+    if (session != TenantService.sessionGeneration) {
+      throw StateError('Session changed during house count');
+    }
     return parseApiCount(response.data);
   }
 
-  Future<LocationDirectory?> directoryCounts({String? query}) async =>
-      (await _directoryState(query: query)).directory;
+  /// Scope this to the picker, not to the current address or page. The
+  /// available choices must not disappear as the operator types a query.
+  Future<Map<HouseBuildingKind, int>> houseKindCounts({
+    int? boilerHouseId,
+    bool assignedOnly = false,
+    bool unassignedOnly = false,
+  }) async {
+    final session = TenantService.sessionGeneration;
+    try {
+      final response = await _dio.get('/locations/count', queryParameters: {
+        'with_house_kind_counts': true,
+        'boiler_house_id': ?boilerHouseId,
+        if (unassignedOnly) 'unassigned_only': true else if (assignedOnly) 'assigned_only': true,
+        'off_balance': unassignedOnly && _hasRso ? 'all' : 'exclude',
+      }, options: Options(
+        // Offline reads must reflect current Drift rows, including local edits.
+        extra: const {deferSnapshotSaveKey: true},
+        headers: const {'Cache-Control': 'no-store, no-cache'},
+      ));
+      if (session != TenantService.sessionGeneration) {
+        throw StateError('Session changed during house type lookup');
+      }
+      final data = response.data;
+      final counts = data is Map ? data['house_kind_counts'] : null;
+      if (counts is! Map) return const {};
+      return {
+        for (final kind in HouseBuildingKind.values)
+          if (counts[kind.filterCode] case int n when n > 0) kind: n,
+      };
+    } on DioException catch (error) {
+      // Older versions do not support counts by house type.
+      if (const {404, 422}.contains(error.response?.statusCode)) return const {};
+      rethrow;
+    }
+  }
+
+  Future<LocationDirectory?> directoryCounts({String? query, HouseBuildingKind? houseKind}) async =>
+      (await _directoryState(query: query, houseKind: houseKind)).directory;
 
   Future<({LocationDirectory? directory, _HouseVersion? version})> _directoryState({
     String? query,
+    HouseBuildingKind? houseKind,
     bool requireServer = false,
     bool withVersion = false,
     bool totals = true,
@@ -166,6 +215,7 @@ class LocationService {
         if (totals) 'with_boiler_counts': true,
         if (withVersion) ...{'with_revision': true, 'with_delta': true},
         if (query != null && query.isNotEmpty) 'q': query,
+        'gis_house_kind': ?houseKind?.filterCode,
       }, options: requireServer ? Options(
         extra: const {offlineNoStoreExtraKey: true},
         headers: const {'Cache-Control': 'no-store, no-cache'},
@@ -178,8 +228,10 @@ class LocationService {
       }
       final data = response.data;
       if (data is! Map) return none;
+      // The threshold applies to the whole directory, never to the number
+      // of matches. A search can return a single house or no houses at all.
       if (totals && data['supports_map_only'] == true &&
-          (query != null || parseApiCount(data) > LocationDirectory.pageThreshold)) {
+          (query != null || houseKind != null || parseApiCount(data) > LocationDirectory.pageThreshold)) {
         return (directory: LocationDirectory.fromApi(data), version: null);
       }
       if (withVersion && data['supports_delta'] == true) {
@@ -300,6 +352,7 @@ class LocationService {
   Future<List<SavedLocationResponse>> mapHousePage({
     required int? boilerHouseId,
     bool assignedOnly = false,
+    HouseBuildingKind? houseKind,
     required String query,
     required int skip,
     required int afterId,
@@ -309,6 +362,7 @@ class LocationService {
     final response = await _dio.get('/locations/', queryParameters: {
       'boiler_house_id': ?boilerHouseId,
       if (assignedOnly) 'assigned_only': true,
+      'gis_house_kind': ?houseKind?.filterCode,
       if (query.trim().isNotEmpty) 'q': query.trim(),
       'off_balance': 'exclude',
       'compact': true,
@@ -327,6 +381,7 @@ class LocationService {
         .toList();
     if (rows.length > limit || rows.any((row) =>
         (boilerHouseId != null && row.boilerHouseId != boilerHouseId) ||
+        (houseKind != null && resolveHouseBuildingKind(row) != houseKind) ||
         row.isOffBalance == true)) {
       throw const FormatException('Invalid map directory page');
     }
@@ -346,6 +401,8 @@ class LocationService {
     int limit = 20,
     String? q,
     bool unassignedOnly = false,
+    HouseBuildingKind? houseKind,
+    HouseDirectorySort? sort,
   }) async {
     final session = TenantService.sessionGeneration;
     final response = await _dio.get('/locations/', queryParameters: {
@@ -353,6 +410,8 @@ class LocationService {
       'limit': limit,
       if (q != null && q.trim().isNotEmpty) 'q': q.trim(),
       'unassigned_only': unassignedOnly,
+      'gis_house_kind': ?houseKind?.filterCode,
+      'house_sort': ?sort?.code,
       // Только при выборе источника для привязки к котельной нужны
       // снятые дома. Фильтруем на сервере до пагинации. Активный дом
       // может быть без котельной даже у РСО после ручного возврата.
@@ -365,6 +424,9 @@ class LocationService {
     final locations = (response.data as List)
         .map((e) => SavedLocationResponse.fromJson(e))
         .toList();
+    if (houseKind != null && locations.any((row) => resolveHouseBuildingKind(row) != houseKind)) {
+      throw const FormatException('Invalid house type in search results');
+    }
     if (response.extra[offlineCacheExtraKey] != true) _rememberRegistryNumbers(locations);
     return locations;
   }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/location_models.dart';
 import '../services/resource_billing_service.dart';
 import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
@@ -14,11 +15,12 @@ import '../utils/error_message_mapper.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_selection_dialog.dart';
+import '../widgets/house_kind_filter.dart';
 import '../widgets/controlled_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_billing_form.dart';
 import '../widgets/live_conflict_guard.dart';
-import '../utils/directory_search.dart';
+import '../utils/house_row_search.dart';
 
 /// Экран управления тарифами — аналог cengz, cento, centbo, cenLIF и др. форм FoxPro.
 /// Позволяет просматривать, создавать, редактировать и удалять тарифы по услугам.
@@ -1114,6 +1116,8 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         return showPagedHouseFilter(ctx, selectedId: currentId, onSelect: onSelect);
       }
       final searchCtrl = TextEditingController();
+      final search = HouseRowSearch(locations);
+      HouseBuildingKind? kind;
       var filtered = locations;
       await showControlledDialog(
         controllers: [searchCtrl],
@@ -1121,7 +1125,9 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
         builder: (dlgCtx) {
           return StatefulBuilder(
             builder: (dlgCtx, setState) => AlertDialog(
-              title: const Text('Выбор дома'),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              title: const Text('Выбор дома', maxLines: 1, overflow: TextOverflow.ellipsis),
+              contentPadding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               content: SizedBox(
                 width: 400,
                 height: 420,
@@ -1130,20 +1136,26 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                     IosSearchBar(
                       controller: searchCtrl,
                       hintText: 'Поиск дома...',
-                      onChanged: (q) {
-                        setState(() {
-                          filtered = AddressSearchQuery(q).houseRows(locations);
-                        });
-                      },
+                      onChanged: (q) => setState(() => filtered = search.search(q, kind)),
+                    ),
+                    HouseKindFilter(
+                      kinds: search.kinds,
+                      value: kind,
+                      padding: const EdgeInsets.only(top: 8),
+                      onChanged: (value) => setState(() {
+                        kind = value;
+                        filtered = search.search(searchCtrl.text, kind);
+                      }),
                     ),
                     const SizedBox(height: 10),
                     Expanded(
                       child: ListView(
+                        key: ValueKey((searchCtrl.text.trim(), kind)),
                         children: [
                           if (filtered.isEmpty &&
                               searchCtrl.text.trim().isNotEmpty)
                             const ListTile(title: Text('Дома не найдены')),
-                          if (searchCtrl.text.trim().isEmpty) ...[
+                          if (searchCtrl.text.trim().isEmpty && kind == null) ...[
                             ListTile(
                               leading: IosSquircleIcon(
                                 icon: Icons.public_rounded,
@@ -1178,14 +1190,11 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
                                 color: AppTheme.accent(dlgCtx),
                                 size: 28,
                               ),
-                              subtitle: switch (directoryHouseSubtitle(l)) {
+                              subtitle: switch (directoryHouseSubtitle(l, query: searchCtrl.text)) {
                                 final String text => Text(text),
                                 _ => null,
                               },
-                              title: Text(
-                                l['name'] ?? 'ID: ${l['id']}',
-                                style: const TextStyle(fontSize: 14),
-                              ),
+                              title: directoryHouseTitle(l, query: searchCtrl.text),
                               trailing: l['id'] == currentId
                                   ? Icon(
                                       Icons.check_rounded,

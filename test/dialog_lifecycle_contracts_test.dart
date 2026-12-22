@@ -28,10 +28,12 @@ class _DelayedLocationService extends Fake implements LocationService {
 
   @override
   Future<List<SavedLocationResponse>> searchHouses({
+    HouseBuildingKind? houseKind,
     int skip = 0,
     int limit = 20,
     String? q,
     bool unassignedOnly = false,
+    HouseDirectorySort? sort,
   }) {
     final response = Completer<List<SavedLocationResponse>>();
     requests.add(response);

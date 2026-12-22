@@ -5,12 +5,14 @@ import '../models/announcement_models.dart';
 import '../services/announcement_service.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../utils/compact_house_address.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
 import 'whatsapp_broadcast_screen.dart';
 import '../widgets/paged_house_list.dart';
+import '../widgets/house_kind_filter.dart';
 import '../models/location_models.dart';
 
 /// Редактор срочного таргетированного объявления жильцам с живым превью телефона.
@@ -274,14 +276,19 @@ class _AnnouncementEditorScreenState
     try {
       final names = Map<int, String>.of(_locationNames);
       final selected = Set<int>.from(_selectedLocationIds);
+      HouseBuildingKind? kind;
       var query = '';
 
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setSt) {
+            final compact = MediaQuery.sizeOf(ctx).height - MediaQuery.viewInsetsOf(ctx).bottom < 420;
             return AlertDialog(
-              title: const Text('Выберите дома'),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              title: compact ? null : const Text('Выберите дома'),
+              contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
               content: SizedBox(
                 width: 460,
                 height: 420,
@@ -290,24 +297,34 @@ class _AnnouncementEditorScreenState
                     TextField(
                       decoration: const InputDecoration(
                         hintText: 'Поиск по адресу дома...',
+                        hintMaxLines: 1,
                         prefixIcon: Icon(Icons.search_rounded),
                         isDense: true,
                         border: OutlineInputBorder(),
                       ),
                       onChanged: (v) => setSt(() => query = v.trim()),
                     ),
+                    HouseKindFilter(
+                      value: kind,
+                      padding: const EdgeInsets.only(top: 8),
+                      onChanged: (value) => setSt(() => kind = value),
+                    ),
                     const SizedBox(height: 8),
                     Expanded(
                       child: CustomScrollView(
-                        key: ValueKey(query),
+                        key: ValueKey((query, kind)),
                         slivers: [
                           PagedHouseList(
                             boilerHouseId: null,
+                            houseKind: kind,
                             query: query,
                             itemBuilder: (_, loc) => CheckboxListTile(
                               value: selected.contains(loc.id),
                               dense: true,
-                              title: Text(loc.name),
+                              title: Text(
+                                compactHouseAddress(loc.name, query: query).label,
+                                semanticsLabel: loc.name,
+                              ),
                               subtitle: Text(houseRegistryLabel(loc)),
                               onChanged: (v) => setSt(() {
                                 if (v == true) {
@@ -327,10 +344,17 @@ class _AnnouncementEditorScreenState
                 ),
               ),
               actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Отмена'),
-                ),
+                if (compact)
+                  IconButton(
+                    tooltip: 'Отмена',
+                    onPressed: () => Navigator.pop(ctx, false),
+                    icon: const Icon(Icons.close),
+                  )
+                else
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Отмена'),
+                  ),
                 FilledButton(
                   onPressed: () => Navigator.pop(ctx, true),
                   child: Text('Выбрать (${selected.length})'),
@@ -586,13 +610,29 @@ class _AnnouncementEditorScreenState
 
   @override
   Widget build(BuildContext context) {
-    final isWide = MediaQuery.of(context).size.width >= 940;
+    final width = MediaQuery.sizeOf(context).width;
+    final isWide = width >= 940;
+    final compactActions = width < 500 * MediaQuery.textScalerOf(context).scale(14) / 14;
     return Scaffold(
       appBar: AppBar(
         title: Text(
           _isEditing ? 'Редактировать объявление' : 'Новое объявление жильцам',
         ),
-        actions: [
+        actions: compactActions ? [
+          IconButton(
+            key: const Key('announcement_editor_whatsapp_btn'),
+            tooltip: 'WhatsApp',
+            onPressed: _openInWhatsapp,
+            icon: const Icon(Icons.chat_rounded, color: Color(0xFF128C7E)),
+          ),
+          IconButton.filled(
+            tooltip: _isEditing ? 'Сохранить' : 'Опубликовать',
+            onPressed: _saving ? null : _submit,
+            icon: _saving
+                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : Icon(_isEditing ? Icons.save_rounded : Icons.publish_rounded),
+          ),
+        ] : [
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: OutlinedButton.icon(
@@ -924,8 +964,10 @@ class _AnnouncementEditorScreenState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 6,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(

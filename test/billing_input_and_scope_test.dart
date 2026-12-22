@@ -363,7 +363,10 @@ void main() {
     (tester) async {
       await start(tester, const ReceiptGenerationScreen());
       await tap(tester, find.byKey(const Key('receipts_select_house_btn')));
-      await tap(tester, find.text('Улица Длинная, 42'));
+      final house = find.text('ул. Длинная, 42');
+      expect(tester.widget<Text>(house).semanticsLabel, 'Улица Длинная, 42');
+      await tap(tester, house);
+      expect(find.text('Улица Длинная, 42'), findsOneWidget);
       await tap(tester, find.byKey(const Key('receipts_nup_1')));
       await tap(tester, find.byKey(const Key('receipts_page_range_switch')));
       final from = find.byKey(const Key('receipts_page_from_field'));
@@ -439,7 +442,8 @@ void main() {
     expect(find.textContaining('ЛС 12345\nИван Иванов'), findsOneWidget);
     await tap(tester, find.text('Отмена'));
     await tap(tester, find.text('Всему дому'));
-    await tap(tester, find.textContaining('Улица Длинная').last);
+    await tap(tester, find.text('Дом 42 · ул. Длинная, 42'));
+    expect(find.textContaining('Дом 42 · Улица Длинная, 42'), findsOneWidget);
     expect(find.textContaining('в доме — 17'), findsOneWidget);
     await tap(tester, find.text('Отмена'));
     expect(api.requests.where((r) => r.method != 'GET'), isEmpty);
@@ -487,7 +491,8 @@ void main() {
       size: const Size(360, 740),
     );
     await tap(tester, find.byKey(const Key('receipts_select_house_btn')));
-    await tap(tester, find.text('Улица Длинная, 42'));
+    await tap(tester, find.text('ул. Длинная, 42'));
+    expect(find.text('Улица Длинная, 42'), findsOneWidget);
     expect(find.text('Не удалось загрузить предпросмотр'), findsOneWidget);
     get('/receipts/batch-data', {
       'items': [

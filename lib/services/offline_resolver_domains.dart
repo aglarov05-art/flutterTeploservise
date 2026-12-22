@@ -736,7 +736,7 @@ abstract final class OfflineResolverDomains {
     return filters.join(' AND ');
   }
 
-  static Future<List<dynamic>> _documentCatalog(OfflineCacheStore store, String path, _Query q) async {
+  static Future<Object> _documentCatalog(OfflineCacheStore store, String path, _Query q) async {
     final source =
         '''
       ${OfflineCacheStore.documentSourceSql}
@@ -749,16 +749,28 @@ abstract final class OfflineResolverDomains {
       ''').get();
       return [for (final r in rows) r.read<String>('period')];
     }
+    final kind = OfflineCacheStore.houseKindCondition(q['gis_house_kind']);
     final search = OfflineCacheStore.addressSearchSql(q['q'] ?? '', address: 'name');
-    final rows = await store.database.customSelect('''
-      SELECT * FROM (SELECT ${OfflineCacheStore.documentLocationSql} AS loc,
+    final kindsOnly = q['house_kinds_only'] == 'true';
+    if (kindsOnly && (q['q'] ?? '').trim().isEmpty) {
+      return store.distinctHouseKinds(
+        '$source AND ${OfflineCacheStore.documentLocationSql} IS NOT NULL AND ${kind.sql}', kind.args,
+      );
+    }
+    final scope = '''
+      FROM (SELECT ${OfflineCacheStore.documentLocationSql} AS loc,
              max(coalesce(h.name, json_extract(d.body,'\$.location_name'), json_extract(a.body,'\$.location_name'))) AS name,
-             count(*) AS docs_count
-      $source AND loc IS NOT NULL GROUP BY loc)
+             max(h.gis_house_kind) AS gis_house_kind, count(*) AS docs_count
+      $source AND loc IS NOT NULL AND ${kind.sql} GROUP BY loc) h
       WHERE ${search.whereClause}
+    ''';
+    final args = [...kind.args, ...search.whereArgs];
+    if (kindsOnly) return store.distinctHouseKinds(scope, args);
+    final rows = await store.database.customSelect('''
+      SELECT * $scope
       ORDER BY ${search.orderBy}, name COLLATE NOCASE, loc LIMIT ? OFFSET ?
     ''', variables: [
-      ...search.whereArgs, ...search.orderArgs,
+      ...args, ...search.orderArgs,
       Variable.withInt(_limit(q)), Variable.withInt(_offset(q)),
     ]).get();
     final result = [
@@ -767,6 +779,7 @@ abstract final class OfflineResolverDomains {
           'id': r.data['loc'],
           'name': r.data['name'] ?? 'Дом №${r.data['loc']}',
           'docs_count': r.data['docs_count'],
+          'gis_house_kind': r.data['gis_house_kind'],
         },
     ];
     return result;

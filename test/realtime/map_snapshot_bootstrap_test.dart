@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/heating_network_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/location_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 
@@ -74,6 +75,32 @@ void main() {
   tearDown(() async {
     dio.close();
     await db.close();
+  });
+
+  test('Начальная синхронизация не использует короткий таймаут кеша', () async {
+    const timeout = Duration(seconds: 30);
+    dio.options.receiveTimeout = timeout;
+    dio.interceptors.insert(
+      0,
+      OfflineCacheInterceptor(
+        () => throw StateError('Unexpected cache access'),
+        () => false,
+        isUncertain: () => false,
+      ),
+    );
+    final requests = <RequestOptions>[];
+    reply = (request, _) {
+      requests.add(request);
+      return [_record(1)];
+    };
+    await LocationService(dio, repo).getAllSavedLocations();
+    await IncidentService(dio, repo, _Device()).getAllIncidents();
+    expect(requests.map((r) => r.path), ['/locations/', '/incidents/']);
+    expect(requests.map((r) => r.receiveTimeout), everyElement(timeout));
+    expect(
+      requests.map((r) => r.extra[offlineNoStoreExtraKey]),
+      everyElement(true),
+    );
   });
 
   test(
@@ -368,9 +395,13 @@ void main() {
       expect((await current.getAllSavedLocations()).single.id, 2);
       release.complete();
       // Ошибка закрытого SQLite не считается корректной отменой старого запроса.
-      final retired = throwsA(isA<StateError>().having(
-        (error) => error.message, 'reason', 'Сессия загрузки данных завершена',
-      ));
+      final retired = throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'reason',
+          'Сессия загрузки данных завершена',
+        ),
+      );
       await expectLater(inflight, retired);
       await expectLater(old.getAllSavedLocations(), retired);
       expect(calls, 2);

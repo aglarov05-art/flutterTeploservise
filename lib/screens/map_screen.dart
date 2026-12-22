@@ -25,6 +25,7 @@ import 'reports_screen.dart';
 import 'custom_report_screen.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/boiler_digital_twin_provider.dart';
+import '../providers/house_directory_providers.dart';
 import '../providers/map_providers.dart';
 import '../providers/network_editor_controller.dart';
 import '../providers/incident_providers.dart';
@@ -33,6 +34,10 @@ import '../models/heating_network_models.dart';
 import '../models/location_models.dart';
 import '../models/location_directory.dart';
 import '../widgets/paged_house_list.dart';
+import '../widgets/address_directory_controls.dart';
+import '../widgets/address_directory_row.dart';
+import '../widgets/house_kind_filter.dart';
+import '../widgets/house_type_illustration.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../services/location_service.dart';
@@ -41,6 +46,7 @@ import '../services/tenant_service.dart';
 import '../services/user_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/boiler_hover_scope.dart';
+import '../utils/compact_house_address.dart';
 import '../utils/constants.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
@@ -1080,6 +1086,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     bool animateCamera = false,
     bool expandSheet = false,
   }) {
+    ref.read(mapFilterProvider.notifier).setHouseKind(null);
     if (_selectedBoilerHouse == null) {
       _savedBoilerHouseSearchQuery = ref.read(mapSearchQueryProvider);
     }
@@ -2787,7 +2794,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
                   ListTile(
                     dense: true,
                     leading: const Icon(Icons.apartment_rounded),
-                    title: Text(priorityHouse.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                    title: Text(
+                      compactHouseAddress(priorityHouse.name).label,
+                      semanticsLabel: priorityHouse.name,
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                     subtitle: const Text('Карточка дома'),
                     onTap: () => Navigator.pop(ctx, priorityHouse),
                   ),
@@ -3366,6 +3377,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       offset: restoredQuery.length,
     );
     ref.read(mapSearchQueryProvider.notifier).update(restoredQuery);
+    ref.read(mapFilterProvider.notifier).setHouseKind(null);
     setState(() {
       _selectedBoilerHouse = null;
       _onlyHousesWithIncidents = false;
@@ -3428,6 +3440,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     // ввод поискового запроса по домам не стирал котельную и трубы с карты.
     _selectedScope = !hasRso || _selectedBoilerHouse == null ? null
         : _computeHoverScopeForBoilerHouse(rawMapData, _selectedBoilerHouse!.id);
+    final houseKind = ref.watch(mapFilterProvider.select((f) => f.houseKind));
     var mapVisualData = _selectedScope == null
         ? mapData
         : rawMapData.copyWith(
@@ -3438,6 +3451,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 .where(
                   (loc) =>
                       _selectedScope!.houseIds.contains(loc.id) &&
+                      (houseKind == null || resolveHouseBuildingKind(loc) == houseKind) &&
                       (!_onlyHousesWithIncidents ||
                           rawMapData.locationIdsWithIncidents.contains(loc.id)),
                 )
@@ -4069,25 +4083,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
                         final incidentsAsync = ref.watch(allIncidentsProvider);
                         final unresolved = incidentsAsync.whenOrNull(
-                          data: (incidents) => incidents.where((i) {
-                            final s = i.status;
-                            if (s == IncidentStatus.resolved || s == IncidentStatus.closed) {
-                              return false;
-                            }
-                            if (!hasRso && isBoilerOnlyIncident(i)) {
-                              return false;
-                            }
-                            return true;
-                          }).toList(),
+                          data: (incidents) => incidents.where((i) =>
+                              !i.isDoneInJournal &&
+                              (hasRso || !isBoilerOnlyIncident(i))).toList(),
                         );
-                        final activeCount = unresolved
-                                ?.where((i) => !i.isScheduledLocal)
-                                .length ??
-                            0;
                         final scheduledCount = unresolved
                                 ?.where((i) => i.isScheduledLocal)
                                 .length ??
                             0;
+                        final activeCount = (unresolved?.length ?? 0) - scheduledCount;
 
                         final unreadCounts = ref.watch(unreadCountsProvider);
                         final int totalUnread;
@@ -4225,9 +4229,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
           if (!editorState.isActive && _selectedBoilerHouse != null)
             _buildBoilerHousesFilterBanner(
               _selectedBoilerHouse!,
-              housesCount: !_onlyHousesWithIncidents
-                  ? rawMapData.directory?.boilerCounts[_selectedBoilerHouse?.id] ?? mapVisualData.locations.length
-                  : mapVisualData.locations.length,
+              housesCount: _boilerHouseResultCount(rawMapData, _selectedBoilerHouse!.id),
             ),
 
           // 3d. Оверлей «Режима конструктора тепловых сетей» (подсказки, прицел, кисть, стык, счётчик L)
@@ -4393,15 +4395,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                             mapData,
                             _selectedBoilerHouse!.id,
                           ).length
-                        : mapData.incidents
-                            .where(
-                              (inc) =>
-                                  inc.status != IncidentStatus.resolved &&
-                                  inc.status != IncidentStatus.closed &&
-                                  !inc.isScheduledLocal &&
-                                  (hasRso || !isBoilerOnlyIncident(inc)),
-                            )
-                            .length,
+                        : mapData.incidents.where((inc) => inc.isActiveNow).length,
                     onExpand: _expandSheet,
                   ),
                 ),
@@ -4701,14 +4695,14 @@ class _MapScreenState extends ConsumerState<MapScreen>
   /// На Desktop/Web — сверху по центру; на Mobile — внизу слева (не перекрывая «Инциденты», «Журнал» и нижний правый угол).
   Widget _buildBoilerHousesFilterBanner(
     BoilerHouseResponse bh, {
-    required int housesCount,
+    required int? housesCount,
   }) {
     final screenSize = MediaQuery.sizeOf(context);
     final isCompact = screenSize.width < 600;
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final accent = AppTheme.accent(context);
     final bhLabel = formatMapBoilerRoofLabel(bh);
-    final label = 'Дома: ${bhLabel.isNotEmpty ? bhLabel : boilerHouseDisplayTitle(bh)} ($housesCount)';
+    final label = 'Дома: ${bhLabel.isNotEmpty ? bhLabel : boilerHouseDisplayTitle(bh)} (${housesCount ?? '…'})';
 
     final pill = IosMapLiquidGlass(
       key: const ValueKey('map_boiler_houses_filter_banner'),
@@ -5088,11 +5082,9 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // Search Bar & Incident Toggle Capsule
   // --------------------------------------------------------------------------
   Widget _buildSearchBar(List<String> sections, double sheetWidth) {
-    final searchQuery = ref.watch(mapSearchQueryProvider);
     final filter = ref.watch(mapFilterProvider);
     final rawMapData = ref.watch(mapDataProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
     final showBoilerFilters = hasRso && _selectedBoilerHouse == null;
     final showInlineToggle = showBoilerFilters && sheetWidth >= 560;
     final problemCount = showBoilerFilters
@@ -5104,62 +5096,19 @@ class _MapScreenState extends ConsumerState<MapScreen>
             .length
         : 0;
 
-    final searchField = Container(
-      height: 42,
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(AppTheme.pillCornerRadius),
-        border: Border.all(
-          color: AppTheme.glassBorder(context),
-          width: 0.9,
-        ),
-        boxShadow: AppTheme.cardShadow(context),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.search_rounded, color: onSurface.withAlpha(125), size: 19),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _searchController,
-              onChanged: (value) =>
-                  ref.read(mapSearchQueryProvider.notifier).input(value),
-              style: TextStyle(color: onSurface, fontSize: 14),
-              decoration: InputDecoration(
-                filled: false,
-                hintText: (!hasRso || _selectedBoilerHouse != null)
-                    ? 'Адрес дома, УК, кадастровый номер…'
-                    : 'Название, адрес дома, начальник, участок…',
-                hintStyle: TextStyle(
-                  color: onSurface.withAlpha(105),
-                  fontSize: 13.5,
-                ),
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                contentPadding: EdgeInsets.zero,
-                isDense: true,
-              ),
-            ),
-          ),
-          if (searchQuery.isNotEmpty)
-            IconButton(
-              icon: Icon(
-                Icons.cancel_rounded,
-                color: onSurface.withAlpha(115),
-                size: 18,
-              ),
-              tooltip: 'Очистить поиск',
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-              onPressed: () {
-                _searchController.clear();
-                ref.read(mapSearchQueryProvider.notifier).update('');
-              },
-            ),
-        ],
-      ),
+    final shortHint = sheetWidth < 360 || MediaQuery.textScalerOf(context).scale(14) > 17;
+    final searchField = AddressHouseSearchField(
+      controller: _searchController,
+      wide: sheetWidth >= 560,
+      hintText: showBoilerFilters
+          ? (shortHint ? 'Поиск котельной' : 'Название, адрес дома, начальник, участок…')
+          : (shortHint ? 'Поиск дома' : 'Адрес дома, УК, кадастровый номер…'),
+      clearTooltip: 'Очистить поиск',
+      onSearch: (value) => ref.read(mapSearchQueryProvider.notifier).input(value),
+      onSubmit: () {
+        ref.read(mapSearchQueryProvider.notifier).update(_searchController.text);
+        FocusScope.of(context).unfocus();
+      },
     );
 
     final showSectionChips = showBoilerFilters && sections.isNotEmpty;
@@ -5184,6 +5133,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
           )
         else
           searchField,
+        if (!showBoilerFilters && !rawMapData.isLoading)
+          HouseKindFilter(
+            value: filter.houseKind,
+            padding: const EdgeInsets.only(top: 8),
+            boilerHouseId: _selectedBoilerHouse?.id,
+            showCounts: true,
+            counts: rawMapData.directory != null
+                ? null
+                : ref.watch(localMapHouseKindCountsProvider(_selectedBoilerHouse?.id)),
+            onChanged: (kind) {
+              ref.read(mapFilterProvider.notifier).setHouseKind(kind);
+              _resetSheetScrollToTop();
+            },
+          ),
         if (showSectionChips || showMobileFilterRow)
           SizedBox(
             height: 46,
@@ -5785,6 +5748,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
         onToggleFilterNetwork: canReadNetwork
             ? () {
                 HapticFeedback.selectionClick();
+                ref.read(mapFilterProvider.notifier).setHouseKind(null);
                 if (isFilteredHere) {
                   setState(() {
                     _selectedBoilerHouse = null;
@@ -6021,7 +5985,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _buildCalloutRow(Icons.home_outlined, houseRegistryLabel(loc)),
+                          Row(
+                            children: [
+                              HouseTypeIllustration(kind: kind, size: 32),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  houseRegistryLabel(loc),
+                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
                           const SizedBox(height: 4),
                           if (accountsCount > 0) ...[
                             _buildCalloutRow(Icons.receipt_long_rounded, 'Лицевых счетов: $accountsCount'),
@@ -6294,11 +6269,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final byBoiler = <int, List<IncidentResponse>>{};
 
     for (final inc in data.incidents) {
-      if (inc.status == IncidentStatus.resolved ||
-          inc.status == IncidentStatus.closed ||
-          inc.isScheduledLocal) {
-        continue;
-      }
+      if (!inc.isActiveNow) continue;
 
       if (inc.boilerHouseId != null) {
         (byBoiler[inc.boilerHouseId!] ??= <IncidentResponse>[]).add(inc);
@@ -6527,31 +6498,89 @@ class _MapScreenState extends ConsumerState<MapScreen>
       final rawData = ref.watch(mapDataProvider);
       final mapFilter = ref.watch(mapFilterProvider);
       final query = ref.watch(mapSearchQueryProvider).trim().toLowerCase();
-      final scores = ref.watch(mapHouseScoresProvider);
-      final queryFiltered = rawData.locations
-          .where((loc) =>
-              !hasRso || _selectedScope?.houseIds.contains(loc.id) == true)
-          .where((loc) => query.isEmpty || scores.containsKey(loc.id))
-          .toList();
-
-      // Предвычисляем активные инциденты для каждого дома один раз
-      final incidentsByHouse = <int, List<IncidentResponse>>{};
-      for (final loc in queryFiltered) {
-        final houseIncs = _activeIncidentsForHouse(rawData, loc.id);
-        if (houseIncs.isNotEmpty) {
-          incidentsByHouse[loc.id] = houseIncs;
-        }
-      }
-      final incidentHousesCount = incidentsByHouse.length;
+      final paged = rawData.directory != null;
+      _ensureIncidentIndexes(rawData);
+      final incidentsByHouse = _activeIncidentsByHouseCache;
+      // A paged directory is already filtered and ordered by the API.
+      // Only incident rows need to be matched against the local map.
+      final scores = query.isNotEmpty && (!paged || incidentsByHouse.isNotEmpty)
+          ? ref.watch(mapHouseScoresProvider)
+          : const <int, double>{};
+      final kind = mapFilter.houseKind;
+      final queryFiltered = paged && incidentsByHouse.isEmpty
+          ? <SavedLocationResponse>[]
+          : rawData.locations
+              .where((loc) => !paged || incidentsByHouse.containsKey(loc.id))
+              .where((loc) => !hasRso || _selectedScope?.houseIds.contains(loc.id) == true)
+              .where((loc) => kind == null || resolveHouseBuildingKind(loc) == kind)
+              .where((loc) => query.isEmpty || scores.containsKey(loc.id))
+              .toList();
+      final incidentHousesCount = paged
+          ? queryFiltered.length
+          : queryFiltered.where((loc) => incidentsByHouse.containsKey(loc.id)).length;
 
       final onlyIncidents = hasRso
           ? _onlyHousesWithIncidents
           : mapFilter.showOnlyIncidents;
-      final displayedLocations = onlyIncidents
+      final slivers = <Widget>[];
+      if (incidentHousesCount > 0 || onlyIncidents) {
+        final count = rawData.directory == null
+            ? queryFiltered.length
+            : _directoryHouseCount(rawData.directory!, hasRso ? _selectedBoilerHouse?.id : null,
+                kind, query: query);
+        slivers.add(
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: IosSegmentedControl<bool>(
+                    segments: {
+                      false: count == null ? 'Все' : 'Все ($count)',
+                      true: 'С инцидентами ($incidentHousesCount)',
+                    },
+                    selected: onlyIncidents,
+                    onChanged: (val) {
+                      // УК использует один фильтр для списка и карты.
+                      // Внутри котельной сохраняем локальную фильтрацию домов.
+                      if (!hasRso && mapFilter.showOnlyIncidents != val) {
+                        ref.read(mapFilterProvider.notifier).toggleOnlyIncidents();
+                      }
+                      if (hasRso) setState(() => _onlyHousesWithIncidents = val);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      if (rawData.directory != null && !onlyIncidents) {
+        slivers.add(SliverPadding(
+          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 40),
+          sliver: PagedHouseList(
+            boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
+            houseKind: kind,
+            query: query,
+            itemBuilder: (context, loc) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _buildLocationItem(
+                context, loc, _activeIncidentsForHouse(rawData, loc.id), isWide: isWide, query: query,
+              ),
+            ),
+          ),
+        ));
+        return slivers;
+      }
+
+      final displayedLocations = onlyIncidents && !paged
           ? queryFiltered
               .where((loc) => incidentsByHouse.containsKey(loc.id))
               .toList()
-          : queryFiltered.toList();
+          : queryFiltered;
 
       // Дома с активными инцидентами ВСЕГДА сортируются в начало списка:
       // 1) с инцидентами выше спокойных
@@ -6588,63 +6617,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
         return a.id.compareTo(b.id);
       });
 
-      final slivers = <Widget>[];
-      final directory = rawData.directory == null || query.isEmpty ||
-              (incidentHousesCount == 0 && !onlyIncidents)
-          ? rawData.directory
-          : ref.watch(matchingHouseCountsProvider(query)).asData?.value;
-      final count = directory == null
-          ? queryFiltered.length
-          : hasRso ? directory.boilerCounts[_selectedBoilerHouse?.id] ?? 0
-                   : directory.activeCount;
-
-      if (incidentHousesCount > 0 || onlyIncidents) {
-        slivers.add(
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: IosSegmentedControl<bool>(
-                    segments: {
-                      false: 'Все ($count)',
-                      true: 'С инцидентами ($incidentHousesCount)',
-                    },
-                    selected: onlyIncidents,
-                    onChanged: (val) {
-                      // УК использует один фильтр для списка и карты.
-                      // Внутри котельной сохраняем локальную фильтрацию домов.
-                      if (!hasRso && mapFilter.showOnlyIncidents != val) {
-                        ref.read(mapFilterProvider.notifier).toggleOnlyIncidents();
-                      }
-                      if (hasRso) setState(() => _onlyHousesWithIncidents = val);
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      }
-
-      if (rawData.directory != null && !onlyIncidents) {
-        slivers.add(SliverPadding(
-          padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 40),
-          sliver: PagedHouseList(
-            boilerHouseId: hasRso ? _selectedBoilerHouse?.id : null,
-            query: query,
-            itemBuilder: (context, loc) => Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _buildLocationItem(
-                context, loc, _activeIncidentsForHouse(rawData, loc.id), isWide: isWide,
-              ),
-            ),
-          ),
-        ));
-        return slivers;
-      }
       if (displayedLocations.isEmpty) {
         final Widget emptyWidget;
         if (onlyIncidents) {
@@ -6664,6 +6636,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                 }
                 _searchController.clear();
                 ref.read(mapSearchQueryProvider.notifier).update('');
+                ref.read(mapFilterProvider.notifier).setHouseKind(null);
                 setState(() => _onlyHousesWithIncidents = false);
               },
               child: const Text('Показать все дома'),
@@ -6704,6 +6677,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
               loc,
               incidentsByHouse[loc.id] ?? const <IncidentResponse>[],
               isWide: isWide,
+              query: query,
             );
           },
         ),
@@ -7167,6 +7141,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     SavedLocationResponse loc,
     List<IncidentResponse> houseIncidents, {
     required bool isWide,
+    required String query,
   }) {
     final hasIncident = houseIncidents.isNotEmpty;
     final statusColor = hasIncident
@@ -7174,7 +7149,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
         : AppTheme.green(context);
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final accountsCount = loc.accountsCount ?? loc.accounts?.length ?? 0;
 
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final hotWaterStopped = hasRso &&
@@ -7201,12 +7175,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _showHouseDetailSheet(loc);
     }
 
-    final hasMetaChips = (loc.floors != null && loc.floors! > 0) ||
-        (loc.residentsCount != null && loc.residentsCount! > 0) ||
-        (loc.managementCompanyName != null &&
-            loc.managementCompanyName!.trim().isNotEmpty) ||
-        accountsCount > 0;
-
     final card = IosGlassCard(
       tintColor: hasIncident ? statusColor : null,
       padding: EdgeInsets.zero,
@@ -7222,44 +7190,25 @@ class _MapScreenState extends ConsumerState<MapScreen>
               child: Container(width: 3.5, color: statusColor),
             ),
           Padding(
-            padding: EdgeInsets.fromLTRB(hasIncident ? 15.5 : 14, 13, 12, 13),
+            padding: EdgeInsets.fromLTRB(hasIncident ? 15.5 : 14, 13, isWide ? 12 : 8, 13),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 // Top row: icon + address + incident pill + menu/chevron
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    IosSquircleIcon(
-                      icon: hasIncident
-                          ? Icons.warning_amber_rounded
-                          : Icons.home_rounded,
-                      color: statusColor,
-                      size: 40,
-                      soft: true,
+                    HouseTypeIllustration(
+                      kind: resolveHouseBuildingKind(loc),
+                      size: 48,
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            loc.name,
-                            softWrap: true,
-                            style: TextStyle(
-                              color: onSurface,
-                              fontSize: isWide ? 14.2 : 13.8,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.2,
-                              height: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(houseRegistryLabel(loc), style: TextStyle(
-                            color: onSurface.withValues(alpha: 0.72),
-                            fontSize: 12,
-                          )),
+                          HouseAddressSummary(house: loc, query: query, onMap: true),
                           if (hasIncident) ...[
                             const SizedBox(height: 5),
                             IosStatusPill(
@@ -7271,7 +7220,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         ],
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    SizedBox(width: isWide ? 6 : 2),
                     if (isWide)
                       IosCirclePopupMenuButton<String>(
                         icon: Icons.more_horiz_rounded,
@@ -7371,13 +7320,10 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         ],
                       )
                     else
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Icon(
-                          Icons.chevron_right_rounded,
-                          color: onSurface.withAlpha(80),
-                          size: 20,
-                        ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: onSurface.withAlpha(95),
+                        size: 18,
                       ),
                   ],
                 ),
@@ -7448,44 +7394,6 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         ],
                       ],
                     ),
-                  ),
-                ],
-
-                // Meta pills: floors, residents, management company, accounts count
-                if (hasMetaChips) ...[
-                  const SizedBox(height: 9),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 5,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      if (loc.floors != null && loc.floors! > 0)
-                        _buildMetaChip(
-                          context,
-                          '${loc.floors} эт.',
-                          icon: Icons.layers_outlined,
-                        ),
-                      if (loc.residentsCount != null && loc.residentsCount! > 0)
-                        _buildMetaChip(
-                          context,
-                          '${loc.residentsCount} жил.',
-                          icon: Icons.people_outline_rounded,
-                        ),
-                      if (loc.managementCompanyName != null &&
-                          loc.managementCompanyName!.trim().isNotEmpty)
-                        _buildMetaChip(
-                          context,
-                          loc.managementCompanyName!.trim(),
-                          icon: Icons.business_outlined,
-                          maxWidth: 180,
-                        ),
-                      if (accountsCount > 0)
-                        IosStatusPill(
-                          label: 'ЛС: $accountsCount',
-                          color: AppTheme.accent(context),
-                          icon: Icons.receipt_long_rounded,
-                        ),
-                    ],
                   ),
                 ],
               ],
@@ -7659,6 +7567,41 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // Selected Boiler House Glass Header
   // --------------------------------------------------------------------------
+  int? _directoryHouseCount(
+    LocationDirectory directory,
+    int? boilerId,
+    HouseBuildingKind? kind, {
+    String query = '',
+  }) {
+    if (query.isEmpty && kind != null) {
+      // Reuse the filter's counts for this scope instead of reloading
+      // counts for every boiler when the user changes the type.
+      return ref.watch(houseKindCountsProvider((
+        boilerHouseId: boilerId,
+        assignedOnly: false,
+        unassignedOnly: false,
+      ))).value?[kind];
+    }
+    final totals = query.isEmpty
+        ? directory
+        : ref.watch(matchingHouseCountsProvider((query: query, kind: kind))).asData?.value;
+    if (totals == null) return null;
+    return boilerId == null ? totals.activeCount : totals.boilerCounts[boilerId] ?? 0;
+  }
+
+  // The boiler header describes its houses, independent of the address text.
+  // Paged maps only have geocoded rows and incident references in memory.
+  int? _boilerHouseResultCount(MapDataState data, int boilerId) {
+    final kind = ref.watch(mapFilterProvider.select((filter) => filter.houseKind));
+    if (!_onlyHousesWithIncidents && data.directory != null) {
+      return _directoryHouseCount(data.directory!, boilerId, kind);
+    }
+    return data.locations.where((loc) =>
+        loc.boilerHouseId == boilerId && !loc.isOffBalanceFor(isRsoOnly: true) &&
+        (kind == null || resolveHouseBuildingKind(loc) == kind) &&
+        (!_onlyHousesWithIncidents || data.locationIdsWithIncidents.contains(loc.id))).length;
+  }
+
   Widget _buildFilterHeader(
     MapDataState data, {
     required double hPad,
@@ -7668,15 +7611,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     final rawData = ref.watch(mapDataProvider);
     final activeIncidents = _activeIncidentsForBoilerHouse(rawData, bh.id);
     final incidentCount = activeIncidents.length;
-    final houseCount = (!_onlyHousesWithIncidents ? rawData.directory?.boilerCounts[bh.id] : null) ??
-        rawData.locations
-        .where(
-          (loc) =>
-              loc.boilerHouseId == bh.id &&
-              (!_onlyHousesWithIncidents ||
-                  rawData.locationIdsWithIncidents.contains(loc.id)),
-        )
-        .length;
+    final houseCount = _boilerHouseResultCount(rawData, bh.id);
     final hasIncident = incidentCount > 0;
     final bhStatusColor = hasIncident
         ? _statusColorForIncidents(
@@ -7695,7 +7630,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         IosStatusPill(
-          label: 'Домов: $houseCount',
+          label: 'Домов: ${houseCount ?? '…'}',
           color: AppTheme.accent(context),
           icon: Icons.home_rounded,
         ),
@@ -7995,18 +7930,18 @@ class _MapScreenState extends ConsumerState<MapScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Icon(
-                        inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed
+                        inc.isDoneInJournal
                             ? Icons.check_circle_outline
                             : Icons.warning_amber_rounded,
                         size: 18,
-                        color: inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed
+                        color: inc.isDoneInJournal
                             ? AppTheme.green(ctx)
                             : AppTheme.orange(ctx),
                       ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          '${inc.title ?? "№${inc.id}"} (${inc.status?.title ?? "?"})',
+                          '${inc.title ?? "№${inc.id}"} (${inc.journalStatusTitle ?? "?"})',
                           style: Theme.of(context).textTheme.bodySmall,
                         ),
                       ),

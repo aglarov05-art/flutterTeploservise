@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../models/location_models.dart';
@@ -15,10 +16,29 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/house_form_dialog.dart';
+import '../providers/house_directory_providers.dart';
+import '../widgets/address_directory_controls.dart';
+import '../widgets/address_directory_row.dart';
 import '../widgets/ios_ui.dart';
 import 'off_balance_screen.dart';
 import 'package:latlong2/latlong.dart';
 import '../utils/directory_search.dart';
+
+// Only count text matches if there is another page. Unfiltered totals
+// and per-kind totals already arrive together for the type selector.
+final _searchCount = FutureProvider.autoDispose.family<int?, (String, HouseBuildingKind?)>((
+  ref,
+  filter,
+) async {
+  watchHouseDirectoryChanges(ref);
+  try {
+    return await ref
+        .watch(locationServiceProvider)
+        .countSavedLocations(query: filter.$1, houseKind: filter.$2);
+  } catch (_) {
+    return null;
+  }
+});
 
 class AddressBookScreen extends ConsumerStatefulWidget {
   const AddressBookScreen({super.key});
@@ -33,6 +53,10 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   bool _isLoading = true;
   String? _error;
   String _searchQuery = '';
+  HouseBuildingKind? _houseKind;
+  HouseDirectorySort? _sort;
+  final _focus = FocusNode(debugLabel: 'Поиск в базе адресов');
+  bool get _hasFilters => _houseKind != null || _searchQuery.isNotEmpty;
   Timer? _debounce;
   int _loadRequest = 0;
   bool _windowLoading = false;
@@ -49,6 +73,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   final TextEditingController _searchController = TextEditingController();
 
   bool _matchesLocationSearch(SavedLocationResponse loc, AddressSearchQuery search) {
+    if (_houseKind != null && resolveHouseBuildingKind(loc) != _houseKind) return false;
     if (loc.isOffBalanceFor(isRsoOnly: ref.read(currentOrganizationFunctionProvider).isRsoOnly)) {
       return false;
     }
@@ -56,7 +81,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   }
 
   bool _tryPatchLocationsInPlace(List<RealtimeDomainEvent> events) {
-    if (_windowLoading || events.isEmpty ||
+    if (_windowLoading || _sort != null || events.isEmpty ||
         events.any((e) => e.isBulkReload || e.entityType != 'saved_location')) {
       return false;
     }
@@ -66,6 +91,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     for (final ev in events) {
       if (!RealtimeListPatcher.canPatchWindow(ev, loadedIds)) return false;
       if (ev.action == RealtimeAction.update) {
+        if (_houseKind != null && ev.entityData?.containsKey('gis_house_kind') != true) return false;
         final before = current.where((item) => item.id.toString() == ev.entityId).firstOrNull;
         if (before == null || ev.entityData?['name'] != before.name) return false;
       }
@@ -101,6 +127,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       const {'saved_location', 'boiler_house', 'management_company', 'account'},
       readsFromServer: true,
       onEvents: (events) {
+        if (_debounce?.isActive == true) return;
         if (_tryPatchLocationsInPlace(events)) return;
         _loadLocations(silent: true, preserveWindow: true);
       },
@@ -112,6 +139,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     _debounce?.cancel();
     _scrollController.dispose();
     _searchController.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -119,6 +147,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     if (_scrollController.position.pixels >=
             _scrollController.position.maxScrollExtent - 200 &&
         !_isLoadingMore &&
+        _error == null &&
         _hasMore) {
       _loadMore();
     }
@@ -160,6 +189,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           skip: fetchSkip + results.length,
           limit: size,
           q: _searchQuery.isNotEmpty ? _searchQuery : null,
+          houseKind: _houseKind,
+          sort: _sort,
         );
         if (!mounted || request != _loadRequest ||
             !identical(locationService, ref.read(locationServiceProvider))) {
@@ -214,14 +245,59 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     await _loadLocations(append: true);
   }
 
-  void _onSearchChanged(String query) {
+  void _sortBy(HouseDirectorySort? value) {
+    if (value == _sort) return;
+    _sort = value;
+    _filter(_searchQuery, _houseKind, force: true);
+  }
+
+  void _resetFilters() {
+    _searchController.clear();
+    _focus.unfocus();
+    _sort = null;
+    _filter('', null, force: true);
+  }
+
+  void _focusSearch() {
+    _focus.requestFocus();
+    _searchController.selection = TextSelection(baseOffset: 0, extentOffset: _searchController.text.length);
+  }
+
+  void _filter(String query, HouseBuildingKind? kind, {bool debounce = false, bool force = false}) {
+    final trimmed = query.trim();
+    if (!force && _searchQuery == trimmed && _houseKind == kind) return;
     _debounce?.cancel();
+    // Hide the previous window immediately, including its bulk actions.
     ++_loadRequest;
     _windowLoading = true;
-    _searchQuery = query.trim();
-    _debounce = Timer(const Duration(milliseconds: 300), () {
-      _loadLocations();
+    setState(() {
+      _searchQuery = trimmed;
+      _houseKind = kind;
+      _locations = [];
+      _selectionMode = false;
+      _selectedIds.clear();
+      _isLoading = true;
+      _isLoadingMore = false;
     });
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    if (debounce && trimmed.isNotEmpty) {
+      _debounce = Timer(const Duration(milliseconds: 300), _loadLocations);
+    } else {
+      _loadLocations();
+    }
+  }
+
+  static const _scope = (boilerHouseId: null, assignedOnly: false, unassignedOnly: false);
+
+  void _invalidateCounts() {
+    ref.invalidate(houseKindCountsProvider(_scope));
+    if (_searchQuery.isNotEmpty) ref.invalidate(_searchCount((_searchQuery, _houseKind)));
+  }
+
+  Future<void> _refreshDirectory({bool silent = false, bool preserveWindow = false}) async {
+    if (!mounted) return;
+    _invalidateCounts();
+    await _loadLocations(silent: silent, preserveWindow: preserveWindow);
   }
 
   // ── Удаление ──
@@ -243,7 +319,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     try {
       final svc = ref.read(locationServiceProvider);
       await svc.deleteSavedLocation(loc.id);
-      _loadLocations();
+      _refreshDirectory();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('🗑️ ${loc.name} удалён'), backgroundColor: AppTheme.green(context)),
@@ -277,7 +353,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     try {
       final svc = ref.read(locationServiceProvider);
       await svc.deleteSavedLocation(loc.id, force: true);
-      _loadLocations();
+      _refreshDirectory();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('🗑️ ${loc.name} удалён (force)'), backgroundColor: AppTheme.orange(context)),
@@ -306,6 +382,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
   /// уйдёт и сколько останется из-за данных: без этого числа кнопка
   /// «удалить всё» — лотерея.
   Future<void> _deleteUnlinked() async {
+    if (_hasFilters) return;
     final svc = ref.read(locationServiceProvider);
 
     Map<String, dynamic> preview;
@@ -324,7 +401,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     final willDelete = (preview['will_delete'] as num?)?.toInt() ?? 0;
     final withData = (preview['with_data'] as num?)?.toInt() ?? 0;
 
-    if (!mounted) return;
+    if (!mounted || _hasFilters) return;
     if (total == 0) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text('Все адреса привязаны к котельным — удалять нечего'),
@@ -348,7 +425,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
       isDestructive: true,
       icon: Icons.cleaning_services_rounded,
     );
-    if (!confirmed || !mounted) return;
+    if (!confirmed || !mounted || _hasFilters) return;
 
     setState(() => _isLoading = true);
     try {
@@ -363,7 +440,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         ),
         backgroundColor: AppTheme.green(context),
       ));
-      await _loadLocations();
+      await _refreshDirectory();
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
@@ -509,7 +586,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           if (firstConfirmed) _selectedIds.removeAll(selected.keys);
           _selectionMode = _selectedIds.isNotEmpty;
         });
-        if (firstConfirmed) _loadLocations();
+        if (firstConfirmed) _refreshDirectory();
       }
     }
 
@@ -529,7 +606,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         cancel: 'Закрыть',
         destructive: false,
       );
-      if (refresh && mounted) await _loadLocations(preserveWindow: true);
+      if (refresh && mounted) await _refreshDirectory(preserveWindow: true);
       return;
     }
     final unknown = selected.length - deleted - skipped.length - errors.length;
@@ -560,7 +637,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     await Navigator.of(context).push<void>(
       MaterialPageRoute(builder: (_) => const OffBalanceScreen()),
     );
-    if (mounted) await _loadLocations(silent: true, preserveWindow: true);
+    if (mounted) await _refreshDirectory(silent: true, preserveWindow: true);
   }
 
   Future<void> _openAddDialog() async {
@@ -580,19 +657,20 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         action: SnackBarAction(label: 'Открыть', onPressed: _openOffBalance),
       ));
     }
-    await _loadLocations();
+    await _refreshDirectory();
   }
 
-  Future<void> _openEditDialog(SavedLocationResponse loc) async {
+  Future<void> _openEditDialog(SavedLocationResponse loc, {bool pickKind = false}) async {
     final result = await showDialog<SavedLocationResponse>(
       context: context,
       builder: (_) => HouseFormDialog(
         position: LatLng(loc.latitude, loc.longitude),
         boilerHouseId: loc.boilerHouseId ?? 0,
         initialLocation: loc,
+        pickHouseKindOnOpen: pickKind,
       ),
     );
-    if (result != null) _loadLocations();
+    if (result != null) _refreshDirectory();
   }
 
   // ── Helpers ──
@@ -701,13 +779,27 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         _selectionMode = false;
         _selectedIds.clear();
       });
-      await _loadLocations();
+      await _refreshDirectory();
     }
+  }
+
+  int? _total() {
+    if (_isLoading || (_error != null && _locations.isEmpty)) return null;
+    if (!_hasMore) return _locations.length;
+    if (_searchQuery.isNotEmpty) {
+      return ref.watch(_searchCount((_searchQuery, _houseKind))).value;
+    }
+    final byKind = ref.watch(houseKindCountsProvider(_scope)).value;
+    if (byKind == null || byKind.isEmpty) return null;
+    return _houseKind == null ? byKind.values.fold<int>(0, (a, b) => a + b) : byKind[_houseKind];
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final total = _total();
+    final known = total != null && total >= _locations.length;
+    final canUpdate = ref.watch(permissionStateProvider).hasPermission(PermissionKey.savedLocationUpdate);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     ref.listen(currentOrganizationFunctionProvider, (_, _) => _loadLocations(silent: true));
     return Scaffold(
@@ -731,8 +823,8 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           _deletingSelected
               ? 'Удаление…'
               : _selectionMode
-                  ? 'Выбрано: ${_selectedIds.length}'
-                  : 'База адресов',
+              ? 'Выбрано: ${_selectedIds.length}'
+              : 'База адресов',
         ),
         actions: [
           if (!_deletingSelected && _selectionMode && _selectedIds.isNotEmpty) ...[
@@ -760,7 +852,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
                 tooltip: 'Снятые с баланса',
                 onPressed: _openOffBalance,
               )
-            else
+            else if (!_hasFilters)
               IosCircleIconButton(
                 icon: Icons.cleaning_services_outlined,
                 tooltip: 'Удалить все адреса без котельной',
@@ -776,36 +868,166 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
           ],
         ],
       ),
-      body: AbsorbPointer(
-        absorbing: _deletingSelected,
-        child: IosAdaptiveBody(
-          child: Column(
-            children: [
-              // Поиск
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
-                child: IosSearchBar(
-                  controller: _searchController,
-                  hintText: 'Адрес, кадастр, ФИАС или УК…',
-                  onChanged: (q) {
-                    setState(() {});
-                    _onSearchChanged(q);
-                  },
+      body: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyF, control: true): _focusSearch,
+          const SingleActivator(LogicalKeyboardKey.keyF, meta: true): _focusSearch,
+        },
+        child: Focus(
+          autofocus: true,
+          skipTraversal: true,
+          child: AbsorbPointer(
+            absorbing: _deletingSelected,
+            child: IosAdaptiveBody(
+              useAmbientBackdrop: false,
+              maxWidth: 1400,
+              child: SafeArea(
+                top: false,
+                child: LayoutBuilder(
+                  builder: (context, constraints) => _directory(
+                    constraints,
+                    theme,
+                    canUpdate,
+                    count: known
+                        ? total
+                        : _locations.isEmpty
+                        ? null
+                        : _locations.length,
+                    partial: !known,
+                  ),
                 ),
               ),
-              // Список
-              Expanded(child: _buildBody(theme)),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildBody(ThemeData theme) {
+  Widget _directory(
+    BoxConstraints constraints,
+    ThemeData theme,
+    bool canUpdate, {
+    required int? count,
+    required bool partial,
+  }) {
+    final width = constraints.maxWidth;
+    final inset = width < 600 ? 12.0 : 20.0;
+    final scale = (MediaQuery.textScalerOf(context).scale(14) / 14).clamp(1.0, 3.0);
+    final columns = AddressColumns(width - inset * 2, scale);
+    final compact = constraints.maxHeight < 350;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(inset, compact ? 2 : 8, inset, columns.table ? 16 : 0),
+      child: Column(
+        children: [
+          AddressDirectoryControls(
+            controller: _searchController,
+            focus: _focus,
+            kind: _houseKind,
+            sort: _sort,
+            count: count,
+            partial: partial,
+            wide: columns.table,
+            compact: compact,
+            onSearch: (q) => _filter(q, _houseKind, debounce: true),
+            onSubmit: () {
+              if (_debounce?.isActive == true) {
+                _debounce?.cancel();
+                _loadLocations();
+              }
+              _focus.unfocus();
+            },
+            onKind: (kind) => _filter(_searchQuery, kind),
+            onSort: _sortBy,
+            onReset: _resetFilters,
+          ),
+          Expanded(
+            child: Material(
+              color: theme.colorScheme.surface,
+              clipBehavior: Clip.antiAlias,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(width: .5, color: theme.colorScheme.outlineVariant),
+              ),
+              child: Column(
+                children: [
+                  if (columns.table && !compact)
+                    AddressDirectoryHeader(columns: columns, sort: _sort, onSort: _sortBy),
+                  Expanded(child: _buildBody(columns, canUpdate)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(AddressColumns columns, bool canUpdate) {
     if (_isLoading) {
-      return const Center(child: CircularProgressIndicator());
+      return const Align(alignment: Alignment.topCenter, child: LinearProgressIndicator(minHeight: 2));
     }
+    if (_locations.isEmpty) {
+      return Center(child: SingleChildScrollView(child: _emptyState()));
+    }
+    return RefreshIndicator(
+      onRefresh: _refreshDirectory,
+      child: ListView.builder(
+        controller: _scrollController,
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        itemCount: _locations.length + (_hasMore ? 1 : 0),
+        padding: const EdgeInsets.only(bottom: 12),
+        itemBuilder: (context, index) {
+          if (index >= _locations.length) {
+            if (_error != null) {
+              return Center(
+                child: TextButton.icon(
+                  onPressed: _isLoadingMore ? null : _loadMore,
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Повторить загрузку домов'),
+                ),
+              );
+            }
+            return const Padding(
+              padding: EdgeInsets.all(16),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
+          }
+          final loc = _locations[index];
+          return Column(
+            key: ValueKey(loc.id),
+            children: [
+              AddressDirectoryRow(
+                house: loc,
+                columns: columns,
+                query: _searchQuery,
+                selected: _selectedIds.contains(loc.id),
+                selecting: _selectionMode,
+                onSelect: () => _toggleSelection(loc.id),
+                onOpen: () async {
+                  _focus.unfocus();
+                  final edit = await showAddressDetails(context, loc);
+                  if (mounted && edit) await _openEditDialog(loc);
+                },
+                menu: _houseMenu(loc, canUpdate),
+              ),
+              if (index < _locations.length - 1 || _hasMore)
+                Divider(
+                  height: 1,
+                  thickness: .5,
+                  indent: 72,
+                  endIndent: 12,
+                  color: Theme.of(context).colorScheme.outlineVariant,
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _emptyState() {
     if (_error != null) {
       return IosEmptyState(
         icon: Icons.error_outline_rounded,
@@ -819,35 +1041,18 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
         ),
       );
     }
-    if (_locations.isEmpty) {
-      return IosEmptyState(
-        icon: Icons.home_outlined,
-        iconColor: AppTheme.accent(context),
-        title: _searchQuery.isNotEmpty ? 'Ничего не найдено' : 'Адресов нет',
-        subtitle: _searchQuery.isNotEmpty
-            ? 'Попробуйте изменить запрос'
-            : ref.read(currentOrganizationFunctionProvider).isRsoOnly
-                ? 'Проверьте дома без котельной в разделе «Снятые с баланса».'
-                : 'Добавьте адрес нажав + в правом верхнем углу',
-      );
-    }
-
-    return RefreshIndicator(
-      onRefresh: _loadLocations,
-      child: ListView.builder(
-        controller: _scrollController,
-        itemCount: _locations.length + (_hasMore ? 1 : 0),
-        padding: const EdgeInsets.fromLTRB(16, 2, 16, 24),
-        itemBuilder: (context, index) {
-          if (index >= _locations.length) {
-            return const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-            );
-          }
-          return _buildLocationTile(_locations[index], theme);
-        },
-      ),
+    return IosEmptyState(
+      icon: Icons.home_outlined,
+      iconColor: AppTheme.accent(context),
+      title: _hasFilters ? 'Ничего не найдено' : 'Адресов нет',
+      action: _hasFilters
+          ? OutlinedButton(onPressed: _resetFilters, child: const Text('Сбросить поиск'))
+          : null,
+      subtitle: _hasFilters
+          ? 'Попробуйте изменить адрес или тип дома'
+          : ref.read(currentOrganizationFunctionProvider).isRsoOnly
+          ? 'Проверьте дома без котельной в разделе «Снятые с баланса».'
+          : 'Добавьте адрес, нажав + в правом верхнем углу',
     );
   }
 
@@ -904,6 +1109,7 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
             reason: reason.isNotEmpty ? reason : null,
           );
       if (!mounted) return;
+      _invalidateCounts();
       setState(() {
         _locations.removeWhere((l) => l.id == loc.id);
         _selectedIds.remove(loc.id);
@@ -925,117 +1131,53 @@ class _AddressBookScreenState extends ConsumerState<AddressBookScreen>
     }
   }
 
-  Widget _buildLocationTile(SavedLocationResponse loc, ThemeData theme) {
-    final isSelected = _selectedIds.contains(loc.id);
-    final canUpdate = ref
-        .watch(permissionStateProvider)
-        .hasPermission(PermissionKey.savedLocationUpdate);
-    final canDel = loc.canDelete ?? true;
-    final accCount = loc.accountsCount ?? 0;
-    final tarCount = loc.tariffsCount ?? 0;
-    final iconColor = loc.boilerHouseId != null
-        ? AppTheme.green(context)
-        : (canDel ? AppTheme.accent(context) : AppTheme.orange(context));
-
-    return IosGlassCard(
-      margin: const EdgeInsets.only(bottom: 8),
-      tintColor: isSelected ? AppTheme.accent(context) : null,
-      child: ListTile(
-        leading: _selectionMode
-            ? Checkbox(
-                value: isSelected,
-                onChanged: (_) => _toggleSelection(loc.id),
-              )
-            : IosSquircleIcon(
-                icon: loc.boilerHouseId != null
-                    ? Icons.home_rounded
-                    : (canDel ? Icons.home_outlined : Icons.home_work_rounded),
-                color: iconColor,
-                size: 36,
-              ),
-        title: Text(
-          loc.name,
-          style: TextStyle(
-            color: theme.colorScheme.onSurface,
-            fontSize: 15,
-            fontWeight: FontWeight.w500,
-          ),
-        ),
-        subtitle: Text(
-          [
-            houseRegistryLabel(loc),
-            'ЛС: $accCount · тарифов: $tarCount',
-            if (loc.fiasHouseGuid?.isNotEmpty == true) 'ФИАС: ${loc.fiasHouseGuid}',
-          ].join('\n'),
-          style: TextStyle(
-            color: theme.colorScheme.onSurface.withAlpha(135),
-            fontSize: 12,
-          ),
-        ),
-        trailing: _selectionMode
-            ? null
-            : PopupMenuButton<String>(
-                icon: Icon(Icons.more_horiz_rounded, color: theme.colorScheme.onSurface.withAlpha(135)),
-                onSelected: (action) {
-                  switch (action) {
-                    case 'edit':
-                      _openEditDialog(loc);
-                      break;
-                    case 'off_balance':
-                      _moveToOffBalance(loc);
-                      break;
-                    case 'delete':
-                      _deleteSingle(loc);
-                      break;
-                    case 'select':
-                      setState(() {
-                        _selectionMode = true;
-                        _selectedIds.add(loc.id);
-                      });
-                      break;
-                  }
-                },
-                itemBuilder: (_) => [
-                  const PopupMenuItem(value: 'edit', child: Text('Изменить')),
-                  if (canUpdate)
-                    PopupMenuItem(
-                      value: 'off_balance',
-                      child: Text(
-                        'Снять с баланса',
-                        style: TextStyle(color: AppTheme.orange(context)),
-                      ),
-                    ),
-                  PopupMenuItem(value: 'delete', child: Text('Удалить', style: TextStyle(color: AppTheme.red(context)))),
-                  const PopupMenuItem(value: 'select', child: Text('Выбрать')),
-                ],
-              ),
-        onTap: () {
-          if (_selectionMode) {
-            _toggleSelection(loc.id);
-          } else {
+  Widget _houseMenu(SavedLocationResponse loc, bool canUpdate) {
+    return PopupMenuButton<String>(
+      tooltip: 'Действия с домом',
+      icon: Icon(Icons.more_horiz_rounded, color: Theme.of(context).colorScheme.onSurfaceVariant),
+      onSelected: (action) {
+        switch (action) {
+          case 'kind':
+            _openEditDialog(loc, pickKind: true);
+          case 'edit':
             _openEditDialog(loc);
-          }
-        },
-        onLongPress: () {
-          if (!_selectionMode) {
-            setState(() {
-              _selectionMode = true;
-              _selectedIds.add(loc.id);
-            });
-          }
-        },
-      ),
+          case 'off_balance':
+            _moveToOffBalance(loc);
+          case 'delete':
+            _deleteSingle(loc);
+          case 'select':
+            _toggleSelection(loc.id);
+          case 'copy':
+            Clipboard.setData(ClipboardData(text: loc.name));
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(const SnackBar(content: Text('Адрес скопирован'), duration: Duration(seconds: 1)));
+        }
+      },
+      itemBuilder: (_) => [
+        if (canUpdate && resolveHouseBuildingKind(loc) == HouseBuildingKind.unknown)
+          const PopupMenuItem(value: 'kind', child: Text('Указать тип')),
+        const PopupMenuItem(value: 'edit', child: Text('Изменить')),
+        const PopupMenuItem(value: 'copy', child: Text('Скопировать адрес')),
+        const PopupMenuItem(value: 'select', child: Text('Выбрать')),
+        const PopupMenuDivider(),
+        if (canUpdate)
+          PopupMenuItem(
+            value: 'off_balance',
+            child: Text('Снять с баланса', style: TextStyle(color: AppTheme.orange(context))),
+          ),
+        PopupMenuItem(
+          value: 'delete',
+          child: Text('Удалить', style: TextStyle(color: AppTheme.red(context))),
+        ),
+      ],
     );
   }
 
   void _toggleSelection(int id) {
     setState(() {
-      if (_selectedIds.contains(id)) {
-        _selectedIds.remove(id);
-        if (_selectedIds.isEmpty) _selectionMode = false;
-      } else {
-        _selectedIds.add(id);
-      }
+      if (!_selectedIds.remove(id)) _selectedIds.add(id);
+      _selectionMode = _selectedIds.isNotEmpty;
     });
   }
 }

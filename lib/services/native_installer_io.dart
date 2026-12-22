@@ -1,10 +1,9 @@
-import 'dart:io';
-
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:universal_io/universal_io.dart';
 
 import 'installer_downloads.dart';
 import 'installer_http_io.dart';

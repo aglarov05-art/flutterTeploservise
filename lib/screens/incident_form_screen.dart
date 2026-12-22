@@ -16,6 +16,8 @@ import '../widgets/equipment/incident_equipment_defect_picker.dart';
 import '../widgets/heating_network/network_map_layers.dart';
 import '../widgets/incident_type_picker.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/house_kind_filter.dart';
+import '../utils/compact_house_address.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_appeal_time.dart';
 import '../utils/incident_types.dart';
@@ -2100,6 +2102,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
     final searchCtrl = TextEditingController();
     var searchQuery = '';
     String? selectedMc;
+    HouseBuildingKind? kind;
+    final kinds = houseKindsOf(baseHouses);
 
     showModalBottomSheet(
       context: context,
@@ -2115,17 +2119,15 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
               builder: (context, modalRef, child) {
                 final modalState = modalRef.watch(incidentFormControllerProvider(widget.initialIncident));
                 final filteredHouses = AddressSearchQuery(searchQuery).houses(
-                  baseHouses.where((h) => selectedMc == null ||
-                      (h.managementCompanyName ?? '').trim() == selectedMc),
+                  baseHouses.where((h) =>
+                      (kind == null || resolveHouseBuildingKind(h) == kind) &&
+                      (selectedMc == null || (h.managementCompanyName ?? '').trim() == selectedMc)),
                   boilers: boilerHouseById,
                 );
                 final allSelected = filteredHouses.isNotEmpty &&
                     filteredHouses.every((h) => modalState.affectedHouseIds.contains(h.id));
-                return DraggableScrollableSheet(
-                  expand: false,
-                  initialChildSize: 0.75,
-                  builder: (context, scrollController) {
-                    return Column(
+                return IncidentHouseSheet(
+                  controls: Column(
                       children: [
                         IosSheetHeader(
                           title: state.boilerHouseId == null
@@ -2136,7 +2138,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                           icon: Icons.apartment_rounded,
                           iconColor: AppTheme.accent(context),
                           actions: [
-                            TextButton(
+                            IncidentHouseSheet.selectionButton(
+                              context,
                               onPressed: filteredHouses.isEmpty
                                   ? null
                                   : () {
@@ -2144,7 +2147,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                           filteredHouses.map((h) => h.id).toList();
                                       controller.toggleAllHouses(visibleIds);
                                     },
-                              child: Text(allSelected ? 'Снять все' : 'Выбрать все'),
+                              label: allSelected ? 'Снять все' : 'Выбрать все',
                             ),
                           ],
                         ),
@@ -2158,6 +2161,12 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                             onChanged: (v) => setSheetState(() => searchQuery = v),
                             onClear: () => setSheetState(() => searchQuery = ''),
                           ),
+                        ),
+                        HouseKindFilter(
+                          value: kind,
+                          kinds: kinds,
+                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                          onChanged: (value) => setSheetState(() => kind = value),
                         ),
                         if (mcNames.isNotEmpty)
                           SizedBox(
@@ -2189,11 +2198,14 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                               ],
                             ),
                           ),
-                        Expanded(
-                          child: filteredHouses.isEmpty
-                              ? Center(
+                      ],
+                  ),
+                  results: (scrollController) => filteredHouses.isEmpty
+                              ? SingleChildScrollView(
+                                  controller: scrollController,
                                   child: Text(
                                     'Дома не найдены',
+                                    textAlign: TextAlign.center,
                                     style: TextStyle(
                                       color: Theme.of(context)
                                           .colorScheme
@@ -2224,7 +2236,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                     ];
                                     return SwitchListTile.adaptive(
                                       title: Text(
-                                        house.name,
+                                        compactHouseAddress(house.name, query: searchQuery).label,
+                                        semanticsLabel: house.name,
                                         style: TextStyle(
                                           color: Theme.of(context).colorScheme.onSurface,
                                         ),
@@ -2246,10 +2259,6 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                     );
                                   },
                                 ),
-                        ),
-                      ],
-                    );
-                  },
                 );
               },
             );

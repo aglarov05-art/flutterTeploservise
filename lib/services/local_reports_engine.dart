@@ -112,19 +112,25 @@ abstract final class LocalReportsEngine {
           : rows;
     }
     if (path == '${_prefix}filters') {
+      final kind = OfflineCacheStore.houseKindCondition(q['gis_house_kind']);
       // Only a page of house labels is needed by the picker. Keep all
       // boilers so a user may select a boiler without expanding its houses.
       final search = OfflineCacheStore.addressSearchSql(
         q['q'] ?? '', address: 'h.name', extra: const ['b.name'],
       );
-      final houses = await store.database.customSelect('''
-        SELECT h.backend_id AS id, h.name, h.boiler_house_id,
-               (${store.houseOffBalanceSql}) AS is_off_balance
+      final source = '''
         FROM saved_locations h LEFT JOIN boiler_houses b ON b.backend_id=h.boiler_house_id
-        WHERE h.backend_id <> 0 AND h.is_stub=0 AND ${search.whereClause}
+        WHERE h.backend_id <> 0 AND h.is_stub=0 AND ${kind.sql} AND ${search.whereClause}
+      ''';
+      final args = [...kind.args, ...search.whereArgs];
+      if (q['house_kinds_only'] == 'true') return store.distinctHouseKinds(source, args);
+      final houses = await store.database.customSelect('''
+        SELECT h.backend_id AS id, h.name, h.boiler_house_id, h.gis_house_kind,
+               (${store.houseOffBalanceSql}) AS is_off_balance
+        $source
         ORDER BY ${search.orderBy}, h.name COLLATE NOCASE, h.backend_id LIMIT ? OFFSET ?
       ''', variables: [
-        ...search.whereArgs, ...search.orderArgs,
+        ...args, ...search.orderArgs,
         Variable.withInt(int.tryParse(q['limit'] ?? '') ?? -1),
         Variable.withInt(math.max(0, _int(q['skip']))),
       ]).get();

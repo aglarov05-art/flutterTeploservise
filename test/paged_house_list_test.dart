@@ -10,6 +10,7 @@ class _LocationPages extends Fake implements LocationService {
 
   @override
   Future<List<SavedLocationResponse>> mapHousePage({
+    HouseBuildingKind? houseKind,
     required int? boilerHouseId,
     bool assignedOnly = false,
     required String query,

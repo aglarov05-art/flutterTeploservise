@@ -85,7 +85,13 @@ class DataSyncService {
 
   Future<T> _serialize<T>(Future<T> Function() body) {
     final generation = _generation;
-    final result = _processingQueue.then((_) {
+    final result = _processingQueue.then((_) async {
+      // Replay and live changes share this writer. Do not invalidate the
+      // initial pages while they are being fetched. Wait outside Drift,
+      // before advancing any cursor, and check ownership again on wakeup.
+      while (_syncRepo.openingMap != null) {
+        await _syncRepo.openingMap;
+      }
       if (generation != _generation || _batchAppliedController.isClosed) {
         throw StateError('Realtime session changed');
       }
