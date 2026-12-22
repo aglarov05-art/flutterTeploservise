@@ -1,18 +1,17 @@
 import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/ai_report.dart';
-import '../../services/file_export_helper.dart';
+import '../../models/permission_key.dart';
 import '../../services/incident_ai_reply_service.dart';
+import '../../services/permission_service.dart';
 import '../../services/pulse_query_export.dart';
-import '../../utils/web_download.dart';
+import '../pulse_table_export.dart';
 
 /// The report sheet unmounts these controls on a session, scope, or
 /// permission change. Never offer the resulting bytes after that point.
@@ -35,6 +34,7 @@ class QueryActions extends ConsumerStatefulWidget {
 }
 
 class _QueryActionsState extends ConsumerState<QueryActions> {
+  final _table = PulseTableExport();
   CancelToken? _request;
   bool get _busy => _request != null;
   bool get _active => mounted && ModalRoute.isCurrentOf(context) == true;
@@ -42,6 +42,7 @@ class _QueryActionsState extends ConsumerState<QueryActions> {
 
   @override
   void dispose() {
+    _table.cancel();
     _request?.cancel();
     super.dispose();
   }
@@ -92,8 +93,21 @@ class _QueryActionsState extends ConsumerState<QueryActions> {
   }
 
   Future<void> _save([QueryFile? file]) async {
+    if (!_active || _busy) return;
     final preview = widget.preview;
     final result = preview.queryResult!;
+    final publicSubject = result.containsPii ? null : preview.documentTitle;
+    if (file != null && file != QueryFile.pdf) {
+      return _table.show(
+        context,
+        format: file,
+        publicSubject: publicSubject,
+        onAccessLost: widget.onAccessLost,
+        download: (limit, token) => ref
+            .read(incidentAiReplyServiceProvider)
+            .exportQuery(result.planToken!, file.name, token, limit: limit),
+      );
+    }
     if (result.containsPii) {
       final ok = await showDialog<bool>(
         context: context,
@@ -128,33 +142,9 @@ class _QueryActionsState extends ConsumerState<QueryActions> {
           await Clipboard.setData(ClipboardData(text: queryClipboard(preview)));
           return _notify('Результат скопирован');
         }
-        final bytes = file == QueryFile.pdf
-            ? await buildQueryPdf(preview, await _capture())
-            : await ref
-                  .read(incidentAiReplyServiceProvider)
-                  .exportQuery(result.planToken!, file.name, token);
+        final bytes = await buildQueryPdf(preview, await _capture());
         if (!_active) return;
-        final name =
-            'Pulse_${DateTime.now().millisecondsSinceEpoch}.${file.name}';
-        if (!result.containsPii) {
-          await FileExportHelper.exportBytes(
-            bytes: bytes,
-            fileName: name,
-            mimeType: file.mimeType,
-            subject: preview.documentTitle,
-          );
-        } else if (kIsWeb) {
-          await triggerWebDownload(bytes, name, mimeType: file.mimeType);
-        } else {
-          // For personal data avoid shared temporary files and the share sheet.
-          await FilePicker.saveFile(
-            dialogTitle: 'Сохранить результат',
-            fileName: name,
-            type: FileType.custom,
-            allowedExtensions: [file.name],
-            bytes: bytes,
-          );
-        }
+        await savePulseResult(bytes, file, publicSubject: publicSubject);
       },
       file == null
           ? 'Не удалось скопировать результат.'
@@ -173,6 +163,12 @@ class _QueryActionsState extends ConsumerState<QueryActions> {
   Widget build(BuildContext context) {
     final result = widget.preview.queryResult!;
     final hasData = widget.preview.hasData;
+    final canExport =
+        result.planToken != null &&
+        ref
+                .watch(permissionStateProvider)
+                .permissions[PermissionKey.pulseSearchExport] !=
+            false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -193,7 +189,7 @@ class _QueryActionsState extends ConsumerState<QueryActions> {
                 onSelected: _save,
                 itemBuilder: (_) => [
                   for (final file in QueryFile.values)
-                    if (file == QueryFile.pdf || result.planToken != null)
+                    if (file == QueryFile.pdf || canExport)
                       PopupMenuItem(
                         value: file,
                         child: Text(

@@ -11,9 +11,11 @@ import 'package:uuid/uuid.dart';
 import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/incident_ai_reply.dart';
+import '../models/location_models.dart' show HouseBuildingKind;
 import '../utils/pulse_ai.dart';
 import 'base_api_service.dart';
 import 'offline_cache_interceptor.dart';
+import 'realtime_transport.dart' show httpOnlyExtraKey;
 import 'retry_interceptor.dart';
 import 'tenant_service.dart';
 
@@ -393,13 +395,25 @@ class IncidentAiReplyService {
     return draft;
   }
 
-  Future<AiAnalyticsCatalog> analyticsCatalog(CancelToken token) async {
+  Future<AiAnalyticsCatalog> analyticsCatalog(
+    CancelToken token, {
+    bool allOrganizations = false,
+  }) async {
+    if (allOrganizations && !TenantService.isSuperadmin) {
+      throw const FormatException();
+    }
     final response = await _dio.get<Map<String, dynamic>>(
       '/ai-reports/catalog',
+      queryParameters: {if (allOrganizations) 'all_organizations': true},
       options: _options(),
       cancelToken: token,
     );
-    return AiAnalyticsCatalog.fromJson(response.data!);
+    final catalog = AiAnalyticsCatalog.fromJson(response.data!);
+    if (catalog.allOrganizations != allOrganizations ||
+        (allOrganizations && !catalog.canQueryAllOrganizations)) {
+      throw const FormatException();
+    }
+    return catalog;
   }
 
   static const _coordinates = '/ai-reports/house-coordinates';
@@ -488,6 +502,14 @@ class IncidentAiReplyService {
     CancelToken token, {
     bool planQuery = false,
   }) async {
+    final allOrganizations = selection['all_organizations'] == true;
+    if (allOrganizations &&
+        (planQuery ||
+            !TenantService.isSuperadmin ||
+            selection['location_id'] != null ||
+            selection['boiler_house_id'] != null)) {
+      throw const FormatException();
+    }
     // Разбор непонятного вопроса может включать ожидание браузера на сервере.
     final topics = selection['topics'];
     final search =
@@ -504,6 +526,11 @@ class IncidentAiReplyService {
       cancelToken: token,
     );
     final data = response.data!;
+    // Не показываем ответ старого сервера, который проигнорировал охват.
+    if ((data['all_organizations'] == true) != allOrganizations) {
+      throw const FormatException();
+    }
+    if (allOrganizations) return AiReportPreview.fromJson(data);
     // В старых ответах нет функции организации. Фиксируем её при
     // получении сводки, а не при последующем сохранении файла.
     if (data['organization_function'] == null &&
@@ -517,21 +544,103 @@ class IncidentAiReplyService {
     return AiReportPreview.fromJson(data);
   }
 
+  Future<Uint8List> exportHouses(
+    Set<HouseBuildingKind> kinds,
+    CancelToken token, {
+    ProgressCallback? onProgress,
+  }) async {
+    if (kinds.isEmpty) throw const FormatException();
+    final options = _options()
+      ..receiveTimeout = const Duration(minutes: 5)
+      ..responseType = ResponseType.bytes;
+    options.extra = {...?options.extra, httpOnlyExtraKey: true};
+    final response = await _dio.post<List<int>>(
+      '/ai-reports/houses/export',
+      data: {
+        'kinds': [
+          for (final kind in HouseBuildingKind.values)
+            if (kinds.contains(kind))
+              switch (kind) {
+                HouseBuildingKind.mkd => 'mkd',
+                HouseBuildingKind.privateHouse => 'izhs',
+                HouseBuildingKind.block => 'blocked',
+                HouseBuildingKind.unknown => 'unknown',
+              },
+        ],
+      },
+      options: options,
+      cancelToken: token,
+      onReceiveProgress: onProgress,
+    );
+    final bytes = response.data;
+    // XLSX — ZIP. Не предлагать сохранить HTML прокси или JSON вместо книги.
+    if (bytes == null ||
+        bytes.length < 4 ||
+        bytes[0] != 0x50 ||
+        bytes[1] != 0x4b ||
+        bytes[2] != 0x03 ||
+        bytes[3] != 0x04) {
+      throw const FormatException();
+    }
+    return bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  }
+
   Future<Uint8List> exportQuery(
     String planToken,
     String format,
+    CancelToken token, {
+    int? limit,
+  }) => _exportTable('query', {'plan_token': planToken}, format, token, limit);
+
+  Future<Uint8List> exportOrganizations(
+    String kind,
+    Map<String, dynamic> selection,
+    String format,
+    CancelToken token, {
+    int? limit,
+  }) {
+    if (!TenantService.isSuperadmin ||
+        selection['all_organizations'] != true ||
+        selection['location_id'] != null ||
+        selection['boiler_house_id'] != null) {
+      throw const FormatException();
+    }
+    return _exportTable(
+      'organizations',
+      {
+        'kind': kind,
+        'selection': Map.of(selection)
+          ..remove('offset')
+          ..remove('continuation'),
+      },
+      format,
+      token,
+      limit,
+    );
+  }
+
+  Future<Uint8List> _exportTable(
+    String endpoint,
+    Map<String, dynamic> selection,
+    String format,
     CancelToken token,
+    int? limit,
   ) async {
-    if (format != 'xlsx' && format != 'csv') throw const FormatException();
+    if (!const {'csv', 'xlsx'}.contains(format) ||
+        (limit != null && (limit < 1 || limit > 100))) {
+      throw const FormatException();
+    }
     final response = await _dio.post<List<int>>(
-      '/ai-reports/query/export',
-      data: {'plan_token': planToken, 'format': format},
-      options: _options()..responseType = ResponseType.bytes,
+      '/ai-reports/$endpoint/export',
+      data: {...selection, 'format': format, 'limit': ?limit},
+      options: _options()
+        ..receiveTimeout = const Duration(minutes: 5)
+        ..responseType = ResponseType.bytes,
       cancelToken: token,
     );
     final data = response.data;
     if (data == null || data.isEmpty) throw const FormatException();
-    return Uint8List.fromList(data);
+    return data is Uint8List ? data : Uint8List.fromList(data);
   }
 
   Future<void> rateQuery(int logId, int feedback, CancelToken token) async {

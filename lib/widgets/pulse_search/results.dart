@@ -12,6 +12,7 @@ class _Results extends StatefulWidget {
 
 class _ResultsState extends State<_Results> {
   final _cancel = CancelToken();
+  final _table = PulseTableExport();
   final _question = TextEditingController();
   final List<PulseSearchResult> _pages = [];
   bool _loading = false;
@@ -28,6 +29,7 @@ class _ResultsState extends State<_Results> {
 
   @override
   void dispose() {
+    _table.cancel();
     _cancel.cancel();
     _question.dispose();
     super.dispose();
@@ -85,43 +87,14 @@ class _ResultsState extends State<_Results> {
   }
 
   Future<void> _export(String token, QueryFile format) async {
-    if (!catalog.canExport(_pages.first) || _saving) return;
-    final ok = await _confirm(
+    if (!mounted || !catalog.canExport(_pages.first) || _saving) return;
+    await _table.show(
       context,
-      'Сохранить ${format.label}?',
-      'В выгрузке могут быть личные данные. Выберите защищённую папку.',
-      'Сохранить',
+      format: format,
+      onAccessLost: session.reload,
+      download: (limit, cancel) =>
+          session.api.export(token, format.name, limit: limit, cancel: cancel),
     );
-    if (!ok || !mounted) return;
-    setState(() => _saving = true);
-    try {
-      final bytes = await session.api.export(token, format.name);
-      if (!mounted || ModalRoute.isCurrentOf(context) != true) return;
-      final name =
-          'Pulse_${DateTime.now().millisecondsSinceEpoch}.${format.name}';
-      if (kIsWeb) {
-        await triggerWebDownload(bytes, name, mimeType: format.mimeType);
-      } else {
-        await FilePicker.saveFile(
-          dialogTitle: 'Сохранить результат',
-          fileName: name,
-          type: FileType.custom,
-          allowedExtensions: [format.name],
-          bytes: bytes,
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        _notice(
-          context,
-          e is DioException
-              ? pulseSearchError(e)
-              : 'Не удалось сохранить ${format.label}.',
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
   }
 
   void _ask(String text) {

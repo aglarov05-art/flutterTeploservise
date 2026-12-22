@@ -364,7 +364,18 @@ void main() {
     await tapPulse(tester, find.text('XLSX · пересчитать'));
     await tapPulse(tester, find.text('Продолжить'));
     expect(files.single, endsWith('.xlsx'));
-    expect(requests.last.data, {'plan_token': 'query-token', 'format': 'xlsx'});
+    expect(requests.last.data, {
+      'plan_token': 'query-token',
+      'format': 'xlsx',
+      'limit': 100,
+    });
+    expect(requests.last.receiveTimeout, const Duration(minutes: 5));
+    await tapPulse(tester, find.byTooltip('Экспорт результата'));
+    await tapPulse(tester, find.text('CSV · пересчитать'));
+    await tapPulse(tester, find.text('Все результаты'));
+    await tapPulse(tester, find.text('Продолжить'));
+    expect(files.last, endsWith('.csv'));
+    expect(requests.last.data, {'plan_token': 'query-token', 'format': 'csv'});
   });
 
   test('Серверная выгрузка использует токен и формат', () async {

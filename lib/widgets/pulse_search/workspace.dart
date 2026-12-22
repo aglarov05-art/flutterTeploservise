@@ -1,6 +1,4 @@
 import 'package:dio/dio.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,12 +18,12 @@ import '../../services/base_api_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/pulse_query_export.dart';
 import '../../services/pulse_search_service.dart';
-import '../../utils/web_download.dart';
 import '../../services/tenant_service.dart';
 import '../house_detail/house_info_card.dart';
 import '../pulse_query/number_card.dart';
 import '../pulse_query/result_chart.dart';
 import '../pulse_query/result_view.dart';
+import '../pulse_table_export.dart';
 import 'notice.dart';
 
 part 'results.dart';

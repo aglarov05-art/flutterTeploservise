@@ -20,6 +20,8 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
   const PulseAssistantComposer({
     super.key,
     this.voice = false,
+    this.allOrganizations = false,
+    this.organizationChoice,
     this.recordSearch = false,
     this.queryEngine = false,
     this.queryMode,
@@ -39,6 +41,8 @@ class PulseAssistantComposer extends ConsumerStatefulWidget {
   final Future<void> Function(AssistantTask task, String? source)? onSearch;
   final Widget? searchTools;
   final bool voice;
+  final bool allOrganizations;
+  final Widget? organizationChoice;
   final bool recordSearch;
   final bool queryEngine;
   final QueryMode? queryMode;
@@ -68,7 +72,8 @@ class _PulseAssistantComposerState
   bool _recording = false;
   bool _manual = false;
   late bool _searchOnly =
-      widget.searchCatalog != null && widget.topics.isNotEmpty;
+      (widget.searchCatalog != null || widget.allOrganizations) &&
+      widget.topics.isNotEmpty;
   PulseQueryView _view = PulseQueryView.auto;
   String? _source;
   Set<String>? _chosen;
@@ -226,6 +231,46 @@ class _PulseAssistantComposerState
     }
   }
 
+  static final _category = RegExp(
+    r'(^|[^а-яё])(?:ижс|мкд|блокированн[а-яё]*|многоквартирн[а-яё]*|частн[а-яё]*\s+дом[а-яё]*|без\s+типа)(?![а-яё])',
+    caseSensitive: false,
+  );
+
+  List<String> _categoryExamples(String? source) {
+    final catalog = widget.searchCatalog;
+    bool available(String key, String name) {
+      if (catalog != null) {
+        return catalog.titleOf(key) != null &&
+            (source == null || source == key);
+      }
+      bool matches(String value) => value.toLowerCase().contains(name);
+      return source != null
+          ? matches(source)
+          : widget.recordSources.isEmpty || widget.recordSources.any(matches);
+    }
+
+    return [
+      if (available('houses', 'дом')) ...[
+        'Все данные по ИЖС',
+        'Сколько домов МКД?',
+        'Покажи дома блокированной застройки',
+        'Покажи дома без типа',
+      ],
+      if (available('accounts', 'лицев')) ...[
+        'Покажи лицевые счета в МКД',
+        'Все данные по ЛС домов блокированной застройки',
+        'Покажи ЛС по ИЖС',
+      ],
+    ];
+  }
+
+  void _example(String text) => setState(() {
+    _question.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  });
+
   AnalysisType? _suggest(String question) {
     if (question.isEmpty) return null;
     final kind = predictPulseIntent(question);
@@ -238,10 +283,14 @@ class _PulseAssistantComposerState
     final question = _question.text.trim();
     final direct = widget.onDirect != null && !_manual;
     final topic = direct ? null : _manualTopic ?? _suggest(question);
-    final format = _manualFormat ?? predictPulseFormat(question);
+    final canSearch = direct && widget.recordSearch;
+    final byCategory =
+        canSearch && (_chosen?.isEmpty ?? true) && _category.hasMatch(question);
+    final format = widget.allOrganizations || byCategory
+        ? AssistantFormat.answer
+        : _manualFormat ?? predictPulseFormat(question);
     final missing = question.isEmpty && format == AssistantFormat.answer;
     final busy = _recording || _active != null;
-    final canSearch = direct && widget.recordSearch;
     final searchOnly = canSearch && (_searchOnly || widget.topics.isEmpty);
     final coordinatesOnly =
         widget.onHouseCoordinates != null &&
@@ -271,13 +320,17 @@ class _PulseAssistantComposerState
         : 'Раздел: $source. $question'.trimRight();
     final overLimit = requestText.runes.length > AssistantTask.limit;
     final predict = canSearch ? predictPulseDirectorTopics : predictPulseTopics;
-    final kinds = searchOnly || !direct
+    final examples = canSearch && question.isEmpty && (_chosen?.isEmpty ?? true)
+        ? _categoryExamples(source)
+        : const <String>[];
+    final kinds = searchOnly || byCategory || !direct
         ? <String>{}
         : _chosen ??
               predict(question, widget.topics.map((e) => e.kind)).toSet();
     final topics = widget.topics.where((e) => kinds.contains(e.kind)).toList();
     final search =
-        canSearch && (searchOnly || (_chosen == null && topics.isEmpty));
+        canSearch &&
+        (searchOnly || byCategory || (_chosen == null && topics.isEmpty));
     final querySearch =
         search && (v2 != null || (source == null && widget.queryEngine));
     final query = querySearch && searchOnly;
@@ -309,13 +362,16 @@ class _PulseAssistantComposerState
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              ?widget.organizationChoice,
               Text(
                 coordinatesOnly ? 'Координаты домов' : 'Что нужно узнать?',
                 style: theme.headlineSmall,
               ),
               const SizedBox(height: 8),
               Text(
-                coordinates
+                widget.allOrganizations
+                    ? 'Поиск по активным организациям в пределах ваших прав. Вопрос и результаты остаются в Pulse.'
+                    : coordinates
                     ? 'Pulse может заполнить широту и долготу в карточках домов организации.'
                     : query || autoRephrase
                     ? 'Найдите запись или задайте вопрос о данных организации.'
@@ -375,28 +431,63 @@ class _PulseAssistantComposerState
                 ?widget.searchTools,
                 SearchNotice(v2),
               ],
-              PulseVoiceInput(
-                key: const ValueKey('pulse_input'),
-                controller: _question,
-                serverVoice: widget.voice,
-                guidance: v2?.raw == true && search
-                    ? 'Проверьте вопрос перед отправкой.'
-                    : coordinates
-                    ? 'Адреса берём из карточек. На следующем экране выберите параметры и запустите поиск.'
-                    : searchOnly
-                    ? source == null
-                          ? 'Введите вопрос или выберите раздел, чтобы увидеть его записи.'
-                          : 'Оставьте поле пустым, чтобы увидеть все записи раздела.'
-                    : autoRephrase
-                    ? 'Введите вопрос без личных данных. В «Поиске по базе» можно выбрать раздел.'
-                    : search
-                    ? 'Можно указать ФИО, адрес или лицевой счёт. В «Поиске по базе» можно выбрать раздел.'
-                    : null,
-                enabled: _active == null,
-                pickVoice: widget.pickVoice,
-                onRecording: (value) => setState(() => _recording = value),
-                onChanged: () => setState(() => _intentMessage = null),
-              ),
+              if (widget.allOrganizations)
+                TextField(
+                  key: const ValueKey('pulse_question'),
+                  controller: _question,
+                  minLines: 2,
+                  maxLines: 5,
+                  maxLength: AssistantTask.limit,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  enabled: !busy,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Вопрос',
+                    hintText: 'Например, сколько домов в каждой организации?',
+                    border: OutlineInputBorder(),
+                  ),
+                )
+              else
+                PulseVoiceInput(
+                  key: const ValueKey('pulse_input'),
+                  controller: _question,
+                  serverVoice: widget.voice,
+                  guidance: v2?.raw == true && search
+                      ? 'Проверьте вопрос перед отправкой.'
+                      : coordinates
+                      ? 'Адреса берём из карточек. На следующем экране выберите параметры и запустите поиск.'
+                      : searchOnly
+                      ? source == null
+                            ? 'Введите вопрос или выберите раздел, чтобы увидеть его записи.'
+                            : 'Оставьте поле пустым, чтобы увидеть все записи раздела.'
+                      : autoRephrase
+                      ? 'Введите вопрос без личных данных. В «Поиске по базе» можно выбрать раздел.'
+                      : search
+                      ? 'Можно указать ФИО, адрес или лицевой счёт. В «Поиске по базе» можно выбрать раздел.'
+                      : null,
+                  enabled: _active == null,
+                  pickVoice: widget.pickVoice,
+                  onRecording: (value) => setState(() => _recording = value),
+                  onChanged: () => setState(() => _intentMessage = null),
+                ),
+              if (examples.isNotEmpty)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Примеры по типу дома'),
+                  children: [
+                    for (final example in examples)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(example),
+                        trailing: const Icon(
+                          Icons.north_west_rounded,
+                          size: 18,
+                        ),
+                        onTap: busy ? null : () => _example(example),
+                      ),
+                  ],
+                ),
               if (query && question.isEmpty)
                 Wrap(
                   spacing: 6,
@@ -410,16 +501,7 @@ class _PulseAssistantComposerState
                     ])
                       ActionChip(
                         label: Text(example),
-                        onPressed: busy
-                            ? null
-                            : () => setState(() {
-                                _question.value = TextEditingValue(
-                                  text: example,
-                                  selection: TextSelection.collapsed(
-                                    offset: example.length,
-                                  ),
-                                );
-                              }),
+                        onPressed: busy ? null : () => _example(example),
                       ),
                   ],
                 ),
@@ -473,7 +555,9 @@ class _PulseAssistantComposerState
                     tilePadding: EdgeInsets.zero,
                     title: Text(
                       search && question.isNotEmpty
-                          ? 'Поиск по записям организации'
+                          ? widget.allOrganizations
+                                ? 'Поиск по всем организациям'
+                                : 'Поиск по записям организации'
                           : topics.isEmpty
                           ? 'Выбрать темы'
                           : topics.map((e) => e.title).join(' · '),
@@ -526,7 +610,9 @@ class _PulseAssistantComposerState
                   promises
                       ? 'Без даты проверим обещания за всё время. Можно указать месяц.'
                       : search
-                      ? 'Без периода ищем за всё время в доступных вам разделах организации.'
+                      ? widget.allOrganizations
+                            ? 'Без периода ищем за всё время.'
+                            : 'Без периода ищем за всё время в доступных вам разделах организации.'
                       : 'Без даты берём текущий месяц. «За последний месяц» означает прошлый календарный месяц.',
                   style: theme.bodySmall,
                 ),
@@ -601,7 +687,9 @@ class _PulseAssistantComposerState
                   ),
                   const SizedBox(height: 12),
                 ],
-                if (v2 == null || !search) ...[
+                if (!widget.allOrganizations &&
+                    !byCategory &&
+                    (v2 == null || !search)) ...[
                   const IosSectionHeader('Формат'),
                   Wrap(
                     spacing: 8,
@@ -619,7 +707,13 @@ class _PulseAssistantComposerState
                   const SizedBox(height: 18),
                 ],
               ],
-              if (!coordinates && direct) ...[
+              if (widget.allOrganizations)
+                FilledButton.icon(
+                  onPressed: ask ? () => _ask(topics, task, false) : null,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Показать результат'),
+                )
+              else if (!coordinates && direct) ...[
                 if (autoRephrase) ...[
                   Text(
                     'Если Pulse не поймёт вопрос, он автоматически отправит его в Google Поиск в режиме ИИ для переформулировки. '
@@ -699,7 +793,9 @@ class _PulseAssistantComposerState
                   style: theme.bodySmall,
                 ),
               ],
-              if (widget.onDirect != null && widget.topics.isNotEmpty)
+              if (!widget.allOrganizations &&
+                  widget.onDirect != null &&
+                  widget.topics.isNotEmpty)
                 TextButton(
                   onPressed: busy
                       ? null

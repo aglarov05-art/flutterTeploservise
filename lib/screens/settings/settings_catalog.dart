@@ -309,6 +309,7 @@ List<String> availableQuickSearches(List<SettingsCategory> categories) {
     'Квитанции',
     'Отчёты',
     'Долги',
+    'Выгрузка домов',
     'Импорт XLS',
     'Сравнение адресов',
     'ГИС ЖКХ',

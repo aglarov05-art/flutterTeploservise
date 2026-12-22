@@ -523,6 +523,23 @@ void main() {
       expect(find.text('Биллинг и начисления'), findsNothing);
     });
 
+    for (final denied in [null, PermissionKey.dataExport, PermissionKey.savedLocationRead]) {
+      testWidgets('Выгрузка домов в настройках и поиске, отозвано — $denied', (tester) async {
+        final admin = _allPermsSnapshot();
+        final rights = admin.copyWith(
+          permissions: {...admin.permissions}..remove(denied),
+        );
+        await tester.pumpWidget(buildSettingsApp(perms: rights));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'выгрузка домов');
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Выгрузка домов в Excel', findRichText: true),
+          denied == null ? findsOneWidget : findsNothing,
+        );
+      });
+    }
+
     testWidgets('право экспорта без чтения отчётов не открывает их в меню и поиске',
         (tester) async {
       tester.view.physicalSize = const Size(430, 932);

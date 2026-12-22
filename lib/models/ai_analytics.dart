@@ -6,6 +6,8 @@ import 'pulse_query_result.dart';
 class AiAnalyticsCatalog {
   AiAnalyticsCatalog.fromJson(Map<String, dynamic> data)
     : today = DateTime.parse(data['today'] as String),
+      canQueryAllOrganizations = data['can_query_all_organizations'] == true,
+      allOrganizations = data['all_organizations'] == true,
       assistant = data['assistant'] == true,
       direct = data['direct'] == true,
       houseCoordinates = data['house_coordinates'] == true,
@@ -25,6 +27,8 @@ class AiAnalyticsCatalog {
           .toList(growable: false);
 
   final DateTime today;
+  final bool canQueryAllOrganizations;
+  final bool allOrganizations;
   final bool assistant;
   final bool direct;
   final bool houseCoordinates;

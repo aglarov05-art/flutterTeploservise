@@ -107,6 +107,8 @@ Future<List<RequestOptions>> _open(
                 },
             ],
           };
+        } else if (path == '/ai-reports/search/export') {
+          data = [80, 75];
         } else if (path.endsWith('/filters')) {
           data = {
             'locations': [
@@ -277,6 +279,54 @@ List<String> _clipboard(WidgetTester tester) {
 }
 
 void main() {
+  testWidgets(
+    'Явный тип дома идёт в поиск без тем, старый direct использует экспорт v2',
+    (tester) async {
+      final files = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('miguelruivo.flutter.plugins.filepicker'),
+        (call) async {
+          files.add(call.arguments['fileName']);
+          return '/saved';
+        },
+      );
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        page: (offset) => {
+          ..._records(offset),
+          'local_search_continuation': 'category-search',
+          'snapshot': null,
+          'unavailable':
+              'Результат доступен в приложении без передачи данных внешнему ИИ.',
+        },
+      );
+      const question = 'Сколько домов МКД?';
+      await _recordQuestion(tester, question);
+      await _tap(tester, 'Найти в базе');
+      expect(requests.last.data, {
+        'topics': [],
+        'assistant': {'format': 'answer', 'question': question},
+      });
+      expect(find.text('Pulse AI недоступен.'), findsNothing);
+      await _showRecords(tester);
+      await _tap(tester, 'Показать ещё');
+      await _tap(tester, 'Выгрузить список');
+      await _tap(tester, 'XLSX');
+      await _tap(tester, 'Продолжить');
+      expect(requests.last.path, '/ai-reports/search/export');
+      expect(requests.last.data, {
+        'continuation': 'category-search',
+        'format': 'xlsx',
+        'limit': 100,
+      });
+      expect(files.single, endsWith('.xlsx'));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'AiReportSheet игнорирует autoSend для поиска и сохраняет его для документа',
     (tester) async {

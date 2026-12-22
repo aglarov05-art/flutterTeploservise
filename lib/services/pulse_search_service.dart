@@ -38,7 +38,10 @@ class PulseSearchService {
   }) async {
     if (_scope.isCancelled) throw _scope.cancelError!;
     final options = _options(method);
-    if (bytes) options.responseType = ResponseType.bytes;
+    if (bytes) {
+      options.responseType = ResponseType.bytes;
+      options.receiveTimeout = const Duration(minutes: 5);
+    }
     try {
       final result = await _dio.request<T>(
         path.startsWith('/') ? path : '/ai-reports/$path',
@@ -50,7 +53,8 @@ class PulseSearchService {
       return result.data;
     } on DioException catch (e) {
       if (!_scope.isCancelled &&
-          const {401, 403}.contains(e.response?.statusCode)) {
+          (e.response?.statusCode == 401 ||
+              (e.response?.statusCode == 403 && path != 'search/export'))) {
         _onDenied();
       }
       rethrow;
@@ -96,16 +100,25 @@ class PulseSearchService {
     return location;
   }
 
-  Future<Uint8List> export(String continuation, String format) async {
-    if (!const {'csv', 'xlsx'}.contains(format)) throw const FormatException();
+  Future<Uint8List> export(
+    String continuation,
+    String format, {
+    int? limit,
+    CancelToken? cancel,
+  }) async {
+    if (!const {'csv', 'xlsx'}.contains(format) ||
+        (limit != null && (limit < 1 || limit > 100))) {
+      throw const FormatException();
+    }
     final data = await _request<List<int>>(
       'search/export',
       method: 'POST',
-      data: {'continuation': continuation, 'format': format},
+      data: {'continuation': continuation, 'format': format, 'limit': ?limit},
+      cancel: cancel,
       bytes: true,
     );
     if (data == null || data.isEmpty) throw const FormatException();
-    return Uint8List.fromList(data);
+    return data is Uint8List ? data : Uint8List.fromList(data);
   }
 
   Future<Map> panel(SearchPanel panel) async =>

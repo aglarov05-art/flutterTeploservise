@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,8 +33,8 @@ class TenantService {
 
   // In-flight requests must not survive logout and a second login, even
   // when the second employee belongs to the same organization.
-  static int _sessionGeneration = 0;
-  static int get sessionGeneration => _sessionGeneration;
+  static final _sessionGeneration = ValueNotifier<int>(0);
+  static int get sessionGeneration => _sessionGeneration.value;
   static bool _superadmin = false;
   static OrganizationFunction _orgFunction = OrganizationFunction.both;
 
@@ -56,9 +57,11 @@ class TenantService {
     try {
       final prefs = await SharedPreferences.getInstance();
       final value = prefs.getInt(_prefsKey);
-      if (value != _cached) _sessionGeneration++;
+      final superadmin = prefs.getBool(_superadminKey) ?? false;
+      final changed = value != _cached || superadmin != _superadmin;
       _cached = value;
-      _superadmin = prefs.getBool(_superadminKey) ?? false;
+      _superadmin = superadmin;
+      if (changed) _sessionGeneration.value++;
       _orgFunction =
           OrganizationFunction.fromApi(prefs.getString(_orgFunctionKey));
       logDebug(
@@ -78,9 +81,9 @@ class TenantService {
     bool isSuperadmin = false,
     OrganizationFunction? organizationFunction,
   }) async {
-    _sessionGeneration++;
     _cached = orgId;
     _superadmin = isSuperadmin;
+    _sessionGeneration.value++;
     if (orgId == null) {
       _orgFunction = OrganizationFunction.both;
     } else if (organizationFunction != null) {
@@ -183,3 +186,12 @@ final currentOrganizationFunctionProvider =
     NotifierProvider<CurrentOrganizationFunction, OrganizationFunction>(
   CurrentOrganizationFunction.new,
 );
+
+/// Повторный вход в ту же организацию тоже завершает доступ к старым данным.
+final tenantSessionProvider = Provider.autoDispose<int>((ref) {
+  final generation = TenantService._sessionGeneration;
+  void changed() => ref.invalidateSelf();
+  generation.addListener(changed);
+  ref.onDispose(() => generation.removeListener(changed));
+  return generation.value;
+});

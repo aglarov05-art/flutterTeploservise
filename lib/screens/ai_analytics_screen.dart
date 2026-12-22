@@ -9,6 +9,7 @@ import '../models/ai_report.dart';
 import '../models/permission_key.dart';
 import '../models/pulse_query_result.dart';
 import '../models/pulse_search.dart';
+import '../providers/ai_analytics_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
@@ -36,7 +37,8 @@ bool canOpenAiAnalytics(
 }) {
   final has = rights.hasPermission;
   return rights.isLoaded &&
-      (rights.canSearchAiRecords ||
+      (TenantService.isSuperadmin ||
+          rights.canSearchAiRecords ||
           _canUpdateAllHouses(rights) ||
           rights.hasReportAccess ||
           has(PermissionKey.incidentRead) ||
@@ -48,15 +50,39 @@ bool canOpenAiAnalytics(
                   has(PermissionKey.equipmentRead))));
 }
 
-final _catalog = FutureProvider.autoDispose<AiAnalyticsCatalog>((ref) {
-  ref.watch(currentOrganizationProvider);
-  ref.watch(currentOrganizationFunctionProvider);
-  ref.watch(offlineIdentityProvider);
-  ref.watch(permissionStateProvider);
-  final token = CancelToken();
-  ref.onDispose(() => token.cancel());
-  return ref.watch(incidentAiReplyServiceProvider).analyticsCatalog(token);
-});
+class _OrganizationChoice extends ConsumerWidget {
+  const _OrganizationChoice();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final all = ref.watch(aiAllOrganizationsProvider);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          for (final option in [false, true])
+            ChoiceChip(
+              label: Text(option ? 'Все организации' : 'Текущая организация'),
+              selected: all == option,
+              onSelected: (_) =>
+                  ref.read(aiAllOrganizationsProvider.notifier).select(option),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+List<AnalysisType> _reports(
+  AiAnalyticsCatalog data,
+  PermissionSnapshot rights,
+) => data.reports
+    .where((item) => item.allows(rights.hasPermission))
+    .where((item) => data.assistant || !item.forecast)
+    .where((item) => !data.allOrganizations || !item.requiresObject)
+    .toList();
 
 const _icons = {
   'executive': Icons.dashboard_rounded,
@@ -81,13 +107,20 @@ class AiAnalyticsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final offline = ref.watch(isOfflineProvider);
+    final current = offline ? null : ref.watch(aiCatalogProvider).asData?.value;
+    final canChoose =
+        current?.canQueryAllOrganizations == true &&
+        TenantService.isSuperadmin &&
+        ref.watch(permissionStateProvider).isLoaded;
+    final all = canChoose && ref.watch(aiAllOrganizationsProvider);
+    final provider = all ? aiGlobalCatalogProvider : aiCatalogProvider;
     return Scaffold(
       appBar: AppBar(
         title: const Text('ИИ-аналитика'),
         actions: [
           IconButton(
             tooltip: 'Обновить список отчётов',
-            onPressed: offline ? null : () => ref.invalidate(_catalog),
+            onPressed: offline ? null : () => ref.invalidate(provider),
             icon: const Icon(Icons.refresh_rounded),
           ),
         ],
@@ -97,7 +130,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
               child: Text('Для аналитики нужно подключение к серверу.'),
             )
           : ref
-                .watch(_catalog)
+                .watch(provider)
                 .when(
                   skipLoadingOnRefresh: false,
                   loading: () =>
@@ -105,45 +138,43 @@ class AiAnalyticsScreen extends ConsumerWidget {
                   error: (error, _) => Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            error is DioException &&
-                                    error.response?.statusCode == 404
-                                ? 'Для ИИ-аналитики обновите сервер Pulse.'
-                                : 'Не удалось получить список отчётов.',
-                            textAlign: TextAlign.center,
-                          ),
-                          TextButton(
-                            onPressed: () => ref.invalidate(_catalog),
-                            child: const Text('Повторить'),
-                          ),
-                        ],
+                      child: SingleChildScrollView(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (all) const _OrganizationChoice(),
+                            Text(
+                              error is DioException &&
+                                      error.response?.statusCode == 404
+                                  ? 'Для ИИ-аналитики обновите сервер Pulse.'
+                                  : 'Не удалось получить список отчётов.',
+                              textAlign: TextAlign.center,
+                            ),
+                            TextButton(
+                              onPressed: () => ref.invalidate(provider),
+                              child: const Text('Повторить'),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                   data: (data) {
                     final rights = ref.watch(permissionStateProvider);
-                    final reports = data.reports
-                        .where((item) => item.allows(rights.hasPermission))
-                        .where((item) => data.assistant || !item.forecast)
-                        .toList();
-                    final canSearch =
-                        (data.searchV2 && rights.canSearchAiRecords) ||
-                        (data.assistant &&
-                            data.direct &&
-                            data.recordSearch &&
-                            rights.canSearchLegacyAiRecords);
+                    final reports = _reports(data, rights);
+                    final canSearch = all
+                        ? data.recordSearch && rights.canSearchAiRecords
+                        : (data.searchV2 && rights.canSearchAiRecords) ||
+                              (data.assistant &&
+                                  data.direct &&
+                                  data.recordSearch &&
+                                  rights.canSearchLegacyAiRecords);
                     final canLocate =
+                        !all &&
                         data.assistant &&
                         data.houseCoordinates &&
                         _canUpdateAllHouses(rights);
-                    if (reports.isEmpty && !canSearch && !canLocate) {
-                      return const Center(
-                        child: Text('Нет доступных отчётов.'),
-                      );
-                    }
+                    final empty = reports.isEmpty && !canSearch && !canLocate;
                     final groups = <String, List<AnalysisType>>{};
                     for (final item in reports) {
                       final group = switch (item.kind) {
@@ -163,12 +194,22 @@ class AiAnalyticsScreen extends ConsumerWidget {
                         child: ListView(
                           padding: const EdgeInsets.fromLTRB(14, 8, 14, 36),
                           children: [
-                            Text(
-                              data.function.title,
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
+                            if (canChoose) const _OrganizationChoice(),
+                            if (empty)
+                              const Center(
+                                child: Text('Нет доступных отчётов.'),
+                              )
+                            else if (all)
+                              const Text(
+                                'Отчёты охватывают все активные организации в пределах ваших прав. Данные остаются в Pulse.',
+                              )
+                            else
+                              Text(
+                                data.function.title,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
                             const SizedBox(height: 4),
-                            if (data.assistant || canSearch)
+                            if (!empty && (all || data.assistant || canSearch))
                               IosGlassCard(
                                 tintColor: AppTheme.accent(context),
                                 margin: const EdgeInsets.symmetric(
@@ -186,7 +227,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                     ),
                                   ),
                                   subtitle: Text(
-                                    canLocate && reports.isEmpty && !canSearch
+                                    all
+                                        ? 'Задать вопрос по всем организациям'
+                                        : canLocate &&
+                                              reports.isEmpty &&
+                                              !canSearch
                                         ? 'Заполнить координаты домов организации'
                                         : canSearch
                                         ? data.searchV2
@@ -197,10 +242,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                   trailing: const Icon(
                                     Icons.chevron_right_rounded,
                                   ),
-                                  onTap: () => _ask(context, data, reports),
+                                  onTap: () => _ask(context, current!),
                                 ),
                               ),
-                            if (data.searchV2 &&
+                            if (!all &&
+                                data.searchV2 &&
                                 canSearch &&
                                 rights.isAdmin &&
                                 rights.hasPermission(
@@ -212,14 +258,10 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                 subtitle: const Text(
                                   'Передача вопросов в Google',
                                 ),
-                                onTap: () => _ask(
-                                  context,
-                                  data,
-                                  reports,
-                                  settingsOnly: true,
-                                ),
+                                onTap: () =>
+                                    _ask(context, current!, settingsOnly: true),
                               ),
-                            if (reports.isNotEmpty)
+                            if (reports.isNotEmpty && !all)
                               const Text(
                                 'Выберите отчёт и проверьте показатели перед отправкой в Pulse AI.',
                               ),
@@ -264,8 +306,9 @@ class AiAnalyticsScreen extends ConsumerWidget {
                                           MaterialPageRoute<void>(
                                             builder: (_) => _Selection(
                                               type: item,
+                                              allOrganizations: all,
                                               today: data.today,
-                                              assistant: item.forecast
+                                              assistant: !all && item.forecast
                                                   ? const AssistantTask(
                                                       '',
                                                       AssistantFormat.report,
@@ -291,8 +334,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
 
   void _ask(
     BuildContext context,
-    AiAnalyticsCatalog catalog,
-    List<AnalysisType> topics, {
+    AiAnalyticsCatalog current, {
     bool settingsOnly = false,
   }) {
     final session = TenantService.sessionGeneration;
@@ -303,7 +345,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
           builder: (context, ref, _) {
             // Перезагрузка каталога после смены организации, прав или сессии
             // уничтожает черновик и прерывает активную диктовку.
-            if (ref.watch(_catalog).asData?.value != catalog ||
+            if (ref.watch(aiCatalogProvider).asData?.value != current ||
                 ref.watch(isOfflineProvider) ||
                 session != TenantService.sessionGeneration) {
               return Scaffold(
@@ -312,25 +354,66 @@ class AiAnalyticsScreen extends ConsumerWidget {
               );
             }
             final rights = ref.watch(permissionStateProvider);
+            final canChoose =
+                !settingsOnly &&
+                current.canQueryAllOrganizations &&
+                TenantService.isSuperadmin &&
+                rights.isLoaded;
+            final all = canChoose && ref.watch(aiAllOrganizationsProvider);
+            final result = all ? ref.watch(aiGlobalCatalogProvider) : null;
+            final catalog = all ? result?.asData?.value : current;
+            if (catalog == null) {
+              return Scaffold(
+                appBar: AppBar(title: const Text('Pulse AI')),
+                body: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      children: [
+                        const _OrganizationChoice(),
+                        if (result?.hasError == true) ...[
+                          const Text('Не удалось загрузить общие отчёты.'),
+                          TextButton(
+                            onPressed: () =>
+                                ref.invalidate(aiGlobalCatalogProvider),
+                            child: const Text('Повторить'),
+                          ),
+                        ] else
+                          const CircularProgressIndicator(),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }
+            final topics = _reports(catalog, rights);
             final canLocate =
-                catalog.houseCoordinates && _canUpdateAllHouses(rights);
+                !all && catalog.houseCoordinates && _canUpdateAllHouses(rights);
             Widget compose(
               BuildContext context, [
               PulseSearchCatalog? search,
               Widget? tools,
               Future<void> Function(AssistantTask, String?)? onSearch,
             ]) => PulseAssistantComposer(
+              key: ValueKey(all),
+              organizationChoice: canChoose
+                  ? const _OrganizationChoice()
+                  : null,
+              allOrganizations: all,
               searchCatalog: search,
               searchTools: tools,
               onSearch: onSearch,
-              voice: catalog.voice,
+              voice: !all && catalog.voice,
               topics: topics,
               recordSearch:
                   search != null ||
-                  (catalog.recordSearch && rights.canSearchLegacyAiRecords),
+                  (catalog.recordSearch &&
+                      (all
+                          ? rights.canSearchAiRecords
+                          : rights.canSearchLegacyAiRecords)),
               recordSources: catalog.recordSources,
-              queryEngine: catalog.queryEngine,
-              queryMode: catalog.queryMode,
+              queryEngine: !all && catalog.queryEngine,
+              queryMode: all ? null : catalog.queryMode,
               onHouseCoordinates: canLocate
                   ? () => _houseCoordinates(context, catalog)
                   : null,
@@ -342,7 +425,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
                           !token.isCancelled &&
                           session == TenantService.sessionGeneration &&
                           !ref.read(isOfflineProvider) &&
-                          ref.read(_catalog).asData?.value == catalog;
+                          ref.read(aiCatalogProvider).asData?.value == catalog;
                       if (!active()) return null;
                       final result = await ref
                           .read(incidentAiReplyServiceProvider)
@@ -350,27 +433,28 @@ class AiAnalyticsScreen extends ConsumerWidget {
                       return active() ? result : null;
                     }
                   : null,
-              onDirect: catalog.direct || search != null
+              onDirect: all || catalog.direct || search != null
                   ? (items, task, send, token) =>
-                        _direct(context, ref, items, task, send, token)
+                        _direct(context, ref, items, task, send, token, all)
                   : null,
               onContinue: (topic, assistant) => Navigator.push(
                 context,
                 MaterialPageRoute<void>(
                   builder: (_) => _Selection(
                     type: topic,
+                    allOrganizations: all,
                     today: catalog.today,
                     assistant: assistant,
                   ),
                 ),
               ),
             );
-            if (catalog.searchV2 && rights.canSearchAiRecords) {
+            if (!all && catalog.searchV2 && rights.canSearchAiRecords) {
               return PulseSearchWorkspace(
                 settingsOnly: settingsOnly,
                 compose: compose,
                 onDenied: () {
-                  if (context.mounted) ref.invalidate(_catalog);
+                  if (context.mounted) ref.invalidate(aiCatalogProvider);
                 },
               );
             }
@@ -392,7 +476,7 @@ class AiAnalyticsScreen extends ConsumerWidget {
           appBar: AppBar(title: const Text('Координаты домов')),
           body: Consumer(
             builder: (_, ref, _) {
-              if (ref.watch(_catalog).asData?.value != catalog ||
+              if (ref.watch(aiCatalogProvider).asData?.value != catalog ||
                   !_canUpdateAllHouses(ref.watch(permissionStateProvider))) {
                 return const Center(child: Text('Откройте каталог заново.'));
               }
@@ -416,9 +500,11 @@ class AiAnalyticsScreen extends ConsumerWidget {
     AssistantTask task,
     bool send,
     CancelToken token,
+    bool allOrganizations,
   ) async {
     ReportScope? scope;
     if (topics.any((topic) => topic.requiresObject)) {
+      if (allOrganizations) return;
       // Only offer objects accessible for every selected source.
       final api = ref.read(incidentAiReplyServiceProvider);
       Map<(int?, int?), ReportScope>? common;
@@ -490,15 +576,24 @@ class AiAnalyticsScreen extends ConsumerWidget {
       topics: topics,
       task: task,
       scope: scope,
-      send: send,
+      send: !allOrganizations && send,
+      allOrganizations: allOrganizations,
       autoRephrase:
-          ref.read(_catalog).asData?.value.queryMode == QueryMode.chromium,
+          !allOrganizations &&
+          ref.read(aiCatalogProvider).asData?.value.queryMode ==
+              QueryMode.chromium,
     );
   }
 }
 
 class _Selection extends ConsumerStatefulWidget {
-  const _Selection({required this.type, required this.today, this.assistant});
+  const _Selection({
+    required this.type,
+    required this.today,
+    required this.allOrganizations,
+    this.assistant,
+  });
+  final bool allOrganizations;
   final AnalysisType type;
   final DateTime today;
   final AssistantTask? assistant;
@@ -529,6 +624,12 @@ class _SelectionState extends ConsumerState<_Selection> {
     super.initState();
     _compare = !type.forecast;
     _select(_initialPreset());
+    ref.listenManual(tenantSessionProvider, (_, _) => _expire());
+    if (widget.allOrganizations) {
+      ref.listenManual(aiAllOrganizationsProvider, (_, all) {
+        if (!all) _expire();
+      });
+    }
     ref.listenManual(currentOrganizationProvider, (_, _) => _expire());
     ref.listenManual(currentOrganizationFunctionProvider, (_, _) => _expire());
     ref.listenManual(offlineIdentityProvider, (_, _) => _expire());
@@ -702,7 +803,7 @@ class _SelectionState extends ConsumerState<_Selection> {
     final missingObject = type.requiresObject && _scope == null;
     final months = (_to.year - _from.year) * 12 + _to.month - _from.month + 1;
     final tooLong =
-        widget.assistant != null &&
+        (widget.allOrganizations || widget.assistant != null) &&
         (type.monthly ? months > 24 : _to.difference(_from).inDays > 731);
     final invalid = tooLong || (type.forecast && months < 3);
     return Scaffold(
@@ -726,6 +827,7 @@ class _SelectionState extends ConsumerState<_Selection> {
                     ),
                     const SizedBox(height: 6),
                     Text(type.description),
+                    if (widget.allOrganizations) const Text('Все организации'),
                     if (widget.assistant case final task?) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -791,7 +893,8 @@ class _SelectionState extends ConsumerState<_Selection> {
                               ),
                               onTap: () => _pick(start),
                             ),
-                          if (type.canFilter || type.requiresObject) ...[
+                          if (!widget.allOrganizations &&
+                              (type.canFilter || type.requiresObject)) ...[
                             const Divider(height: 1),
                             ListTile(
                               leading: Icon(
@@ -847,6 +950,7 @@ class _SelectionState extends ConsumerState<_Selection> {
                               context,
                               kind: type.kind,
                               analysis: type,
+                              allOrganizations: widget.allOrganizations,
                               assistant: widget.assistant,
                               compare: _compare,
                               scope: _scope,
@@ -861,6 +965,8 @@ class _SelectionState extends ConsumerState<_Selection> {
                     Text(
                       ref.watch(isOfflineProvider)
                           ? 'Требуется подключение к серверу.'
+                          : widget.allOrganizations
+                          ? 'Все показатели рассчитываются в Pulse.'
                           : widget.assistant != null
                           ? 'Сервер Pulse подготовит показатели и текст запроса для проверки. На этом шаге данные останутся в Pulse.'
                           : 'На этом шаге данные останутся в Pulse.',

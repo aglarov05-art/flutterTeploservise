@@ -53,7 +53,8 @@ class AiReportPreview {
   /// A search response can contain an aggregate without a generation snapshot.
   /// Its continuation belongs to /search and cannot authorize /direct actions.
   AiReportPreview.fromSearch(Map json)
-    : title =
+    : allOrganizations = false,
+      title =
           json['local_result']['title'] as String? ??
           json['title'] as String? ??
           'Показатели',
@@ -71,6 +72,7 @@ class AiReportPreview {
           (json['local_result']['rows'] as List).isNotEmpty,
       metrics = const {},
       notes = const [],
+      localSearchContinuation = null,
       localRecords = const [],
       localTotal = 0,
       nextOffset = null,
@@ -81,7 +83,8 @@ class AiReportPreview {
       unavailable = null;
 
   AiReportPreview.fromJson(Map<String, dynamic> json)
-    : title = json['title'] as String,
+    : allOrganizations = json['all_organizations'] == true,
+      title = json['title'] as String,
       topics = List<String>.unmodifiable(json['topics'] as List? ?? const []),
       assistant = json['assistant'] == null
           ? null
@@ -95,6 +98,9 @@ class AiReportPreview {
           ? null
           : PulseQueryResult.fromJson(json['local_result'] as Map),
       localAnswer = json['local_answer'] as String? ?? '',
+      localSearchContinuation = json['all_organizations'] == true
+          ? null
+          : (json['local_search_continuation'] as String?)?.trim(),
       localRecords = List.unmodifiable(
         (json['local_records'] as List? ?? const []).cast<Map>().map(
           Map<String, String>.unmodifiable,
@@ -108,7 +114,19 @@ class AiReportPreview {
       preparedAt = DateTime.parse(json['prepared_at'] as String),
       snapshot = json['snapshot'] as String?,
       unavailable = pulseAiStatus(json['unavailable'] as String?) {
-    if (hasData &&
+    // Общая сводка доступна только для чтения. Она не может выдавать
+    // токен генерации или открывать инструменты поиска текущей организации.
+    if (allOrganizations) {
+      if (snapshot != null ||
+          queryResult != null ||
+          unavailable != null ||
+          (hasData &&
+              metrics.isEmpty &&
+              localAnswer.isEmpty &&
+              localRecords.isEmpty)) {
+        throw const FormatException();
+      }
+    } else if (hasData &&
         (metrics.isEmpty ||
             (unavailable == null && (snapshot == null || snapshot!.isEmpty)))) {
       throw const FormatException();
@@ -123,11 +141,14 @@ class AiReportPreview {
     if (localRecords.length > localTotal ||
         localRecords.any((record) => record.isEmpty) ||
         (nextOffset != null &&
-            (localRecords.isEmpty || nextOffset! >= localTotal))) {
+            ((!allOrganizations && !hasLocalSearch && localRecords.isEmpty) ||
+                nextOffset! < 1 ||
+                nextOffset! >= localTotal))) {
       throw const FormatException();
     }
   }
 
+  final bool allOrganizations;
   final String title;
   final List<String> topics;
   final AssistantTask? assistant;
@@ -141,6 +162,8 @@ class AiReportPreview {
   /// Выгрузка списка требует отдельного подтверждения администратора.
   final String localAnswer;
   final PulseQueryResult? queryResult;
+  final String? localSearchContinuation;
+  bool get hasLocalSearch => localSearchContinuation?.isNotEmpty == true;
   final List<Map<String, String>> localRecords;
   final int localTotal;
   final int? nextOffset;
@@ -153,6 +176,7 @@ class AiReportPreview {
 
   /// Одна и та же подпись в приложении, копии, PDF и системном меню.
   String get displayTitle {
+    if (allOrganizations) return title;
     final role = switch (organizationFunction) {
       'uk' => 'УК',
       'rso' => 'РСО',

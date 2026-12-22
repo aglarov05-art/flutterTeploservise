@@ -10,17 +10,22 @@ import '../models/ai_analytics.dart';
 import '../models/ai_report.dart';
 import '../models/permission_key.dart';
 import '../models/pulse_query_result.dart';
+import '../providers/ai_analytics_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../screens/reports/report_scope.dart';
 import '../services/ai_record_export.dart';
 import '../services/ai_report_export.dart';
+import '../services/base_api_service.dart' show dioProvider;
 import '../services/file_export_helper.dart';
 import '../services/incident_ai_reply_service.dart';
 import '../services/permission_service.dart';
+import '../services/pulse_query_export.dart';
+import '../services/pulse_search_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'google_verification_pane.dart';
 import 'pulse_query/result_view.dart';
+import 'pulse_table_export.dart';
 
 Future<void> showAiReport(
   BuildContext context, {
@@ -32,6 +37,7 @@ Future<void> showAiReport(
   AnalysisType? analysis,
   AssistantTask? assistant,
   bool compare = false,
+  bool allOrganizations = false,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -40,6 +46,7 @@ Future<void> showAiReport(
     constraints: const BoxConstraints(maxWidth: 720),
     builder: (_) => _AiReportSheet(
       kind: kind,
+      allOrganizations: allOrganizations,
       analysis: analysis,
       assistant: assistant,
       scope: analysis != null
@@ -69,6 +76,7 @@ Future<void> showDirectPulse(
   required ReportScope? scope,
   required bool send,
   bool autoRephrase = false,
+  bool allOrganizations = false,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -77,6 +85,7 @@ Future<void> showDirectPulse(
     constraints: const BoxConstraints(maxWidth: 720),
     builder: (_) => _AiReportSheet(
       kind: 'direct',
+      allOrganizations: allOrganizations,
       topics: topics,
       assistant: task,
       autoSend: send,
@@ -99,6 +108,7 @@ class _AiReportSheet extends ConsumerStatefulWidget {
     this.assistant,
     this.scope,
     this.topics = const [],
+    this.allOrganizations = false,
     this.autoSend = false,
     this.autoRephrase = false,
   });
@@ -109,6 +119,7 @@ class _AiReportSheet extends ConsumerStatefulWidget {
   final Map<String, dynamic> selection;
   final String? scope;
   final List<AnalysisType> topics;
+  final bool allOrganizations;
   final bool autoSend;
   final bool autoRephrase;
 
@@ -123,6 +134,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   final _history = <({String question, String answer})>[];
   final _records = <Map<String, String>>[];
   final _recordHeading = GlobalKey();
+  final _table = PulseTableExport();
   int? _nextOffset;
   bool _paging = false;
   CancelToken? _request;
@@ -140,6 +152,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   bool _generating = false;
   bool _copied = false;
   bool _savingRecords = false;
+  ModalRoute<bool>? _copyPrompt;
   bool _closing = false;
 
   bool get _busy => _request != null || _exporting != null || _savingRecords;
@@ -149,6 +162,27 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       (_queryTask ?? widget.assistant)?.format == AssistantFormat.answer;
   bool _allowed(PermissionSnapshot rights) {
     if (!rights.isLoaded) return false;
+    if (widget.allOrganizations) {
+      if (!TenantService.isSuperadmin ||
+          !ref.read(aiAllOrganizationsProvider)) {
+        return false;
+      }
+      final catalog = ref.read(aiGlobalCatalogProvider).asData?.value;
+      if (catalog == null || !catalog.allOrganizations) return false;
+      if (widget.kind == 'direct' && widget.topics.isEmpty) {
+        return catalog.recordSearch && rights.canSearchAiRecords;
+      }
+      final topics = widget.kind == 'direct'
+          ? widget.topics
+          : [?widget.analysis];
+      return topics.isNotEmpty &&
+          topics.every(
+            (topic) =>
+                !topic.requiresObject &&
+                catalog.reports.contains(topic) &&
+                topic.allows(rights.hasPermission),
+          );
+    }
     if (_records.isNotEmpty && !rights.canSearchLegacyAiRecords) return false;
     if (widget.kind == 'direct') {
       return widget.topics.isEmpty
@@ -164,6 +198,10 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   @override
   void initState() {
     super.initState();
+    ref.listenManual(tenantSessionProvider, (_, _) => _expire());
+    if (widget.allOrganizations) {
+      ref.listenManual(aiGlobalCatalogProvider, (_, _) => _expire());
+    }
     ref.listenManual(currentOrganizationProvider, (_, _) => _expire());
     ref.listenManual(currentOrganizationFunctionProvider, (_, _) => _expire());
     ref.listenManual(offlineIdentityProvider, (_, _) => _expire());
@@ -176,12 +214,19 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         _expire();
       }
     });
-    _load(autoSend: widget.autoSend);
+    _load(autoSend: widget.autoSend && !widget.allOrganizations);
   }
 
   void _expire([String? message]) {
     if (!mounted || _expired) return;
+    _table.cancel();
     _request?.cancel();
+    final prompt = _copyPrompt;
+    if (prompt != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (prompt.isActive) prompt.navigator?.removeRoute(prompt);
+      });
+    }
     setState(() {
       _expired = true;
       _request = null;
@@ -210,6 +255,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
 
   @override
   void dispose() {
+    _table.cancel();
     _request?.cancel();
     _followUp.dispose();
     _scroll.dispose();
@@ -235,23 +281,50 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     if (_scroll.hasClients) _scroll.jumpTo(0);
   }
 
+  bool get _serverList =>
+      widget.allOrganizations ||
+      (_simpleSearch && _preview?.hasLocalSearch == true);
+
   bool _pageMatches(AiReportPreview page, int? offset) {
-    final loaded = _records.length + page.localRecords.length;
-    if (loaded > page.localTotal ||
-        (page.localTotal > 0 && page.localRecords.isEmpty) ||
-        page.nextOffset != (loaded < page.localTotal ? loaded : null)) {
-      return false;
+    if (widget.allOrganizations ||
+        (_simpleSearch &&
+            (offset == null ? page.hasLocalSearch : _serverList))) {
+      // При поиске сервер может пропустить устаревшие записи индекса.
+      // Следующая страница начинается с позиции сервера, а не с числа строк.
+      final start = offset ?? 0;
+      final end = start + page.localRecords.length;
+      final next = page.nextOffset;
+      if (end > page.localTotal ||
+          (next != null && (next <= start || next < end)) ||
+          (next == null &&
+              end < page.localTotal &&
+              page.localRecords.isNotEmpty)) {
+        return false;
+      }
+    } else {
+      final loaded = _records.length + page.localRecords.length;
+      if (loaded > page.localTotal ||
+          (page.localTotal > 0 && page.localRecords.isEmpty) ||
+          page.nextOffset != (loaded < page.localTotal ? loaded : null)) {
+        return false;
+      }
     }
     if (offset == null) return true;
     final first = _preview;
     return first != null &&
-        offset == _records.length &&
+        offset == (_serverList ? _nextOffset : _records.length) &&
         page.localTotal == first.localTotal &&
         page.title == first.title &&
         page.localAnswer == first.localAnswer &&
         page.period == first.period &&
         mapEquals(page.metrics, first.metrics);
   }
+
+  Map<String, dynamic> _selection(AssistantTask? task) => {
+    ...widget.selection,
+    if (widget.allOrganizations) 'all_organizations': true,
+    'assistant': ?task?.toJson(),
+  };
 
   Future<void> _load({
     bool generate = false,
@@ -261,6 +334,14 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     AssistantTask? queryTask,
     QueryMode? planner,
   }) async {
+    if (widget.allOrganizations &&
+        (generate ||
+            autoSend ||
+            followUp != null ||
+            planner != null ||
+            queryTask != null)) {
+      return;
+    }
     // The list export reuses the same checked, cancellable pagination path.
     if (_request != null ||
         _exporting != null ||
@@ -302,7 +383,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       if (_paging) return;
       _refreshPrompt = false;
       _copied = false;
-      if (!generate && widget.assistant != null && current == null) {
+      if (!generate &&
+          (widget.assistant != null || widget.allOrganizations) &&
+          current == null) {
         _preview = null;
         _report = null;
         _records.clear();
@@ -316,8 +399,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         final preview = await api.previewReport(
           widget.kind,
           {
-            ...widget.selection,
-            'assistant': ?task?.toJson(),
+            ..._selection(task),
             'offset': ?offset,
             'continuation': ?continuation,
             'mode': ?planner?.name,
@@ -326,7 +408,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           planQuery: planner != null,
         );
         if (token.isCancelled || !_active()) return;
-        if ((preview.localRecords.isNotEmpty ||
+        if (!widget.allOrganizations &&
+            (preview.localRecords.isNotEmpty ||
                 preview.localAnswer.isNotEmpty ||
                 preview.queryResult != null) &&
             !ref.read(permissionStateProvider).canSearchLegacyAiRecords) {
@@ -417,6 +500,11 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     } catch (error) {
       if (token.isCancelled || !_active()) return;
       final status = error is DioException ? error.response?.statusCode : null;
+      if (widget.allOrganizations && (status == 401 || status == 403)) {
+        _expire();
+        ref.invalidate(aiCatalogProvider);
+        return;
+      }
       if (status == 403 && widget.kind == 'direct' && _preview == null) {
         return _expire(IncidentAiReplyService.errorMessage(error));
       }
@@ -455,9 +543,20 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   Future<void> _copy() async {
     if (!_active()) return;
     try {
-      await Clipboard.setData(
-        ClipboardData(text: _report!.forClipboard(_preview!, widget.scope)),
-      );
+      final preview = _preview!;
+      final text = widget.allOrganizations
+          ? [
+              'Все организации · ${preview.documentTitle}',
+              'Данные на ${preview.preparedLabel}',
+              if (preview.localAnswer.isNotEmpty) preview.localAnswer,
+              for (final entry in preview.displayMetrics)
+                '${entry.key}: ${entry.value}',
+              ...preview.displayNotes.where(
+                (note) => note != preview.localAnswer,
+              ),
+            ].join('\n')
+          : _report!.forClipboard(preview, widget.scope);
+      await Clipboard.setData(ClipboardData(text: text));
       if (_active()) setState(() => _copied = true);
     } catch (_) {
       if (_active()) setState(() => _error = 'Не удалось скопировать текст.');
@@ -469,7 +568,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       ModalRoute.isCurrentOf(context) == true &&
       !_needsRefresh &&
       _records.isNotEmpty &&
-      ref.read(permissionStateProvider).canSearchLegacyAiRecords;
+      (widget.allOrganizations ||
+          ref.read(permissionStateProvider).canSearchLegacyAiRecords);
 
   void _notify(String message) {
     if (!_active()) return;
@@ -478,42 +578,111 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
+  bool get _canExportTable {
+    if (!_serverList) return false;
+    final rights = ref.read(permissionStateProvider);
+    final export =
+        rights.permissions[PermissionKey.pulseSearchExport] ??
+        (rights.isAdmin && rights.hasPermission(PermissionKey.scopeAllObjects));
+    return export &&
+        (_simpleSearch || rights.hasPermission(PermissionKey.dataExport));
+  }
+
+  Future<void> _exportTable(QueryFile format) async {
+    if (_busy || !_canSaveRecords() || !_canExportTable) return;
+    if (!widget.allOrganizations) {
+      final continuation = _preview!.localSearchContinuation!;
+      final search = PulseSearchService(ref.read(dioProvider), _expire);
+      try {
+        await _table.show(
+          context,
+          format: format,
+          download: (limit, token) => search.export(
+            continuation,
+            format.name,
+            limit: limit,
+            cancel: token,
+          ),
+          onAccessLost: _expire,
+        );
+      } finally {
+        search.dispose();
+      }
+      return;
+    }
+    final api = ref.read(incidentAiReplyServiceProvider);
+    final selection = _selection(widget.assistant);
+    await _table.show(
+      context,
+      format: format,
+      download: (limit, token) => api.exportOrganizations(
+        widget.kind,
+        selection,
+        format.name,
+        token,
+        limit: limit,
+      ),
+      onAccessLost: () {
+        _expire();
+        ref.invalidate(aiCatalogProvider);
+      },
+    );
+  }
+
   Future<void> _saveRecords([AiRecordFile? format]) async {
+    if (_serverList && format != null) return;
     if (_busy || !_canSaveRecords()) return;
     final preview = _preview!;
     final copy = format == null;
+    final loaded = _records.length;
+    final loadedOnly = _serverList;
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          copy
-              ? 'Скопировать весь список?'
-              : 'Сохранить список в ${format.label}?',
-        ),
-        content: Text(
-          'Будут загружены все страницы. Всего записей — ${preview.localTotal}. '
-          'Список может содержать персональные данные. '
-          '${copy ? 'Другие приложения могут получить доступ к буферу обмена.' : 'Выберите защищённую папку на устройстве.'} '
-          'Данные не отправляются во внешний сервис ИИ.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Отмена'),
+      builder: (context) {
+        if (loadedOnly) _copyPrompt = ModalRoute.of<bool>(context);
+        return AlertDialog(
+          scrollable: loadedOnly,
+          title: Text(
+            loadedOnly
+                ? 'Скопировать загруженные записи?'
+                : copy
+                ? 'Скопировать весь список?'
+                : 'Сохранить список в ${format.label}?',
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(
-              copy ? 'Скопировать все записи' : 'Сохранить ${format.label}',
+          content: Text(
+            loadedOnly
+                ? 'В буфер обмена попадут только загруженные записи — $loaded из ${preview.localTotal}. '
+                      'Они могут содержать персональные данные и быть доступны другим приложениям.'
+                : 'Будут загружены все страницы. Всего записей — ${preview.localTotal}. '
+                      'Список может содержать персональные данные. '
+                      '${copy ? 'Другие приложения могут получить доступ к буферу обмена.' : 'Выберите защищённую папку на устройстве.'} '
+                      'Данные не отправляются во внешний сервис ИИ.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Отмена'),
             ),
-          ),
-        ],
-      ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(
+                loadedOnly
+                    ? 'Скопировать · $loaded'
+                    : copy
+                    ? 'Скопировать все записи'
+                    : 'Сохранить ${format.label}',
+              ),
+            ),
+          ],
+        );
+      },
     );
+    _copyPrompt = null;
     if (confirmed != true ||
         _busy ||
         !_canSaveRecords() ||
-        _preview != preview) {
+        _preview != preview ||
+        _records.length != loaded) {
       return;
     }
     setState(() {
@@ -521,6 +690,19 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       _error = null;
     });
     try {
+      if (loadedOnly) {
+        final text = [
+          widget.allOrganizations
+              ? 'Все организации · ${preview.documentTitle}'
+              : preview.documentTitle,
+          'Загружено записей — $loaded из ${preview.localTotal}',
+          for (final (index, record) in _records.indexed)
+            '${index + 1}. ${record.entries.map((field) => '${field.key} · ${field.value}').join('\n')}',
+        ].join('\n\n');
+        await Clipboard.setData(ClipboardData(text: text));
+        _notify('Скопировано записей — $loaded');
+        return;
+      }
       while (_nextOffset != null) {
         final offset = _nextOffset!;
         await _load(offset: offset);
@@ -656,7 +838,9 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
                     slivers: [
                       const SliverToBoxAdapter(child: SizedBox(height: 20)),
                       SliverToBoxAdapter(child: _summary(theme)),
-                      if (_frame == null && _records.isNotEmpty)
+                      if (_frame == null &&
+                          (_records.isNotEmpty ||
+                              (_serverList && _nextOffset != null)))
                         ..._recordList(theme),
                       const SliverToBoxAdapter(child: SizedBox(height: 20)),
                     ],
@@ -716,7 +900,8 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
   List<Widget> _localAnswer(AiReportPreview data, ThemeData theme) => [
     if (data.localAnswer.isNotEmpty) ...[
       const SizedBox(height: 12),
-      Text('По данным организации', style: theme.textTheme.titleSmall),
+      if (!widget.allOrganizations)
+        Text('По данным организации', style: theme.textTheme.titleSmall),
       const SizedBox(height: 4),
       SelectableText(data.localAnswer, style: theme.textTheme.bodyLarge),
       if (data.localRecords.isNotEmpty)
@@ -765,33 +950,67 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
               else
                 const Text('Готовим список…'),
             ] else if (!_needsRefresh &&
-                ref.read(permissionStateProvider).canSearchLegacyAiRecords)
+                _records.isNotEmpty &&
+                (widget.allOrganizations ||
+                    ref.read(permissionStateProvider).canSearchLegacyAiRecords))
               Wrap(
                 spacing: 8,
                 children: [
                   OutlinedButton.icon(
                     onPressed: _busy ? null : () => _saveRecords(),
                     icon: const Icon(Icons.copy_rounded, size: 18),
-                    label: const Text('Скопировать список'),
-                  ),
-                  MenuAnchor(
-                    menuChildren: [
-                      for (final format in AiRecordFile.values)
-                        MenuItemButton(
-                          onPressed: () => _saveRecords(format),
-                          child: Text('Список в ${format.label}'),
-                        ),
-                    ],
-                    builder: (_, controller, _) => OutlinedButton.icon(
-                      onPressed: _busy
-                          ? null
-                          : () => controller.isOpen
-                                ? controller.close()
-                                : controller.open(),
-                      icon: const Icon(Icons.file_download_outlined, size: 18),
-                      label: const Text('Экспорт с записями'),
+                    label: Text(
+                      _serverList
+                          ? 'Скопировать загруженные · ${_records.length}'
+                          : 'Скопировать список',
                     ),
                   ),
+                  if (_canExportTable)
+                    PopupMenuButton<QueryFile>(
+                      enabled: !_busy,
+                      tooltip: 'Экспорт результата',
+                      onSelected: _exportTable,
+                      itemBuilder: (_) => [
+                        for (final file in [QueryFile.xlsx, QueryFile.csv])
+                          PopupMenuItem(value: file, child: Text(file.label)),
+                      ],
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          vertical: 12,
+                          horizontal: 8,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.file_download_outlined, size: 18),
+                            SizedBox(width: 6),
+                            Text('Выгрузить список'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (!_serverList)
+                    MenuAnchor(
+                      menuChildren: [
+                        for (final format in AiRecordFile.values)
+                          MenuItemButton(
+                            onPressed: () => _saveRecords(format),
+                            child: Text('Список в ${format.label}'),
+                          ),
+                      ],
+                      builder: (_, controller, _) => OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () => controller.isOpen
+                                  ? controller.close()
+                                  : controller.open(),
+                        icon: const Icon(
+                          Icons.file_download_outlined,
+                          size: 18,
+                        ),
+                        label: const Text('Экспорт с записями'),
+                      ),
+                    ),
                 ],
               ),
           ],
@@ -839,27 +1058,30 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
                     ],
                   ),
                 ),
-                for (final phone in phones)
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          phone.key,
-                          style: theme.textTheme.labelMedium,
+                if (!widget.allOrganizations)
+                  for (final phone in phones)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            phone.key,
+                            style: theme.textTheme.labelMedium,
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        tooltip: 'Скопировать телефон',
-                        icon: const Icon(Icons.copy_rounded),
-                        onPressed: () => _phoneAction(phone.value, call: false),
-                      ),
-                      IconButton(
-                        tooltip: 'Позвонить',
-                        icon: const Icon(Icons.phone_outlined),
-                        onPressed: () => _phoneAction(phone.value, call: true),
-                      ),
-                    ],
-                  ),
+                        IconButton(
+                          tooltip: 'Скопировать телефон',
+                          icon: const Icon(Icons.copy_rounded),
+                          onPressed: () =>
+                              _phoneAction(phone.value, call: false),
+                        ),
+                        IconButton(
+                          tooltip: 'Позвонить',
+                          icon: const Icon(Icons.phone_outlined),
+                          onPressed: () =>
+                              _phoneAction(phone.value, call: true),
+                        ),
+                      ],
+                    ),
               ],
             ),
           ),
@@ -953,6 +1175,31 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
       height: 1.4,
     );
     final canGenerate = data.hasData && data.snapshot != null && !_needsRefresh;
+    if (widget.allOrganizations) {
+      return [
+        Text(
+          'Все организации',
+          style: theme.textTheme.titleSmall?.copyWith(color: accent),
+        ),
+        const SizedBox(height: 4),
+        Text(data.displayTitle, style: theme.textTheme.titleLarge),
+        Text('${data.period} · ${data.preparedLabel}', style: small),
+        ..._localAnswer(data, theme),
+        if (!data.hasData && data.localAnswer.isEmpty)
+          const Text('Нет данных.'),
+        for (final entry in data.displayMetrics) _metric(entry, theme),
+        for (final note in data.displayNotes)
+          if (note != data.localAnswer) Text(note, style: small),
+        if (data.hasData && !_needsRefresh) ...[
+          const SizedBox(height: 12),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _copy,
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            label: Text(_copied ? 'Сводка скопирована' : 'Скопировать сводку'),
+          ),
+        ],
+      ];
+    }
     if (data.queryResult case final result?) {
       return [
         if (report != null) ...[
@@ -994,7 +1241,12 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
         Text(data.displayTitle, style: theme.textTheme.titleLarge),
         Text('${data.period} · ${data.preparedLabel}', style: small),
         ..._localAnswer(data, theme),
-        if (canGenerate && data.unavailable == null) ...[
+        if (data.hasLocalSearch)
+          Text(
+            'Поиск выполнен в Pulse без передачи данных внешнему сервису.',
+            style: small,
+          )
+        else if (canGenerate && data.unavailable == null) ...[
           Text(
             'Pulse AI передаст во внешний сервис только обезличенную сводку, без текста поиска и списка записей.',
             style: small,

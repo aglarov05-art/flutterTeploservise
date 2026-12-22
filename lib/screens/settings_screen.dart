@@ -95,6 +95,7 @@ import '../providers/pending_count_provider.dart';
 import '../providers/resident_registration_providers.dart';
 import 'sync_queue_screen.dart';
 import '../widgets/offline_guard.dart';
+import 'settings/house_export_screen.dart';
 import 'settings/settings_catalog.dart';
 import 'settings/settings_ios_widgets.dart';
 import 'settings/settings_category_screen.dart';
@@ -1453,7 +1454,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         SettingsCategory(
           id: 'gis_exchange',
           title: 'ГИС ЖКХ и обмен данными',
-          shortSummary: 'Центр импорта, шаблоны портала, JSON и ZIP',
+          shortSummary: canLocationRead && canDataExport
+              ? 'Дома в Excel, импорт и шаблоны ГИС ЖКХ'
+              : 'Центр импорта, шаблоны портала, JSON и ZIP',
           introDescription:
               'Единый центр массовой загрузки (МКД → ЛС → Портал ГИС → XLS), '
               'выгрузка официальных шаблонов ГИС ЖКХ и миграция прежней БД.',
@@ -1462,6 +1465,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           secondaryColor: const Color(0xFF00837A),
           groupIndex: 1,
           subgroups: [
+            if (canLocationRead && canDataExport)
+              SettingsSubgroup(
+                title: 'Дома',
+                entries: [
+                  SettingsEntry(
+                    id: 'houses_export',
+                    title: HouseExportScreen.title,
+                    subtitle: 'Все дома или выбранные категории в одном файле XLSX',
+                    icon: Icons.download_rounded,
+                    iconColor: const Color(0xFF167447),
+                    keywords: const [
+                      'дома', 'адреса', 'выгрузка домов', 'экспорт', 'excel', 'эксель',
+                      'xlsx', 'мкд', 'ижс', 'блокированной застройки', 'без типа',
+                    ],
+                    onTap: () => _pushScreen(hostContext, const HouseExportScreen()),
+                  ),
+                ],
+              ),
             if (perms.canConfigureIncidentAi)
               SettingsSubgroup(
                 title: 'Ответы на обращения',

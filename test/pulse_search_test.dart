@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
@@ -43,6 +44,7 @@ class _Fake {
   bool canExport = true;
   bool canReadHouse = false;
   bool denyPreview = false;
+  bool denyExport = false;
   bool raw = true;
   final requests = <RequestOptions>[];
   Iterable<String> get keys => full
@@ -52,6 +54,7 @@ class _Fake {
   Object respond(RequestOptions request) {
     final path = request.path;
     final body = request.data;
+    if (path == '/ai-reports/search/export') return [80, 75];
     if (path == '/locations/14') {
       return {
         'id': 14,
@@ -206,7 +209,8 @@ class _Fake {
       InterceptorsWrapper(
         onRequest: (request, handler) {
           requests.add(request);
-          if (denyPreview && request.path.endsWith('/preview')) {
+          if ((denyPreview && request.path.endsWith('/preview')) ||
+              (denyExport && request.path.endsWith('/export'))) {
             handler.reject(
               DioException(
                 requestOptions: request,
@@ -260,6 +264,24 @@ class _Fake {
 }
 
 void main() {
+  testWidgets('Пример ИЖС запускает поиск v2 с выбором объёма выгрузки', (
+    tester,
+  ) async {
+    final api = _Fake(full: true);
+    await api.open(tester);
+    await tapPulse(tester, find.text('Примеры по типу дома'));
+    await tapPulse(tester, find.text('Все данные по ИЖС'));
+    await tapPulse(tester, find.text('Найти в базе'));
+    expect(api.requests.last.path, '/ai-reports/search/preview');
+    expect(api.requests.last.data['question'], 'Все данные по ИЖС');
+    await tapPulse(tester, find.byTooltip('Экспорт результата'));
+    await tapPulse(tester, find.text('XLSX'));
+    expect(find.text('Все результаты'), findsOneWidget);
+    expect(find.text('Первые 100 строк'), findsOneWidget);
+    await tapPulse(tester, find.text('Отмена'));
+    expect(tester.takeException(), isNull);
+  });
+
   test(
     'Матрица поиска учитывает отказ администратора и сервер без нового ключа',
     () {
@@ -373,6 +395,88 @@ void main() {
       'continuation': 'search-only',
       'shared': false,
     });
+  });
+  testWidgets(
+    'Выгрузка v2 валидирует число строк и запрашивает весь CSV без limit',
+    (tester) async {
+      final files = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('miguelruivo.flutter.plugins.filepicker'),
+        (call) async {
+          expect(call.method, 'save');
+          expect(call.arguments['bytes'], [80, 75]);
+          files.add(call.arguments['fileName']);
+          return '/saved';
+        },
+      );
+      final api = _Fake(full: true);
+      await api.open(tester);
+      await askPulse(tester, _question);
+      await tapPulse(tester, find.byTooltip('Экспорт результата'));
+      await tapPulse(tester, find.text('XLSX'));
+      expect(find.text('Первые 100 строк'), findsOneWidget);
+      final field = find.byKey(const ValueKey('pulse_export_limit'));
+      for (final value in ['', '0', '101']) {
+        await tester.enterText(field, value);
+        await tester.pumpAndSettle();
+        expect(find.text('Введите число от 1 до 100'), findsOneWidget);
+        expect(
+          tester
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Продолжить'),
+              )
+              .enabled,
+          false,
+        );
+      }
+      await tester.enterText(field, '17');
+      await tester.pumpAndSettle();
+      await tapPulse(tester, find.text('Продолжить'));
+      expect(files.single, endsWith('.xlsx'));
+      final export = api.requests.last;
+      expect(export.path, '/ai-reports/search/export');
+      expect(export.data, {
+        'continuation': 'search-only',
+        'format': 'xlsx',
+        'limit': 17,
+      });
+      expect(export.receiveTimeout, const Duration(minutes: 5));
+      expect(export.extra[offlineBypassExtraKey], true);
+      expect(export.extra[offlineNoStoreExtraKey], true);
+      await tapPulse(tester, find.byTooltip('Экспорт результата'));
+      await tapPulse(tester, find.text('CSV'));
+      await tapPulse(tester, find.text('Все результаты'));
+      expect(field, findsNothing);
+      api.denyExport = true;
+      await tapPulse(tester, find.text('Продолжить'));
+      expect(find.textContaining('Недостаточно прав'), findsOneWidget);
+      expect(files, hasLength(1));
+      api.denyExport = false;
+      await tapPulse(tester, find.text('Продолжить'));
+      expect(files.last, endsWith('.csv'));
+      expect(api.requests.last.data, {
+        'continuation': 'search-only',
+        'format': 'csv',
+      });
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('Отзыв прав в v2 закрывает выбор выгрузки до запроса', (
+    tester,
+  ) async {
+    final api = _Fake(full: true);
+    final container = await api.open(tester);
+    await askPulse(tester, _question);
+    await tapPulse(tester, find.byTooltip('Экспорт результата'));
+    await tapPulse(tester, find.text('CSV'));
+    await tapPulse(tester, find.text('Все результаты'));
+    api.allowed = false;
+    container.invalidate(permissionStateProvider);
+    await tester.pumpAndSettle();
+    expect(find.text('Все результаты', skipOffstage: false), findsNothing);
+    expect(find.text('Дом на Летней', skipOffstage: false), findsNothing);
+    expect(api.requests.any((r) => r.path.endsWith('/export')), false);
+    expect(tester.takeException(), isNull);
   });
   testWidgets('История повторно исполняется по id без исходного текста', (
     tester,
