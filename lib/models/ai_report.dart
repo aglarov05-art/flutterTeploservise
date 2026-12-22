@@ -2,6 +2,7 @@ import '../utils/pulse_ai.dart';
 import '../utils/safe_filename.dart';
 import 'ai_report_labels.dart';
 import 'pulse_query_result.dart';
+import 'pulse_suggestion.dart';
 
 enum AssistantFormat {
   answer('Ответ'),
@@ -33,7 +34,7 @@ class AssistantTask {
     }
   }
 
-  static const limit = 500;
+  static const limit = PulseSuggestion.maxLength;
   static const standardReport = AssistantTask('', AssistantFormat.report);
   final String question;
   final AssistantFormat format;
@@ -66,6 +67,7 @@ class AiReportPreview {
         json['local_labels'] as Map? ?? const {},
       ),
       localAnswer = json['answer'] as String,
+      suggestions = const [],
       queryResult = PulseQueryResult.fromJson(json['local_result'] as Map),
       hasData =
           json['has_data'] as bool? ??
@@ -98,6 +100,7 @@ class AiReportPreview {
           ? null
           : PulseQueryResult.fromJson(json['local_result'] as Map),
       localAnswer = json['local_answer'] as String? ?? '',
+      suggestions = PulseSuggestion.parse(json),
       localSearchContinuation = json['all_organizations'] == true
           ? null
           : (json['local_search_continuation'] as String?)?.trim(),
@@ -161,6 +164,7 @@ class AiReportPreview {
   /// Записи из БД не входят в обычный экспорт, историю и запросы к Google.
   /// Выгрузка списка требует отдельного подтверждения администратора.
   final String localAnswer;
+  final List<PulseSuggestion> suggestions;
   final PulseQueryResult? queryResult;
   final String? localSearchContinuation;
   bool get hasLocalSearch => localSearchContinuation?.isNotEmpty == true;

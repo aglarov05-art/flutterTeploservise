@@ -89,7 +89,9 @@ class _PulseQueryResultViewState extends State<PulseQueryResultView> {
     final chart = QueryChart.supports(result, view);
     final number = view == PulseQueryView.number;
     final clarify = result.clarify;
-    final options = clarify?.options ?? result.followups;
+    final options = (clarify?.options ?? result.followups).where(
+      (q) => !preview.suggestions.any((s) => s.question == q),
+    );
     final table = preview.hasData && !number && !chart;
     final longTable = table && result.rows.length > 12;
 

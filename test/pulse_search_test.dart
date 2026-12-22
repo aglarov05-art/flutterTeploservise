@@ -174,6 +174,27 @@ class _Fake {
           'options': ['Какие дома без кадастровых номеров?'],
         };
       }
+      if (body['question'] == 'Подскажи') {
+        const text = 'Сколько домов ИЖС?';
+        return {
+          ..._basic,
+          'status': 'clarify',
+          'options': [text],
+          'suggestions': [
+            {
+              'question': text,
+              'parameters': [
+                {
+                  'label': 'Тип дома',
+                  'kind': 'choice',
+                  'value': 'ИЖС',
+                  'choices': ['ИЖС', 'МКД'],
+                },
+              ],
+            },
+          ],
+        };
+      }
       if (body['notification_id'] != null) {
         return {..._basic, 'answer': 'Снимок по расписанию'};
       }
@@ -264,6 +285,24 @@ class _Fake {
 }
 
 void main() {
+  testWidgets('Уточнение исходного расчёта сохраняет его контекст', (
+    tester,
+  ) async {
+    final api = _Fake(full: true);
+    await api.open(tester);
+    await askPulse(tester, 'Расчёт');
+    await tester.scrollUntilVisible(
+      find.text('Средняя площадь'),
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tapPulse(tester, find.text('Средняя площадь'));
+    expect(api.requests.last.data, {
+      'question': 'Средняя площадь',
+      'continuation': 'search-only',
+      'google_raw': true,
+    });
+  });
   testWidgets('Пример ИЖС запускает поиск v2 с выбором объёма выгрузки', (
     tester,
   ) async {
@@ -380,11 +419,13 @@ void main() {
     expect(find.textContaining('исходный текст целиком'), findsOneWidget);
     await askPulse(tester, 'Уточнить');
     expect(api.requests.last.data['google_raw'], true);
+    expect(find.text('Возможно, вы имели в виду…'), findsOneWidget);
+    expect(find.text('Изменить вопрос'), findsOneWidget);
     await tapPulse(tester, find.text('Какие дома без кадастровых номеров?'));
     expect(api.requests.last.data, {
       'question': 'Какие дома без кадастровых номеров?',
-      'continuation': 'search-only',
-      'google_raw': true,
+      'local_only': true,
+      'google_raw': false,
     });
     expect(find.byTooltip('Экспорт результата'), findsOneWidget);
     await tapPulse(tester, find.text('В избранное'));
@@ -395,6 +436,35 @@ void main() {
       'continuation': 'search-only',
       'shared': false,
     });
+  });
+  testWidgets('Параметры варианта редактируются локально в выбранном разделе', (
+    tester,
+  ) async {
+    final api = _Fake(full: true);
+    await api.open(tester);
+    await tapPulse(tester, find.text('Все доступные разделы'));
+    await tapPulse(tester, find.text('Дома'));
+    await askPulse(tester, 'Подскажи');
+    final count = api.requests.length;
+    expect(find.text('Сколько домов ИЖС?'), findsOneWidget);
+    await tapPulse(tester, find.text('Изменить параметры'));
+    await tapPulse(tester, find.text('ИЖС'));
+    await tapPulse(tester, find.text('МКД').last);
+    expect(find.text('Сколько домов МКД?'), findsOneWidget);
+    expect(api.requests, hasLength(count));
+    await tapPulse(tester, find.text('Получить ответ'));
+    expect(api.requests, hasLength(count + 1));
+    expect(api.requests.last.path, '/ai-reports/search/preview');
+    expect(api.requests.last.data, {
+      'question': 'Сколько домов МКД?',
+      'source': 'houses',
+      'google_raw': false,
+      'local_only': true,
+    });
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Сколько домов ИЖС?'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
   testWidgets(
     'Выгрузка v2 валидирует число строк и запрашивает весь CSV без limit',

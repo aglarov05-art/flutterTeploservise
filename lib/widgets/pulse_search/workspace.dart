@@ -25,6 +25,7 @@ import '../pulse_query/result_chart.dart';
 import '../pulse_query/result_view.dart';
 import '../pulse_table_export.dart';
 import 'notice.dart';
+import 'suggestions.dart';
 
 part 'results.dart';
 part 'panels.dart';
@@ -167,10 +168,17 @@ class _Session {
     BuildContext context,
     Map<String, dynamic> request, {
     String? heading,
+    String? selectedSource,
     String action = 'preview',
   }) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => _Results(this, request, heading, action),
+      builder: (_) => _Results(
+        this,
+        request,
+        heading,
+        action,
+        selectedSource ?? request['source'] as String?,
+      ),
     ),
   );
 

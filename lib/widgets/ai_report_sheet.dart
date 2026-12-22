@@ -25,6 +25,7 @@ import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import 'google_verification_pane.dart';
 import 'pulse_query/result_view.dart';
+import 'pulse_search/suggestions.dart';
 import 'pulse_table_export.dart';
 
 Future<void> showAiReport(
@@ -77,28 +78,32 @@ Future<void> showDirectPulse(
   required bool send,
   bool autoRephrase = false,
   bool allOrganizations = false,
-}) async {
-  await showModalBottomSheet<void>(
-    context: context,
-    useSafeArea: true,
-    isScrollControlled: true,
-    constraints: const BoxConstraints(maxWidth: 720),
-    builder: (_) => _AiReportSheet(
-      kind: 'direct',
-      allOrganizations: allOrganizations,
-      topics: topics,
-      assistant: task,
-      autoSend: send,
-      autoRephrase: autoRephrase,
-      scope: scope?.label ?? 'Вся организация',
-      selection: {
-        'topics': topics.map((item) => item.kind).toList(),
-        'location_id': ?scope?.locationId,
-        'boiler_house_id': ?scope?.boilerHouseId,
-      },
-    ),
-  );
-}
+}) => _showDirectSheet(
+  context,
+  _AiReportSheet(
+    kind: 'direct',
+    allOrganizations: allOrganizations,
+    topics: topics,
+    assistant: task,
+    autoSend: send,
+    autoRephrase: autoRephrase,
+    scope: scope?.label ?? 'Вся организация',
+    selection: {
+      'topics': topics.map((item) => item.kind).toList(),
+      'location_id': ?scope?.locationId,
+      'boiler_house_id': ?scope?.boilerHouseId,
+    },
+  ),
+);
+
+Future<void> _showDirectSheet(BuildContext context, _AiReportSheet sheet) =>
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 720),
+      builder: (_) => sheet,
+    );
 
 class _AiReportSheet extends ConsumerStatefulWidget {
   const _AiReportSheet({
@@ -326,6 +331,40 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
     'assistant': ?task?.toJson(),
   };
 
+  // The direct editor sends the selected section as a textual prefix. Keep
+  // that prefix outside the editable question, even for an all-org search.
+  static final _section = RegExp(
+    r'^раздел\s*:\s*[^.]+\.',
+    caseSensitive: false,
+  );
+
+  String get _sectionPrefix {
+    final match = _section.firstMatch(widget.assistant?.question.trim() ?? '');
+    return match == null ? '' : '${match[0]} ';
+  }
+
+  Future<void> _suggestion(String question) async {
+    if (_busy || !_active() || _needsRefresh) return;
+    final prefix = _sectionPrefix;
+    final text = prefix.isEmpty
+        ? question
+        : question.replaceFirst(_section, '').trim();
+    if (text.isEmpty || (prefix + text).runes.length > AssistantTask.limit) {
+      return;
+    }
+    await _showDirectSheet(
+      context,
+      _AiReportSheet(
+        kind: 'direct',
+        topics: widget.topics,
+        selection: {...widget.selection, 'local_only': true},
+        allOrganizations: widget.allOrganizations,
+        scope: widget.scope,
+        assistant: AssistantTask(prefix + text, AssistantFormat.answer),
+      ),
+    );
+  }
+
   Future<void> _load({
     bool generate = false,
     bool autoSend = false,
@@ -458,6 +497,7 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
           autoSend = task?.format != AssistantFormat.answer;
         }
         if (!autoSend ||
+            preview.suggestions.isNotEmpty ||
             _simpleSearch ||
             !preview.hasData ||
             preview.snapshot == null ||
@@ -885,9 +925,18 @@ class _AiReportSheetState extends ConsumerState<_AiReportSheet> {
             Text(message, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: 12),
           ],
-          if (_preview case final data?)
-            ..._content(data, theme)
-          else
+          if (_preview case final data?) ...[
+            ..._content(data, theme),
+            if (widget.kind == 'direct' &&
+                data.suggestions.isNotEmpty &&
+                _sectionPrefix.runes.length < AssistantTask.limit)
+              PulseSuggestions(
+                items: data.suggestions,
+                enabled: !_busy && !_needsRefresh,
+                maxLength: AssistantTask.limit - _sectionPrefix.runes.length,
+                onRun: _suggestion,
+              ),
+          ] else
             FilledButton(
               onPressed: () => _load(),
               child: const Text('Повторить'),

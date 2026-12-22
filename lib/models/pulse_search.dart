@@ -1,6 +1,7 @@
 import 'ai_report.dart';
 import 'permission_key.dart';
 import 'pulse_query_result.dart';
+import 'pulse_suggestion.dart';
 
 typedef SearchRef = ({String kind, int id});
 typedef SearchSource = ({String id, String title});
@@ -150,7 +151,7 @@ class PulseSearchResult {
       nextOffset = json['next_offset'] as int?,
       continuation = json['continuation'] as String?,
       warnings = List<String>.from(json['warnings'] as List? ?? const []),
-      options = List<String>.from(json['options'] as List? ?? const []),
+      suggestions = PulseSuggestion.parse(json),
       aggregate = json['local_result'] == null
           ? null
           : AiReportPreview.fromSearch(json) {
@@ -173,7 +174,7 @@ class PulseSearchResult {
   final int? nextOffset;
   final String? continuation;
   final List<String> warnings;
-  final List<String> options;
+  final List<PulseSuggestion> suggestions;
   final AiReportPreview? aggregate;
   PulseQueryResult? get query => aggregate?.queryResult;
 }

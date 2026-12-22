@@ -25,6 +25,7 @@ class _Fixture {
   bool searchV2 = false;
   bool holdPage = false;
   bool allowExport = false;
+  List<String> options = const [];
   bool holdExport = false;
   String? denyExport;
   final files = <String>[];
@@ -152,6 +153,7 @@ class _Fixture {
               if (direct) ...{
                 'assistant': body['assistant'],
                 'topics': body['topics'],
+                if (body['local_only'] != true) 'options': options,
               },
               'title': 'Тест показателей',
               'period': 'Декабрь',
@@ -172,6 +174,16 @@ class _Fixture {
                 ],
                 'local_total': total,
                 'next_offset': offset == 0 ? cursor : null,
+              },
+              if (direct &&
+                  options.isNotEmpty &&
+                  body['local_only'] != true) ...{
+                'has_data': false,
+                'metrics': {},
+                'local_answer': 'Уточните вопрос.',
+                'local_records': [],
+                'local_total': 0,
+                'next_offset': null,
               },
             },
           };
@@ -240,6 +252,46 @@ Future<void> _manual(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets(
+    'Подсказка сохраняет раздел и все организации при поиске и выгрузке',
+    (tester) async {
+      const option = 'Сколько домов каждого типа?';
+      final app = _Fixture()
+        ..allowExport = true
+        ..options = [option];
+      await app.open(tester);
+      await _tap(tester, 'Все организации');
+      await _tap(tester, 'Pulse AI');
+      await _tap(tester, 'Все доступные разделы');
+      await _tap(tester, 'Дома');
+      await tester.enterText(
+        find.byKey(const ValueKey('pulse_question')),
+        'Типы',
+      );
+      await tester.pumpAndSettle();
+      await _tap(tester, 'Показать результат');
+      await _tap(tester, option);
+      final selection = {
+        'topics': [],
+        'all_organizations': true,
+        'local_only': true,
+        'assistant': {'format': 'answer', 'question': 'Раздел: Дома. $option'},
+      };
+      expect(app.requests.last.path, '/ai-reports/direct/preview');
+      expect(app.requests.last.data, selection);
+      await _tap(tester, 'Выгрузить список');
+      await _tap(tester, 'CSV');
+      await _tap(tester, 'Все результаты');
+      await _tap(tester, 'Продолжить');
+      expect(app.requests.last.path, '/ai-reports/organizations/export');
+      expect(app.requests.last.data['selection'], selection);
+      expect(app.requests.any((r) => r.path.contains('/generate')), isFalse);
+      await tester.tap(find.byTooltip('Закрыть').last);
+      await tester.pumpAndSettle();
+      expect(find.text(option), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'Общий поиск по ЛС блокированных домов без темы даже при автоподборе',
     (tester) async {

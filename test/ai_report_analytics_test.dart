@@ -620,6 +620,54 @@ void main() {
     });
   });
 
+  testWidgets(
+    'В прямом поиске вопрос можно отредактировать и вернуться к вариантам',
+    (tester) async {
+      final requests = await _open(
+        tester,
+        assistant: true,
+        direct: true,
+        recordSearch: true,
+        rights: () => const PermissionSnapshot(
+          isLoaded: true,
+          isAdmin: true,
+          permissions: {'scope.all_objects': true, 'user.read': true},
+        ),
+        page: (_) => {
+          'local_answer': 'Уточните вопрос.',
+          'has_data': false,
+          'options': ['Покажи сотрудников'],
+        },
+      );
+      await _tap(tester, 'Pulse AI');
+      await _tap(tester, 'Все доступные разделы');
+      await _tap(tester, 'Сотрудники');
+      await _tap(tester, 'Найти в базе');
+      await _tap(tester, 'Изменить вопрос');
+      await tester.enterText(
+        find.byKey(const ValueKey('pulse_suggestion_question')),
+        'Сколько сотрудников?',
+      );
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(2));
+      await _tap(tester, 'Получить ответ');
+      expect(requests, hasLength(3));
+      expect(requests.last.path, '/ai-reports/direct/preview');
+      expect(requests.last.data, {
+        'topics': [],
+        'local_only': true,
+        'assistant': {
+          'question': 'Раздел: Сотрудники. Сколько сотрудников?',
+          'format': 'answer',
+        },
+      });
+      await tester.tap(find.byTooltip('Закрыть').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Покажи сотрудников'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('Поиск и выбор раздела, даже если доступных тем отчётов нет', (
     tester,
   ) async {

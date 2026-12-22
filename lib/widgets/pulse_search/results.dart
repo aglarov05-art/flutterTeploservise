@@ -1,11 +1,18 @@
 part of 'workspace.dart';
 
 class _Results extends StatefulWidget {
-  const _Results(this.session, this.request, this.heading, this.action);
+  const _Results(
+    this.session,
+    this.request,
+    this.heading,
+    this.action,
+    this.selectedSource,
+  );
   final _Session session;
   final Map<String, dynamic> request;
   final String? heading;
   final String action;
+  final String? selectedSource;
   @override
   State<_Results> createState() => _ResultsState();
 }
@@ -101,12 +108,24 @@ class _ResultsState extends State<_Results> {
     final question = text.trim();
     if (question.isEmpty || question.runes.length > AssistantTask.limit) return;
     FocusScope.of(context).unfocus();
-    session.open(context, {
-      'question': question,
-      'continuation': ?_pages.first.continuation,
-      'google_raw': catalog.raw,
-    }, heading: question);
+    session.open(
+      context,
+      {
+        'question': question,
+        'continuation': ?_pages.first.continuation,
+        'google_raw': catalog.raw,
+      },
+      heading: question,
+      selectedSource: widget.selectedSource,
+    );
   }
+
+  Future<void> _suggestion(String question) => session.open(context, {
+    'question': question,
+    'source': ?widget.selectedSource,
+    'local_only': true,
+    'google_raw': false,
+  }, heading: question);
 
   Future<void> _drill(int? row) async {
     final query = _pages.first.query!;
@@ -147,6 +166,7 @@ class _ResultsState extends State<_Results> {
       {'continuation': _pages.first.continuation, 'row': ?row},
       action: 'drilldown',
       heading: 'Записи для расчёта',
+      selectedSource: widget.selectedSource,
     );
   }
 
@@ -165,11 +185,8 @@ class _ResultsState extends State<_Results> {
     final token = result.continuation;
     final query = result.query;
     final drill = query != null && result.aggregate!.hasData && token != null;
-    final choices = {
-      ...result.options,
-      ...?query?.clarify?.options,
-      ...?query?.followups,
-    };
+    final choices = {...?query?.clarify?.options, ...?query?.followups}
+      ..removeAll(result.suggestions.map((s) => s.question));
     final short = result.total <= 8 || query != null;
     final followUp = <Widget>[
       const SizedBox(height: 10),
@@ -229,6 +246,12 @@ class _ResultsState extends State<_Results> {
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text(warning, style: theme.bodyMedium),
+        ),
+      if (result.suggestions.isNotEmpty)
+        PulseSuggestions(
+          items: result.suggestions,
+          enabled: !_saving && !_loading,
+          onRun: _suggestion,
         ),
       if (token != null)
         Wrap(
