@@ -19,6 +19,7 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/private_document_viewer.dart';
 import 'account_dossier_360_screen.dart';
+import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'gis_params_screen.dart';
@@ -276,9 +277,11 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
       appBar: AppBar(
         title: Column(
           children: [
-            const Text('Сведения ГИС по счёту'),
+            const Text('Сведения ГИС по счёту', maxLines: 1, overflow: TextOverflow.ellipsis),
             Text(
               widget.accountTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w400,
@@ -287,6 +290,7 @@ class _AccountDetailsScreenState extends ConsumerState<AccountDetailsScreen>
             ),
           ],
         ),
+        actions: const [AccountantHelpButton(AccountantTopic.account)],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())

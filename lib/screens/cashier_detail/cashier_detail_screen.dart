@@ -38,6 +38,7 @@ import '../../widgets/receipt_reconcile_sheet.dart';
 import '../../widgets/resilient_ui.dart';
 import '../../widgets/sync_center_sheet.dart';
 import '../account_dossier_360_screen.dart';
+import '../accountant_help_screen.dart';
 import '../announcement_editor_screen.dart';
 import '../cashier_help_screen.dart';
 import '../pd_extra_screen.dart';
@@ -884,13 +885,22 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         appBar: AppBar(
           centerTitle: isWideHeader,
           titleSpacing: isWideHeader ? null : 0,
-          title: Text(
-            'Карточка документа',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: isWideHeader
-                ? null
-                : const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          title: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Карточка документа',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: isWideHeader
+                    ? null
+                    : const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              ),
+              // На телефоне очередь и кнопки в одной строке перекрывают «Назад».
+              if (!isWideHeader)
+                const FittedBox(fit: BoxFit.scaleDown, child: CashierOutboxHeaderChip()),
+            ],
           ),
           actions: _buildAppBarActions(
             context,
@@ -1033,7 +1043,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
     if (!isWideHeader) {
       return [
-        const CashierOutboxHeaderChip(),
+        const AccountantHelpButton(AccountantTopic.account),
         pdfButton,
         const SizedBox(width: 6),
         IosCircleIconButton(
@@ -1080,9 +1090,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         tooltip: 'Сведения для ГИС ЖКХ',
         onPressed: !canReadAccount || _details == null ? null : _openGisExtras,
       ),
-      const SizedBox(width: 5),
+      const AccountantHelpButton(AccountantTopic.account),
       IosCircleIconButton(
-        icon: Icons.help_outline_rounded,
+        icon: Icons.menu_book_rounded,
         size: 34,
         iconSize: 18,
         tooltip: 'Инструкция',

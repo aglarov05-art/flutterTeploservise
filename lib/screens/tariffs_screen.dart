@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../services/resource_billing_service.dart';
+import 'accountant_help_screen.dart';
 import 'resource_rules_screen.dart';
 import '../services/base_api_service.dart';
 import '../utils/api_json.dart';
@@ -163,6 +164,7 @@ class _TariffsScreenState extends ConsumerState<TariffsScreen>
       appBar: AppBar(
         title: const Text('Тарифы'),
         actions: [
+          const AccountantHelpButton(AccountantTopic.tariffs),
           IosCircleIconButton(
             icon: Icons.speed_outlined,
             tooltip: 'Ресурсные тарифы и нормативы',

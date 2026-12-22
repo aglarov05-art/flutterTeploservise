@@ -13,6 +13,7 @@ import '../utils/realtime_screen_mixin.dart';
 import '../widgets/charge_breakdown.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import 'accountant_help_screen.dart';
 import 'resource_rule_form.dart';
 
 class ResourceRulesScreen extends ConsumerStatefulWidget {
@@ -242,6 +243,7 @@ class _ResourceRulesScreenState extends ConsumerState<ResourceRulesScreen>
       appBar: AppBar(
         title: Text(account ? 'Расчёт по счёту' : 'Тарифы и нормативы'),
         actions: [
+          const AccountantHelpButton(AccountantTopic.tariffs),
           IconButton(
             onPressed: _load,
             tooltip: 'Обновить',

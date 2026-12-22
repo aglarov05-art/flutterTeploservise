@@ -25,6 +25,7 @@ import '../widgets/printer_selector_bar.dart';
 import '../widgets/review_common_widgets.dart';
 import '../utils/directory_search.dart';
 import '../models/location_models.dart';
+import 'accountant_help_screen.dart';
 
 /// Возвращает список информационных QR-кодов для конкретного Л/С в пакетном предпросмотре.
 ///
@@ -700,18 +701,29 @@ class _ReceiptGenerationScreenState
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
       final isSplit = constraints.maxWidth >= 960;
+      final compactBar = constraints.maxWidth < 400;
 
       return Scaffold(
         appBar: AppBar(
           title: const Text('Квитанции'),
+          titleSpacing: compactBar ? 4 : null,
           actions: [
             if (!isSplit && _batchItems.isNotEmpty)
-              TextButton.icon(
-                key: const Key('receipts_mobile_preview_btn'),
-                onPressed: _openMobilePreviewSheet,
-                icon: const Icon(Icons.preview_rounded, size: 18),
-                label: Text('Листы ($_totalPages)'),
-              ),
+              if (compactBar)
+                IconButton(
+                  key: const Key('receipts_mobile_preview_btn'),
+                  tooltip: 'Предпросмотр листов А4 ($_totalPages)',
+                  onPressed: _openMobilePreviewSheet,
+                  icon: const Icon(Icons.preview_rounded),
+                )
+              else
+                TextButton.icon(
+                  key: const Key('receipts_mobile_preview_btn'),
+                  onPressed: _openMobilePreviewSheet,
+                  icon: const Icon(Icons.preview_rounded, size: 18),
+                  label: Text('Листы ($_totalPages)'),
+                ),
+            const AccountantHelpButton(AccountantTopic.receipts),
             const SizedBox(width: 8),
           ],
         ),

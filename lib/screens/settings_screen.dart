@@ -48,8 +48,10 @@ import '../widgets/web_update_panel.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/organization_function_selector.dart';
 import '../widgets/websocket_diagnostics_sheet.dart';
+import 'accountant_help_screen.dart';
 import 'accounts_list_screen.dart';
 import 'accounts_mass_screen.dart';
+import 'cashier_help_screen.dart';
 import 'gis_contact_transfer_screen.dart';
 import 'incident_ai_settings_screen.dart';
 import 'action_log_list_screen.dart';
@@ -917,6 +919,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   'реквизиты', 'инн', 'кпп', 'бик', 'банк', 'расчетный счет', 'организация',
                 ],
                 onTap: () => _pushScreen(hostContext, const OrgRequisitesScreen()),
+              ),
+            ],
+          ),
+          SettingsSubgroup(
+            title: 'Инструкции',
+            entries: [
+              SettingsEntry(
+                id: 'cashier_help',
+                title: 'Инструкция кассира',
+                subtitle: 'Приём оплаты, чеки и отмена операций',
+                icon: Icons.point_of_sale_rounded,
+                iconColor: Colors.teal,
+                keywords: const ['касса', 'чек', 'помощь', 'офлайн'],
+                onTap: () => _pushScreen(hostContext, const CashierHelpScreen()),
+              ),
+              SettingsEntry(
+                id: 'accountant_help',
+                title: 'Инструкция бухгалтера (начисления, ПУ, нормативы и ГИС)',
+                subtitle: 'Пошаговое руководство для УК и РСО. Доступно без интернета',
+                icon: Icons.menu_book_rounded,
+                iconColor: AppTheme.systemIndigo,
+                keywords: const [
+                  'помощь', 'офлайн', 'ипу', 'одпу', 'счётчики', 'тарифы',
+                  'перерасчёт', 'квитанции', 'квитирование', 'жкх',
+                ],
+                onTap: () => openAccountantHelp(hostContext),
               ),
             ],
           ),

@@ -28,6 +28,7 @@ import 'account_details_screen.dart';
 import 'resource_rules_screen.dart';
 import 'account_dossier_360_screen.dart';
 import 'account_gis_screen.dart';
+import 'accountant_help_screen.dart';
 import 'announcement_editor_screen.dart';
 import 'cashier_detail_screen.dart';
 import 'resident_dossier_screen.dart';
@@ -445,8 +446,13 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_isEditing ? 'Лицевой счёт' : 'Новый лицевой счёт'),
+        title: Text(
+          _isEditing ? 'Лицевой счёт' : 'Новый лицевой счёт',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         actions: [
+          if (!_saving) const AccountantHelpButton(AccountantTopic.account),
           if (_saving)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 20),

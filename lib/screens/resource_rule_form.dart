@@ -14,6 +14,7 @@ import '../utils/meter_number.dart';
 import '../widgets/house_selection_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import 'accountant_help_screen.dart';
 
 const resourceRuleKinds = {
   'tariff': 'Ресурсный тариф',
@@ -489,6 +490,9 @@ class _ResourceRuleFormState extends ConsumerState<ResourceRuleForm> {
       child: Scaffold(
         appBar: AppBar(
           title: Text(resourceRuleKinds[widget.kind]!),
+          actions: [
+            if (!_saving) const AccountantHelpButton(AccountantTopic.tariffs),
+          ],
         ),
         body: Center(
           child: ConstrainedBox(

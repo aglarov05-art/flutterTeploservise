@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../services/base_api_service.dart';
 import '../services/resource_billing_service.dart';
 import '../services/tenant_service.dart';
+import 'accountant_help_screen.dart';
 import 'charge_preview_screen.dart';
 import '../providers/connectivity_provider.dart';
 import 'offline_billing_dialog.dart';
@@ -1103,6 +1104,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     return Scaffold(
       appBar: AppBar(
         title: const Text('Начисления'),
+        actions: const [AccountantHelpButton(AccountantTopic.billing)],
       ),
       body: Center(
         child: IosAdaptiveBody(

@@ -31,6 +31,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/meters/meter_gis_exchange_sheet.dart';
 import '../widgets/meters/meter_help_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import 'accountant_help_screen.dart';
 import 'accounts_list_screen.dart';
 import 'address_book_screen.dart';
 import 'gis_transfer_screen.dart';
@@ -1335,7 +1336,10 @@ class _GisScreenState extends ConsumerState<GisScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('ГИС ЖКХ'),
+        titleSpacing: MediaQuery.sizeOf(context).width < 400 ? 4 : null,
         actions: [
+          if (_activeTab == _GisSectionTab.billingPd || financialTab)
+            const AccountantHelpButton(AccountantTopic.gis),
           // Справочник исполнителей: от кого уходят ответы на обращения.
           if (perms.hasPermission(PermissionKey.incidentRead))
           IosCircleIconButton(

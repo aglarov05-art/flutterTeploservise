@@ -14,6 +14,7 @@ import '../widgets/charge_breakdown.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import '../widgets/skipped_charges_report.dart';
+import 'accountant_help_screen.dart';
 import 'account_details_screen.dart';
 import 'meters/meter_bulk_readings_screen.dart';
 
@@ -352,6 +353,7 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
         appBar: AppBar(
           title: const Text('Предпросмотр расчёта'),
           actions: [
+            if (!_saving) const AccountantHelpButton(AccountantTopic.billing),
             IconButton(
               onPressed: offline || _loading || _saving ? null : _load,
               tooltip: 'Обновить расчёт',
