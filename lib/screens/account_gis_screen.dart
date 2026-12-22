@@ -522,6 +522,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
       );
 
       final outcome = await offlineAwareWrite(
+        preferQueue: true,
         isOffline: ref.read(isOfflineProvider),
         canEditOffline: ref.read(canEditOfflineProvider),
         online: () => ref.read(locationServiceProvider).updateAccount(

@@ -405,6 +405,7 @@ class OfflineMutationInterceptor extends Interceptor {
   final bool Function(String) hasPermission;
   final void Function()? onQueued;
   final bool Function()? isAdmin;
+  final bool preferQueue;
 
   OfflineMutationInterceptor({
     required this.repository,
@@ -415,10 +416,12 @@ class OfflineMutationInterceptor extends Interceptor {
     required this.hasPermission,
     this.onQueued,
     this.isAdmin,
+    this.preferQueue = false,
   });
 
   factory OfflineMutationInterceptor.fromRef(Ref ref) =>
       OfflineMutationInterceptor(
+        preferQueue: true,
         repository: () => ref.read(offlineOutboxRepositoryProvider),
         cache: () => ref.read(offlineCacheStoreProvider),
         actor: () => ref.read(outboxActorScopeProvider),
@@ -570,7 +573,13 @@ class OfflineMutationInterceptor extends Interceptor {
         'query': options.queryParameters,
         'projection': null,
       }).isNotEmpty;
-      if (!offline() && !dependent) return handler.next(options);
+      // Project only routes for which an offline response and RBAC policy
+      // exist. File validation and template import require the actual result.
+      if (!offline() && !dependent &&
+          (!preferQueue || route.collection == OutboxOperationType.fileImport ||
+           route.collection == OutboxOperationType.templateUpload)) {
+        return handler.next(options);
+      }
       final response = await _save(options, route, allowSplit: true);
       handler.resolve(response);
     } catch (error) {
@@ -584,7 +593,8 @@ class OfflineMutationInterceptor extends Interceptor {
     ErrorInterceptorHandler handler,
   ) async {
     final options = err.requestOptions;
-    if (options.extra[_originKey] == null || !isNetworkError(err)) {
+    if (options.extra[_originKey] == null || options.extra['foreground_receipt'] != null ||
+        !isNetworkError(err)) {
       return handler.next(err);
     }
     try {

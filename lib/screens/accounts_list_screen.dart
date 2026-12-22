@@ -1941,6 +1941,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
       final outcome = id < 0
           ? await ref.read(offlineAccountsProvider).delete(id).then((_) => WriteOutcome.sent)
           : await offlineAwareWrite(
+              preferQueue: true,
               isOffline: ref.read(isOfflineProvider),
               canEditOffline: ref.read(canEditOfflineProvider),
               online: () => ref.read(locationServiceProvider).deleteAccount(id),

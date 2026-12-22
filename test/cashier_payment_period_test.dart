@@ -313,10 +313,24 @@ void main() {
         () => repo.getDuePending(
           organizationId: _actor.organizationId,
           userId: _actor.userId,
+          ignoreSchedule: true,
         ),
       );
       expect(queued, hasLength(1));
       expect(queued!.single.idempotencyKey, initial.headers['Idempotency-Key']);
+      // A transport failure defers automatic retries. Check both sides
+      // of the scheduled instant without sleeping or guessing the jitter.
+      final next = queued.single.nextRetryAt!;
+      Future<List<int>?> dueAt(DateTime now) => tester.runAsync(() async {
+        final due = await repo.getDuePending(
+          organizationId: _actor.organizationId,
+          userId: _actor.userId,
+          now: now,
+        );
+        return due.map((row) => row.id).toList();
+      });
+      expect(await dueAt(next.subtract(const Duration(seconds: 1))), isEmpty);
+      expect(await dueAt(next), [queued.single.id]);
       api.offline = false;
       final sync = OutboxSyncService(
         repository: repo,

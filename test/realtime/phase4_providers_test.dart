@@ -239,7 +239,19 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      final sub = container.listen(incidentActivityFeedProvider(42), (_, _) {});
+      final commentReceived = Completer<void>();
+      final catchUpFinished = Completer<void>();
+      final sub = container.listen(incidentActivityFeedProvider(42), (_, next) {
+        final ids = next.value?.map((row) => row.id).toList();
+        if (ids == null) return;
+        expect(ids, isNot(contains(999)));
+        if (ids.contains(50) && !commentReceived.isCompleted) {
+          commentReceived.complete();
+        }
+        if (ids.contains(2) && !catchUpFinished.isCompleted) {
+          catchUpFinished.complete();
+        }
+      });
       addTearDown(sub.close);
 
       final initial = await container.read(incidentActivityFeedProvider(42).future);
@@ -257,7 +269,7 @@ void main() {
           'timestamp': '2026-06-01T10:01:00Z',
         },
       });
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await Future<void>.delayed(Duration.zero);
       expect(container.read(incidentActivityFeedProvider(42)).value?.map((a) => a.id).toList(), [1]);
 
       // Matching child comment for incident 42 MUST be accepted
@@ -273,12 +285,12 @@ void main() {
           'timestamp': '2026-06-01T10:02:00Z',
         },
       });
-      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await commentReceived.future.timeout(const Duration(seconds: 5));
       expect(container.read(incidentActivityFeedProvider(42)).value?.map((a) => a.id).toList(), [50, 1]);
 
       // Reconnect catch-up reloads feed
       fakeWs.emitReconnect();
-      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await catchUpFinished.future.timeout(const Duration(seconds: 5));
       expect(fetches, 2);
       expect(container.read(incidentActivityFeedProvider(42)).value?.map((a) => a.id).toList(), [2, 1]);
     });

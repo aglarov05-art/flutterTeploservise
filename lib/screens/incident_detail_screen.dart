@@ -6,12 +6,10 @@ import '../models/heating_network_models.dart';
 import '../models/incident_models.dart';
 import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
-import '../providers/connectivity_provider.dart';
 import '../providers/incident_providers.dart';
 import '../providers/offline_edit_permission.dart';
-import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
-import '../services/heating_network_service.dart';
+import '../providers/incident_writes.dart';
 import '../services/incident_schedule_manager.dart';
 import '../services/incident_service.dart';
 import '../services/permission_service.dart';
@@ -186,7 +184,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
   }
 
   Future<void> _refresh() async {
-    if (_refreshing) return;
+    if (_refreshing || widget.incidentId < 0) return;
     setState(() => _refreshing = true);
     try {
       final service = ref.read(incidentServiceProvider);
@@ -272,40 +270,12 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
       }
       return;
     }
-    final service = ref.read(incidentServiceProvider);
-    final syncRepo = ref.read(syncRepositoryProvider);
     final isClosed = incident.status == IncidentStatus.resolved ||
         incident.status == IncidentStatus.closed;
-    final newStatus = isClosed ? IncidentStatus.open : IncidentStatus.resolved;
-
     setState(() => _togglingStatus = true);
     try {
-      final outcome = await offlineAwareWrite(
-        isOffline: ref.read(isOfflineProvider),
-        canEditOffline: ref.read(canEditOfflineProvider),
-        online: () async {
-          if (isClosed) {
-            // КРИТИЧНО: При возобновлении используем resumeIncident,
-            // чтобы отправить finishedAt=null и autoResolveOnFinish=false.
-            await service.resumeIncident(widget.incidentId);
-          } else {
-            await service.updateIncident(
-              widget.incidentId,
-              IncidentUpdate(id: widget.incidentId, status: newStatus),
-            );
-          }
-        },
-        offline: () => syncRepo.updateIncidentOffline(
-          IncidentUpdate(
-            id: widget.incidentId,
-            status: newStatus,
-            resolvedAt: newStatus == IncidentStatus.resolved
-                ? DateTime.now().toUtc().toIso8601String()
-                : null,
-          ),
-          resume: isClosed,
-        ),
-      );
+      final outcome = await setIncidentClosed(ref, incident, closed: !isClosed);
+      if (!mounted) return;
       if (outcome == WriteOutcome.queued && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -575,21 +545,10 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     if (_resolvingTempRepair) return;
     setState(() => _resolvingTempRepair = true);
     try {
-      final isOffline = ref.read(isOfflineProvider);
-      final nowIso = DateTime.now().toUtc().toIso8601String();
-      if (!isOffline && incident.id > 0) {
-        await ref.read(heatingNetworkServiceProvider).resolveTemporaryRepair(incident.id);
-      } else {
-        await ref.read(syncRepositoryProvider).updateIncidentOffline(
-              IncidentUpdate(
-                id: incident.id,
-                temporaryRepairResolvedAt: nowIso,
-              ),
-            );
-      }
+      final outcome = await resolveIncidentRepair(ref, incident.id);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Хомут снят / перекладка участка отмечена')),
+          SnackBar(content: Text(outcome == WriteOutcome.queued ? offlineSavedMessage : 'Хомут снят / перекладка участка отмечена')),
         );
       }
     } catch (e) {
@@ -704,7 +663,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
       _hadIncident = true;
     } else if (_hadIncident && incidentAsync.hasValue && !_closedOnDelete) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _closeDeletedIncident('Инцидент был удалён');
+        _closeDeletedIncident(widget.incidentId < 0
+            ? 'Временная запись недоступна. Обновите журнал инцидентов.'
+            : 'Инцидент был удалён');
       });
     }
     final perms = ref.watch(permissionStateProvider);

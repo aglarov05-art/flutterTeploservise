@@ -57,7 +57,8 @@ bool isNetworkError(Object error) {
 bool wasNotDelivered(Object error) {
   // A sent command may have committed even if its result never reached us.
   // Creating another offline command with a fresh key could duplicate a payment.
-  if (error is DioException && error.requestOptions.extra[wsCommandSentKey] == true) {
+  if (error is DioException && (error.requestOptions.extra[wsCommandSentKey] == true ||
+      error.requestOptions.extra['foreground_receipt'] != null)) {
     return false;
   }
   if (isSocketException(error)) return true;

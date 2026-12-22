@@ -13,6 +13,7 @@ import 'package:teploservice_flutter/providers/auth_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
 import 'package:teploservice_flutter/providers/map_providers.dart';
+import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
 import 'package:teploservice_flutter/services/background_process_gate.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
@@ -23,6 +24,7 @@ import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_cache_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
+import 'package:teploservice_flutter/services/write_receipt.dart';
 
 import '../offline/fake_adapter.dart';
 
@@ -83,6 +85,68 @@ String _token(int id) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final expired in [true, false]) {
+    test(
+      '401 → ${expired ? "refresh" : "restored token"} → 200 clears the original write receipt',
+      () async {
+        final db = AppDatabase.forTesting(NativeDatabase.memory());
+        addTearDown(db.close);
+        final repo = OfflineOutboxRepository(db);
+        const scope = OutboxActorScope(organizationId: 7, userId: 4);
+        final storage = _Storage();
+        if (expired) {
+          storage.access = 'expired';
+          storage.refresh = 'valid-refresh';
+        }
+        final bus = RealtimeEventBus();
+        addTearDown(bus.dispose);
+        final server = FakeAdapter();
+        server.on(
+          'POST',
+          '/api/v1/auth/refresh',
+          (_) => FakeReply(200, {'access_token': _token(4)}),
+        );
+        server.on('PUT', '/api/v1/incidents/5', (options) {
+          if (options.headers['Authorization'] == 'Bearer ${_token(4)}') {
+            return const FakeReply(200, {'id': 5});
+          }
+          if (!expired) storage.access = _token(4);
+          return const FakeReply(401);
+        });
+        final dio = fakeDio(server);
+        final retry = fakeDio(server);
+        addTearDown(dio.close);
+        addTearDown(retry.close);
+        dio.interceptors.addAll([
+          AuthInterceptor(
+            storage,
+            bus,
+            _Device(storage),
+            refreshDio: retry,
+            retryDio: retry,
+          ),
+          WriteReceiptInterceptor(
+            repository: () => repo,
+            actor: () => scope,
+            online: () => true,
+            allowReplay: () => false,
+          ),
+        ]);
+        final response = await dio.put('/incidents/5', data: {'title': 'test'});
+        expect(response.statusCode, 200);
+        expect(server.calls, [
+          'PUT /api/v1/incidents/5',
+          if (expired) 'POST /api/v1/auth/refresh',
+          'PUT /api/v1/incidents/5',
+        ]);
+        final key = server.requests.first.headers['Idempotency-Key'];
+        expect(key, isNotEmpty);
+        expect(server.requests.last.headers['Idempotency-Key'], key);
+        expect(await repo.getUnsyncedForOrganization(7, userId: 4), isEmpty);
+      },
+    );
+  }
 
   for (final status in [200, 401, 403]) {
     test('old $status and retry cannot enter a new session', () async {

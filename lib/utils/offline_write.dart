@@ -23,7 +23,7 @@ const offlineNotPermittedMessage =
     'Нет интернета и у вас нет прав на редактирование без сети';
 
 const offlineSavedMessage =
-    'Сохранено локально. Синхронизация при подключении.';
+    'Сохранено на устройстве. Ожидает подтверждения сервера.';
 
 const offlineLostMessage =
     'Связь пропала. Сохранено локально, отправится при подключении.';
@@ -31,7 +31,8 @@ const offlineLostMessage =
 /// OFFLINE: единый порядок записи для форм.
 ///
 /// - Без сети: [offline] (если разрешено) — без попытки запроса.
-/// - С сетью: [online]. Если запрос до сервера не дошёл, а работать без
+/// - [preferQueue]: сначала транзакция с локальной правкой и командой.
+/// - С сетью без локального режима: [online]. Если запрос до сервера не дошёл, а работать без
 ///   сети можно — [offline]: связь пропала в момент сохранения, и
 ///   пользователь не должен терять введённое.
 ///
@@ -40,12 +41,13 @@ const offlineLostMessage =
 Future<WriteOutcome> offlineAwareWrite({
   required bool isOffline,
   required bool canEditOffline,
+  bool preferQueue = false,
   // Supply only when online and queued delivery share a key and request body.
   String? idempotencyKey,
   required Future<void> Function() online,
   required Future<void> Function() offline,
 }) async {
-  if (isOffline) {
+  if (isOffline || (preferQueue && canEditOffline)) {
     if (!canEditOffline) throw const OfflineWriteNotPermitted();
     await offline();
     return WriteOutcome.queued;
@@ -76,6 +78,7 @@ String? serverVersionOf(Map<String, dynamic> row) {
 // The legacy worker calls the same typed service methods as online forms.
 // Scope the replay flag to its async call chain, including nested uploads.
 final _offlineReplayZone = Object();
+bool get isOfflineReplay => Zone.current[_offlineReplayZone] == true;
 Future<T> asOfflineReplay<T>(Future<T> Function() action) =>
     runZoned(action, zoneValues: {_offlineReplayZone: true});
 

@@ -18,7 +18,6 @@ import '../utils/global_snack.dart';
 import '../utils/heating_network_geometry.dart';
 import '../models/permission_key.dart';
 import '../services/permission_service.dart';
-import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import 'incident_form_state.dart';
 import '../utils/app_logger.dart';
@@ -1447,9 +1446,8 @@ class IncidentFormController extends _$IncidentFormController {
           equipmentDefects: hasBoilerHouse ? state.equipmentDefects : const [],
         );
 
-        // OFFLINE: без сети (или связь пропала в момент сохранения) правка
-        // ложится в очередь и сразу видна в локальной БД.
         outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () => service.updateIncident(
@@ -1457,7 +1455,7 @@ class IncidentFormController extends _$IncidentFormController {
             update,
             ifUnmodifiedSince: ifUnmodifiedSince,
           ),
-          offline: () => syncRepo.updateIncidentOffline(update),
+          offline: () => syncRepo.updateIncidentOffline(update, baseVersion: ifUnmodifiedSince),
         );
       } else {
         final create = IncidentCreate(
@@ -1508,51 +1506,50 @@ class IncidentFormController extends _$IncidentFormController {
         );
 
         IncidentResponse? createdIncident;
-        int? offlineId;
+        final photos = List.of(state.pendingPhotoPaths);
+        final queuedPhotos = Map.of(_webPendingPhotos);
+        final canQueue = ref.read(canEditOfflineProvider);
+        if (canQueue && photos.isNotEmpty &&
+            !ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate)) {
+          state = state.copyWith(isSaving: false, errorMessage: 'Нет прав на добавление фото');
+          return false;
+        }
         outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
-          canEditOffline: ref.read(canEditOfflineProvider),
+          canEditOffline: canQueue,
           online: () async => createdIncident = await service.createIncident(create),
-          offline: () async => offlineId = await syncRepo.saveIncidentOffline(create: create),
+          offline: () => syncRepo.transaction(() async {
+            // Hold publication until every attachment is durable. Otherwise
+            // the new server id can arrive before the first photo is queued.
+            final id = await syncRepo.saveIncidentOffline(create: create);
+            for (final path in photos) {
+              final file = queuedPhotos[path];
+              if (file != null) {
+                await syncRepo.savePhotoBytesOffline(
+                  incidentId: id, bytes: file.bytes, name: file.name,
+                );
+              } else {
+                await syncRepo.savePhotoOffline(incidentId: id, sourcePath: path);
+              }
+            }
+          }),
         );
 
         // Загружаем pending фото после успешного создания инцидента
-        if (state.pendingPhotoPaths.isNotEmpty) {
-          for (final photoPath in state.pendingPhotoPaths) {
+        if (createdIncident != null) {
+          final parent = createdIncident!.id;
+          for (final photoPath in photos) {
             try {
-              final webPhoto = _webPendingPhotos[photoPath];
-              final parent = createdIncident?.id ?? offlineId!;
+              final webPhoto = queuedPhotos[photoPath];
               final key = _uuid.v4();
-              if (createdIncident != null) {
-                try {
-                  if (webPhoto != null) {
-                    await service.uploadIncidentPhotoBytes(
-                      parent, webPhoto.bytes, filename: webPhoto.name, idempotencyKey: key,
-                    );
-                  } else {
-                    await service.uploadIncidentPhoto(parent, photoPath, idempotencyKey: key);
-                  }
-                  continue;
-                } catch (error) {
-                  if (!isNetworkError(error) || !ref.read(canEditOfflineProvider)) rethrow;
-                }
-              }
-              if (!ref.read(canEditOfflineProvider) ||
-                  !ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate)) {
-                throw const OfflineWriteNotPermitted();
-              }
               if (webPhoto != null) {
-                await syncRepo.savePhotoBytesOffline(
-                  incidentId: parent, bytes: webPhoto.bytes, name: webPhoto.name,
-                  idempotencyKey: key,
+                await service.uploadIncidentPhotoBytes(
+                  parent, webPhoto.bytes, filename: webPhoto.name, idempotencyKey: key,
                 );
               } else {
-                await syncRepo.savePhotoOffline(
-                  incidentId: parent, sourcePath: photoPath,
-                  idempotencyKey: key,
-                );
+                await service.uploadIncidentPhoto(parent, photoPath, idempotencyKey: key);
               }
-              outcome = WriteOutcome.queued;
             } catch (e) {
               debugPrint('⚠️ [IncidentFormController] Failed to upload photo $photoPath: $e');
               showGlobalSnack('Инцидент сохранён. Одно из фото не удалось добавить.',
@@ -1563,7 +1560,7 @@ class IncidentFormController extends _$IncidentFormController {
       }
       if (outcome == WriteOutcome.queued) {
         showGlobalSnack(
-          ref.read(isOfflineProvider) ? offlineSavedMessage : offlineLostMessage,
+          offlineSavedMessage,
           color: Colors.orange,
         );
       } else if (outcome == WriteOutcome.sent) {

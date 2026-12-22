@@ -6,8 +6,6 @@ import '../providers/pending_count_provider.dart';
 import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../screens/sync_queue_screen.dart';
-import '../services/incident_service.dart';
-import '../services/offline_cache_store.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
 import '../utils/app_theme.dart';
@@ -99,6 +97,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
   /// Для кассовых операций — двойное подтверждение с чекбоксом; для статуса
   /// `syncing` — дополнительное предупреждение, что запрос уже мог дойти до сервера.
   Future<void> _deleteOutboxItem(OfflineOutboxDb item) async {
+    final repo = ref.read(offlineOutboxRepositoryProvider);
     final isCashier = OutboxOperationType.isCashierOperation(item.operationType);
     final isSyncing = item.status == OutboxStatus.syncing;
     if (isSyncing) {
@@ -117,7 +116,9 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         builder: (ctx) => AlertDialog(
           title: Text(isChat ? 'Удалить сообщение из очереди?' : 'Удалить операцию из очереди?'),
           content: Text(
-            isChat
+            item.operationType == OutboxOperationType.foreground
+                ? '${item.title}\n\n$stopCheckingConfirmation'
+                : isChat
                 ? 'Сообщение «${item.title}» не будет отправлено на сервер.'
                 : '«${item.title}» будет отменено. Локальные вложения этой операции удалятся.',
             style: const TextStyle(fontSize: 13.5, height: 1.4),
@@ -137,22 +138,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         ),
       );
       if (!mounted || ok != true) return;
-      try {
-        final removed =
-            await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
-        if (removed == 0 && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content:
-                  Text('Запись сейчас отправляется или уже синхронизирована'),
-            ),
-          );
-        }
-      } on StateError catch (error) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
-        }
-      }
+      await discardConfirmedOutboxItem(context, ref, repo, item);
       return;
     }
 
@@ -199,7 +185,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                 ],
                 const SizedBox(height: 8),
                 const Text(
-                  'Эта операция будет отменена локально и НЕ уйдёт на сервер. '
+                  'Приложение перестанет отправлять эту операцию. '
                   'Если вы уже приняли деньги от плательщика, удаление создаст расхождение в кассе.',
                   style: TextStyle(fontSize: 13, height: 1.4),
                 ),
@@ -234,25 +220,18 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         },
       ),
     );
-    if (confirmed != true) return;
-    final removed =
-        await ref.read(offlineOutboxRepositoryProvider).deleteItem(item.id);
-    if (removed == 0 && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Платёж сейчас отправляется и не может быть удалён'),
-        ),
-      );
-    }
+    if (confirmed != true || !mounted) return;
+    await discardConfirmedOutboxItem(context, ref, repo, item);
   }
 
   Future<void> _deletePendingChange(PendingChangeDb change) async {
+    final repo = ref.read(syncRepositoryProvider);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Удалить правку из очереди?'),
         content: const Text(
-          'Изменение не будет отправлено на сервер и пропадёт. Отменить это нельзя.',
+          'Очередь перестанет отправлять правку. Удаление не отменит уже принятые сервером изменения.',
           style: TextStyle(fontSize: 13.5, height: 1.4),
         ),
         actions: [
@@ -268,31 +247,8 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
         ],
       ),
     );
-    if (ok != true) return;
-
-    final repo = ref.read(syncRepositoryProvider);
-    final payload = SyncRepository.decodePayload(change);
-    final id = change.entityId ?? 0;
-    switch (change.entityType) {
-      case 'incident' when change.actionType == 'create' && id < 0:
-        await repo.deleteIncidentOffline(id);
-      case 'incident_comment':
-        final temp = payload['temp_comment_id'];
-        if (temp is int) await repo.discardOfflineComment(temp);
-      case 'incident_photo':
-        final temp = payload['temp_photo_id'];
-        if (temp is int) await repo.discardOfflinePhoto(temp);
-      case 'account' when change.actionType == 'create' && id < 0:
-        await ref.read(offlineCacheStoreProvider).deleteRecord(OfflineCollections.account, '$id');
-      default:
-        break;
-    }
-    await repo.deletePendingChange(change.id);
-    if (change.entityType == 'incident' && id > 0 && !ref.read(isOfflineProvider)) {
-      try {
-        await ref.read(incidentServiceProvider).getIncident(id);
-      } catch (_) {}
-    }
+    if (ok != true || !mounted) return;
+    await discardConfirmedChange(context, ref, repo, change);
   }
 
   @override
@@ -465,6 +421,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
     final isSyncing = item.status == OutboxStatus.syncing;
     final isChat = OutboxOperationType.isChatOperation(item.operationType);
 
+    final checking = item.operationType == OutboxOperationType.foreground;
     final Color color = isFailed
         ? AppTheme.red(context)
         : (isSyncing ? AppTheme.accent(context) : AppTheme.orange(context));
@@ -573,7 +530,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
               Tooltip(
                 message: isSyncing
                     ? 'Нельзя удалить во время отправки'
-                    : (isFailed ? 'Удалить из очереди' : 'Отменить отправку'),
+                    : (checking || isFailed ? 'Удалить из очереди' : 'Отменить отправку'),
                 child: OutlinedButton.icon(
                   key: Key('outbox_delete_${item.id}'),
                   style: OutlinedButton.styleFrom(
@@ -584,7 +541,7 @@ class _SyncCenterSheetState extends ConsumerState<SyncCenterSheet> {
                   icon: const Icon(Icons.delete_outline_rounded, size: 16),
                   label: Text(isSyncing
                       ? 'Отправляется…'
-                      : (isFailed ? 'Удалить' : 'Отменить')),
+                      : (checking || isFailed ? 'Удалить' : 'Отменить')),
                 ),
               ),
             ],

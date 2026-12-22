@@ -973,6 +973,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
               : null,
         );
         final outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () async => result = await ref

@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/gis_executor_service.dart';
 import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -81,10 +83,23 @@ class _Api extends Fake implements IncidentService {
   }
 }
 
+class _Journal extends Fake implements SyncRepository {
+  final writes = <(IncidentUpdate, String?)>[];
+  @override
+  Future<void> updateIncidentOffline(
+    IncidentUpdate update, {
+    bool resume = false,
+    String? baseVersion,
+  }) async {
+    writes.add((update, baseVersion));
+  }
+}
+
 Future<_Api> _open(
   WidgetTester t, {
   Size size = const Size(320, 568),
   bool offline = false,
+  SyncRepository? journal,
   String status = 'В работе',
   String? text = _previous,
   bool canEdit = true,
@@ -103,6 +118,8 @@ Future<_Api> _open(
         incidentServiceProvider.overrideWithValue(api),
         realtimeEventBusProvider.overrideWithValue(bus),
         isOfflineProvider.overrideWithValue(offline),
+        canEditOfflineProvider.overrideWithValue(journal != null),
+        if (journal != null) syncRepositoryProvider.overrideWithValue(journal),
         permissionStateProvider.overrideWithBuild(
           (_, _) => PermissionSnapshot(
             isLoaded: true,
@@ -159,6 +176,19 @@ Future<void> _type(WidgetTester t, String value) async {
 }
 
 void main() {
+  testWidgets('Ответ и выбранный исполнитель записываются до отправки', (t) async {
+    final journal = _Journal();
+    final api = await _open(t, journal: journal);
+    await _type(t, 'Проверили адрес');
+    await _tap(t, _save);
+    expect(api.writes, isEmpty);
+    final (answer, version) = journal.writes.single;
+    expect(answer.gisAnswerText, 'Проверили адрес');
+    expect(answer.gisAnswerExecutorGuid, _person.gisGuid);
+    expect(version, _snapshot().updatedAt);
+    expect(t.takeException(), isNull);
+  });
+
   for (final size in [const Size(320, 568), const Size(568, 300)]) {
     testWidgets('Длинный ответ и исполнитель полностью читаются на $size', (
       t,

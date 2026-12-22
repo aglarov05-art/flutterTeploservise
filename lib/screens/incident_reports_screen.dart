@@ -11,6 +11,8 @@ import '../models/api_models.dart';
 import '../models/heating_network_models.dart';
 import '../models/permission_key.dart';
 import '../providers/connectivity_provider.dart';
+import '../providers/incident_writes.dart';
+import '../utils/offline_write.dart';
 import '../services/file_export_helper.dart';
 import '../services/heating_network_service.dart';
 import '../services/incident_report_service.dart';
@@ -1608,12 +1610,14 @@ class _IncidentReportsScreenState extends ConsumerState<IncidentReportsScreen> {
     if (_resolvingClampIncidentId != null) return;
     setState(() => _resolvingClampIncidentId = item.incidentId);
     try {
-      await ref.read(heatingNetworkServiceProvider).resolveTemporaryRepair(item.incidentId);
+      final outcome = await resolveIncidentRepair(ref, item.incidentId);
+      if (!mounted) return;
       ref.invalidate(activeTemporaryRepairsProvider);
       ref.invalidate(emergencySegmentsAnalyticsProvider(_analyticsYears));
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Перекладка отмечена — хомут снят')),
+          SnackBar(content: Text(outcome == WriteOutcome.queued
+              ? offlineSavedMessage : 'Перекладка отмечена — хомут снят')),
         );
       }
     } catch (e) {

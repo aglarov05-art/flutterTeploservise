@@ -19,7 +19,9 @@ import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/realtime_event_bus.dart';
 import '../../services/retry_interceptor.dart' show offlineSkipFallbackExtraKey;
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/offline_write.dart';
 import '../../utils/platform_info.dart';
 import '../../utils/realtime_list_patcher.dart';
 import '../../utils/safe_filename.dart';
@@ -145,6 +147,10 @@ class _IncidentAttachmentsCardState
   }
 
   Future<void> _add() async {
+    final incidentId = widget.incidentId;
+    final session = TenantService.sessionGeneration;
+    bool active() => mounted && session == TenantService.sessionGeneration &&
+        incidentId == widget.incidentId;
     // Те же форматы, что принимает сервер. PNG и WEBP тоже можно: при
     // выгрузке они переводятся в JPEG, потому что портал их не берёт.
     final picked = await FilePicker.pickFiles(
@@ -156,7 +162,7 @@ class _IncidentAttachmentsCardState
       withData: kIsWeb,
     );
     final pickedFile = picked?.files.single;
-    if (pickedFile == null) return;
+    if (pickedFile == null || !active()) return;
     if (kIsWeb ? pickedFile.bytes == null : pickedFile.path == null) return;
 
     setState(() => _busy = true);
@@ -167,13 +173,25 @@ class _IncidentAttachmentsCardState
             ? MultipartFile.fromBytes(pickedFile.bytes!, filename: pickedFile.name)
             : await MultipartFile.fromFile(pickedFile.path!, filename: pickedFile.name),
       });
-      final saved = await dio.post('/incidents/${widget.incidentId}/attachments',
+      if (!active()) return;
+      final saved = await dio.post('/incidents/$incidentId/attachments',
           data: form);
-      await _load();
-      if (mounted) {
-        _toast(saved.extra['offline_queued'] == true
-          ? 'Документ сохранён и будет отправлен при появлении связи'
-          : 'Документ приложен', AppTheme.green(context));
+      if (!active()) return;
+      final queued = saved.extra['offline_queued'] == true;
+      if (queued && saved.data is Map && saved.data['id'] is int) {
+        final item = Map<String, dynamic>.from(saved.data as Map);
+        _loadVersion++;
+        _refreshing = false;
+        setState(() {
+          _loading = _loadFailed = false;
+          _items = [..._items.where((it) => it['id'] != item['id']), item];
+        });
+      } else {
+        await _load();
+      }
+      if (mounted && active()) {
+        _toast(queued ? offlineSavedMessage : 'Документ приложен',
+            queued ? AppTheme.orange(context) : AppTheme.green(context));
       }
     } on DioException catch (e) {
       final detail = e.response?.data;
@@ -191,6 +209,7 @@ class _IncidentAttachmentsCardState
   }
 
   Future<void> _remove(Map<String, dynamic> item) async {
+    final session = TenantService.sessionGeneration;
     final pretrial = item['gis_pretrial'] == true;
     final incidentId = widget.incidentId;
     final ok = await showDialog<bool>(
@@ -217,15 +236,29 @@ class _IncidentAttachmentsCardState
         ],
       ),
     );
-    if (ok != true || !mounted || incidentId != widget.incidentId) return;
+    if (ok != true || !mounted || incidentId != widget.incidentId ||
+        session != TenantService.sessionGeneration) {
+      return;
+    }
     try {
-      await ref.read(dioProvider).delete(
+      final removed = await ref.read(dioProvider).delete(
         '/incidents/$incidentId/attachments/${item['id']}',
         options: pretrial
             ? Options(extra: const {offlineSkipFallbackExtraKey: true})
             : null,
       );
-      if (mounted && incidentId == widget.incidentId) await _load();
+      if (!mounted || incidentId != widget.incidentId ||
+          session != TenantService.sessionGeneration) {
+        return;
+      }
+      if (removed.extra['offline_queued'] == true) {
+        _loadVersion++;
+        _refreshing = false;
+        setState(() => _items = _items.where((it) => it['id'] != item['id']).toList());
+        _toast(offlineSavedMessage, AppTheme.orange(context));
+      } else {
+        await _load();
+      }
     } on DioException catch (e) {
       final data = e.response?.data;
       if (mounted) {

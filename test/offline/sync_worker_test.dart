@@ -24,10 +24,12 @@ void main() {
   late SyncRepository repo;
   late FakeAdapter server;
   late SyncWorker worker;
+  late bool reachable;
 
   setUp(() {
     db = AppDatabase.forTesting(NativeDatabase.memory());
     repo = SyncRepository(db);
+    reachable = false;
     server = FakeAdapter();
     final dio = fakeDio(server);
     final fixedNow = DateTime(2026, 12, 18, 12, 0, 0);
@@ -41,7 +43,7 @@ void main() {
       cacheStore: OfflineCacheStore(db),
       dio: dio,
       isServerUnreachable: () => false,
-      probeServer: () async => true,
+      probeServer: () async => reachable,
       now: () => fixedNow,
     );
   });
@@ -52,6 +54,40 @@ void main() {
   });
 
   Future<List<PendingChangeDb>> all() => db.select(db.pendingChanges).get();
+
+  test('Один исполнитель получает запись, отменённую запись отправить нельзя', () async {
+    await repo.saveIncidentOffline(create: IncidentCreate(title: 'Порыв'));
+    final id = (await all()).single.id;
+    final results = await Future.wait([
+      repo.claimPending(id, DateTime.now()),
+      repo.claimPending(id, DateTime.now()),
+    ]);
+    expect(results.whereType<PendingChangeDb>(), hasLength(1));
+    expect((await all()).single.syncStatus, 'syncing');
+    await repo.deletePendingChange(id);
+    expect(await repo.claimPending(id, DateTime.now()), isNull);
+  });
+
+  test('Давняя неподтверждённая отправка требует сверки, первая отправка разрешена', () async {
+    await repo.saveIncidentOffline(create: IncidentCreate(title: 'Порыв'));
+    final old = DateTime(2026, 12, 1);
+    await db.update(db.pendingChanges).write(PendingChangesCompanion(createdAt: Value(old)));
+    server.on('POST', '/api/v1/incidents/', (request) {
+      expect(request.data, isNot(contains(SyncRepository.firstAttemptField)));
+      return const FakeReply.offline();
+    });
+    await worker.syncNow();
+    expect(server.calls, hasLength(1));
+    final body = SyncRepository.decodePayload((await all()).single);
+    body[SyncRepository.firstAttemptField] = old.toIso8601String();
+    await db.update(db.pendingChanges).write(PendingChangesCompanion(
+      payload: Value(SyncRepository.encodePayload(body)),
+    ));
+    await worker.syncNow();
+    expect((await all()).single.syncStatus, 'conflict');
+    expect((await repo.retryAllFailed()).skippedConflicts, 1);
+    expect(server.calls, hasLength(1));
+  });
 
   test('текстовые уровни инцидента не превращаются в критические при чтении с устройства', () async {
     for (final (raw, code) in const [
@@ -184,6 +220,21 @@ void main() {
     expect(comments.map((c) => c.backendId), [77], reason: 'временный комментарий заменён');
   });
 
+  test('Один таймаут не блокирует соседний инцидент и не нарушает порядок своих правок', () async {
+    reachable = true;
+    for (final id in [1, 1, 2]) {
+      await repo.enqueueChange(entityType: 'incident', entityId: id, actionType: 'update',
+          payload: {'title': 'Дом $id'});
+    }
+    server.on('PUT', '/api/v1/incidents/1', (_) => const FakeReply(504));
+    server.on('PUT', '/api/v1/incidents/2', (_) => const FakeReply(200, {'id': 2}));
+    expect(await worker.syncPending(), 1);
+    expect(await worker.syncPending(), 0);
+    expect(server.calls, ['PUT /api/v1/incidents/1', 'PUT /api/v1/incidents/2']);
+    expect((await all()).map((c) => c.entityId), [1, 1]);
+    expect(worker.interruptedByNetwork, isFalse);
+  });
+
   test('нет связи: изменение ждёт, счётчик попыток не растёт, очередь не перебирается', () async {
     await repo.enqueueChange(entityType: 'incident', entityId: 1, actionType: 'update', payload: {'title': 'a'});
     await repo.enqueueChange(entityType: 'incident', entityId: 2, actionType: 'update', payload: {'title': 'b'});
@@ -221,6 +272,20 @@ void main() {
 
     expect(await all(), isEmpty, reason: 'resolved вычищается');
     expect(await db.select(db.incidents).get(), isEmpty);
+  });
+
+  test('подтверждённая правка загружается с сервера без повторной отправки', () async {
+    await repo.enqueueChange(
+      entityType: 'incident', entityId: 4, actionType: 'update', payload: {'title': 'Новое'},
+    );
+    server.on('PUT', '/api/v1/incidents/4', (_) => const FakeReply(409, {
+      'code': 'already_committed', 'detail': 'Сервер уже принял операцию.',
+    }));
+    server.on('GET', '/api/v1/incidents/4', (_) => const FakeReply(200, {'id': 4, 'title': 'Новое'}));
+    expect(await worker.syncPending(), 1);
+    expect(await all(), isEmpty);
+    expect(await worker.syncPending(), 0);
+    expect(server.calls, ['PUT /api/v1/incidents/4', 'GET /api/v1/incidents/4']);
   });
 
   test('409 — конфликт: серверная версия подтянута, правка помечена', () async {

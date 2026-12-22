@@ -11,6 +11,7 @@ import 'offline_auth_vault_service.dart';
 import 'offline_cache_interceptor.dart';
 import 'offline_cache_store.dart';
 import 'offline_mutation_router.dart';
+import 'write_receipt.dart';
 import 'permission_service.dart';
 import 'tenant_service.dart';
 import '../models/permission_key.dart';
@@ -163,6 +164,7 @@ final dioProvider = Provider<Dio>((ref) {
   );
   dio.interceptors.add(ReachabilityInterceptor(reachability));
   dio.interceptors.add(OfflineMutationInterceptor.fromRef(ref));
+  dio.interceptors.add(WriteReceiptInterceptor.fromRef(ref));
   dio.interceptors.add(cache);
 
   dio.httpClientAdapter = RealtimeAdapter(
@@ -506,7 +508,7 @@ class AuthInterceptor extends Interceptor {
     final retryData =
         opts.data is FormData ? (opts.data as FormData).clone() : opts.data;
 
-    return retryDio.request(
+    final response = await retryDio.request(
       opts.path,
       data: retryData,
       queryParameters: queryParams,
@@ -519,6 +521,10 @@ class AuthInterceptor extends Interceptor {
         headers: retryHeaders,
       ),
     );
+    // Both 401 recovery paths resolve in onError. The separate retry client
+    // bypasses the original response interceptors and their receipt cleanup.
+    await WriteReceiptInterceptor.confirm(opts);
+    return response;
   }
 
   @override

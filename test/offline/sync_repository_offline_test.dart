@@ -103,10 +103,12 @@ void main() {
     await repo.upsertIncidents([IncidentResponse(id: 200, title: 'С сервера')]);
     expect((await incident(200))?.type, 'Моё');
 
-    // Отправка (syncing) — ответ сервера применяется.
+    // В процессе отправки запоздавший снимок также не должен стереть правку.
     final change = (await repo.getPendingChanges()).single;
     await repo.updatePendingStatus(change.id, 'syncing');
     await repo.upsertIncidents([IncidentResponse(id: 200, title: 'С сервера')]);
+    expect((await incident(200))?.type, 'Моё');
+    await repo.acknowledgeIncident(change, IncidentResponse(id: 200, title: 'С сервера'));
     expect((await incident(200))?.type, 'С сервера');
   });
 

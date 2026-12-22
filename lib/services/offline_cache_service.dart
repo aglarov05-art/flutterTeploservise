@@ -1067,7 +1067,8 @@ class OfflineCacheService {
         '/subsidies/statuses',
         '/extra-services/portal-catalog',
         '/receipts/templates',
-        '/activity-monitor/',
+        // Analytics is computed on demand. The offline resolver already has
+        // the account, payment and promise rows from the incremental feed.
       ],
       if (_hasPermission(PermissionKey.meterRead)) ...[
         '/meters/catalog',

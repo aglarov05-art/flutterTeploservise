@@ -8,7 +8,6 @@ import '../repositories/offline_outbox_repository.dart';
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
 import '../services/offline_cache_service.dart';
-import '../services/offline_cache_store.dart';
 import '../services/offline_tile_warmer.dart';
 import '../services/outbox_sync_service.dart';
 import '../services/sync_worker.dart';
@@ -42,6 +41,69 @@ final syncQueueSummaryProvider = Provider.autoDispose((ref) {
     loading: changes.isLoading || outbox.isLoading,
   );
 });
+
+const stopCheckingConfirmation = 'Приложение перестанет проверять результат. '
+    'Если сервер уже сохранил операцию, она останется в системе.';
+
+/// Both queue views capture the repository before showing the dialog. A
+/// replacement session may have a completely different row with the same id.
+Future<void> discardConfirmedChange(
+  BuildContext context,
+  WidgetRef ref,
+  SyncRepository repo,
+  PendingChangeDb change,
+) async {
+  var message = 'Состояние операции изменилось. Запись не удалена.';
+  try {
+    if (identical(repo, ref.read(syncRepositoryProvider)) &&
+        await repo.cancelPendingChange(change)) {
+      final id = change.entityId ?? 0;
+      if (context.mounted && change.entityType == 'incident' && id > 0 &&
+          identical(repo, ref.read(syncRepositoryProvider)) && !ref.read(isOfflineProvider)) {
+        try {
+          await ref.read(incidentServiceProvider).getIncident(id);
+        } catch (_) {
+          // The local cancellation is complete. Refresh on next sync.
+        }
+      }
+      return;
+    }
+  } on StateError catch (error) {
+    message = error.message;
+  } catch (_) {
+    message = 'Не удалось удалить запись. Проверьте очередь и повторите попытку.';
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
+
+Future<void> discardConfirmedOutboxItem(
+  BuildContext context,
+  WidgetRef ref,
+  OfflineOutboxRepository repo,
+  OfflineOutboxDb item,
+) async {
+  var message = 'Состояние операции изменилось. Запись не удалена.';
+  try {
+    final actor = ref.read(outboxActorScopeProvider);
+    final current = ref.read(outboxActiveItemsProvider).asData?.value;
+    if (identical(repo, ref.read(offlineOutboxRepositoryProvider)) &&
+        actor.organizationId == item.organizationId && actor.userId == item.userId &&
+        current != null && current.contains(item) &&
+        item.status != OutboxStatus.syncing && item.status != OutboxStatus.synced &&
+        await repo.deleteItem(item.id) > 0) {
+      return;
+    }
+  } on StateError catch (error) {
+    message = error.message;
+  } catch (_) {
+    message = 'Не удалось удалить запись. Проверьте очередь и повторите попытку.';
+  }
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+}
 
 /// OFFLINE (фаза 4.2): очередь синхронизации и данные для работы без сети.
 class SyncQueueScreen extends ConsumerWidget {
@@ -330,7 +392,9 @@ class SyncQueueScreen extends ConsumerWidget {
               if (item.amount != null) Text('Сумма: ${formatRub(item.amount!)}'),
               if (item.accountNumber?.isNotEmpty == true) Text('ЛС: ${item.accountNumber}'),
               const SizedBox(height: 12),
-              Text(cashier
+              Text(item.operationType == OutboxOperationType.foreground
+                  ? stopCheckingConfirmation
+                  : cashier
                   ? 'Очередь больше не отправит операцию. Если деньги уже приняты, проверьте кассу и баланс.'
                   : 'Очередь больше не отправит эту запись. Локальные вложения будут удалены.'),
               if (cashier)
@@ -356,22 +420,7 @@ class SyncQueueScreen extends ConsumerWidget {
       ),
     );
     if (!context.mounted || confirmed != true) return;
-    final current = ref.read(outboxActiveItemsProvider).asData?.value;
-    final canDelete = identical(repo, ref.read(offlineOutboxRepositoryProvider)) &&
-        current != null && current.any((row) =>
-            row.id == item.id && row.idempotencyKey == item.idempotencyKey &&
-            row.status != OutboxStatus.syncing && row.status != OutboxStatus.synced);
-    var message = 'Состояние операции изменилось. Запись не удалена.';
-    try {
-      if (canDelete && await repo.deleteItem(item.id) > 0) return;
-    } on StateError catch (e) {
-      message = e.message;
-    } catch (_) {
-      message = 'Не удалось удалить запись. Проверьте очередь и повторите попытку.';
-    }
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
-    }
+    await discardConfirmedOutboxItem(context, ref, repo, item);
   }
 }
 
@@ -769,6 +818,7 @@ class _ChangeTile extends ConsumerWidget {
   }
 
   Future<void> _delete(BuildContext context, WidgetRef ref) async {
+    final repo = ref.read(syncRepositoryProvider);
     final payload = SyncRepository.decodePayload(change);
     final entity = _entityNames[change.entityType] ?? change.entityType;
     final action = _actionNames[change.actionType] ?? change.actionType;
@@ -795,8 +845,8 @@ class _ChangeTile extends ConsumerWidget {
             ],
             const SizedBox(height: 8),
             const Text(
-              'Изменение не будет отправлено на сервер и пропадёт. '
-              'Отменить это нельзя.',
+              'Очередь перестанет отправлять правку. '
+              'Удаление не отменит уже принятые сервером изменения.',
             ),
           ],
         ),
@@ -810,28 +860,7 @@ class _ChangeTile extends ConsumerWidget {
         ],
       ),
     );
-    if (ok != true) return;
-
-    final repo = ref.read(syncRepositoryProvider);
-    switch (change.entityType) {
-      case 'incident' when change.actionType == 'create' && id < 0:
-        await repo.deleteIncidentOffline(id);
-      case 'incident_comment':
-        final temp = payload['temp_comment_id'];
-        if (temp is int) await repo.discardOfflineComment(temp);
-      case 'incident_photo':
-        final temp = payload['temp_photo_id'];
-        if (temp is int) await repo.discardOfflinePhoto(temp);
-      case 'account' when change.actionType == 'create' && id < 0:
-        await ref.read(offlineCacheStoreProvider).deleteRecord(OfflineCollections.account, '$id');
-      default:
-        break;
-    }
-    await repo.deletePendingChange(change.id);
-    if (change.entityType == 'incident' && id > 0 && !ref.read(isOfflineProvider)) {
-      try {
-        await ref.read(incidentServiceProvider).getIncident(id);
-      } catch (_) {}
-    }
+    if (ok != true || !context.mounted) return;
+    await discardConfirmedChange(context, ref, repo, change);
   }
 }

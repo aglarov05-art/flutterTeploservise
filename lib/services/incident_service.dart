@@ -105,8 +105,10 @@ class IncidentService {
       options: offlineWriteOptions(idempotencyKey: idempotencyKey),
     );
     final res = IncidentResponse.fromJson(response.data);
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
-    await _syncRepository.upsertIncidents([res]);
+    // The queue must commit the row, dependencies and acknowledgement together.
+    if (!isOfflineReplay) await _syncRepository.upsertIncidents([res]);
     return res;
   }
 
@@ -128,8 +130,9 @@ class IncidentService {
     );
     final incident = IncidentResponse.fromJson(response.data);
     if (incident.id != id) throw const FormatException('Unexpected incident id');
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
-    await _syncRepository.upsertIncidents([incident]);
+    if (!isOfflineReplay) await _syncRepository.upsertIncidents([incident]);
     return incident;
   }
 
@@ -314,10 +317,11 @@ class IncidentService {
     int id, {
     String? ifUnmodifiedSince,
     String? idempotencyKey,
+    String? startedAt,
   }) async {
     final payload = <String, dynamic>{
       'status': 'open',
-      'started_at': DateTime.now().toUtc().toIso8601String(),
+      'started_at': startedAt ?? DateTime.now().toUtc().toIso8601String(),
       'finished_at': null, // Явно null — сервер должен очистить старое значение
       'auto_resolve_on_finish': false,
     };
@@ -331,8 +335,10 @@ class IncidentService {
       ),
     );
     final incident = IncidentResponse.fromJson(response.data);
+    if (incident.id != id) throw const FormatException('Unexpected incident id');
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
-    await _syncRepository.upsertIncidents([incident]);
+    if (!isOfflineReplay) await _syncRepository.upsertIncidents([incident]);
     return incident;
   }
 
@@ -351,6 +357,7 @@ class IncidentService {
         rethrow;
       }
     }
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
     await _syncRepository.deleteIncident(id);
   }
@@ -423,6 +430,7 @@ class IncidentService {
         //    чтобы UI загрузчика обновился сразу через Drift stream.
         final photoInfo = PhotoInfo.fromJson(response.data);
         await cacheUploadedMedia(_syncRepository.photoBlobs, response);
+        _syncRepository.invalidateSnapshot('incident');
         _allIncidentsFlight.invalidate();
         await _syncRepository.upsertIncidentPhotos(incidentId, [photoInfo]);
         debugPrint('[Service] Local DB updated with new photo (id=${photoInfo.id})');
@@ -431,10 +439,7 @@ class IncidentService {
         //    получить актуальный список photos со всеми полями (url, thumbnail).
         //    Это гарантирует синхронизацию локальной БД с committed-состоянием сервера.
         try {
-          final incidentResponse = await _dio.get('/incidents/$incidentId');
-          final fullIncident = IncidentResponse.fromJson(incidentResponse.data);
-          _allIncidentsFlight.invalidate();
-          await _syncRepository.upsertIncidents([fullIncident]);
+          final fullIncident = await getIncident(incidentId, requireServer: true);
           debugPrint('[Service] Full incident re-fetched and synced (photos=${fullIncident.photos?.length ?? 0})');
         } catch (fetchError) {
           // Не критично — фото уже вставлено на шаге 1
@@ -447,12 +452,13 @@ class IncidentService {
     }
   }
 
-  Future<void> deleteIncidentPhoto(int incidentId, int photoId) async {
+  Future<void> deleteIncidentPhoto(int incidentId, int photoId, {String? idempotencyKey}) async {
     try {
       final deviceId = await _deviceIdService.getDeviceId();
       await _dio.delete(
         '/incidents/$incidentId/photos/$photoId',
         queryParameters: {'device_id': deviceId},
+        options: offlineWriteOptions(idempotencyKey: idempotencyKey),
       );
     } on DioException catch (e) {
       if (e.response?.statusCode == 404) {
@@ -463,6 +469,7 @@ class IncidentService {
         rethrow;
       }
     }
+    _syncRepository.invalidateSnapshot('incident');
     _allIncidentsFlight.invalidate();
     await _syncRepository.deleteIncidentPhoto(photoId);
   }

@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/incident_models.dart';
 import '../../models/permission_key.dart';
 import '../../providers/connectivity_provider.dart';
+import '../../providers/offline_edit_permission.dart';
+import '../../repositories/sync_repository.dart';
+import '../../utils/offline_write.dart';
 import '../../screens/gis_executors_screen.dart';
 import '../../services/gis_executor_service.dart';
 import '../../services/incident_service.dart';
@@ -212,6 +215,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
 
     final serverChanged =
+        oldInc.localPendingAck != nextInc.localPendingAck ||
         oldInc.gisAppealStatus != nextInc.gisAppealStatus ||
         oldInc.gisAppealDate != nextInc.gisAppealDate ||
         oldInc.gisDueDate != nextInc.gisDueDate ||
@@ -433,6 +437,13 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
     }
   }
 
+  // A pretrial document requires the latest debt, recipient and hash from
+  // the server. An ordinary reply is a local incident edit until exported.
+  bool _canQueueReply(GisPretrialReview? review) =>
+      !_saved.gisAnswerPretrialEnabled &&
+      review?.sendSettings != true &&
+      ref.read(canEditOfflineProvider);
+
   Future<void> _save(GisPretrialReview? review) async {
     if (!_canWrite || !_dirty || review?.canSave == false) return;
     final id = _saved.id;
@@ -447,7 +458,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         return;
       }
     }
-    if (ref.read(isOfflineProvider)) return;
+    final queue = _canQueueReply(review);
+    if (ref.read(isOfflineProvider) && !queue) return;
     if (!ref
         .read(permissionStateProvider)
         .hasPermission(PermissionKey.incidentUpdate)) {
@@ -468,38 +480,52 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       _saving = true;
     });
     try {
-      final updated = await ref
-          .read(incidentServiceProvider)
-          .updateIncident(
-            id,
-            IncidentUpdate(
-              id: id,
-              gisAnswerText: text,
-              gisAnswerExecutorName: _execName.text.trim(),
-              gisAnswerExecutorGuid: _execGuid.text.trim(),
-              gisAnswerMarkDone: markDone,
-              gisAnswerAutoSend: autoSend,
-              gisAnswerDraftOnly: confirmAnswer ? false : null,
-              gisAnswerPretrialEnabled: review?.sendSettings == true
-                  ? _notice.enabled
-                  : null,
-              gisAnswerPretrialDeadline: withNotice ? review!.deadline : null,
-              gisAnswerPretrialIncludeBreakdown: withNotice
-                  ? _notice.breakdown
-                  : null,
-              gisAnswerPretrialExpectedTextSha256: withNotice
-                  ? review!.expectedSha256
-                  : null,
-              gisAnswerPretrialRegenerate: withNotice && review!.regenerate
-                  ? true
-                  : null,
-              gisAnswerPretrialConfirmRecipient:
-                  withNotice && review!.checkRecipient && review.confirmed
-                  ? true
-                  : null,
-            ),
-            ifUnmodifiedSince: _conflictCtrl.baseVersion,
-          );
+      final update = IncidentUpdate(
+        id: id,
+        gisAnswerText: text,
+        gisAnswerExecutorName: _execName.text.trim(),
+        gisAnswerExecutorGuid: _execGuid.text.trim(),
+        gisAnswerMarkDone: markDone,
+        gisAnswerAutoSend: autoSend,
+        gisAnswerDraftOnly: confirmAnswer ? false : null,
+        gisAnswerPretrialEnabled: review?.sendSettings == true
+            ? _notice.enabled
+            : null,
+        gisAnswerPretrialDeadline: withNotice ? review!.deadline : null,
+        gisAnswerPretrialIncludeBreakdown: withNotice
+            ? _notice.breakdown
+            : null,
+        gisAnswerPretrialExpectedTextSha256: withNotice
+            ? review!.expectedSha256
+            : null,
+        gisAnswerPretrialRegenerate: withNotice && review!.regenerate
+            ? true
+            : null,
+        gisAnswerPretrialConfirmRecipient:
+            withNotice && review!.checkRecipient && review.confirmed
+            ? true
+            : null,
+      );
+      if (queue) {
+        final version = _conflictCtrl.baseVersion;
+        await ref.read(syncRepositoryProvider).updateIncidentOffline(
+          update,
+          baseVersion: version,
+        );
+        if (!mounted || _saved.id != id) return;
+        setState(() {
+          _dirty = false;
+          _draftWarnings = null;
+        });
+        _conflictCtrl.resetDirty(newBaseVersion: version);
+        _toast(offlineSavedMessage, AppTheme.orange(context));
+        return;
+      }
+      final updated = await ref.read(incidentServiceProvider).updateIncident(
+        id,
+        update,
+        ifUnmodifiedSince: _conflictCtrl.baseVersion,
+      );
       if (!mounted || _saved.id != id) return;
       final savedText = updated.gisAnswerText ?? '';
       // Даже при ответе 200 проверяем, что сервер вернул именно эту правку.
@@ -990,11 +1016,12 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         _saved.isGisAppeal && rights.hasPermission(PermissionKey.accountRead)
         ? GisPretrialReview.watch(ref, _saved, _notice, _answer.text)
         : null;
+    final mustConnect = offline && !_canQueueReply(review);
     final overLimit = review == null ? _answer.text.trim().runes.length - 10000 : 0;
     final String draftMessage;
     if (_answerError != null) {
       draftMessage = _answerError!;
-    } else if (offline) {
+    } else if (mustConnect) {
       draftMessage = 'Нет сети. Изменения остались в форме. Подключитесь, чтобы сохранить ответ.';
     } else if (overLimit > 0) {
       draftMessage = 'Сократите ответ на $overLimit симв.';
@@ -1242,7 +1269,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
             builder: (_, _) => FilledButton.icon(
               onPressed:
                   !canEdit ||
-                      offline ||
+                      mustConnect ||
                       missingText ||
                       !_canWrite ||
                       !_dirty ||

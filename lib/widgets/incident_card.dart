@@ -305,7 +305,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                     ..._buildTelemetryBadges(context),
                                   if (widget.isUnsynced)
                                     Tooltip(
-                                      message: 'Ожидает отправки на сервер',
+                                      message: 'Ожидает подтверждения сервера',
                                       child: Icon(
                                         Icons.cloud_upload_outlined,
                                         size: 16,

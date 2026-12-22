@@ -49,13 +49,16 @@ class _Summary extends IncidentVerificationsSummaryNotifier {
 
 class _Local extends Fake implements SyncRepository {
   final queued = <IncidentUpdate>[];
+  final versions = <String?>[];
   late final done = Completer<void>();
   @override
   Future<void> updateIncidentOffline(
     IncidentUpdate update, {
     bool resume = false,
+    String? baseVersion,
   }) async {
     queued.add(update);
+    versions.add(baseVersion);
     await done.future;
   }
 }
@@ -146,6 +149,7 @@ class _Fixture {
     WidgetTester tester, {
     bool create = false,
     bool offline = false,
+    bool? queueAllowed,
     bool allowOfflineEdit = true,
     OrganizationFunction org = OrganizationFunction.uk,
     List<APIUserResponse> users = const [],
@@ -165,7 +169,7 @@ class _Fixture {
           syncRepositoryProvider.overrideWithValue(local),
           realtimeEventBusProvider.overrideWithValue(bus),
           isOfflineProvider.overrideWithValue(offline),
-          canEditOfflineProvider.overrideWithValue(offline && allowOfflineEdit),
+          canEditOfflineProvider.overrideWithValue(queueAllowed ?? (offline && allowOfflineEdit)),
         ],
         child: MaterialApp(
           navigatorKey: nav,
@@ -653,6 +657,17 @@ void main() {
     expect(f.service.edits.last.$2.status, IncidentStatus.inProgress);
     expect(f.service.edits.last.$3, '2026-12-15T12:05:00Z');
     f.service.done.complete(f.updated);
+    await f.closed(tester);
+  });
+
+  testWidgets('При наличии связи форма дожидается локальной записи до отправки', (tester) async {
+    await f.open(tester, queueAllowed: true);
+    await f.save(tester);
+    expect(f.local.queued.single.id, 45);
+    expect(f.local.versions.single, f.original.updatedAt);
+    expect(f.service.edits, isEmpty);
+    expect(f.result, isEmpty);
+    f.local.done.complete();
     await f.closed(tester);
   });
 

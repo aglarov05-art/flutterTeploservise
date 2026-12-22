@@ -27,6 +27,7 @@ import 'server_reachability_service.dart';
 import '../models/incident_models.dart';
 import '../utils/app_logger.dart';
 import '../utils/network_errors.dart';
+import '../utils/delivery_retry.dart';
 import '../utils/offline_write.dart';
 
 final syncWorkerProvider = Provider<SyncWorker>((ref) {
@@ -88,6 +89,9 @@ class SyncWorker {
   final OfflineCacheStore _cacheStore;
   final Dio _dio;
   final bool Function() _isServerUnreachable;
+  final Future<bool> Function()? _probeServer;
+  StreamSubscription<void>? _inserts;
+  final _wake = DeliveryWakeup();
   final DateTime Function() _now;
 
   /// Не сетевая ошибка (500, сбой разбора), повторяющаяся раз за разом, —
@@ -137,6 +141,7 @@ class SyncWorker {
         _equipmentService = equipmentService,
         _cacheStore = cacheStore,
         _dio = dio,
+        _probeServer = probeServer,
         _isServerUnreachable = isServerUnreachable,
         _now = now;
 
@@ -156,6 +161,11 @@ class SyncWorker {
     // (/api/v1/health/ping) и main.dart (_onServerBack) — здесь не дублируем
     // подписку на Connectivity(), чтобы SyncWorker и OutboxSyncService не гонялись.
     _timer?.cancel();
+    // Drift emits inserts after commit, never while a form is still writing
+    // related records. Keep the periodic sweep for crash recovery.
+    _inserts ??= _repository.inserts.listen((_) {
+      if (!_disposed && !_isServerUnreachable()) _wake.schedule(Duration.zero, syncPending);
+    });
     _timer = Timer.periodic(const Duration(seconds: 60), (_) {
       if (!_isServerUnreachable()) syncPending();
     });
@@ -170,6 +180,9 @@ class SyncWorker {
     logDebug('🛑 [SyncWorker] Stopping...');
     _timer?.cancel();
     _timer = null;
+    _inserts?.cancel();
+    _inserts = null;
+    _wake.cancel();
   }
 
   void dispose() {
@@ -215,9 +228,10 @@ class SyncWorker {
       do {
         _rerunRequested = false;
         final now = _now();
-        final due = (await _repository.getPendingChanges())
-            .where((c) => ignoreSchedule || _isDue(c, now))
-            .toList();
+        // Preserve FIFO within one entity, even when its first edit is
+        // backing off. An unrelated house or incident can still be sent.
+        final due = await _repository.getPendingChanges();
+        final blocked = <(String, int)>{};
         if (due.isEmpty) break;
         final pendingChanges = sortByDependencyOrder(due);
 
@@ -232,8 +246,18 @@ class SyncWorker {
           final change = await _repository.getPendingChangeById(listed.id);
           if (_disposed) break;
           if (change == null || change.syncStatus != 'pending') continue;
+          final lane = (change.entityType, change.entityId ?? -change.id);
+          if (blocked.contains(lane)) continue;
+          if (!ignoreSchedule && !_isDue(change, now)) {
+            blocked.add(lane);
+            continue;
+          }
           final outcome = await asOfflineReplay(() => _processChange(change));
-          if (outcome == _Outcome.sent) sent++;
+          if (outcome == _Outcome.sent) {
+            sent++;
+          } else {
+            blocked.add(lane);
+          }
           // Сервер не отвечает — остальные изменения ждут связи.
           if (outcome == _Outcome.serverUnreachable) {
             _interrupted = true;
@@ -319,10 +343,9 @@ class SyncWorker {
     final attemptAt = _now();
     try {
       if (change.entityType != 'heating_network_batch') {
-        await _repository.updatePendingStatus(change.id, 'syncing', attemptedAt: attemptAt);
-        // A final local edit may have merged into a not-yet-sent POST
-        // between selecting the row and marking it in flight.
-        change = await _repository.getPendingChangeById(change.id) ?? change;
+        final locked = await _repository.claimPending(change.id, attemptAt);
+        if (locked == null) return _Outcome.deferred;
+        change = locked;
       }
       if (_disposed) {
         await _repository.updatePendingStatus(change.id, 'pending');
@@ -330,6 +353,13 @@ class SyncWorker {
       }
 
       final payload = SyncRepository.decodePayload(change);
+      final first = DateTime.tryParse(payload.remove(SyncRepository.firstAttemptField) as String? ?? '');
+      if (first != null && change.actionType == 'create' &&
+          attemptAt.difference(first) >= automaticReplayWindow) {
+        await _repository.updatePendingStatus(change.id, 'conflict',
+            lastError: expiredReplayMessage);
+        return _Outcome.rejected;
+      }
       // Служебные поля очереди — в заголовки, не в тело запроса.
       _idemKey = (payload.remove(SyncRepository.idempotencyField) as String?) ??
           'pc-${change.id}-${change.createdAt.millisecondsSinceEpoch}';
@@ -382,11 +412,36 @@ class SyncWorker {
     final newRetryCount = (change.retryCount ?? 0) + 1;
     final label = _label(change);
     final status = e is DioException ? e.response?.statusCode : null;
+    if (alreadyCommitted(e)) {
+      // A create without its server ID cannot be remapped safely. Retain the
+      // local record for review. A conflict on a create cannot be retried.
+      if (change.actionType == 'create') {
+        await _repository.updatePendingStatus(change.id, 'conflict',
+            lastError: humanizeError(e), attemptedAt: attemptAt);
+        return _Outcome.rejected;
+      }
+      await _repository.updatePendingStatus(change.id, 'synced', clearError: true);
+      if (change.actionType == 'update') await _refreshFromServer(change);
+      return _Outcome.sent;
+    }
     logDebug('⚠️ [SyncWorker] Failed $label (ID: ${change.id}): $e');
 
     // Нет связи — не ошибка изменения. Счётчик не растёт: иначе долгая
     // работа без сети превращала бы правки в «ошибочные».
-    if (isNetworkError(e)) {
+    final networkError = isNetworkError(e) || status == 408;
+    final busy = retryAfter(e);
+    if (busy != null || status == 429 ||
+        (networkError && await serverStillReachable(_probeServer))) {
+      // A single gateway timeout does not imply a disconnected device.
+      final pause = busy ?? retryPause(newRetryCount);
+      final count = min(newRetryCount, maxServerErrorRetries);
+      await _repository.updatePendingStatus(change.id, 'pending',
+          retryCount: count, lastError: 'Ожидает подтверждения сервера',
+          attemptedAt: _now().add(pause).subtract(backoffFor(count)));
+      if (_timer != null) _wake.schedule(pause, syncPending);
+      return _Outcome.deferred;
+    }
+    if (networkError || status == 401) {
       await _repository.updatePendingStatus(change.id, 'pending',
           lastError: 'Нет связи с сервером', attemptedAt: attemptAt);
       return _Outcome.serverUnreachable;
@@ -429,7 +484,7 @@ class SyncWorker {
         newRetryCount >= maxServerErrorRetries) {
       await _repository.updatePendingStatus(change.id, 'failed',
           retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
-      if (SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
+      if (change.entityType == 'incident' || SyncRepository.decodePayload(change).containsKey('_building_nodes')) {
         await _refreshFromServer(change);
       }
       _showToast('Ошибка синхронизации ($label): ${humanizeError(e)}');
@@ -439,6 +494,7 @@ class SyncWorker {
     // 500 и прочие временные сбои — повтор с нарастающей паузой.
     await _repository.updatePendingStatus(change.id, 'pending',
         retryCount: newRetryCount, lastError: humanizeError(e), attemptedAt: attemptAt);
+    if (_timer != null) _wake.schedule(backoffFor(newRetryCount), syncPending);
     logDebug('⏳ [SyncWorker] Retry #$newRetryCount in ${backoffFor(newRetryCount).inSeconds}s');
     return _Outcome.deferred;
   }
@@ -475,7 +531,7 @@ class SyncWorker {
           final tempComment = payload['temp_comment_id'] as int?;
           final tempPhoto = payload['temp_photo_id'] as int?;
           if (tempComment != null) await _repository.deleteComment(tempComment);
-          if (tempPhoto != null) await _repository.discardOfflinePhoto(tempPhoto);
+          if (tempPhoto != null) await _repository.discardOfflinePhoto(tempPhoto, rejectedByServer: true);
           await _repository.deleteIncident(id);
           break;
         case 'boiler_house':
@@ -682,13 +738,15 @@ class SyncWorker {
         await _resolveIncidentNetworkRefsFromDrift(payload);
         final incidentCreate = IncidentCreate.fromJson(payload);
         final result = await _incidentService.createIncident(incidentCreate, idempotencyKey: _idemKey);
-        if (change.entityId != null && change.entityId! < 0 && result.id > 0) {
-          await _repository.transaction(() async {
-            await _repository.resolveTemporaryId('incident', change.entityId!, result.id);
-            await _repository.rebasePending('incident', result.id, result.updatedAt ?? result.createdAt);
-          });
-          logDebug('🔗 [SyncWorker] Resolved temp ID ${change.entityId} → ${result.id}');
-        }
+        await _repository.acknowledgeIncident(change, result);
+        break;
+      case 'resolve_temporary_repair':
+        final id = change.entityId;
+        if (id == null || id <= 0) throw const _DependencyNotReady();
+        final service = _heatingNetworkService;
+        if (service == null) throw const _DependencyNotReady();
+        final result = await service.resolveTemporaryRepair(id, idempotencyKey: _idemKey);
+        await _repository.acknowledgeIncident(change, result);
         break;
       case 'update':
         final id = change.entityId;
@@ -704,21 +762,33 @@ class SyncWorker {
             id,
             ifUnmodifiedSince: base,
             idempotencyKey: '$_idemKey-resume',
+            // Same request body on every retry, even after a process restart.
+            startedAt: change.createdAt.toUtc().toIso8601String(),
           );
           // Возобновление само сменило версию — остаток правки идёт поверх неё.
           base = resumed.updatedAt;
-          await _repository.rebasePending('incident', id, base);
           payload.remove('_resume');
           payload.remove('status');
-          if (payload.keys.every((k) => k == 'id')) break;
+          if (payload.keys.every((k) => k == 'id')) {
+            await _repository.acknowledgeIncident(change, resumed);
+            break;
+          }
         }
+        final patch = IncidentUpdate.fromJson(payload);
         final updated = await _incidentService.updateIncident(
           id,
-          IncidentUpdate.fromJson(payload),
+          patch,
           ifUnmodifiedSince: base,
           idempotencyKey: _idemKey,
         );
-        await _repository.rebasePending('incident', id, updated.updatedAt);
+        if (patch.gisAnswerText case final String text) {
+          if ((updated.gisAnswerText ?? '').trim() != text.trim() ||
+              (patch.gisAnswerMarkDone != null && updated.gisAnswerMarkDone != patch.gisAnswerMarkDone) ||
+              (patch.gisAnswerAutoSend != null && updated.gisAnswerAutoSend != patch.gisAnswerAutoSend)) {
+            throw const FormatException('Сервер не подтвердил текст или параметры ответа ГИС ЖКХ');
+          }
+        }
+        await _repository.acknowledgeIncident(change, updated);
         break;
       case 'delete':
         final id = change.entityId;
@@ -757,6 +827,14 @@ class SyncWorker {
     final incidentId = change.entityId ?? (payload['incident_id'] as int?);
     if (incidentId == null || incidentId == 0) return;
     if (incidentId < 0) throw const _DependencyNotReady();
+    if (change.actionType == 'delete') {
+      final photoId = payload['photo_id'];
+      if (photoId is! int || photoId <= 0) {
+        throw const FormatException('Не указан номер фото');
+      }
+      await _incidentService.deleteIncidentPhoto(incidentId, photoId, idempotencyKey: _idemKey);
+      return;
+    }
     final localPath = payload['local_path'] as String?;
     final tempId = payload['temp_photo_id'] as int?;
     if (payload['blob_key'] case final String key) {

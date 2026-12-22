@@ -14,6 +14,7 @@ import '../../providers/offline_edit_permission.dart';
 import '../../repositories/sync_repository.dart';
 import '../../services/incident_service.dart';
 import '../../services/permission_service.dart';
+import '../../services/tenant_service.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/media_permission_helper.dart';
 import 'package:uuid/uuid.dart';
@@ -41,6 +42,10 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   final Set<int> _deletingPhotoIds = {};
 
   Future<void> _pickAndUpload() async {
+    final incidentId = widget.incidentId;
+    final session = TenantService.sessionGeneration;
+    bool active() => mounted && session == TenantService.sessionGeneration &&
+        incidentId == widget.incidentId;
     debugPrint('[Photos] Starting _pickAndUpload');
     final picker = ImagePicker();
 
@@ -88,7 +93,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       ),
     );
 
-    if (!mounted || source == null) {
+    if (!active() || source == null) {
       debugPrint('[Photos] No source selected');
       return;
     }
@@ -113,8 +118,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
         return;
       }
 
-      if (!mounted) return;
-      debugPrint('[Photos] Image picked: ${image.path}');
+      if (!active()) return;
       setState(() => _isUploading = true);
 
       final service = ref.read(incidentServiceProvider);
@@ -122,12 +126,12 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       final isOffline = ref.read(isOfflineProvider) || widget.incidentId < 0;
       final allowed = ref.read(canEditOfflineProvider) &&
           ref.read(permissionStateProvider).hasPermission(PermissionKey.photoCreate);
-      final incidentId = widget.incidentId;
       final bytes = await image.readAsBytes();
-      if (!mounted || widget.incidentId != incidentId) return;
+      if (!active()) return;
       final name = image.name.isEmpty ? 'photo.jpg' : image.name;
       final key = const Uuid().v4();
       final outcome = await offlineAwareWrite(
+        preferQueue: true,
         isOffline: isOffline,
         canEditOffline: allowed,
         idempotencyKey: key,
@@ -145,7 +149,7 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
           outcome == WriteOutcome.queued
               ? SnackBar(
                   content: const Text(
-                    'Фото сохранено. Загрузится при подключении.',
+                    offlineSavedMessage,
                   ),
                   backgroundColor: AppTheme.orange(context),
                 )
@@ -166,22 +170,9 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
   }
 
   Future<void> _deletePhoto(int photoId) async {
-    // Удаление с сервера требует связи: отменить его потом будет нельзя,
-    // а очередь удалений фото не ведём.
+    final incidentId = widget.incidentId;
+    final session = TenantService.sessionGeneration;
     if (photoId >= 0) {
-      if (ref.read(isOfflineProvider)) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const Text(
-                'Удаление фото доступно только при связи с сервером',
-              ),
-              backgroundColor: AppTheme.orange(context),
-            ),
-          );
-        }
-        return;
-      }
       final canWrite = ref.read(writeAccessProvider);
       if (!canWrite) {
         if (mounted) {
@@ -208,23 +199,46 @@ class _IncidentPhotosCardState extends ConsumerState<IncidentPhotosCard> {
       isDestructive: true,
       icon: Icons.delete_outline_rounded,
     );
-    if (!ok || !mounted) return;
-
-    // Фото ещё не загружено — просто отменяем его загрузку.
-    if (photoId < 0) {
-      await ref.read(syncRepositoryProvider).discardOfflinePhoto(photoId);
+    if (!ok || !mounted || incidentId != widget.incidentId ||
+        session != TenantService.sessionGeneration) {
       return;
     }
 
+    // Фото ещё не загружено — просто отменяем его загрузку.
+    if (photoId < 0) {
+      try {
+        await ref.read(syncRepositoryProvider).discardOfflinePhoto(photoId);
+      } on StateError catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.message)));
+        }
+      }
+      return;
+    }
+
+    if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.photoDelete)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Нет прав на удаление фото')),
+      );
+      return;
+    }
     setState(() => _deletingPhotoIds.add(photoId));
     try {
       final service = ref.read(incidentServiceProvider);
-      await service.deleteIncidentPhoto(widget.incidentId, photoId);
+      final outcome = await offlineAwareWrite(
+        preferQueue: true,
+        isOffline: ref.read(isOfflineProvider),
+        canEditOffline: ref.read(canEditOfflineProvider),
+        online: () => service.deleteIncidentPhoto(widget.incidentId, photoId),
+        offline: () => ref.read(syncRepositoryProvider)
+            .deleteIncidentPhotoOffline(widget.incidentId, photoId),
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Text('Фото удалено'),
-            backgroundColor: AppTheme.green(context),
+            content: Text(outcome == WriteOutcome.queued ? offlineSavedMessage : 'Фото удалено'),
+            backgroundColor: outcome == WriteOutcome.queued
+                ? AppTheme.orange(context) : AppTheme.green(context),
             duration: const Duration(seconds: 1),
           ),
         );

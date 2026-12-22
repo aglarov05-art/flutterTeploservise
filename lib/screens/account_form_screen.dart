@@ -344,6 +344,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
         );
         // OFFLINE: без сети правка ложится в очередь и сразу видна в списке.
         outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () => service.updateAccount(
@@ -375,6 +376,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
           gisEntranceNumber: _t(_entranceNumber),
         );
         outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () => service.createAccount(create),

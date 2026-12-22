@@ -10,6 +10,7 @@ import '../repositories/sync_repository.dart';
 import '../utils/app_logger.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/network_errors.dart';
+import '../utils/delivery_retry.dart';
 import '../providers/connectivity_provider.dart';
 import 'base_api_service.dart';
 import 'offline_billing.dart';
@@ -19,6 +20,7 @@ import 'offline_mutation_router.dart';
 import 'offline_document_files.dart';
 import 'permission_service.dart';
 import 'retry_interceptor.dart';
+import 'server_reachability_service.dart';
 import '../providers/offline_edit_permission.dart';
 
 /// Состояние работы фонового синхронизатора `OutboxSyncService`.
@@ -40,7 +42,9 @@ final outboxSyncServiceProvider = Provider<OutboxSyncService>((ref) {
     dio: ref.watch(dioProvider),
     actorScope: () => ref.read(outboxActorScopeProvider),
     isServerUnreachable: () => ref.read(isOfflineProvider),
+    probeServer: () => ref.read(serverReachabilityProvider.notifier).probeNow(),
     syncRepository: ref.watch(syncRepositoryProvider),
+    canReplay: () => ref.read(canEditOfflineProvider),
     allowMutation: (payload) {
       final rights = ref.read(permissionStateProvider);
       if (!rights.isLoaded) return null;
@@ -62,7 +66,7 @@ final outboxSyncActivityProvider = StreamProvider<OutboxSyncActivity>((ref) {
 ///
 /// Гарантии:
 /// - Отправка строго в порядке FIFO (`client_created_at ASC`).
-/// - Постоянный `Idempotency-Key` на каждой попытке (100% защита от дублей).
+/// - Постоянный `Idempotency-Key` на каждой попытке.
 /// - Защита от Poison Pill: бизнес-ошибка `400/403/404/422` переводит конкретную
 ///   запись в `failed_needs_review` с понятной русской причиной, а остальные
 ///   независимые записи продолжают отправляться!
@@ -72,8 +76,12 @@ class OutboxSyncService {
   final Dio _dio;
   final OutboxActorScope Function() _actorScope;
   final bool Function() _isServerUnreachable;
+  final Future<bool> Function()? _probeServer;
+  StreamSubscription<void>? _inserts;
+  final _wake = DeliveryWakeup();
   final SyncRepository? _syncRepository;
   final bool? Function(Map<String, dynamic>)? _allowMutation;
+  final bool Function()? canReplay;
 
   static const periodicInterval = Duration(seconds: 30);
   static const maxServer500Retries = 10;
@@ -96,11 +104,14 @@ class OutboxSyncService {
     required Dio dio,
     required OutboxActorScope Function() actorScope,
     required bool Function() isServerUnreachable,
+    Future<bool> Function()? probeServer,
     SyncRepository? syncRepository,
+    this.canReplay,
     bool? Function(Map<String, dynamic>)? allowMutation,
   })  : _repository = repository,
         _dio = dio,
         _actorScope = actorScope,
+        _probeServer = probeServer,
         _isServerUnreachable = isServerUnreachable,
         _allowMutation = allowMutation,
         _syncRepository = syncRepository;
@@ -115,6 +126,11 @@ class OutboxSyncService {
     });
 
     _timer?.cancel();
+    // Drift emits inserts after commit, never while a form is still writing
+    // related records. Keep the periodic sweep for crash recovery.
+    _inserts ??= _repository.inserts.listen((_) {
+      if (!_disposed && !_isServerUnreachable()) _wake.schedule(Duration.zero, syncPending);
+    });
     _timer = Timer.periodic(periodicInterval, (_) {
       if (!_isServerUnreachable()) {
         syncPending();
@@ -127,6 +143,9 @@ class OutboxSyncService {
   void stop() {
     _timer?.cancel();
     _timer = null;
+    _inserts?.cancel();
+    _inserts = null;
+    _wake.cancel();
   }
 
   void dispose() {
@@ -272,7 +291,30 @@ class OutboxSyncService {
                   ..remove('_cashier_base')
                   ..remove('_server_conflict'))
               : payload;
-      if (!await _repository.claim(item.id)) return _OutboxOutcome.deferred;
+      // Start the TTL when actually sending, even if the device has been
+      // offline for weeks. This metadata never enters the HTTP request body.
+      final guarded = (mutation || upload || billing) && item.method == 'POST';
+      final first = DateTime.tryParse(payload['_first_attempt_at'] as String? ?? '') ??
+          (item.retryCount > 0 ? item.clientCreatedAt : null);
+      final claimed = await _repository.transaction(() async {
+        if (!await _repository.claim(item.id)) return false;
+        if (guarded && first == null) {
+          payload['_first_attempt_at'] = DateTime.now().toUtc().toIso8601String();
+          await _repository.writePayload(item.id, payload);
+        }
+        return true;
+      });
+      if (!claimed) return _OutboxOutcome.deferred;
+      if (guarded && first != null &&
+          DateTime.now().toUtc().difference(first.toUtc()) >= automaticReplayWindow) {
+        payload['_server_conflict'] = {'code': 'receipt_expired', 'detail': expiredReplayMessage};
+        await _repository.transaction(() async {
+          await _repository.writePayload(item.id, payload);
+          await _repository.markFailedNeedsReview(item.id,
+              retryCount: item.retryCount, lastErrorRu: expiredReplayMessage);
+        });
+        return _OutboxOutcome.failedNeedsReview;
+      }
       if (!_current(item)) {
         await _repository.markPendingRetry(
           item.id,
@@ -283,6 +325,9 @@ class OutboxSyncService {
         return _OutboxOutcome.deferred;
       }
 
+      if (item.operationType == OutboxOperationType.foreground) {
+        return await _checkForeground(item, payload);
+      }
       if (item.operationType == OutboxOperationType.incidentChatMessage) {
         return await _sendChatMessage(item, payload, bypassOffline: bypassOffline);
       }
@@ -360,11 +405,46 @@ class OutboxSyncService {
     }
   }
 
-  /// Отправка отложенного сообщения чата инцидента (текст или фото/файл).
-  ///
-  /// 1. Передаёт постоянный `Idempotency-Key` и `client_message_id` (0 дублей).
-  /// 2. После ответа сервера сразу кладёт реальный комментарий в Drift,
-  ///    удаляет постоянную локальную копию вложения и помечает запись `synced`.
+  /// Сначала сверяем исход операции. Проверка не выполняет её повторно.
+  Future<_OutboxOutcome> _checkForeground(
+    OfflineOutboxDb item, Map<String, dynamic> payload,
+  ) async {
+    final receipt = await _dio.get('/sync/write-receipt', options: Options(
+      headers: {'X-Command-Key': item.idempotencyKey, 'X-Command-Endpoint': payload['endpoint']},
+      extra: const {offlineNoStoreExtraKey: true, retrySkipExtraKey: true},
+    ));
+    final state = receipt.data is Map ? receipt.data['state'] : null;
+    if (state == 'confirmed') {
+      await _repository.finishForeground(item);
+      return _OutboxOutcome.synced;
+    }
+    final age = DateTime.now().toUtc().difference(item.clientCreatedAt.toUtc());
+    if (state == 'processing' && item.retryCount < 8) {
+      final pause = retryPause(item.retryCount + 2);
+      await _repository.markPendingRetry(item.id, retryCount: item.retryCount + 1,
+          lastErrorRu: 'Сервер обрабатывает запрос', nextRetryAt: DateTime.now().toUtc().add(pause));
+      if (_timer != null) _wake.schedule(pause, syncPending);
+      return _OutboxOutcome.deferred;
+    }
+    if ((state == 'unknown' || state == 'processing') && payload['replay'] == true &&
+        age < automaticReplayWindow && _current(item) && (canReplay?.call() ?? true)) {
+      await _dio.request(item.endpoint, data: payload['body'], options: Options(
+        method: item.method,
+        headers: {
+          'Idempotency-Key': item.idempotencyKey, 'X-Offline-Write': '1',
+          'If-Unmodified-Since': ?payload['version'],
+        },
+        extra: const {offlineReplayExtraKey: true, retrySkipExtraKey: true},
+      ));
+      await _repository.finishForeground(item);
+      return _OutboxOutcome.synced;
+    }
+    await _repository.markFailedNeedsReview(item.id, retryCount: item.retryCount,
+      lastErrorRu: state == 'rejected' ? 'Сервер отклонил изменение.' :
+        'Подтверждение не получено. Сверьте результат на сервере перед повтором.');
+    return _OutboxOutcome.failedNeedsReview;
+  }
+
   Future<_OutboxOutcome> _sendChatMessage(
     OfflineOutboxDb item,
     Map<String, dynamic> payload, {
@@ -397,6 +477,12 @@ class OutboxSyncService {
         'text': text,
         'client_message_id': clientMsgId,
       });
+      // Reading a large attachment can span logout and a different tenant.
+      if (!_current(item)) {
+        await _repository.markPendingRetry(item.id, retryCount: item.retryCount,
+            lastErrorRu: item.lastErrorRu, nextRetryAt: item.nextRetryAt);
+        return _OutboxOutcome.deferred;
+      }
       resp = await _dio.request<dynamic>(
         item.endpoint,
         data: formData,
@@ -453,10 +539,45 @@ class OutboxSyncService {
   Future<_OutboxOutcome> _handleFailure(OfflineOutboxDb item, Object error) async {
     final status = error is DioException ? error.response?.statusCode : null;
     final messageRu = ErrorMessageMapper.map(error);
+    if (alreadyCommitted(error)) {
+      if (item.operationType == OutboxOperationType.foreground) {
+        await _repository.finishForeground(item);
+        return _OutboxOutcome.synced;
+      }
+      if (OutboxOperationType.isCashierOperation(item.operationType) ||
+          item.operationType == OfflineBilling.operation) {
+        await _repository.markSynced(item.id);
+        return _OutboxOutcome.synced;
+      }
+      // Reconciliation may need a new server ID or import preview. Keep the
+      // local files and block both manual and bulk retries until reviewed.
+      final payload = OfflineOutboxRepository.decodePayload(item)
+        ..['_server_conflict'] = {'code': 'already_committed', 'detail': messageRu};
+      await _repository.transaction(() async {
+        await _repository.writePayload(item.id, payload);
+        await _repository.markFailedNeedsReview(
+          item.id, retryCount: item.retryCount, lastErrorRu: messageRu,
+        );
+      });
+      return _OutboxOutcome.failedNeedsReview;
+    }
     logDebug('⚠️ [OutboxSync] Item #${item.id} failed (HTTP $status): $messageRu');
 
     // 1. Нет сети / таймаут / 502-504 / 408 → оставляем в pending без перевода в ошибку.
-    if (isNetworkError(error) || status == 408) {
+    final networkError = isNetworkError(error) || status == 408;
+    final busy = retryAfter(error);
+    if (busy != null || status == 429 ||
+        (networkError && await serverStillReachable(_probeServer))) {
+      final count = min(item.retryCount + 1, maxServer500Retries);
+      final pause = busy ?? retryPause(count);
+      await _repository.markPendingRetry(
+        item.id, retryCount: count, lastErrorRu: 'Ожидает подтверждения сервера',
+        nextRetryAt: DateTime.now().toUtc().add(pause),
+      );
+      if (_timer != null) _wake.schedule(pause, syncPending);
+      return _OutboxOutcome.deferred;
+    }
+    if (networkError) {
       _interrupted = true;
       await _repository.markPendingRetry(
         item.id,
@@ -474,21 +595,6 @@ class OutboxSyncService {
         lastErrorRu: messageRu,
       );
       return _OutboxOutcome.networkDown;
-    }
-
-    // 3. 409 с Retry-After — на сервере ещё выполняется предыдущая попытка с тем же ключом.
-    if (status == 409 && error is DioException) {
-      final retryAfter = error.response?.headers.value('retry-after');
-      if (retryAfter != null && retryAfter.trim().isNotEmpty) {
-        final sec = (int.tryParse(retryAfter.trim()) ?? 2).clamp(1, 30);
-        await _repository.markPendingRetry(
-          item.id,
-          retryCount: item.retryCount,
-          lastErrorRu: 'Операция уже обрабатывается сервером, проверим через $sec с',
-          nextRetryAt: DateTime.now().toUtc().add(Duration(seconds: sec)),
-        );
-        return _OutboxOutcome.deferred;
-      }
     }
 
     if ((status == 409 || status == 412) && error is DioException &&
@@ -529,7 +635,8 @@ class OutboxSyncService {
       return _OutboxOutcome.failedNeedsReview;
     }
 
-    final backoffSeconds = min(pow(2, nextRetryCount).toInt(), 300);
+    final backoffSeconds = retryPause(nextRetryCount).inSeconds;
+    if (_timer != null) _wake.schedule(Duration(seconds: backoffSeconds), syncPending);
     await _repository.markPendingRetry(
       item.id,
       retryCount: nextRetryCount,

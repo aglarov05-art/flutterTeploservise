@@ -73,7 +73,7 @@ import '../widgets/house_detail/house_detail_sheet.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../services/boiler_house_service.dart';
 import '../services/equipment_service.dart';
-import '../services/heating_network_service.dart';
+import '../providers/incident_writes.dart';
 import '../providers/user_presence_provider.dart';
 import '../repositories/sync_repository.dart';
 import '../providers/connectivity_provider.dart';
@@ -5773,22 +5773,11 @@ class _MapScreenState extends ConsumerState<MapScreen>
     if (_resolvingTempRepair) return;
     setState(() => _resolvingTempRepair = true);
     try {
-      final isOffline = ref.read(isOfflineProvider);
-      final nowIso = DateTime.now().toUtc().toIso8601String();
-      if (!isOffline && inc.id > 0) {
-        await ref.read(heatingNetworkServiceProvider).resolveTemporaryRepair(inc.id);
-      } else {
-        await ref.read(syncRepositoryProvider).updateIncidentOffline(
-              IncidentUpdate(
-                id: inc.id,
-                temporaryRepairResolvedAt: nowIso,
-              ),
-            );
-      }
+      final outcome = await resolveIncidentRepair(ref, inc.id);
       if (mounted) {
         setState(() => _selectedTemporaryRepairIncident = null);
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Перекладка отмечена — хомут снят с карты')),
+          SnackBar(content: Text(outcome == WriteOutcome.queued ? offlineSavedMessage : 'Перекладка отмечена — хомут снят с карты')),
         );
       }
     } catch (e) {

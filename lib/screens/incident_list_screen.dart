@@ -7,6 +7,7 @@ import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/connectivity_provider.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/incident_providers.dart';
+import '../providers/incident_writes.dart';
 import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
@@ -50,6 +51,7 @@ class IncidentListScreen extends ConsumerStatefulWidget {
 
 class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final _changingStatus = <int>{};
   bool _isRefreshing = false;
   bool _isGisExporting = false;
   int? _scopeLocationId;
@@ -873,7 +875,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 label: 'Возобновить',
                 icon: Icons.refresh_rounded,
                 color: AppTheme.orange(context),
-                onPressed: (_) => _resumeIncident(inc.id, boilerHouseId: resolvedBhId),
+                onPressed: (_) => _resumeIncident(inc, boilerHouseId: resolvedBhId),
               )
             else
               _buildCustomSlidableAction(
@@ -943,7 +945,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             case 'complete':
               _completeIncident(inc, boilerHouseId: resolvedBhId);
             case 'resume':
-              _resumeIncident(inc.id, boilerHouseId: resolvedBhId);
+              _resumeIncident(inc, boilerHouseId: resolvedBhId);
             case 'delete':
               _deleteIncident(inc.id, inc.title, boilerHouseId: resolvedBhId);
           }
@@ -1158,20 +1160,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       }
       return;
     }
+    if (!_changingStatus.add(id)) return;
     try {
-      final service = ref.read(incidentServiceProvider);
-      final outcome = await offlineAwareWrite(
-        isOffline: ref.read(isOfflineProvider),
-        canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => service.updateIncident(id, IncidentUpdate(status: IncidentStatus.resolved)),
-        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(
-              IncidentUpdate(
-                id: id,
-                status: IncidentStatus.resolved,
-                resolvedAt: DateTime.now().toUtc().toIso8601String(),
-              ),
-            ),
-      );
+      final outcome = await setIncidentClosed(ref, incident, closed: true);
+      if (!mounted) return;
       if (outcome == WriteOutcome.sent) {
         _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
       }
@@ -1180,7 +1172,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             ? 'Закрыто в Teplo4. Срок ответа остаётся на контроле до подтверждения ГИС ЖКХ.'
             : 'Инцидент завершён.';
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(outcome == WriteOutcome.queued ? '$message $offlineSavedMessage' : message),
+          content: Text(outcome == WriteOutcome.queued ? offlineSavedMessage : message),
           backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
         ));
       }
@@ -1188,10 +1180,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка завершения: $e')));
       }
+    } finally {
+      _changingStatus.remove(id);
     }
   }
 
-  Future<void> _resumeIncident(int id, {int? boilerHouseId}) async {
+  Future<void> _resumeIncident(IncidentResponse incident, {int? boilerHouseId}) async {
+    final id = incident.id;
     if (!ref.read(permissionStateProvider).hasPermission(PermissionKey.incidentUpdate)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1215,24 +1210,17 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       }
       return;
     }
+    if (!_changingStatus.add(id)) return;
     try {
-      final service = ref.read(incidentServiceProvider);
-      final outcome = await offlineAwareWrite(
-        isOffline: ref.read(isOfflineProvider),
-        canEditOffline: ref.read(canEditOfflineProvider),
-        online: () => service.resumeIncident(id),
-        offline: () => ref.read(syncRepositoryProvider).updateIncidentOffline(
-              IncidentUpdate(id: id, status: IncidentStatus.open),
-              resume: true,
-            ),
-      );
+      final outcome = await setIncidentClosed(ref, incident, closed: false);
+      if (!mounted) return;
       if (outcome == WriteOutcome.sent) {
         _refreshTelemetryCaches(boilerHouseId ?? _scopeBoilerHouseId);
       }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(outcome == WriteOutcome.queued
-              ? 'Инцидент возобновлен. $offlineSavedMessage'
+              ? offlineSavedMessage
               : 'Инцидент возобновлен'),
           backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
         ));
@@ -1241,6 +1229,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Ошибка возобновления: $e')));
       }
+    } finally {
+      _changingStatus.remove(id);
     }
   }
 
@@ -1268,6 +1258,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       }
       return;
     }
+    final session = TenantService.sessionGeneration;
     final confirm = await showIosConfirmDialog(
       context,
       title: 'Удаление инцидента',
@@ -1277,13 +1268,14 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       icon: Icons.delete_outline_rounded,
     );
 
-    if (confirm) {
+    if (confirm && mounted && session == TenantService.sessionGeneration) {
       try {
         final service = ref.read(incidentServiceProvider);
         final syncRepo = ref.read(syncRepositoryProvider);
         final outcome = id < 0
             ? await syncRepo.deleteIncidentOffline(id).then((_) => WriteOutcome.sent)
             : await offlineAwareWrite(
+                preferQueue: true,
                 isOffline: ref.read(isOfflineProvider),
                 canEditOffline: ref.read(canEditOfflineProvider),
                 online: () => service.deleteIncident(id),
@@ -1295,7 +1287,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(outcome == WriteOutcome.queued
-                ? 'Инцидент удален. $offlineSavedMessage'
+                ? offlineSavedMessage
                 : 'Инцидент удален'),
             backgroundColor: outcome == WriteOutcome.queued ? AppTheme.orange(context) : null,
           ));

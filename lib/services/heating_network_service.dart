@@ -329,19 +329,22 @@ class HeatingNetworkService {
   Future<IncidentResponse> resolveTemporaryRepair(
     int incidentId, {
     String? note,
+    String? idempotencyKey,
   }) async {
     final devId = await _getDeviceId();
-    final opts = _buildWriteOptions(deviceId: devId);
+    final opts = _buildWriteOptions(deviceId: devId, idempotencyKey: idempotencyKey);
     final resp = await _dio.post(
       '/incidents/$incidentId/resolve-temporary-repair',
       data: {
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
-        if (devId != null && devId.isNotEmpty) 'device_id': devId,
+        if (idempotencyKey == null && devId != null && devId.isNotEmpty) 'device_id': devId,
       },
       options: opts,
     );
     final updated = IncidentResponse.fromJson(Map<String, dynamic>.from(resp.data as Map));
-    await _syncRepository.upsertIncidents([updated]);
+    if (updated.id != incidentId) throw const FormatException('Unexpected incident id');
+    _syncRepository.invalidateSnapshot('incident');
+    if (!isOfflineReplay) await _syncRepository.upsertIncidents([updated]);
     return updated;
   }
 

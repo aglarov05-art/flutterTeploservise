@@ -15,6 +15,7 @@ import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/chat_providers.dart';
 import 'package:teploservice_flutter/providers/connectivity_provider.dart';
+import 'package:teploservice_flutter/providers/offline_edit_permission.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/incident_ai_settings_screen.dart';
 import 'package:teploservice_flutter/screens/incident_chat_screen.dart';
@@ -445,6 +446,9 @@ class _Device extends Fake implements DeviceIdService {}
 
 class _LocalStore extends Fake implements SyncRepository {
   @override
+  void invalidateSnapshot(String scope) {}
+
+  @override
   Future<void> upsertIncidents(
     List<IncidentResponse> incidents, {
     bool reconcileLastComments = false,
@@ -489,6 +493,7 @@ Future<_Api> _open(
         if (dictation != null)
           incidentDictationProvider.overrideWithValue(dictation),
         isOfflineProvider.overrideWithValue(offline),
+        canEditOfflineProvider.overrideWithValue(false),
         permissionStateProvider.overrideWithBuild((_, _) => rights),
         currentOrganizationProvider.overrideWithBuild((_, _) => 7),
         if (api is _LetterApi)

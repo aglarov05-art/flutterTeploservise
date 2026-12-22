@@ -606,6 +606,7 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
 @riverpod
 Stream<IncidentResponse?> singleIncident(Ref ref, int id) {
   final syncRepo = ref.watch(syncRepositoryProvider);
+  if (id < 0) return syncRepo.watchIncidentById(id);
   final incidentService = ref.watch(incidentServiceProvider);
 
   // КРИТИЧНО: Фоновый fetch с сервера для актуализации данных.

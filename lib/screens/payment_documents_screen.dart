@@ -4090,6 +4090,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         try {
                           int? createdId;
                           final outcome = await offlineAwareWrite(
+                            preferQueue: true,
                             isOffline: ref.read(isOfflineProvider),
                             canEditOffline: ref.read(canEditOfflineProvider),
                             online: () async {

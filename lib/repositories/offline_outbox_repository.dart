@@ -37,6 +37,7 @@ class OutboxOperationType {
   static const cashierCreateDocument = 'cashier_create_document';
   static const incidentChatMessage = 'incident_chat_message';
 
+  static const foreground = 'foreground_write';
   static const fileImport = 'file_import';
   static const templateUpload = 'template_upload';
   static bool isMutation(String type) => type.startsWith('mutation:');
@@ -143,6 +144,64 @@ class OfflineOutboxRepository {
   OfflineFileStagingService get staging => OfflineFileStagingService(blobs);
   Future<T> transaction<T>(Future<T> Function() body) => _db.transaction(body);
 
+  static String _receiptTitle(String path) {
+    final parts = path.split('/').where((part) => part.isNotEmpty).toList();
+    final section = switch (parts.firstOrNull) {
+      'payment-documents' => 'Платёжный документ',
+      'locations' => 'Дом',
+      'boiler-houses' => 'Котельная',
+      'incidents' => 'Инцидент',
+      'accounts' => 'Лицевой счёт',
+      'equipment' => 'Оборудование',
+      'meters' => 'Прибор учёта',
+      'gis' => 'ГИС ЖКХ',
+      'house-documents' => 'Документ дома',
+      'residents' || 'resident-dossiers' => 'Досье',
+      'management-companies' => 'Управляющая компания',
+      'legal-cases' => 'Судебное дело',
+      'tariffs' => 'Тариф',
+      'maintenance' => 'Обслуживание',
+      'announcements' => 'Объявление',
+      'benefits' => 'Льгота',
+      'subsidies' => 'Субсидия',
+      'debt-notices' => 'Уведомление о долге',
+      'extra-services' => 'Дополнительная услуга',
+      'work-plans' || 'work-reports' || 'house-works' => 'Работы по дому',
+      'heating-network' => 'Теплосеть',
+      _ => 'Операция',
+    };
+    final number = parts.length > 1 ? int.tryParse(parts[1]) : null;
+    return 'Проверка сохранения · $section${number == null ? '' : ' №$number'}';
+  }
+
+  Future<OfflineOutboxDb> reserveForeground({
+    required OutboxActorScope scope, required String key, required String path,
+    required String method, required Map<String,dynamic> payload,
+  }) => transaction(() async {
+    final row = await enqueue(
+      organizationId: scope.organizationId, userId: scope.userId,
+      idempotencyKey: key, operationType: OutboxOperationType.foreground,
+      title: _receiptTitle(path), endpoint: path, method: method, payload: payload,
+    );
+    if (row.operationType != OutboxOperationType.foreground || row.endpoint != path ||
+        row.method != method || row.payloadJson != jsonEncode(payload) || !await claim(row.id)) {
+      throw StateError('Операция уже обрабатывается');
+    }
+    return row;
+  });
+
+  Future<int> discardRefused(OfflineOutboxDb row) =>
+      (_db.delete(_db.offlineOutbox)..where((t) =>
+          t.id.equals(row.id) & t.status.equals(OutboxStatus.syncing) &
+          t.organizationId.equals(row.organizationId) & t.userId.equals(row.userId) &
+          t.idempotencyKey.equals(row.idempotencyKey))).go();
+
+  Future<int> finishForeground(OfflineOutboxDb row) =>
+      (_db.delete(_db.offlineOutbox)..where((t) =>
+          t.id.equals(row.id) & t.organizationId.equals(row.organizationId) &
+          t.userId.equals(row.userId) & t.idempotencyKey.equals(row.idempotencyKey) &
+          t.operationType.equals(OutboxOperationType.foreground))).go();
+
   /// Атомарно добавляет операцию в `offline_outbox` со статусом `pending`.
   Future<OfflineOutboxDb> enqueue({
     required int organizationId,
@@ -198,6 +257,10 @@ class OfflineOutboxRepository {
         .getSingle();
     return row;
   }
+
+  Stream<void> get inserts => _db.tableUpdates(
+    TableUpdateQuery.onTable(_db.offlineOutbox, limitUpdateKind: UpdateKind.insert),
+  ).map((_) {});
 
   Stream<List<OfflineOutboxDb>> watchImportChecks(OutboxActorScope scope) =>
       (_db.select(_db.offlineOutbox)

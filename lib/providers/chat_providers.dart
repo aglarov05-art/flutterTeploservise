@@ -332,7 +332,7 @@ class IncidentChat extends _$IncidentChat {
 
     if (!session.mounted) throw StateError('Сессия чата завершена');
     final isOffline = ref.read(isOfflineProvider);
-    if (isOffline || incidentId < 0) {
+    if (allowOffline || isOffline || incidentId < 0) {
       return enqueueToOutbox();
     }
 

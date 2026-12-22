@@ -260,6 +260,12 @@ class IncidentHeaderCard extends ConsumerWidget {
                         color: statusColor,
                         showDot: true,
                       ),
+                      if (incident.localPendingAck == true)
+                        IosStatusPill(
+                          label: 'Ожидает подтверждения',
+                          color: AppTheme.orange(context),
+                          icon: Icons.cloud_upload_outlined,
+                        ),
                       if (incident.isGisAppeal && onOpenGisAppeal != null)
                         FilledButton.tonalIcon(
                           key: const Key('incident_gis_jump'),

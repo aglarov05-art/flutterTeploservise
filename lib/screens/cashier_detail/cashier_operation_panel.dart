@@ -15,6 +15,7 @@ import '../../utils/app_theme.dart';
 import '../../utils/error_message_mapper.dart';
 import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
+import '../../utils/delivery_retry.dart';
 import '../../widgets/ios_ui.dart';
 import 'cashier_payment_period.dart';
 import 'cashier_preview_diff_box.dart';
@@ -590,7 +591,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final paid = (res?['total_paid'] as num?)?.toDouble() ?? amt;
           final excess = (res?['capped_excess'] as num?)?.toDouble() ?? 0;
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} ($methodLabel) сохранена в офлайн-очередь'
+              ? 'Оплата ${formatRub(amt)} ($methodLabel) ожидает подтверждения сервера'
               : 'Оплата ${formatRub(paid)} ($methodLabel) принята'
                   '${excess > 0 ? ". Не зачислено сверх долга ${formatRub(excess)}" : ""}';
           _smartAmountCtrl.clear();
@@ -629,7 +630,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} ($methodLabel) сохранена в офлайн-очередь'
+              ? 'Оплата ${formatRub(amt)} ($methodLabel) ожидает подтверждения сервера'
               : 'Оплата по услуге «$svcLabel» ($methodLabel) принята';
           _serviceAmountCtrl.clear();
         } else {
@@ -667,7 +668,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(total)} ($methodLabel) сохранена в офлайн-очередь'
+              ? 'Оплата ${formatRub(total)} ($methodLabel) ожидает подтверждения сервера'
               : 'Оплата ${formatRub(total)} ($methodLabel) принята';
           for (final c in _manualCtrls.values) {
             c.clear();
@@ -741,7 +742,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ),
         );
         successMsg = res == null
-            ? 'Начисление сохранено в офлайн-очередь'
+            ? 'Начисление ожидает подтверждения сервера'
             : 'Начисление по «$svcLabel» выполнено';
         _chargeAmountCtrl.clear();
       } else if (_mode == CashierPanelMode.correct) {
@@ -769,7 +770,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           ),
         );
         successMsg = res == null
-            ? 'Корректировка сохранена в офлайн-очередь'
+            ? 'Корректировка ожидает подтверждения сервера'
             : 'Корректировка применена';
       } else if (_mode == CashierPanelMode.undoRedo) {
         final action = overrideUndoRedo ??
@@ -840,7 +841,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
     }
   }
 
-  /// Выполняет онлайн-запрос или при сетевой ошибке кладёт операцию в `offline_outbox`.
+  /// Перед отправкой фиксирует платёж и его исходный ключ в одной транзакции.
   /// Возвращает ответ сервера, или `null` если операция ушла в офлайн-очередь.
   Future<Map<String, dynamic>?> _executeOrEnqueue({
     required String endpoint,
@@ -852,43 +853,69 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
   }) async {
     final scope = ref.read(outboxActorScopeProvider);
     final details = widget.details;
-    if (!ref.read(isOfflineProvider)) {
-      try {
-        return await onlineCall();
-      } catch (e) {
-        if (!isNetworkError(e)) rethrow;
-      }
+    final online = !ref.read(isOfflineProvider);
+    if (!ref.read(canEditOfflineProvider) || scope.userId <= 0 || scope.organizationId <= 0) {
+      if (!online) throw const OfflineWriteNotPermitted();
+      return onlineCall();
     }
-    if (!mounted || scope.userId <= 0 || scope.organizationId <= 0 ||
-        !ref.read(canEditOfflineProvider)) {
-      throw const OfflineWriteNotPermitted();
-    }
-    final current = ref.read(outboxActorScopeProvider);
-    if (scope.userId != current.userId || scope.organizationId != current.organizationId) {
-      throw const OfflineWriteNotPermitted();
-    }
-    await ref.read(offlineOutboxRepositoryProvider).enqueue(
-      organizationId: scope.organizationId,
-      userId: scope.userId,
-      idempotencyKey: payload['client_tx_id']?.toString(),
-      operationType: opType,
-      title: title,
-      endpoint: endpoint,
-      payload: {
-        ...payload,
-        '_cashier_version': ?details.updatedAt,
-        '_cashier_base': {
-          'debt_end': details.totals.debtEnd,
-          'paid': details.totals.paid,
-          'charged': details.totals.charged,
-          'recalc': details.totals.recalc,
+    final repo = ref.read(offlineOutboxRepositoryProvider);
+    final command = await repo.transaction(() async {
+      final item = await repo.enqueue(
+        organizationId: scope.organizationId,
+        userId: scope.userId,
+        idempotencyKey: payload['client_tx_id']?.toString(),
+        operationType: opType,
+        title: title,
+        endpoint: endpoint,
+        payload: {
+          ...payload,
+          '_cashier_version': ?details.updatedAt,
+          '_cashier_base': {
+            'debt_end': details.totals.debtEnd,
+            'paid': details.totals.paid,
+            'charged': details.totals.charged,
+            'recalc': details.totals.recalc,
+          },
         },
-      },
-      docId: details.id,
-      amount: amount,
-      accountNumber: details.accountNumber,
-    );
-    return null;
+        docId: details.id,
+        amount: amount,
+        accountNumber: details.accountNumber,
+      );
+      if (!online || await repo.isBlocked(item) || !await repo.claim(item.id)) return null;
+      return item;
+    });
+    if (command == null) return null;
+    if (!mounted || repo != ref.read(offlineOutboxRepositoryProvider) ||
+        ref.read(outboxActorScopeProvider).userId != scope.userId ||
+        ref.read(outboxActorScopeProvider).organizationId != scope.organizationId) {
+      await repo.markPendingRetry(command.id, retryCount: 0);
+      return null;
+    }
+    try {
+      // Only a confirmed server response can be used to print a receipt.
+      final response = await asOfflineReplay(onlineCall);
+      await repo.transaction(() async {
+        final version = response['updated_at']?.toString();
+        if (version != null && details.updatedAt != null) {
+          await repo.rebaseCashier(command, details.updatedAt!, version);
+        }
+        await repo.markSynced(command.id);
+      });
+      return response;
+    } catch (error) {
+      final status = error is DioException ? error.response?.statusCode : null;
+      if (isNetworkError(error) || status == null || status >= 500 ||
+          status == 408 || status == 429 || retryAfter(error) != null) {
+        await repo.markPendingRetry(command.id, retryCount: 0,
+            lastErrorRu: 'Платёжная операция ожидает подтверждения сервера',
+            nextRetryAt: DateTime.now().toUtc().add(retryAfter(error) ?? retryPause(2)));
+        return null;
+      }
+      // A definitive refusal must not be sent later after the cashier
+      // has reviewed the new balance and submitted a different command.
+      await repo.discardRefused(command);
+      rethrow;
+    }
   }
 
   @override
