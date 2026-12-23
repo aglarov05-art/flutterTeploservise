@@ -98,6 +98,7 @@ import '../providers/resident_registration_providers.dart';
 import 'sync_queue_screen.dart';
 import '../widgets/offline_guard.dart';
 import 'settings/house_export_screen.dart';
+import 'reports/sales_registry_screen.dart';
 import 'settings/settings_catalog.dart';
 import 'settings/settings_ios_widgets.dart';
 import 'settings/settings_category_screen.dart';
@@ -1282,6 +1283,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
               ],
             ),
+            if (SalesRegistryScreen.allowed(perms))
+              SettingsSubgroup(
+                title: 'Жилищный фонд',
+                entries: [
+                  SettingsEntry(
+                    id: 'report_sales_registry',
+                    title: SalesRegistryScreen.title,
+                    subtitle: SalesRegistryScreen.subtitle(perms),
+                    icon: Icons.fact_check_outlined,
+                    iconColor: const Color(0xFF16796D),
+                    keywords: const [
+                      'сбыт', 'махачкалатеплосервис', 'база сбыта', 'нет в гис жкх',
+                      'дома', 'помещения', 'реестр', 'выгрузка', 'excel', 'pdf',
+                    ],
+                    page: const SalesRegistryScreen(),
+                  ),
+                ],
+              ),
             if (perms.hasReportAccess)
             SettingsSubgroup(
               title: 'Реестры и отчёты',

@@ -10,6 +10,7 @@ import '../models/ai_report.dart';
 import '../providers/connectivity_provider.dart';
 import '../services/base_api_service.dart';
 import '../services/file_export_helper.dart';
+import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../widgets/ai_report_sheet.dart';
 import '../widgets/ios_ui.dart';
@@ -22,6 +23,7 @@ import 'benefits_screen.dart';
 import 'ai_analytics_screen.dart';
 import 'cashier_detail/cashier_detail_screen.dart';
 import 'reports/payments_register_screen.dart';
+import 'reports/sales_registry_screen.dart';
 import 'reports/report_sections/aging_bucket_payments_sheet.dart';
 import 'reports/report_sections/debt_aging_section.dart';
 import 'reports/report_sections/executive_summary_section.dart';
@@ -629,6 +631,7 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
   );
 
   Widget _buildReportCatalog(ThemeData theme, bool isDark) {
+    final rights = ref.watch(permissionStateProvider);
     return ListView(
       key: const PageStorageKey('report_catalog'),
       padding: const EdgeInsets.all(12),
@@ -755,6 +758,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
           Icons.list_alt,
           _reportTextColor(Colors.deepPurple),
           [
+            if (SalesRegistryScreen.allowed(rights))
+              _ReportItem(
+                icon: Icons.fact_check_outlined,
+                color: AppTheme.green(context),
+                title: SalesRegistryScreen.title,
+                subtitle: SalesRegistryScreen.subtitle(rights),
+                type: 'sales_registry',
+              ),
             _ReportItem(
               icon: Icons.payments_rounded,
               color: AppTheme.green(context),
@@ -892,6 +903,14 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen>
     bool append = false,
     bool search = false,
   }) async {
+    if (type == 'sales_registry') {
+      if (!SalesRegistryScreen.allowed(ref.read(permissionStateProvider))) return;
+      await Navigator.push(context, MaterialPageRoute<void>(
+        builder: (_) => const SalesRegistryScreen(),
+      ));
+      return;
+    }
+
     if (type == 'payments_register') {
       await Navigator.push(
         context,
