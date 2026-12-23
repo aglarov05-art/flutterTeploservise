@@ -316,6 +316,7 @@ class RealtimeAdapter implements HttpClientAdapter {
   static const _headers = {
     'authorization',
     'x-device-id',
+    'x-request-id',
     'content-type',
     'content-length',
     'accept',
@@ -398,7 +399,7 @@ class RealtimeAdapter implements HttpClientAdapter {
                 ),
           if (!query && headers['x-offline-write'] == '1')
             'x-offline-write': '1',
-          for (final k in ['if-match', 'if-unmodified-since'])
+          for (final k in ['if-match', 'if-unmodified-since', 'x-request-id'])
             if (headers[k] != null) k: headers[k],
         },
         options.receiveTimeout ?? const Duration(seconds: 30),

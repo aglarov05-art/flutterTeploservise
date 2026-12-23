@@ -17,6 +17,7 @@ class ActionLogEntry {
   final Map<String, dynamic>? entityData;
   final DateTime? timestamp;
   final String? deviceId;
+  final String? requestId;
   final String? message;
   final String? messageDetails;
   final Map<String, String> fieldLabels;
@@ -36,6 +37,7 @@ class ActionLogEntry {
     this.entityData,
     required this.timestamp,
     this.deviceId,
+    this.requestId,
     this.message,
     this.messageDetails,
     this.fieldLabels = const {},
@@ -85,6 +87,7 @@ class ActionLogEntry {
       entityData: json['entity_data'] is Map ? Map<String, dynamic>.from(json['entity_data']) : null,
       timestamp: parseTimestamp(json['timestamp']),
       deviceId: json['device_id'] as String?,
+      requestId: json['request_id'] as String?,
       message: json['message'] is String ? json['message'] : null,
       messageDetails: json['message_details'] is String ? json['message_details'] : null,
       fieldLabels: json['field_labels'] is Map

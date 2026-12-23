@@ -16,6 +16,7 @@ import '../providers/offline_edit_permission.dart';
 import '../utils/offline_write.dart';
 import '../services/permission_service.dart';
 import '../services/realtime_event_bus.dart';
+import '../services/request_trace.dart';
 import '../utils/app_theme.dart';
 import '../utils/gis_dictionaries.dart';
 import '../utils/gis_validators.dart';
@@ -417,6 +418,8 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
   }
 
   String _errorText(Object e) {
+    final serverMessage = serverErrorWithReference(e);
+    if (serverMessage != null) return serverMessage;
     if (e is OfflineWriteNotPermitted) return offlineNotPermittedMessage;
     if (e is DioException) {
       final data = e.response?.data;

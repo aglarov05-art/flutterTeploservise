@@ -252,13 +252,14 @@ void main() {
         data: {'name': 'Дом'},
         queryParameters: {'device_id': 'tablet'},
         options: Options(
-          headers: {'Idempotency-Key': 'same-command', 'If-Match': 'v2'},
+          headers: {'Idempotency-Key': 'same-command', 'If-Match': 'v2', 'X-Request-ID': 'support-001'},
         ),
       );
       await requests(1);
       final command = frames.last;
       expect(command['type'], 'command');
       expect(command['command_id'], 'same-command');
+      expect(command['x-request-id'], 'support-001');
       expect(command['if-match'], 'v2');
       expect(command['path'], '/api/v1/accounts/');
       expect(command['query'], 'device_id=tablet');

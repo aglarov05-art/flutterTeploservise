@@ -181,6 +181,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         ev.entityType,
         actionStr,
         ev.actorName ?? '',
+        ev.requestId ?? '',
         ev.entityId ?? '',
       ].join(' ').toLowerCase();
       if (!hay.contains(q)) return false;
@@ -232,6 +233,7 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
         message: ev.message,
         messageDetails: ev.messageDetails,
         deviceId: ev.deviceId,
+        requestId: ev.requestId,
         userName: ev.actorName,
       );
       if (_allLogs.isEmpty || _newestFirst(entry, _allLogs.first) < 0) {
@@ -973,6 +975,10 @@ class _ActionLogListScreenState extends ConsumerState<ActionLogListScreen> {
                             IosDetailRow(label: 'ID объекта', value: event.objectId!),
                           if (log.deviceId?.trim().isNotEmpty == true)
                             IosDetailRow(label: 'Устройство', value: log.deviceId!),
+                          if (log.requestId?.isNotEmpty == true)
+                            SelectionArea(
+                              child: IosDetailRow(label: 'Код запроса', value: log.requestId!),
+                            ),
                         ],
                       ),
                       if (event.differences.isNotEmpty) ...[

@@ -100,6 +100,7 @@ class RealtimeDomainEvent {
   final String? updatedAt;
   final String? deviceId;
   final int? actionLogId;
+  final String? requestId;
   final DateTime receivedAt;
 
   const RealtimeDomainEvent({
@@ -124,6 +125,7 @@ class RealtimeDomainEvent {
     this.updatedAt,
     this.deviceId,
     this.actionLogId,
+    this.requestId,
     required this.receivedAt,
   });
 
@@ -245,6 +247,7 @@ class RealtimeDomainEvent {
       updatedAt: updatedAt,
       deviceId: raw['device_id']?.toString(),
       actionLogId: _toInt(raw['action_log_id']) ?? _toInt(raw['id']),
+      requestId: raw['request_id']?.toString(),
       receivedAt: DateTime.now(),
     );
   }

@@ -227,6 +227,7 @@ void main() {
         {
           ..._base,
           'user_name': 'Иванова Анна Петровна',
+          'request_id': 'operator-4212345678901234567890123456789',
           'message': 'Обновление',
           'changes': {
             '_entity_name': 'Порыв',
@@ -256,6 +257,7 @@ void main() {
       await tester.tap(find.text('Статус · Открыт → В работе'));
       await tester.pumpAndSettle();
       expect(find.text('Запись №42'), findsOneWidget);
+      expect(find.text('operator-4212345678901234567890123456789'), findsOneWidget);
       expect(find.text('Иванова Анна Петровна · ID 3'), findsOneWidget);
       expect(find.text('Было'), findsNWidgets(2));
       expect(find.text('Стало'), findsNWidgets(2));
@@ -277,6 +279,7 @@ void main() {
         ..._base,
         'user_name': 'Автор из журнала',
         'actor_name': 'Автор',
+        'request_id': 'live-7',
         'updated_at': '2025-01-03T08:13:52Z',
         'entity_data': {'updated_at': '2025-03-15T08:13:52Z'},
         'changes': {
@@ -292,6 +295,11 @@ void main() {
         find.text(ActionLogEntry.fromJson(payload).formattedTime()),
         findsOneWidget,
       );
+      await tester.tap(find.text('Статус · В работе → Решён'));
+      await tester.pumpAndSettle();
+      expect(find.text('live-7'), findsOneWidget);
+      Navigator.of(tester.element(find.text('live-7'))).pop();
+      await tester.pumpAndSettle();
       rows.add(payload);
       bus.publish(ev);
       await tester.pumpAndSettle();

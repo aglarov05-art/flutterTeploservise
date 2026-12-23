@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'request_trace.dart';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -135,6 +136,7 @@ final dioProvider = Provider<Dio>((ref) {
   // 2. RetryInterceptor — тихие ретраи (до 3 попыток) для GET и запросов с Idempotency-Key.
   // 3. ReachabilityInterceptor — фиксирует подтверждённый успех/сбой после ретраев.
   // 4. OfflineCacheInterceptor — кэширует GET и отдаёт кэш при confirmed offline / финальном сбое.
+  dio.interceptors.add(RequestTraceInterceptor());
   dio.interceptors.add(
     AuthInterceptor(
       storageService,

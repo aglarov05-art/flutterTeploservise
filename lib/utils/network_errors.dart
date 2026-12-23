@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/request_trace.dart';
 import 'package:dio/dio.dart';
 import 'io_error_checks.dart';
 
@@ -99,6 +100,8 @@ bool isPermanentError(Object error) {
 
 /// Человекочитаемое описание ошибки сервера (поле `detail` FastAPI).
 String humanizeError(Object error) {
+  final reference = serverErrorWithReference(error);
+  if (reference != null) return reference;
   if (error is DioException && error.message == missingOfflineDataMessage) {
     return missingOfflineDataMessage;
   }

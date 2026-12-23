@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../services/request_trace.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
@@ -87,6 +88,8 @@ class ErrorMessageMapper {
   }
 
   static String _mapDio(DioException err, {String? fallback}) {
+    final reference = serverErrorWithReference(err);
+    if (reference != null) return reference;
     switch (err.type) {
       case DioExceptionType.connectionTimeout:
       case DioExceptionType.sendTimeout:

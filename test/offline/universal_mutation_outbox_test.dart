@@ -84,6 +84,36 @@ void main() {
     });
   }
 
+  test('подтверждённый платёж нельзя повторить, создание без ID ждёт сверки', () async {
+    const receipt = FakeReply(409, {
+      'code': 'already_committed',
+      'detail': 'Сервер уже принял операцию. Обновите данные и проверьте результат.',
+    });
+    final payment = await queue.enqueue(
+      organizationId: 7,
+      userId: 9,
+      operationType: OutboxOperationType.cashierPayment,
+      title: 'Платёж',
+      endpoint: '/payment-documents/47/pay',
+      payload: {'paid_heating': 150},
+    );
+    await dio.post('/tariffs/', data: {'name': 'Отопление'});
+    adapter.on('POST', '/api/v1/payment-documents/47/pay', (_) => receipt);
+    adapter.on('POST', '/api/v1/tariffs/', (_) => receipt);
+    offline = false;
+    expect(await worker.syncNow(), 1);
+    expect((await queue.getById(payment.id))?.status, OutboxStatus.synced);
+    final review = (await pending()).single;
+    expect(review.status, OutboxStatus.failedNeedsReview);
+    expect(review.lastErrorRu, contains('Сервер уже принял'));
+    expect(await queue.retryItem(review.id), isFalse);
+    expect(await queue.retryItem(payment.id), isFalse);
+    final retry = await queue.retryAllFailed(organizationId: 7, userId: 9);
+    expect(retry.retried, 0);
+    expect(await worker.syncNow(), 0);
+    expect(adapter.calls, hasLength(2));
+  });
+
   test('после прерывания отправки сохраняется исходный ключ и нет дубля', () async {
     await dio.post('/tariffs/', data: {'name': 'Отопление'});
     final row = (await pending()).single;
