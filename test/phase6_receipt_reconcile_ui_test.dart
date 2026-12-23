@@ -979,7 +979,8 @@ void main() {
             pdFetches++;
             return _jsonResp({'items': [], 'total': 0, 'skip': 0, 'limit': 100});
           }
-          if (opts.path == '/payment-documents/periods') {
+          if (opts.path == '/payment-documents/periods' ||
+              opts.path == '/payment-documents/locations') {
             return _jsonResp([]);
           }
           if (opts.path == '/payment-documents/statistics') {
