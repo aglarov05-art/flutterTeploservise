@@ -10,7 +10,7 @@ import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
-import 'whatsapp_broadcast_screen.dart';
+import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
 import '../widgets/paged_house_list.dart';
 import '../widgets/house_kind_filter.dart';
 import '../models/location_models.dart';

@@ -20,8 +20,9 @@ import 'incident_list_screen.dart';
 import 'action_log_list_screen.dart';
 import 'profile_screen.dart';
 import 'settings_screen.dart';
+import 'command_palette.dart';
 import 'incident_reports_screen.dart';
-import 'reports_screen.dart';
+import 'reports_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show ReportsScreen;
 import 'custom_report_screen.dart';
 import '../providers/offline_edit_permission.dart';
 import '../providers/boiler_digital_twin_provider.dart';
@@ -51,6 +52,7 @@ import '../utils/constants.dart';
 import '../utils/heating_network_geometry.dart';
 import '../utils/heating_network_styles.dart';
 import '../utils/incident_service_impact.dart';
+import '../utils/incident_alarm_groups.dart';
 import '../widgets/heating_network/network_editor_overlay.dart';
 import '../widgets/heating_network/network_legend_pill.dart';
 import '../widgets/heating_network/network_map_layers.dart';
@@ -88,12 +90,12 @@ class MapScreen extends ConsumerStatefulWidget {
   const MapScreen({super.key});
 
   @override
-  ConsumerState<MapScreen> createState() => _MapScreenState();
+  ConsumerState<MapScreen> createState() => MapScreenState();
 }
 
 // TickerProviderStateMixin нужен для плавного приближения к объекту:
 // MapController.move() переносит камеру мгновенно, без анимации.
-class _MapScreenState extends ConsumerState<MapScreen>
+class MapScreenState extends ConsumerState<MapScreen>
     with TickerProviderStateMixin {
   final TextEditingController _searchController = TextEditingController();
   final MapController _mapController = MapController();
@@ -4789,8 +4791,39 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
+  bool _paletteOpen = false;
+
+  Future<void> openCommandPalette() async {
+    if (_paletteOpen || !mounted) return;
+    _paletteOpen = true;
+    try {
+      if (_isMenuOpen) _closeMenu();
+      bool canUseMap() => mounted && canUseMapFromPalette(
+        context,
+        editing: ref.read(networkEditorProvider).isActive,
+      );
+      await showOperatorPalette(
+        context,
+        ref,
+        onHouse: (loc) => _showHouseDetailSheet(loc, canUseMap: canUseMap),
+        onBoiler: (bh) => _showBoilerHouseDetailSheet(bh, canUseMap: canUseMap),
+        onFocusSegment: (id) {
+          if (canUseMap()) _focusNetworkSegmentById(id);
+        },
+      );
+    } finally {
+      _paletteOpen = false;
+    }
+  }
+
   Widget _buildFloatingMenu(String? updateVersion, PermissionSnapshot perms) {
     final entries = <MapMenuEntry>[
+      MapMenuEntry(
+        icon: Icons.manage_search_rounded,
+        label: 'Быстрый поиск',
+        accentColor: const Color(0xFF007AFF),
+        onTap: openCommandPalette,
+      ),
       MapMenuEntry(
         icon: Icons.person_rounded,
         label: 'Профиль',
@@ -6762,6 +6795,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
       _enterBoilerHouse(bh, animateCamera: true);
     }
 
+    final impact = hasIncident ? alarmImpactLabel(activeIncidents) : null;
     final latestIncident = hasIncident ? activeIncidents.first : null;
     final latestTitle = latestIncident != null
         ? ((latestIncident.title != null &&
@@ -6997,8 +7031,8 @@ class _MapScreenState extends ConsumerState<MapScreen>
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            latestTitle,
-                            maxLines: 1,
+                            impact ?? latestTitle,
+                            maxLines: impact == null ? 1 : 3,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: onSurface,
@@ -7750,7 +7784,7 @@ class _MapScreenState extends ConsumerState<MapScreen>
     );
   }
 
-  void _showBoilerHouseDetailSheet(BoilerHouseResponse bh) {
+  void _showBoilerHouseDetailSheet(BoilerHouseResponse bh, {bool Function()? canUseMap}) {
     setState(() {
       _tappedItem = null;
       _tappedPosition = null;
@@ -7758,17 +7792,20 @@ class _MapScreenState extends ConsumerState<MapScreen>
     showBoilerHouseDetailSheet(
       context,
       initialBoilerHouse: bh,
-      onOpenHouse: _showHouseDetailSheet,
+      onOpenHouse: (loc) => _showHouseDetailSheet(loc, canUseMap: canUseMap),
       onEditBoilerHouse: _editBoilerHouse,
       onDeleteBoilerHouse: _deleteBoilerHouse,
       onShowNetworkOnMap: (targetBh) {
+        if (canUseMap?.call() == false) return;
         _enterBoilerHouse(targetBh, animateCamera: true, expandSheet: false);
       },
       onOpenNetworkEditor: (targetBh) {
+        if (canUseMap?.call() == false) return;
         _enterBoilerHouse(targetBh, animateCamera: true, expandSheet: false);
         _enterNetworkEditor();
       },
       onDraw3DBuilding: (targetBh) {
+        if (canUseMap?.call() == false) return;
         _startDraw3DBoilerBuilding(existingBoilerHouse: targetBh);
       },
       onOpenDigitalTwin: _openBoilerDigitalTwin,
@@ -7795,12 +7832,15 @@ class _MapScreenState extends ConsumerState<MapScreen>
   // --------------------------------------------------------------------------
   // House Detail Bottom Sheet
   // --------------------------------------------------------------------------
-  void _showHouseDetailSheet(SavedLocationResponse initialLoc) {
+  void _showHouseDetailSheet(SavedLocationResponse initialLoc, {bool Function()? canUseMap}) {
     showHouseDetailSheet(
       context,
       initialLocation: initialLoc,
       onEditLocation: _editLocation,
-      onDraw3DBuilding: (loc) => _startDraw3DHouseBuilding(existingHouse: loc),
+      onDraw3DBuilding: (loc) {
+        if (canUseMap?.call() == false) return;
+        _startDraw3DHouseBuilding(existingHouse: loc);
+      },
       onDeleteLocation: _deleteLocation,
       onOpenBoilerIncidents: _showBoilerHouseIncidents,
       onOpenLocationIncidents: _showLocationIncidents,

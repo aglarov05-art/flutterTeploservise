@@ -9,7 +9,7 @@ import '../utils/app_theme.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import 'announcement_editor_screen.dart';
-import 'whatsapp_broadcast_screen.dart';
+import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
 
 /// Управление срочными объявлениями жильцам (Активные / Запланированные / Завершённые).
 class AnnouncementsManagementScreen extends ConsumerStatefulWidget {

@@ -5,11 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'utils/app_theme.dart';
+import 'utils/image_cache_budget.dart';
 import 'utils/platform_info.dart';
 import 'providers/theme_provider.dart';
 import 'providers/app_update_provider.dart';
 import 'utils/constants.dart';
 import 'screens/map_screen.dart';
+import 'widgets/operator_shortcuts.dart';
 import 'screens/login_screen.dart';
 import 'providers/auth_providers.dart';
 import 'services/server_manager.dart';
@@ -64,11 +66,7 @@ void main() async {
   // «без организации».
   await TenantService.restore();
 
-  // Увеличиваем ImageCache — декодированные тайлы карты остаются
-  // в оперативной памяти и при зуме показываются мгновенно
-  // (по умолчанию: 100 изображений / 100MB — слишком мало для карты)
-  PaintingBinding.instance.imageCache.maximumSize = 1000;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 300 << 20; // 300MB
+  configureImageCache(PaintingBinding.instance.imageCache);
 
   await CachedTileProviderManager.instance.init();
 
@@ -132,6 +130,7 @@ class MyApp extends ConsumerStatefulWidget {
 }
 
 class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
+  final _mapKey = GlobalKey<MapScreenState>();
   OfflineIdentity? _syncIdentity;
   int _sessionEpoch = 0;
   bool get _syncInitialized => _syncIdentity != null;
@@ -832,7 +831,10 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       builder: (context, child) {
         if (child == null) return const SizedBox.shrink();
         final content = authState.status == AuthStatus.authenticated
-            ? _SafeAreaBannerOverlay(child: child)
+            ? OperatorShortcuts(
+                openPalette: () => _mapKey.currentState?.openCommandPalette(),
+                child: _SafeAreaBannerOverlay(child: child),
+              )
             : child;
         return AutoDismissScaffoldMessenger(
           key: scaffoldMessengerKey,
@@ -854,7 +856,7 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
     }
 
     if (authState.status == AuthStatus.authenticated) {
-      return MapScreen();
+      return MapScreen(key: _mapKey);
     }
 
     return const LoginScreen();

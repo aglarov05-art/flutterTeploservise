@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../utils/app_theme.dart';
@@ -76,6 +77,7 @@ class SettingsCategoryBody extends StatefulWidget {
 
 class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
   String? _activeHighlightId;
+  Timer? _highlightTimer;
   final Map<String, GlobalKey> _entryKeys = {};
 
   @override
@@ -93,10 +95,18 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
     }
   }
 
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    super.dispose();
+  }
+
   void _triggerHighlightIfNeeded(String? entryId) {
+    _highlightTimer?.cancel();
     _activeHighlightId = entryId;
     if (entryId == null) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _activeHighlightId != entryId) return;
       final ctx = _entryKeys[entryId]?.currentContext;
       if (ctx != null && mounted) {
         Scrollable.ensureVisible(
@@ -106,7 +116,7 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
           alignment: 0.25,
         );
       }
-      Future.delayed(const Duration(milliseconds: 1400), () {
+      _highlightTimer = Timer(const Duration(milliseconds: 1400), () {
         if (mounted && _activeHighlightId == entryId) {
           setState(() => _activeHighlightId = null);
         }
@@ -158,7 +168,7 @@ class _SettingsCategoryBodyState extends State<SettingsCategoryBody> {
                               badgeIsError: entry.badgeIsError,
                               showChevron: entry.showChevron,
                               isDestructive: entry.isDestructive,
-                              onTap: entry.onTap,
+                              onTap: entry.action(context),
                             ),
                     ),
                 ],

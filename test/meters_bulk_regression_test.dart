@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
@@ -316,6 +317,20 @@ void main() {
       expect(tester.widget<TextButton>(rollover).onPressed, isNotNull);
     });
   }
+  testWidgets('⌘+Enter сохраняет введённое показание через обычную ведомость', (tester) async {
+    final api = await _openSheet(tester);
+    await tester.enterText(field, '136');
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.sent, '136');
+    api.completeSave.complete();
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+  });
+
   testWidgets('Правка во время сохранения остаётся несохранённой', (
     tester,
   ) async {

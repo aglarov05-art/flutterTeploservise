@@ -69,12 +69,12 @@ import 'organizations_screen.dart';
 import 'residents_management_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'announcements_management_screen.dart';
-import 'whatsapp_broadcast_screen.dart';
+import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
 import '../services/resident_dossier_service.dart';
 import 'tariffs_screen.dart';
 import 'extra_services_screen.dart';
 import 'billing_screen.dart';
-import 'reports_screen.dart';
+import 'reports_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show ReportsScreen;
 import 'ai_analytics_screen.dart';
 import 'reports/payments_register_screen.dart';
 import 'benefits_screen.dart';
@@ -87,7 +87,7 @@ import 'archives_screen.dart';
 import 'custom_report_screen.dart';
 import 'audit_finance_screen.dart';
 import 'address_book_screen.dart';
-import 'address_compare_screen.dart';
+import 'address_compare_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show AddressCompareScreen;
 import 'account_deletion_screen.dart';
 import 'hidden_users_screen.dart';
 import 'legal_info_screen.dart';
@@ -108,7 +108,17 @@ class SettingsScreen extends ConsumerStatefulWidget {
   /// сохраняя все её подгруппы, права и сервисные операции.
   final String? standaloneCategoryId;
 
-  const SettingsScreen({super.key, this.standaloneCategoryId});
+  /// Общий каталог для меню и палитры с действующими правами пользователя.
+  final Widget Function(List<SettingsCategory>)? catalogBuilder;
+
+  final String? highlightedEntryId;
+
+  const SettingsScreen({
+    super.key,
+    this.standaloneCategoryId,
+    this.highlightedEntryId,
+    this.catalogBuilder,
+  });
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -824,7 +834,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'тариф', 'цены', 'ставка', 'отопление', 'гвс', 'тбо', 'одн', 'норматив',
                 ],
-                onTap: () => _pushScreen(hostContext, const TariffsScreen()),
+                page: const TariffsScreen(),
               ),
               SettingsEntry(
                 id: 'extra_services',
@@ -835,7 +845,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'доп услуги', 'дополнительные', 'автостоянка', 'видеонаблюдение', 'домофон', 'справочник',
                 ],
-                onTap: () => _pushScreen(hostContext, const ExtraServicesScreen()),
+                page: const ExtraServicesScreen(),
               ),
             ],
           ),
@@ -852,8 +862,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'начислить', 'расчет', 'биллинг', 'месяц', 'период', 'массовое',
                   'разбивка', 'разбить', 'распределить долг', 'закрыть период', 'удалить месяцы',
+                  'готовность месяца', 'качество данных', 'сверка', 'сальдо', 'небаланс',
                 ],
-                onTap: () => _pushScreen(hostContext, const BillingScreen()),
+                page: const BillingScreen(),
               ),
               SettingsEntry(
                 id: 'debt_backfill',
@@ -877,7 +888,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'квитанция', 'печать', 'pdf', 'счет', 'qr', 'чек', 'платежка',
                 ],
-                onTap: () => _pushScreen(hostContext, const ReceiptGenerationScreen()),
+                page: const ReceiptGenerationScreen(),
               ),
               SettingsEntry(
                 id: 'receipt_default_style',
@@ -899,10 +910,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'архив', 'история', 'прошлые месяцы', 'экспорт', 'периоды',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(feature: 'Архивы', child: ArchivesScreen()),
-                ),
+                page: const OfflineGuard(feature: 'Архивы', child: ArchivesScreen()),
               ),
             ],
           ),
@@ -918,7 +926,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'реквизиты', 'инн', 'кпп', 'бик', 'банк', 'расчетный счет', 'организация',
                 ],
-                onTap: () => _pushScreen(hostContext, const OrgRequisitesScreen()),
+                page: const OrgRequisitesScreen(),
               ),
             ],
           ),
@@ -932,7 +940,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 icon: Icons.point_of_sale_rounded,
                 iconColor: Colors.teal,
                 keywords: const ['касса', 'чек', 'помощь', 'офлайн'],
-                onTap: () => _pushScreen(hostContext, const CashierHelpScreen()),
+                page: const CashierHelpScreen(),
               ),
               SettingsEntry(
                 id: 'accountant_help',
@@ -976,7 +984,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'платежные документы', 'пд', 'долги', 'оплаты', 'касса', 'л/с', 'сальдо', 'деньги',
                 ],
-                onTap: () => _pushScreen(hostContext, const PaymentDocumentsScreen()),
+                page: const PaymentDocumentsScreen(),
               ),
               SettingsEntry(
                 id: 'off_balance',
@@ -990,12 +998,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   'снятые с баланса', 'снят с баланса', 'снесен', 'снесенные', 'выбывшие', 'архив домов', 'долги',
                   if (hasRso) ...['без котельной', 'назначить котельную', 'без привязки'],
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Снятые с баланса',
-                    child: OffBalanceScreen(),
-                  ),
+                page: const OfflineGuard(
+                  feature: 'Снятые с баланса',
+                  child: OffBalanceScreen(),
                 ),
               ),
               SettingsEntry(
@@ -1007,12 +1012,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'монитор', 'дисциплина', 'злостные', 'неплательщики', 'должники', 'обещания', 'долги',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Монитор активности',
-                    child: ActivityMonitorScreen(),
-                  ),
+                page: const OfflineGuard(
+                  feature: 'Монитор активности',
+                  child: ActivityMonitorScreen(),
                 ),
               ),
               SettingsEntry(
@@ -1024,12 +1026,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'аудит', 'история', 'журнал', 'кассир', 'операции', 'изменения', 'кто поменял',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const OfflineGuard(
-                    feature: 'Аудит финансов',
-                    child: AuditFinanceScreen(),
-                  ),
+                page: const OfflineGuard(
+                  feature: 'Аудит финансов',
+                  child: AuditFinanceScreen(),
                 ),
               ),
             ],
@@ -1047,10 +1046,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'импорт xls', 'xls', 'xlsx', 'excel', 'эксель', 'таблица', 'импорт', 'начисления', 'загрузить файл',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(feature: 'Импорт', child: ImportXlsScreen()),
-                  ),
+                  page: const OfflineGuard(feature: 'Импорт', child: ImportXlsScreen()),
                 ),
               ],
             ),
@@ -1118,7 +1114,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'лицевые счета', 'л/с', 'счета', 'абоненты', 'квартиры', 'фио', 'офлайн',
                     ],
-                    onTap: () => _pushScreen(hostContext, const AccountsListScreen()),
+                    page: const AccountsListScreen(),
                   ),
                 if (GisContactTransferScreen.available(r))
                   SettingsEntry(
@@ -1131,7 +1127,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'телефоны', 'контакты', 'жильцы', 'адрес', 'квартира', 'абоненты', 'фио', 'заявитель',
                       'гис жкх', 'инциденты', 'обращения', 'импорт', 'экспорт', 'csv', 'zip',
                     ],
-                    onTap: () => _pushScreen(hostContext, const GisContactTransferScreen()),
+                    page: const GisContactTransferScreen(),
                   ),
                 if (canAccountCreate)
                   SettingsEntry(
@@ -1145,12 +1141,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'лицевые счета', 'л/с', 'квартиры', 'массовое создание', 'абоненты',
                     ],
-                    onTap: () => _pushScreen(
-                      hostContext,
-                      const OfflineGuard(
-                        feature: 'Лицевые счета по квартирам',
-                        child: AccountsMassScreen(),
-                      ),
+                    page: const OfflineGuard(
+                      feature: 'Лицевые счета по квартирам',
+                      child: AccountsMassScreen(),
                     ),
                   ),
               ],
@@ -1167,7 +1160,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'льготы', 'скидки', 'ветеран', 'инвалид', 'многодетные',
                 ],
-                onTap: () => _pushScreen(hostContext, const BenefitsScreen()),
+                page: const BenefitsScreen(),
               ),
               SettingsEntry(
                 id: 'subsidies',
@@ -1178,7 +1171,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'субсидии', 'компенсации', 'помощь', 'соцзащита',
                 ],
-                onTap: () => _pushScreen(hostContext, const SubsidiesScreen()),
+                page: const SubsidiesScreen(),
               ),
               if (canMeterRead)
                 SettingsEntry(
@@ -1191,7 +1184,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'счетчики', 'показания', 'ипу', 'одпу', 'приборы учета',
                     'поверка', 'гис', 'вода', 'газ', 'свет', 'электричество',
                   ],
-                  onTap: () => _pushScreen(hostContext, const MetersScreen()),
+                  page: const MetersScreen(),
                 ),
               if (canMeterRead)
                 SettingsEntry(
@@ -1203,10 +1196,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'ведомость', 'показания', 'счетчики', 'одпу', 'баланс', 'обход',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const MeterBulkReadingsScreen(),
-                  ),
+                  page: const MeterBulkReadingsScreen(),
                 ),
             ],
           ),
@@ -1222,7 +1212,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'уведомления', 'претензии', 'долги', 'должники', 'суд', 'досудебное', 'письма',
                 ],
-                onTap: () => _pushScreen(hostContext, const DebtNoticesScreen()),
+                page: const DebtNoticesScreen(),
               ),
             ],
           ),
@@ -1256,10 +1246,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'жалобы', 'поверки', 'эффективность', 'рейтинг домов', 'план работ',
                       'pulse ai', 'помощник', 'голос', 'прогноз', 'служебная записка',
                     ],
-                    onTap: () => _pushScreen(
-                      hostContext,
-                      const OfflineGuard(feature: 'ИИ-аналитика', child: AiAnalyticsScreen()),
-                    ),
+                    page: const OfflineGuard(feature: 'ИИ-аналитика', child: AiAnalyticsScreen()),
                   ),
                 ],
               ),
@@ -1277,10 +1264,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'отчеты', 'реестры', 'оборотная ведомость', 'собираемость', 'динамика', 'долги', 'pdf', 'excel',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
-                  ),
+                  page: const OfflineGuard(feature: 'Отчёты', child: ReportsScreen()),
                 ),
                 SettingsEntry(
                   id: 'custom_reports',
@@ -1291,12 +1275,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'конструктор', 'аналитика', 'сводка', 'графики', 'касса', 'парето', 'csv',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Конструктор отчётов',
-                      child: CustomReportScreen(),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Конструктор отчётов',
+                    child: CustomReportScreen(),
                   ),
                 ),
               ],
@@ -1315,12 +1296,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'оборотная ведомость', 'оборотка', 'ведомость', 'сальдо', 'начисления', 'перерасчеты', 'сверка', 'отчет', 'финансовые отчеты',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'turnover'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'turnover'),
                   ),
                 ),
                 SettingsEntry(
@@ -1334,12 +1312,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'список неплательщиков', 'неплательщики', 'должники', 'долги', 'просрочка', 'давность неоплаты',
                     'судебный приказ', 'сид', 'хроники', 'парето', 'отчет', 'финансовые отчеты',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'debtors'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'debtors'),
                   ),
                 ),
                 SettingsEntry(
@@ -1352,12 +1327,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'сводка по домам', 'дома', 'собираемость', 'охват плательщиков', 'хроники', 'аналитика', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'house_summary'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'house_summary'),
                   ),
                 ),
                 SettingsEntry(
@@ -1371,12 +1343,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'помесячная динамика', 'динамика', 'по месяцам', 'собираемость', 'охват лс',
                     'структура оплат', 'движение долга', 'аналитика', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'monthly'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'monthly'),
                   ),
                 ),
                 SettingsEntry(
@@ -1389,12 +1358,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'старение долгов', 'дисциплина', 'сроки неоплаты', 'сегменты', 'парето', 'долги', 'просрочка', 'аналитика', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'debt_aging'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'debt_aging'),
                   ),
                 ),
                 SettingsEntry(
@@ -1409,12 +1375,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'реестр оплат', 'оплаты', 'платежи', 'кто оплатил', 'касса', 'банк', 'котельная', 'реестры', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Реестр оплат',
-                      child: PaymentsRegisterScreen(),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Реестр оплат',
+                    child: PaymentsRegisterScreen(),
                   ),
                 ),
                 SettingsEntry(
@@ -1427,12 +1390,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'реестр квитанций', 'квитанции', 'документы', 'платежные документы', 'реестры', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'receipts'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'receipts'),
                   ),
                 ),
                 SettingsEntry(
@@ -1445,12 +1405,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'статистика льгот', 'льготы', 'льготники', 'скидки', 'категории', 'реестры', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'benefit_stats'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'benefit_stats'),
                   ),
                 ),
                 SettingsEntry(
@@ -1463,12 +1420,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   keywords: const [
                     'экспорт в excel', 'экспорт', 'excel', 'эксель', 'xlsx', 'выгрузка', 'таблица', 'отчет',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    const OfflineGuard(
-                      feature: 'Отчёты',
-                      child: ReportsScreen(initialReportType: 'export_xlsx'),
-                    ),
+                  page: const OfflineGuard(
+                    feature: 'Отчёты',
+                    child: ReportsScreen(initialReportType: 'export_xlsx'),
                   ),
                 ),
               ],
@@ -1507,7 +1461,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'дома', 'адреса', 'выгрузка домов', 'экспорт', 'excel', 'эксель',
                       'xlsx', 'мкд', 'ижс', 'блокированной застройки', 'без типа',
                     ],
-                    onTap: () => _pushScreen(hostContext, const HouseExportScreen()),
+                    page: const HouseExportScreen(),
                   ),
                 ],
               ),
@@ -1526,7 +1480,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       'pulse ai', 'поиск', 'нейросеть', 'маскировка', 'пдн',
                       'whatsapp', 'ватсап', 'вацап', 'диалоги', 'стиль ответа',
                     ],
-                    onTap: () => _pushScreen(hostContext, const IncidentAiSettingsScreen()),
+                    page: const IncidentAiSettingsScreen(),
                   ),
                 ],
               ),
@@ -1544,12 +1498,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'центр импорта', 'центр импорта данных', 'массовая загрузка', 'импорт', 'мкд', 'лс', 'гис', 'xls', 'миграция',
                     ],
-                    onTap: () => _pushScreen(
-                      hostContext,
-                      const OfflineGuard(
-                        feature: 'Загрузка МКД и счетов',
-                        child: ImportCenterScreen(),
-                      ),
+                    page: const OfflineGuard(
+                      feature: 'Загрузка МКД и счетов',
+                      child: ImportCenterScreen(),
                     ),
                   ),
                 if (canDataExport || canDataImport)
@@ -1562,10 +1513,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'гис', 'жкх', 'мкд', 'шаблон', 'портал', 'квитирование', 'экспорт', 'выгрузка',
                     ],
-                    onTap: () => _pushScreen(
-                      hostContext,
-                      const OfflineGuard(feature: 'ГИС ЖКХ', child: GisScreen()),
-                    ),
+                    page: const OfflineGuard(feature: 'ГИС ЖКХ', child: GisScreen()),
                   ),
                 if (canDataImport)
                   SettingsEntry(
@@ -1579,12 +1527,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'импорт из старой системы', 'импорт данных', 'загрузка', 'json', 'zip', 'архив', 'котельные', 'дома', 'перенос',
                     ],
-                    onTap: () => _pushScreen(
-                      hostContext,
-                      const OfflineGuard(
-                        feature: 'Перенос из старой системы',
-                        child: DataImportScreen(),
-                      ),
+                    page: const OfflineGuard(
+                      feature: 'Перенос из старой системы',
+                      child: DataImportScreen(),
                     ),
                   ),
               ],
@@ -1620,7 +1565,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'пользователи', 'сотрудники', 'роли', 'права', 'пароль', 'блокировка', 'gps', 'доступ',
                       ],
-                      onTap: () => _pushScreen(hostContext, const UserManagementScreen()),
+                      page: const UserManagementScreen(),
                     ),
                   if (canResidentRead)
                     SettingsEntry(
@@ -1635,7 +1580,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'жильцы', 'собственники', 'квартиранты', 'абоненты', 'личный кабинет', 'заявки', 'регистрация',
                       ],
-                      onTap: () => _pushScreen(hostContext, const ResidentsManagementScreen()),
+                      page: const ResidentsManagementScreen(),
                     ),
                   if (canDossierRead)
                     SettingsEntry(
@@ -1648,7 +1593,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'досье', 'анкета', 'документы', 'паспорт', 'егрн', 'снилс', 'инн', 'проверка', '152-фз',
                       ],
-                      onTap: () => _pushScreen(hostContext, const DossierReviewQueueScreen()),
+                      page: const DossierReviewQueueScreen(),
                     ),
                   if (canAnnouncementRead)
                     SettingsEntry(
@@ -1660,7 +1605,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'объявления', 'уведомления', 'срочные', 'рассылка', 'жильцам', 'баннер',
                       ],
-                      onTap: () => _pushScreen(hostContext, const AnnouncementsManagementScreen()),
+                      page: const AnnouncementsManagementScreen(),
                     ),
                   if (canAnnouncementRead)
                     SettingsEntry(
@@ -1673,7 +1618,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'whatsapp', 'ватсап', 'вацап', 'рассылка', 'сообщения', 'долги', 'телефон', 'объявления',
                         'pulse ai', 'пульс', 'бот', 'автоответы', 'группы', 'личные чаты', 'диалоги',
                       ],
-                      onTap: () => _pushScreen(hostContext, const WhatsappBroadcastScreen()),
+                      page: const WhatsappBroadcastScreen(),
                     ),
                 ],
               ),
@@ -1692,7 +1637,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'адреса', 'дома', 'улицы', 'справочник', 'база', 'мкд',
                       ],
-                      onTap: () => _pushScreen(hostContext, const AddressBookScreen()),
+                      page: const AddressBookScreen(),
                     ),
                   if (canLocationRead && canDataExport)
                     SettingsEntry(
@@ -1705,12 +1650,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'сравнение', 'адресов', 'сверка', 'адреса', 'сопоставление',
                         'excel', 'xlsx', 'csv', 'фиас', 'дубли', 'база', 'файлы',
                       ],
-                      onTap: () => _pushScreen(
-                        hostContext,
-                        const OfflineGuard(
-                          feature: 'Сравнение адресов',
-                          child: AddressCompareScreen(),
-                        ),
+                      page: const OfflineGuard(
+                        feature: 'Сравнение адресов',
+                        child: AddressCompareScreen(),
                       ),
                     ),
                   if (canMcRead)
@@ -1723,8 +1665,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       keywords: const [
                         'ук', 'управляющие компании', 'тсж', 'контакты', 'дома',
                       ],
-                      onTap: () =>
-                          _pushScreen(hostContext, const ManagementCompanyListScreen()),
+                      page: const ManagementCompanyListScreen(),
                     ),
                 ],
               ),
@@ -1747,12 +1688,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     'функция', 'организация', 'управление организацией', 'ук', 'рсо',
                     'управляющая компания', 'ресурсоснабжающая', 'котельные', 'режим', 'профиль организации',
                   ],
-                  onTap: () => _pushScreen(
-                    hostContext,
-                    OrganizationFunctionScreen(
-                      organizationName: organizationName,
-                      canChange: canChangeOrgFunction,
-                    ),
+                  page: OrganizationFunctionScreen(
+                    organizationName: organizationName,
+                    canChange: canChangeOrgFunction,
                   ),
                 ),
               ],
@@ -1771,7 +1709,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'организации', 'тенант', 'суперадмин', 'компании', 'подключение',
                     ],
-                    onTap: () => _pushScreen(hostContext, const OrganizationsScreen()),
+                    page: const OrganizationsScreen(),
                   ),
                   SettingsEntry(
                     id: 'full_server_dump',
@@ -1925,7 +1863,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'синхронизация', 'очередь', 'офлайн', 'без сети', 'не отправлено', 'кэш',
                 ],
-                onTap: () => _pushScreen(hostContext, const SyncQueueScreen()),
+                page: const SyncQueueScreen(),
               ),
               SettingsEntry(
                 id: 'full_sync',
@@ -2040,10 +1978,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'политика', 'конфиденциальность', 'приватность', 'данные', 'privacy',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const LegalInfoScreen(mode: LegalInfoMode.privacy),
-                ),
+                page: const LegalInfoScreen(mode: LegalInfoMode.privacy),
               ),
               SettingsEntry(
                 id: 'terms_of_use',
@@ -2054,10 +1989,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'условия', 'правила', 'eula', 'terms', 'соглашение', 'модерация',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const LegalInfoScreen(mode: LegalInfoMode.terms),
-                ),
+                page: const LegalInfoScreen(mode: LegalInfoMode.terms),
               ),
               SettingsEntry(
                 id: 'hidden_chat_users',
@@ -2068,10 +2000,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'скрытые', 'блокировка', 'чат', 'пользователи', 'скрыть', 'модерация',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const HiddenUsersScreen(),
-                ),
+                page: const HiddenUsersScreen(),
               ),
               SettingsEntry(
                 id: 'app_support',
@@ -2082,10 +2011,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'поддержка', 'помощь', 'support', 'контакты', 'почта', 'email',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const LegalInfoScreen(mode: LegalInfoMode.support),
-                ),
+                page: const LegalInfoScreen(mode: LegalInfoMode.support),
               ),
             ],
           ),
@@ -2102,10 +2028,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 keywords: const [
                   'удалить аккаунт', 'удаление', 'учетная запись', 'деактивация', 'delete account',
                 ],
-                onTap: () => _pushScreen(
-                  hostContext,
-                  const AccountDeletionScreen(),
-                ),
+                page: const AccountDeletionScreen(),
               ),
             ],
           ),
@@ -2188,8 +2111,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     required bool isSplitView,
   }) {
     _searchFocusNode.unfocus();
-    if (match.entry.onTap != null && !match.entry.isInlineWidget) {
-      match.entry.onTap!();
+    final action = match.entry.action(context);
+    if (action != null && !match.entry.isInlineWidget) {
+      action();
       return;
     }
     _openCategory(
@@ -2214,6 +2138,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     final categories = _buildCatalog(context, ref);
 
+    if (widget.catalogBuilder case final builder?) return builder(categories);
     if (widget.standaloneCategoryId != null) {
       final standalone = categories
           .where((c) => c.id == widget.standaloneCategoryId)
@@ -2225,7 +2150,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: Text(standalone.title),
             centerTitle: true,
           ),
-          body: SettingsCategoryBody(category: standalone),
+          body: SettingsCategoryBody(
+            category: standalone,
+            highlightedEntryId: widget.highlightedEntryId,
+          ),
         );
       }
     }

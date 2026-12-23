@@ -15,6 +15,19 @@ class SettingsEntry {
   /// Дополнительные ключевые слова и синонимы для умного поиска.
   final List<String> keywords;
 
+  /// Только навигация. Палитра никогда не запускает служебные действия
+  /// (синхронизацию, экспорт или удаление) по совпадению текста.
+  final Widget? page;
+
+  VoidCallback? action(BuildContext context) {
+    final destination = page;
+    if (destination == null) return onTap;
+    return () => Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => destination),
+    );
+  }
+
   /// Действие при нажатии (если null — при выборе из поиска открывается категория
   /// с подсветкой этого элемента).
   final VoidCallback? onTap;
@@ -39,6 +52,7 @@ class SettingsEntry {
     required this.icon,
     required this.iconColor,
     this.keywords = const [],
+    this.page,
     this.onTap,
     this.customBuilder,
     this.isDestructive = false,

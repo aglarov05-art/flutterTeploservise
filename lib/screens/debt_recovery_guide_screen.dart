@@ -8,7 +8,7 @@ import 'announcements_management_screen.dart';
 import 'dossier_review_queue_screen.dart';
 import 'org_requisites_screen.dart';
 import 'payment_documents_screen.dart';
-import 'reports_screen.dart';
+import 'reports_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show ReportsScreen;
 
 /// Подробное пошаговое руководство для новичка по взысканию задолженности за ЖКУ:
 /// от досудебной работы до вынесения судебного приказа, исполнения через банк/ФССП,

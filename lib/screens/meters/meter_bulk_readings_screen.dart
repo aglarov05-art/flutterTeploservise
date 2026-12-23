@@ -28,6 +28,7 @@ import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/meter_number.dart';
 import '../../widgets/house_selection_dialog.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/operator_shortcuts.dart';
 import '../../widgets/meters/meter_help_sheet.dart';
 import '../../widgets/meters/meter_reading_sheet.dart';
 import '../../widgets/meters/meter_verification_badge.dart';
@@ -885,14 +886,14 @@ class _MeterBulkReadingsScreenState
     final showKeyboardControls = ios && canReadings &&
         (_sheet?.rows.isNotEmpty ?? false) &&
         MediaQuery.viewInsetsOf(context).bottom > 0;
-    final save = _canSave && dirty > 0 ? _saveBulk : null;
+    final save = canReadings && _canSave && dirty > 0 ? _saveBulk : null;
     final saveIcon = _saving && _individualResourceId == null
         ? const SizedBox(
             width: 15, height: 15,
             child: CircularProgressIndicator(strokeWidth: 2),
           )
         : const Icon(Icons.save_rounded, size: 18);
-    return PopScope(
+    final page = PopScope(
       canPop: !_saving && !_editors.values.any((ed) => ed.isDirty),
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmExit();
@@ -999,6 +1000,7 @@ class _MeterBulkReadingsScreenState
         ),
       ),
     );
+    return SubmitShortcut(onSubmit: save, child: page);
   }
 
   Widget _buildToolbar() {

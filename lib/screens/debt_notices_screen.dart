@@ -28,7 +28,7 @@ import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
 import 'announcements_management_screen.dart';
 import 'debt_recovery_guide_screen.dart';
-import 'whatsapp_broadcast_screen.dart';
+import 'whatsapp_broadcast_screen.dart' if (dart.library.js_interop) 'web_modules.dart' show WhatsappBroadcastScreen;
 import '../utils/directory_search.dart';
 
 const _serviceLabels = {

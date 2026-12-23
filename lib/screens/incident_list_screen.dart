@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_slidable/flutter_slidable.dart';
 import '../models/incident_models.dart';
+import '../utils/incident_alarm_groups.dart';
+import '../widgets/incident_alarm_summary.dart';
 import '../models/permission_key.dart';
 import '../providers/boiler_digital_twin_provider.dart';
 import '../providers/connectivity_provider.dart';
@@ -52,6 +54,7 @@ class IncidentListScreen extends ConsumerStatefulWidget {
 class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
   final TextEditingController _searchController = TextEditingController();
   final _changingStatus = <int>{};
+  final _expandedAlarms = <int>{};
   bool _isRefreshing = false;
   bool _isGisExporting = false;
   int? _scopeLocationId;
@@ -157,7 +160,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final allRaw = hasScope
         ? allUnscoped.where(_matchesScope).toList()
         : allUnscoped;
-    final currentUserId = ref.watch(currentUserProvider).asData?.value.id;
+    final currentUserId = ref.watch(currentUserProvider.select((user) => user.asData?.value.id));
     final filterState = ref.watch(incidentFilterProvider);
     final perms = ref.watch(permissionStateProvider);
     final canCreate = perms.hasPermission(PermissionKey.incidentCreate);
@@ -797,12 +800,16 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     // В каждой группе сохраняем хронологию журнала. Срочные обращения
     // остаются наверху даже после прочтения чата или локального закрытия.
     final sorted = <IncidentViewModel>[];
+    final priority = <IncidentViewModel>[];
     final unread = <IncidentViewModel>[];
     final other = <IncidentViewModel>[];
     for (final vm in viewModels) {
       final incident = vm.raw;
       if (incident.isGisAppeal && incident.isOverdue) {
         sorted.add(vm);
+      } else if (!incident.isGisAppeal && (isCriticalSignal(incident) ||
+          (incident.isActiveNow && socialSiteIds(incident).isNotEmpty))) {
+        priority.add(vm);
       } else if (!incident.isDoneInJournal && (unreadCounts[incident.id] ?? 0) > 0) {
         unread.add(vm);
       } else {
@@ -810,16 +817,79 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       }
     }
     sorted
+      ..addAll(priority)
       ..addAll(unread)
       ..addAll(other);
 
     final columns = width >= 1540 ? 3 : (width >= 980 ? 2 : 1);
 
+    final filter = ref.read(incidentFilterProvider);
+    final permissions = ref.read(permissionStateProvider);
+    final showGroups = ref.read(currentOrganizationFunctionProvider).hasRso &&
+        permissions.hasPermission(PermissionKey.boilerHouseRead) &&
+        filter.quickFilter == IncidentQuickFilter.active &&
+        // A shorter window can hide a second plausible source.
+        filter.period == IncidentPeriod.allTime &&
+        filter.telemetryFilter == IncidentTelemetryFilter.all &&
+        filter.stoppedHeating == null && filter.stoppedHotWater == null &&
+        _scopeLocationId == null &&
+        filter.searchQuery.trim().isEmpty && !filter.overdueOnly;
+    final groups = showGroups
+        ? groupIncidentAlarms(sorted.map((vm) => vm.raw))
+        : const <int, IncidentAlarmGroup>{};
+    final children = <int, List<IncidentViewModel>>{};
+    if (groups.isNotEmpty) {
+      final byId = {for (final vm in sorted) vm.raw.id: vm};
+      final childIds = <int>{};
+      for (final group in groups.values) {
+        final socialSites = group.possibleSocialSites;
+        children[group.source.id] = [
+          for (final item in group.related)
+            if (mayCollapseAlarm(item, unreadCounts, socialSites: socialSites) && childIds.add(item.id))
+              byId[item.id]!,
+        ];
+      }
+      final visible = [
+        for (final vm in sorted)
+          if (!childIds.contains(vm.raw.id)) ...[
+            vm,
+            if (_expandedAlarms.contains(vm.raw.id)) ...?children[vm.raw.id],
+          ],
+      ];
+      sorted..clear()..addAll(visible);
+    }
+
+    Widget buildEntry(IncidentViewModel vm) {
+      final card = columns == 1
+          ? _buildSlidableItem(vm, unreadCounts)
+          : _buildIncidentCardWidget(vm, unreadCounts, margin: EdgeInsets.zero, showPopupActions: true);
+      final group = groups[vm.raw.id];
+      if (group == null) return card;
+      final id = vm.raw.id;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          IncidentAlarmSummary(
+            group: group,
+            foldable: children[id]!.length,
+            expanded: _expandedAlarms.contains(id),
+            onToggle: () => setState(() {
+              if (!_expandedAlarms.remove(id)) _expandedAlarms.add(id);
+            }),
+            onOpenFirst: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => IncidentDetailScreen(incidentId: group.first.id),
+            )),
+          ),
+          card,
+        ],
+      );
+    }
+
     if (columns == 1) {
       return ListView.builder(
         padding: const EdgeInsets.fromLTRB(0, 4, 0, 32),
         itemCount: sorted.length,
-        itemBuilder: (context, index) => _buildSlidableItem(sorted[index], unreadCounts),
+        itemBuilder: (context, index) => buildEntry(sorted[index]),
       );
     }
 
@@ -839,12 +909,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 if (col > 0) const SizedBox(width: 12),
                 Expanded(
                   child: (rowIdx * columns + col) < sorted.length
-                      ? _buildIncidentCardWidget(
-                          sorted[rowIdx * columns + col],
-                          unreadCounts,
-                          margin: EdgeInsets.zero,
-                          showPopupActions: true,
-                        )
+                      ? buildEntry(sorted[rowIdx * columns + col])
                       : const SizedBox.shrink(),
                 ),
               ],

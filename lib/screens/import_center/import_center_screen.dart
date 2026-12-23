@@ -36,7 +36,7 @@ import '../receipt_diagnostics_screen.dart';
 import '../receipt_reconcile_screen.dart';
 import '../../widgets/missing_house_policy_card.dart';
 import '../../widgets/month_year_picker_dialog.dart';
-import '../address_compare_screen.dart';
+import '../address_compare_screen.dart' if (dart.library.js_interop) '../web_modules.dart' show AddressCompareScreen;
 
 /// Единый центр массовой загрузки данных:
 ///   Шаг 1: Жилой фонд (МКД)
