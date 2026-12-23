@@ -148,7 +148,7 @@ Map<String, dynamic> _mockActivityMonitorPayload() {
 
 void main() {
   testWidgets(
-    'ActivityMonitorScreen displays legal tabs, KPI tiles, badges, and patches in-place on WS recovered_auto without extra HTTP refetch',
+    'ActivityMonitorScreen updates category tiles and badges on WS recovered_auto without extra HTTP refetch',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(1280, 900));
       addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -197,7 +197,7 @@ void main() {
 
       expect(monitorFetchCount, 1);
 
-      // На вкладке «Злостные» видны оба должника и их бейджи
+      // В «Злостных» видны оба должника и их бейджи
       expect(find.text('Магомедов Запир Гамидович'), findsOneWidget);
       expect(find.text('Алиев Али Алиевич'), findsOneWidget);
       expect(find.text('Есть судебное решение'), findsOneWidget);
@@ -215,7 +215,7 @@ void main() {
         findsOneWidget,
       );
 
-      // Тап по KPI «Судебные решения» открывает вкладку «Суд. решение» с одним ЛС #101
+      // В категории судебных решений только ЛС #101.
       await tester.tap(kpiDecision);
       await tester.pumpAndSettle();
 
@@ -223,13 +223,8 @@ void main() {
       expect(find.text('Алиев Али Алиевич'), findsNothing);
       expect(find.text('Иванова Мария Петровна'), findsNothing);
 
-      // Переходим обратно на вкладку «Злостные» и убеждаемся в in-place WS-патче
-      final chronicTab = find.descendant(
-        of: find.byType(TabBar),
-        matching: find.text('Злостные'),
-      );
-      await tester.ensureVisible(chronicTab);
-      await tester.tap(chronicTab);
+      // Возвращаемся в «Злостные» и проверяем обновление через WebSocket.
+      await tester.tap(find.text('Злостные'));
       await tester.pumpAndSettle();
 
       // Публикуем WS-событие: по ЛС #101 пришло авто-взыскание после оплаты

@@ -26,6 +26,29 @@ import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import 'payment_documents_screen.dart';
 
+enum _ActivityCategory {
+  chronic('chronic', 'Злостные', Icons.warning_amber_rounded),
+  irregular('irregular', 'Нерегулярные', Icons.trending_down_rounded),
+  stable('stable', 'Стабильные', Icons.check_circle_rounded),
+  promised('promised', 'Обещали', Icons.handshake_rounded),
+  legalInWork('legal_in_work', 'Досудебка / Суд', Icons.balance_rounded),
+  courtDecision('court_decision', 'Суд. решения', Icons.gavel_rounded);
+
+  const _ActivityCategory(this.id, this.label, this.icon);
+
+  final String id;
+  final String label;
+  final IconData icon;
+
+  Color color(BuildContext context) => switch (this) {
+    chronic || courtDecision => AppTheme.red(context),
+    irregular => AppTheme.orange(context),
+    stable => AppTheme.green(context),
+    promised => AppTheme.accent(context),
+    legalInWork => AppTheme.systemPurple,
+  };
+}
+
 /// Монитор активности жильцов — анализ платёжной дисциплины
 class ActivityMonitorScreen extends ConsumerStatefulWidget {
   const ActivityMonitorScreen({super.key});
@@ -40,7 +63,6 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   late TabController _tabController;
   Map<String, dynamic> _data = {};
   bool _isLoading = true;
-  bool _showShortSummary = false;
   int _request = 0;
   bool _loadingData = false;
   bool _pending = false;
@@ -49,19 +71,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   Timer? _searchDebounce;
   int? _locationId;
 
-  final _tabs = const [
-    Tab(icon: Icon(Icons.warning_amber_rounded, size: 19), text: 'Злостные'),
-    Tab(icon: Icon(Icons.trending_down_rounded, size: 19), text: 'Нерегулярные'),
-    Tab(icon: Icon(Icons.check_circle_rounded, size: 19), text: 'Стабильные'),
-    Tab(icon: Icon(Icons.handshake_rounded, size: 19), text: 'Обещали'),
-    Tab(icon: Icon(Icons.balance_rounded, size: 19), text: 'Досудебка / Суд'),
-    Tab(icon: Icon(Icons.gavel_rounded, size: 19), text: 'Суд. решение'),
-  ];
-
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: _tabs.length, vsync: this);
+    _tabController = TabController(
+      length: _ActivityCategory.values.length,
+      vsync: this,
+    );
     _loadData();
     subscribeRealtime(
       {
@@ -129,8 +145,8 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     return rawId == null ? null : int.tryParse(rawId);
   }
 
-  /// Точечное in-place обновление карточки ЛС, списков вкладок и KPI-счётчиков
-  /// по событию `legal_case` (без перезагрузки HTTP и без сброса скролла/поиска/вкладки).
+  /// Обновление карточки ЛС, списков и счётчиков по событию `legal_case`
+  /// без повторного запроса и сброса прокрутки, поиска или категории.
   void _applyLegalCasePatch(int accountId, Map<String, dynamic> summaryJson) {
     if (!mounted || _data.isEmpty) return;
 
@@ -356,18 +372,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   Future<void> _exportPdf() async {
-    final currentTab = _tabController.index;
-    const tabCategories = [
-      'chronic',
-      'irregular',
-      'stable',
-      'promised',
-      'legal_in_work',
-      'court_decision',
-    ];
-    final cat = (currentTab >= 0 && currentTab < tabCategories.length)
-        ? tabCategories[currentTab]
-        : 'chronic';
+    final cat = _ActivityCategory.values[_tabController.index].id;
     final defaultName =
         'monitor_${cat}_${DateTime.now().millisecondsSinceEpoch}.pdf';
 
@@ -483,22 +488,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
 
   @override
   Widget build(BuildContext context) {
-    final red = AppTheme.red(context);
-    final orange = AppTheme.orange(context);
-    final green = AppTheme.green(context);
-    final accent = AppTheme.accent(context);
-
     final size = MediaQuery.sizeOf(context);
-    final short = size.height < 500;
-    final tabs = TabBar(
-      controller: _tabController,
-      tabs: short
-          ? [for (final tab in _tabs) Tab(text: tab.text)]
-          : _tabs,
-      isScrollable: true,
-      tabAlignment: TabAlignment.start,
-      labelPadding: const EdgeInsets.symmetric(horizontal: 12),
-    );
     return Scaffold(
       appBar: AppBar(
         titleSpacing: size.width < 420 ? 4 : null,
@@ -520,77 +510,73 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
           ),
           const SizedBox(width: 12),
         ],
-        bottom: size.width >= 900
-            ? tabs
-            : PreferredSize(
-                preferredSize: tabs.preferredSize,
-                child: Row(
+      ),
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 720;
+          final short = size.height < 500;
+          final largeText = MediaQuery.textScalerOf(context).scale(15) > 18;
+          final pad = isWide ? 20.0 : 14.0;
+          final ready = !_isLoading && _error == null;
+          final header = Padding(
+            padding: EdgeInsets.fromLTRB(pad, short ? 4 : 10, pad, 4),
+            child: Column(
+              children: [
+                Row(
                   children: [
-                    Expanded(child: tabs),
-                    PopupMenuButton<int>(
-                      tooltip: 'Все категории',
-                      icon: const Icon(Icons.expand_more_rounded),
-                      onSelected: _tabController.animateTo,
-                      itemBuilder: (_) => [
-                        for (var i = 0; i < _tabs.length; i++)
-                          CheckedPopupMenuItem(
-                            value: i,
-                            checked: i == _tabController.index,
-                            child: Text(_tabs[i].text!),
-                          ),
-                      ],
+                    Expanded(
+                      child: IosSearchBar(
+                        controller: _searchController,
+                        height: short ? 38 : 44,
+                        hintText: largeText && size.width < 420
+                            ? 'ФИО, ЛС, адрес'
+                            : 'ФИО, ЛС или адрес',
+                        onChanged: (_) {
+                          setState(() {});
+                          _onSearchChanged();
+                        },
+                        onClear: _loadData,
+                      ),
                     ),
+                    if (ready && _summary['total_accounts'] != null) ...[
+                      const SizedBox(width: 12),
+                      Column(
+                        children: [
+                          Text(
+                            '${_summary['total_accounts']}',
+                            style: const TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Text(
+                            'Всего ЛС',
+                            style: TextStyle(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onSurfaceVariant,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
-              ),
-      ),
-      body: LayoutBuilder(builder: (context, constraints) {
-        final isWide = constraints.maxWidth > 720;
-        final pad = isWide ? 20.0 : 14.0;
-
-        final search = IosSearchBar(
-          controller: _searchController,
-          hintText: 'ФИО, ЛС или адрес',
-          onChanged: (_) {
-            setState(() {});
-            _onSearchChanged();
-          },
-          onClear: _loadData,
-        );
-        final header = Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(pad, short ? 4 : 10, pad, 6),
-              child: short && _error == null && _summary.isNotEmpty
-                  ? Row(
-                      children: [
-                        Expanded(child: search),
-                        TextButton.icon(
-                          icon: Icon(_showShortSummary
-                              ? Icons.expand_less_rounded
-                              : Icons.expand_more_rounded),
-                          label: Text('Всего ${_summary['total_accounts'] ?? 0}'),
-                          onPressed: () => setState(
-                            () => _showShortSummary = !_showShortSummary,
-                          ),
-                        ),
-                      ],
-                    )
-                  : search,
+                if (ready) ...[
+                  SizedBox(height: short ? 6 : 10),
+                  _buildCategoryGrid(short: short),
+                ],
+              ],
             ),
-            if (!_isLoading &&
-                _error == null &&
-                _summary.isNotEmpty &&
-                (!short || _showShortSummary))
-              _buildSummaryBar(context, isWide, pad),
-          ],
-        );
-        final content = _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? IosEmptyState(
+          );
+          final content = _isLoading
+              ? const Center(child: CircularProgressIndicator())
+              : _error != null
+              ? SingleChildScrollView(
+                  child: IosEmptyState(
                     icon: Icons.error_outline_rounded,
-                    iconColor: red,
+                    iconColor: AppTheme.red(context),
                     title: 'Ошибка загрузки',
                     subtitle: _error!,
                     action: FilledButton.icon(
@@ -598,417 +584,176 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                       label: const Text('Повторить'),
                       onPressed: _loadData,
                     ),
-                  )
-                : TabBarView(
-                    controller: _tabController,
-                    children: [
+                  ),
+                )
+              : TabBarView(
+                  controller: _tabController,
+                  children: [
+                    for (final category in _ActivityCategory.values)
                       _buildList(
-                        _getList('chronic'),
-                        red,
-                        Icons.warning_amber_rounded,
+                        _getList(category.id),
+                        category.color(context),
+                        category.icon,
                         isWide,
                         pad,
                       ),
-                      _buildList(
-                        _getList('irregular'),
-                        orange,
-                        Icons.trending_down_rounded,
-                        isWide,
-                        pad,
-                      ),
-                      _buildList(
-                        _getList('stable'),
-                        green,
-                        Icons.check_circle_rounded,
-                        isWide,
-                        pad,
-                      ),
-                      _buildList(
-                        _getList('promised'),
-                        accent,
-                        Icons.handshake_rounded,
-                        isWide,
-                        pad,
-                      ),
-                      _buildList(
-                        _getList('legal_in_work'),
-                        AppTheme.systemPurple,
-                        Icons.balance_rounded,
-                        isWide,
-                        pad,
-                      ),
-                      _buildList(
-                        _getList('court_decision'),
-                        red,
-                        Icons.gavel_rounded,
-                        isWide,
-                        pad,
-                      ),
-                    ],
-                  );
-        return Center(
-          child: IosAdaptiveBody(
-            child: constraints.maxHeight < 500 || !isWide
-                ? NestedScrollView(
-                    headerSliverBuilder: (_, _) => [SliverToBoxAdapter(child: header)],
-                    body: content,
-                  )
-                : Column(children: [header, Expanded(child: content)]),
-          ),
-        );
-      }),
-    );
-  }
-
-  Widget _buildSummaryBar(BuildContext context, bool isWide, double pad) {
-    final cs = Theme.of(context).colorScheme;
-    final green = AppTheme.green(context);
-    final orange = AppTheme.orange(context);
-    final red = AppTheme.red(context);
-    final accent = AppTheme.accent(context);
-    final legalInWorkCount =
-        (_summary['legal_in_work_count'] as num?)?.toInt() ??
-            _getList('legal_in_work').length;
-    final courtDecisionCount =
-        (_summary['court_decision_count'] as num?)?.toInt() ??
-            _getList('court_decision').length;
-    final pretrialSent =
-        (_summary['pretrial_sent_count'] as num?)?.toInt() ?? 0;
-    final pretrialDelivered =
-        (_summary['pretrial_delivered_count'] as num?)?.toInt() ?? 0;
-    final courtFiled = (_summary['court_filed_count'] as num?)?.toInt() ?? 0;
-    final stageBreakdown =
-        (pretrialSent + pretrialDelivered + courtFiled) > 0
-            ? 'Отпр: $pretrialSent · Вруч: $pretrialDelivered · Суд: $courtFiled'
-            : null;
-
-    if (isWide) {
-      return Padding(
-        padding: EdgeInsets.symmetric(horizontal: pad, vertical: 6),
-        child: Column(
-          children: [
-            Row(children: [
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Всего',
-                  '${_summary['total_accounts'] ?? 0}',
-                  cs.onSurface,
-                  Icons.people_rounded,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Стабильные',
-                  '${_summary['stable_count'] ?? 0}',
-                  green,
-                  Icons.check_circle_rounded,
-                  onTap: () => _tabController.animateTo(2),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Нерегулярные',
-                  '${_summary['irregular_count'] ?? 0}',
-                  orange,
-                  Icons.trending_down_rounded,
-                  onTap: () => _tabController.animateTo(1),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Злостные',
-                  '${_summary['chronic_count'] ?? 0}',
-                  red,
-                  Icons.warning_amber_rounded,
-                  onTap: () => _tabController.animateTo(0),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Обещали',
-                  '${_summary['promised_count'] ?? 0}',
-                  accent,
-                  Icons.handshake_rounded,
-                  onTap: () => _tabController.animateTo(3),
-                ),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Досудебка / Суд',
-                  '$legalInWorkCount',
-                  AppTheme.systemPurple,
-                  Icons.balance_rounded,
-                  key: const ValueKey('kpi_legal_in_work'),
-                  subtitle: stageBreakdown,
-                  onTap: () => _tabController.animateTo(4),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _summaryCard(
-                  context,
-                  'Судебные решения',
-                  '$courtDecisionCount',
-                  red,
-                  Icons.gavel_rounded,
-                  key: const ValueKey('kpi_court_decision'),
-                  subtitle: courtDecisionCount > 0
-                      ? 'Активные невзысканные'
-                      : 'Нет активных',
-                  onTap: () => _tabController.animateTo(5),
-                ),
-              ),
-            ]),
-          ],
-        ),
-      );
-    }
-
-    return IosGlassCard(
-      margin: EdgeInsets.symmetric(horizontal: pad, vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      child: Column(
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: [
-              Expanded(child: _summaryItem(
-                'Всего',
-                '${_summary['total_accounts'] ?? 0}',
-                cs.onSurface,
-              )),
-              Expanded(child: _summaryItem(
-                'Стабильные',
-                '${_summary['stable_count'] ?? 0}',
-                green,
-                onTap: () => _tabController.animateTo(2),
-              )),
-              Expanded(child: _summaryItem(
-                'Нерегулярные',
-                '${_summary['irregular_count'] ?? 0}',
-                orange,
-                onTap: () => _tabController.animateTo(1),
-              )),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              Expanded(child: _summaryItem(
-                'Злостные',
-                '${_summary['chronic_count'] ?? 0}',
-                red,
-                onTap: () => _tabController.animateTo(0),
-              )),
-              Expanded(child: _summaryItem(
-                'Обещали',
-                '${_summary['promised_count'] ?? 0}',
-                accent,
-                onTap: () => _tabController.animateTo(3),
-              )),
-            ],
-          ),
-          Divider(height: 14, color: cs.onSurface.withAlpha(20)),
-          Row(
-            children: [
-              Expanded(
-                child: _compactLegalKpiPill(
-                  context,
-                  key: const ValueKey('kpi_legal_in_work'),
-                  icon: Icons.balance_rounded,
-                  label: 'Досудебка / Суд',
-                  value: '$legalInWorkCount',
-                  color: AppTheme.systemPurple,
-                  onTap: () => _tabController.animateTo(4),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _compactLegalKpiPill(
-                  context,
-                  key: const ValueKey('kpi_court_decision'),
-                  icon: Icons.gavel_rounded,
-                  label: 'Суд. решения',
-                  value: '$courtDecisionCount',
-                  color: red,
-                  onTap: () => _tabController.animateTo(5),
-                ),
-              ),
-            ],
-          ),
-        ],
+                  ],
+                );
+          return Center(
+            child: IosAdaptiveBody(
+              child: constraints.maxHeight < 500 || !isWide
+                  ? NestedScrollView(
+                      floatHeaderSlivers: true,
+                      headerSliverBuilder: (_, _) => [
+                        SliverToBoxAdapter(child: header),
+                      ],
+                      body: content,
+                    )
+                  : Column(
+                      children: [
+                        header,
+                        Expanded(child: content),
+                      ],
+                    ),
+            ),
+          );
+        },
       ),
     );
   }
 
-  Widget _compactLegalKpiPill(
-    BuildContext context, {
-    Key? key,
-    required IconData icon,
-    required String label,
-    required String value,
-    required Color color,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      key: key,
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: color.withAlpha(24),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withAlpha(80), width: 0.8),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
+  Widget _buildCategoryGrid({required bool short}) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scaler = MediaQuery.textScalerOf(context);
+        const gap = 8.0;
+        final minWidth = 12 + 8.5 * scaler.scale(12);
+        final columns = constraints.maxWidth >= 3 * minWidth + 2 * gap ? 3 : 2;
+        final textHeight = scaler.scale(17) * 1.15 + scaler.scale(12) * 1.2;
+        return ListenableBuilder(
+          listenable: _tabController,
+          builder: (context, _) => GridView.count(
+            primary: false,
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            crossAxisCount: columns,
+            crossAxisSpacing: gap,
+            mainAxisSpacing: gap,
+            mainAxisExtent: (textHeight + (short ? 10 : 21)).clamp(
+              44.0,
+              double.infinity,
+            ),
+            children: [
+              for (final category in _ActivityCategory.values)
+                _buildCategoryTile(category),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCategoryTile(_ActivityCategory category) {
+    final cs = Theme.of(context).colorScheme;
+    final selected = _tabController.index == category.index;
+    final color = category.color(context);
+    final count =
+        (_summary['${category.id}_count'] as num?)?.toInt() ??
+        _getList(category.id).length;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(
+        color: selected ? color : AppTheme.glassBorder(context),
+        width: selected ? 1.6 : AppTheme.cardBorderWidth,
+      ),
+    );
+    final tile = Semantics(
+      key: ValueKey('kpi_${category.id}'),
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected
+            ? Color.alphaBlend(color.withAlpha(30), cs.surface)
+            : cs.surface,
+        shape: shape,
+        child: InkWell(
+          onTap: () => _tabController.animateTo(category.index),
+          customBorder: shape,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Icon(icon, size: 15, color: color),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      value,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        color: color,
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(category.icon, size: 18, color: color),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '$count',
+                          style: const TextStyle(
+                            fontSize: 17,
+                            height: 1.15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
                       ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    category.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.2,
+                      color: selected
+                          ? cs.onSurface
+                          : cs.onSurface.withAlpha(200),
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                     ),
                   ),
                 ),
               ],
             ),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: color,
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
+
+    if (category == _ActivityCategory.legalInWork) {
+      final sent = _summary['pretrial_sent_count'] ?? 0;
+      final delivered = _summary['pretrial_delivered_count'] ?? 0;
+      final filed = _summary['court_filed_count'] ?? 0;
+      return Tooltip(
+        message: 'Отправлено $sent · Вручено $delivered · В суде $filed',
+        child: tile,
+      );
+    }
+    if (category == _ActivityCategory.courtDecision) {
+      return Tooltip(
+        message: count > 0
+            ? 'Активные невзысканные решения'
+            : 'Нет активных решений',
+        child: tile,
+      );
+    }
+    return tile;
   }
 
-  Widget _summaryCard(
-    BuildContext context,
-    String label,
-    String value,
+  Widget _buildList(
+    List<Map<String, dynamic>> items,
     Color color,
-    IconData icon, {
-    Key? key,
-    String? subtitle,
-    VoidCallback? onTap,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    final tint = color == cs.onSurface ? AppTheme.systemIndigo : color;
-    return IosGlassCard(
-      key: key,
-      onTap: onTap,
-      tintColor: tint,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-      child: Row(children: [
-        IosSquircleIcon(icon: icon, color: tint, size: 34),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
-              ),
-              Text(
-                value,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: color,
-                ),
-              ),
-              if (subtitle != null)
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10,
-                    color: cs.onSurface.withAlpha(125),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ]),
-    );
-  }
-
-  Widget _summaryItem(
-    String label,
-    String value,
-    Color color, {
-    VoidCallback? onTap,
-  }) {
-    final content = Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            value,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: color,
-            ),
-          ),
-        ),
-        const SizedBox(height: 1),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(label, style: TextStyle(fontSize: 11, color: color.withAlpha(200))),
-        ),
-      ],
-    );
-    if (onTap == null) return content;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: content,
-      ),
-    );
-  }
-
-  Widget _buildList(List<Map<String, dynamic>> items, Color color,
-      IconData icon, bool isWide, double pad) {
+    IconData icon,
+    bool isWide,
+    double pad,
+  ) {
     if (items.isEmpty) {
       return SingleChildScrollView(
         primary: true,
@@ -1035,7 +780,10 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
   }
 
   Widget _buildResidentCard(
-      Map<String, dynamic> item, Color color, bool isWide) {
+    Map<String, dynamic> item,
+    Color color,
+    bool isWide,
+  ) {
     final cs = Theme.of(context).colorScheme;
     final green = AppTheme.green(context);
     final orange = AppTheme.orange(context);
@@ -1050,8 +798,8 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     final address = item['address'] ?? '';
     final debt = (item['current_debt'] as num?)?.toDouble() ?? 0;
     final payRatio = (item['pay_ratio'] as num?)?.toDouble() ?? 0;
-    final totalPeriods = item['total_periods'] ?? 0;
-    final paidPeriods = item['paid_periods'] ?? 0;
+    final totalPeriods = (item['total_periods'] as num?)?.toInt() ?? 0;
+    final paidPeriods = (item['paid_periods'] as num?)?.toInt() ?? 0;
     final hasPromise = item['has_active_promise'] == true;
     final neverPaid = item['never_paid'] == true;
     final unpaidStreak = (item['unpaid_streak'] as num?)?.toInt() ?? 0;
@@ -1065,7 +813,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
         (legalCase != null && (legalCase.isInWork || legalCase.isRecovered));
     final debtColor = debt > 0.01 ? red : green;
 
-    final stackAmount = MediaQuery.sizeOf(context).width < 500;
+    final width = MediaQuery.sizeOf(context).width;
+    final stackAmount = width < 500;
+    final progressWidth = switch (width) {
+      < 350 => 38.0,
+      < 500 => 56.0,
+      _ => isWide ? 120.0 : 82.0,
+    };
     final amount = Text(
       debt <= -0.01 ? 'Аванс ${formatRub(-debt)}' : formatRub(debt),
       style: TextStyle(
@@ -1078,12 +832,16 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
     return IosGlassCard(
       onTap: () => _showResidentDetails(item, color),
       padding: EdgeInsets.symmetric(
-          vertical: isWide ? 12 : 10, horizontal: isWide ? 14 : 12),
+        vertical: isWide ? 12 : 10,
+        horizontal: isWide ? 14 : 12,
+      ),
       child: Row(
         children: [
           Container(
             width: 3.5,
-            height: hasVisibleLegalBadge ? (isWide ? 60 : 54) : (isWide ? 46 : 42),
+            height: hasVisibleLegalBadge
+                ? (isWide ? 60 : 54)
+                : (isWide ? 46 : 42),
             decoration: BoxDecoration(
               color: isActiveDecision ? red : color,
               borderRadius: BorderRadius.circular(2),
@@ -1096,6 +854,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
               children: [
                 Text(
                   fio,
+                  maxLines: 2,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: isWide ? 14.5 : 13.5,
@@ -1106,6 +865,7 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                 const SizedBox(height: 2),
                 Text(
                   address,
+                  maxLines: 2,
                   style: TextStyle(
                     fontSize: isWide ? 12 : 11,
                     color: cs.onSurface.withAlpha(140),
@@ -1134,32 +894,36 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                   runSpacing: 3,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    SizedBox(
-                      width: isWide ? 120 : (stackAmount ? 56 : 82),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(4),
-                        child: LinearProgressIndicator(
-                          value: (payRatio / 100).clamp(0.0, 1.0),
-                          backgroundColor: cs.onSurface.withAlpha(22),
-                          color: payRatio >= 70
-                              ? green
-                              : payRatio >= 30
-                                  ? orange
-                                  : red,
-                          minHeight: 5,
+                    if (totalPeriods > 0) ...[
+                      SizedBox(
+                        width: progressWidth,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: (payRatio / 100).clamp(0.0, 1.0),
+                            backgroundColor: cs.onSurface.withAlpha(22),
+                            color: payRatio >= 70
+                                ? green
+                                : payRatio >= 30
+                                ? orange
+                                : red,
+                            minHeight: 5,
+                          ),
                         ),
                       ),
-                    ),
-                    Text(
-                      '$paidPeriods/$totalPeriods',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        color: cs.onSurface.withAlpha(135),
+                      Text(
+                        'С оплатой $paidPeriods из $totalPeriods мес.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: cs.onSurface.withAlpha(175),
+                        ),
                       ),
-                    ),
+                    ],
                     if (neverPaid || unpaidStreak >= 2)
                       Text(
-                        neverPaid ? 'никогда не платил' : 'без опл. $unpaidStreak мес.',
+                        neverPaid
+                            ? 'никогда не платил'
+                            : 'без опл. $unpaidStreak мес.',
                         style: TextStyle(
                           fontSize: 10.5,
                           fontWeight: FontWeight.w600,
@@ -1174,29 +938,23 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
             ),
           ),
           if (!stackAmount) ...[const SizedBox(width: 8), amount],
+          const SizedBox(width: 8),
           if (canReadLegal && accountId != null) ...[
-            const SizedBox(width: 2),
-            IconButton(
+            IosCircleIconButton(
               key: ValueKey('legal_case_btn_$accountId'),
-              tooltip: 'Судебно-претензионная работа',
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              icon: Icon(
-                Icons.gavel_rounded,
-                size: 18,
-                color: isActiveDecision
-                    ? red
-                    : (legalCase?.isInWork ?? false)
-                        ? AppTheme.systemPurple
-                        : cs.onSurface.withAlpha(135),
-              ),
+              tooltip: 'Открыть карточку взыскания',
+              icon: Icons.gavel_rounded,
+              iconColor: accent,
+              size: 44,
               onPressed: () => _openLegalCaseSheet(item),
             ),
+            const SizedBox(width: 14),
           ],
-          const SizedBox(width: 2),
-          Icon(Icons.chevron_right_rounded,
-              size: 18, color: cs.onSurface.withAlpha(90)),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: cs.onSurface.withAlpha(90),
+          ),
         ],
       ),
     );
@@ -1368,13 +1126,13 @@ class _ActivityMonitorScreenState extends ConsumerState<ActivityMonitorScreen>
                           child: Column(children: [
                             _detailRow(
                               ctx,
-                              'Оплачено периодов',
+                              'Месяцы с оплатой',
                               '${item['paid_periods']} из ${item['total_periods']}',
                               icon: Icons.calendar_today_rounded,
                             ),
                             _detailRow(
                               ctx,
-                              'Процент оплаты',
+                              'Доля месяцев с оплатой',
                               '${item['pay_ratio']}%',
                               icon: Icons.pie_chart_rounded,
                             ),

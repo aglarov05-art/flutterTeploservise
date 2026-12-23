@@ -1922,6 +1922,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         final repo = ref.read(syncRepositoryProvider);
         final service = ref.read(locationServiceProvider);
         final outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () async {
@@ -2111,6 +2112,7 @@ class MapScreenState extends ConsumerState<MapScreen>
         final repo = ref.read(syncRepositoryProvider);
         final service = ref.read(boilerHouseServiceProvider);
         final outcome = await offlineAwareWrite(
+          preferQueue: true,
           isOffline: ref.read(isOfflineProvider),
           canEditOffline: ref.read(canEditOfflineProvider),
           online: () async {

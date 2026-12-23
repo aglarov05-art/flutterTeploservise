@@ -135,7 +135,13 @@ Future<void> _open(
             'summary': {'total_accounts': 1, 'irregular_count': 1},
             'categories': {
               'irregular': [
-                {..._doc, 'current_debt': -12345678.91},
+                {
+                  ..._doc,
+                  'current_debt': -12345678.91,
+                  'total_periods': 5,
+                  'paid_periods': 2,
+                  'pay_ratio': 40.0,
+                },
               ],
             },
           },
@@ -622,24 +628,60 @@ void main() {
     expect(find.text('Опл. 04.12.2026').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('Нерегулярные — переход с пустой вкладки и доступ к списку', (
+  testWidgets('Монитор — выбор в единой сетке и доступ к списку при повороте', (
     tester,
   ) async {
     await _open(tester, const ActivityMonitorScreen(), _short);
-    await tester.tap(find.widgetWithText(Tab, 'Нерегулярные'));
+    expect(find.text('Нет записей'), findsOneWidget);
+    expect(find.byType(TabBar), findsNothing);
+    expect(find.byTooltip('Все категории'), findsNothing);
+    final tiles = [
+      for (final id in [
+        'chronic',
+        'irregular',
+        'stable',
+        'promised',
+        'legal_in_work',
+        'court_decision',
+      ])
+        find.byKey(ValueKey('kpi_$id')),
+    ];
+    void checkGrid(int columns) {
+      final rects = tiles.map(tester.getRect).toList();
+      expect(rects.map((r) => r.left).toSet().length, columns);
+      expect(rects.map((r) => r.top).toSet().length, 6 ~/ columns);
+      for (final rect in rects) {
+        expect(rect.width, closeTo(rects.first.width, 0.1));
+        expect(rect.height, rects.first.height);
+        expect(rect.height, greaterThanOrEqualTo(44));
+      }
+      _complete(tester, 'Нерегулярные');
+    }
+
+    checkGrid(3);
+    await tester.tap(find.text('Нерегулярные'));
     await tester.pumpAndSettle();
     expect(find.text(_name).hitTestable(), findsOneWidget);
-    await tester.tap(find.text('Всего 1'));
-    await tester.pumpAndSettle();
-    await tester.drag(find.text('Всего'), const Offset(0, -235));
+    await tester.drag(find.text('Нерегулярные'), const Offset(0, -235));
     await tester.pumpAndSettle();
     expect(find.text(_name).hitTestable(), findsOneWidget);
     tester.view.physicalSize = _small;
     await tester.pumpAndSettle();
     _complete(tester, 'Монитор активности');
-    await tester.tap(find.byTooltip('Все категории'));
+    await tester.ensureVisible(tiles.first);
     await tester.pumpAndSettle();
-    expect(find.byType(CheckedPopupMenuItem<int>), findsNWidgets(6));
+    checkGrid(2);
+    for (final tile in tiles) {
+      expect(tile.hitTestable(), findsOneWidget);
+    }
+    _complete(tester, 'С оплатой 2 из 5 мес.');
+    expect(find.text('2/5'), findsNothing);
+    expect(
+      tester
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      0.4,
+    );
     expect(tester.takeException(), isNull);
   });
 

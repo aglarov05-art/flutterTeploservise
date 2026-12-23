@@ -19,6 +19,7 @@ import 'package:teploservice_flutter/services/full_dump_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/legal_case_sheet.dart';
 import 'package:teploservice_flutter/widgets/websocket_diagnostics_sheet.dart';
 
 import 'offline/fake_adapter.dart';
@@ -125,6 +126,62 @@ void main() {
     expect(t.takeException(), isNull);
   }
 
+  testWidgets('Монитор — свайп, поиск, экспорт и открытие взыскания без дела', (
+    t,
+  ) async {
+    api.on(
+      'GET',
+      '/api/v1/activity-monitor/',
+      (_) => const FakeReply(200, {
+        'summary': {'total_accounts': 1, 'irregular_count': 1},
+        'categories': {
+          'irregular': [
+            {
+              'account_id': 7,
+              'fio': 'Абонент 7',
+              'current_debt': 1200,
+              'total_periods': 5,
+              'paid_periods': 2,
+              'pay_ratio': 40,
+            },
+          ],
+        },
+      }),
+    );
+    api.on(
+      'GET',
+      '/api/v1/activity-monitor/export/pdf',
+      (_) => const FakeReply(204),
+    );
+    api.on(
+      'GET',
+      '/api/v1/legal-cases/account/7',
+      (_) => const FakeReply(200, {'account_id': 7, 'stage': 'none'}),
+    );
+    await open(t, const Size(390, 844), const ActivityMonitorScreen());
+    await t.drag(find.text('Нет записей'), const Offset(-320, 0));
+    await _settle(t);
+    expect(
+      t.widget<Semantics>(_key('kpi_irregular')).properties.selected,
+      isTrue,
+    );
+    await t.enterText(find.byType(TextField), 'Абонент');
+    await t.pump(const Duration(milliseconds: 450));
+    await _settle(t);
+    expect(find.text('С оплатой 2 из 5 мес.'), findsOneWidget);
+    expect(find.text('Есть судебное решение'), findsNothing);
+    await _press(t, find.byTooltip('Экспорт PDF'));
+    expect(api.requests.last.path, '/activity-monitor/export/pdf');
+    expect(api.requests.last.queryParameters, {
+      'category': 'irregular',
+      'search': 'Абонент',
+    });
+    await _press(t, _key('legal_case_btn_7'));
+    expect(t.widget<LegalCaseSheet>(find.byType(LegalCaseSheet)).accountId, 7);
+    expect(find.text('Текущая задолженность'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
   for (final width in [320.0, 360.0]) {
     testWidgets(
       'Монитор: крупные показатели, аванс, обещание, суд и просрочка при $width',
@@ -169,7 +226,7 @@ void main() {
         );
         await open(t, Size(width, 568), const ActivityMonitorScreen());
         for (final s in [
-          'Всего',
+          'Всего ЛС',
           'Стабильные',
           'Нерегулярные',
           'Злостные',
@@ -184,7 +241,8 @@ void main() {
           '123456',
           '112233',
         ]) {
-          final label = find.text(s).first;
+          final label = find.text(s);
+          expect(label, findsOneWidget);
           _readable(t, label);
           final p = t.renderObject<RenderParagraph>(label);
           expect(p.size.height, lessThan(30), reason: s);
@@ -193,14 +251,21 @@ void main() {
         await t.pumpAndSettle();
         for (final s in [
           'Аванс 123 456 789,91 ₽',
-          '104/240',
+          'С оплатой 104 из 240 мес.',
           'без опл. 136 мес.',
         ]) {
           _readable(t, find.text(s));
         }
         expect(find.byIcon(Icons.handshake_rounded), findsWidgets);
-        expect(_key('legal_case_btn_1').hitTestable(), findsOneWidget);
-        await _press(t, find.text('Аванс 123 456 789,91 ₽'));
+        final action = _key('legal_case_btn_1');
+        final chevron = find.byIcon(Icons.chevron_right_rounded);
+        expect(action.hitTestable(), findsOneWidget);
+        expect(t.getSize(action).shortestSide, greaterThanOrEqualTo(44));
+        expect(
+          t.getRect(chevron).left - t.getRect(action).right,
+          greaterThanOrEqualTo(12),
+        );
+        await _press(t, chevron);
         expect(find.text('−123 456 789,91 ₽'), findsOneWidget);
         for (final s in ['Тестовое обещание', 'Обещание', 'Документы']) {
           await t.ensureVisible(find.text(s).last);

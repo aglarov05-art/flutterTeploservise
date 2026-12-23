@@ -5,17 +5,22 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
+import 'package:teploservice_flutter/models/incident_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/providers/incident_providers.dart';
+import 'package:teploservice_flutter/repositories/sync_repository.dart';
+import 'package:teploservice_flutter/screens/incident_list_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/incident_service.dart';
 import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
@@ -26,23 +31,26 @@ import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/utils/constants.dart';
 
+import 'peer_device_database.dart';
+
 class _LoopbackBinding extends LiveTestWidgetsFlutterBinding {
   @override
   bool get overrideHttpClient => false;
 }
 
-class _Reader extends DeviceIdService {
-  _Reader(super.storage);
+class _Device extends DeviceIdService {
+  _Device(super.storage, this.id);
+  final String id;
 
   @override
-  Future<String> getDeviceId() async => 'reader';
+  Future<String> getDeviceId() async => id;
 
   @override
-  Future<DeviceInfoData> getDeviceInfo() async => const DeviceInfoData(
-    deviceType: 'Desktop',
-    deviceOs: 'Flutter',
+  Future<DeviceInfoData> getDeviceInfo() async => DeviceInfoData(
+    deviceType: id == 'reader' ? 'Phone' : 'Desktop',
+    deviceOs: id == 'reader' ? 'iOS' : 'Windows',
     deviceModel: 'Test',
-    deviceModelId: 'reader',
+    deviceModelId: id,
   );
 }
 
@@ -61,7 +69,7 @@ class _Rights extends PermissionStateNotifier {
 
 void main() {
   final binding = _LoopbackBinding();
-  testWidgets('Импорт ГИС не задерживает следующий инцидент загрузкой архива ПД', (tester) async {
+  testWidgets('Возобновление и импорт ГИС обновляют активные инциденты УК во втором сеансе', (tester) async {
     final env = Platform.environment;
     final port = int.parse(env['TEPLO_TEST_PORT']!);
     final boiler = int.parse(env['TEPLO_TEST_BOILER']!);
@@ -69,7 +77,10 @@ void main() {
     AppConstants.wsBaseUrl = 'ws://127.0.0.1:$port/api/v1/sync/ws';
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({AppConstants.accessTokenKey: env['TEPLO_TEST_READER']!});
-    await TenantService.setOrganization(int.parse(env['TEPLO_TEST_ORG']!));
+    await TenantService.setOrganization(
+      int.parse(env['TEPLO_TEST_ORG']!),
+      organizationFunction: OrganizationFunction.uk,
+    );
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('dev.fluttercommunity.plus/connectivity_status'),
       (_) async => null,
@@ -88,7 +99,9 @@ void main() {
     final reader = client('reader');
     final writer = client('writer');
     final storage = SecureStorageService();
-    final device = _Reader(storage);
+    final device = _Device(storage, 'reader');
+    final writerDb = PeerDeviceDatabase();
+    final incidents = IncidentService(writer, SyncRepository(writerDb), _Device(storage, 'writer'));
     final transport = RealtimeTransport(() => TenantService.currentOrganizationId);
     final service = RealtimeService(storage, device, transport: transport);
     reader.httpClientAdapter = RealtimeAdapter(reader.httpClientAdapter, transport);
@@ -137,28 +150,24 @@ void main() {
       await reader.get('/payment-documents/', queryParameters: {'account_id': account});
       expect(await cache.getRecord('payment_document', doc), isNotNull);
       final downloads = <String>[];
+      final archiveStarted = Completer<void>();
+      final releaseArchive = Completer<void>();
+      var holdNextArchive = false;
       reader.interceptors.add(
         InterceptorsWrapper(
-          onRequest: (options, handler) {
+          onRequest: (options, handler) async {
             final query = options.uri.queryParameters;
-            if ((OfflineCacheInterceptor.normalizePath(options) == '/payment-documents' &&
-                    query['account_id'] != account) ||
-                query['section'] == 'payment_documents') {
+            final archive = OfflineCacheInterceptor.normalizePath(options) == '/payment-documents' &&
+                query['account_id'] != account;
+            if (archive && holdNextArchive) {
+              holdNextArchive = false;
+              archiveStarted.complete();
+              await releaseArchive.future;
+            } else if (archive || query['section'] == 'payment_documents') {
               downloads.add(options.path);
             }
             handler.next(options);
           },
-        ),
-      );
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: Consumer(
-            builder: (_, ref, _) {
-              final rows = ref.watch(allIncidentsProvider).asData?.value;
-              return Text(rows?.map((row) => row.title).join('\n') ?? '', textDirection: TextDirection.ltr);
-            },
-          ),
         ),
       );
       Future<void> waitFor(int count, String expectedTitle) async {
@@ -172,6 +181,85 @@ void main() {
         }
       }
 
+      // Use the journal itself. A row in Drift alone does not establish that
+      // the active segment in a management-only organization displays it.
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      Future<void> openJournal() => tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: IncidentListScreen()),
+        ),
+      );
+      final closedId = int.parse(env['TEPLO_TEST_CLOSED']!);
+      final card = find.byKey(ValueKey('incident_card_$closedId'));
+      await openJournal();
+      await waitFor(0, 'Заверш. 1');
+      expect(container.read(incidentFilterProvider).quickFilter, IncidentQuickFilter.active);
+      expect(container.read(currentOrganizationFunctionProvider), OrganizationFunction.uk);
+      expect(card, findsNothing);
+      final original = container.read(allIncidentsProvider).requireValue.single;
+      expect(original.id, closedId);
+      expect(original.isClosedInApp, isTrue);
+      expect(original.boilerHouseId, isNull);
+      expect(original.gisAppealStatus, 'В работе');
+
+      for (final reconnect in [false, true]) {
+        final before = incidentChanges;
+        if (reconnect) {
+          service.disconnect();
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+        final previous = await incidents.getIncident(closedId);
+        Future<void>? financialRefresh;
+        late final IncidentResponse resumed;
+        try {
+          if (!reconnect) {
+            await cache.markWarmed('payment_documents');
+            holdNextArchive = true;
+            financialRefresh = sync.applyCommittedScopes({'payment_document'}, recovery: false);
+            await archiveStarted.future.timeout(const Duration(seconds: 5));
+          }
+          resumed = await incidents.resumeIncident(closedId, ifUnmodifiedSince: previous.updatedAt);
+          expect(resumed.status, IncidentStatus.open);
+          if (reconnect) {
+            await openJournal();
+            expect(card, findsNothing);
+            await service.nudgedReconnect(reason: 'short_mobile_resume');
+          } else {
+            // The active card must render while the payment request is still
+            // blocked. A combined journal page can finish later.
+            await waitFor(before, 'Активные 1');
+            expect(card, findsOneWidget);
+          }
+        } finally {
+          if (!releaseArchive.isCompleted) releaseArchive.complete();
+          await financialRefresh;
+        }
+        await waitFor(before + 1, 'Активные 1');
+        expect(card, findsOneWidget);
+        final active = container.read(filteredIncidentsProvider).requireValue.single;
+        expect(active.id, closedId);
+        expect(active.status, IncidentStatus.open);
+        expect(active.resolvedAt, isNull);
+
+        final beforeClose = incidentChanges;
+        await incidents.updateIncident(
+          closedId,
+          IncidentUpdate(
+            id: closedId,
+            status: IncidentStatus.resolved,
+            resolvedAt: DateTime.now().toUtc().toIso8601String(),
+          ),
+          ifUnmodifiedSince: resumed.updatedAt,
+        );
+        await waitFor(beforeClose + 1, 'Заверш. 1');
+        expect(card, findsNothing);
+      }
+
+      final beforeImport = incidentChanges;
       final imported = await writer.post(
         '/gis/import/appeals',
         queryParameters: {'boiler_house_id': boiler},
@@ -179,8 +267,9 @@ void main() {
       );
       expect(imported.data['created'], 1);
       expect(imported.data['accounts_enriched'], 1);
-      await waitFor(1, 'Проверка отопления');
+      await waitFor(beforeImport + 1, 'Проверка отопления');
       expect((await cache.getRecord('account', account))?['email'], 'qa@example.org');
+      final beforeCreate = incidentChanges;
       final created = await writer.post(
         '/incidents/',
         data: {'boiler_house_id': boiler, 'title': 'Следующий инцидент'},
@@ -189,8 +278,8 @@ void main() {
       for (final title in ['Первая правка', 'Вторая правка']) {
         await writer.put('/incidents/$id', data: {'title': title});
       }
-      await waitFor(2, 'Вторая правка');
-      final rows = container.read(allIncidentsProvider).requireValue;
+      await waitFor(beforeCreate + 1, 'Вторая правка');
+      final rows = container.read(filteredIncidentsProvider).requireValue;
       expect(rows, hasLength(2));
       expect(rows.singleWhere((row) => row.id == id).title, 'Вторая правка');
       // The reader must recover edits made while its socket is gone, without
@@ -203,7 +292,7 @@ void main() {
       await waitFor(beforeReconnect + 1, 'Во время разрыва');
       await service.nudgedReconnect(reason: 'short_mobile_resume');
       expect(service.isConnected, isTrue);
-      expect(container.read(allIncidentsProvider).requireValue, hasLength(2));
+      expect(container.read(filteredIncidentsProvider).requireValue, hasLength(2));
       expect(downloads, isEmpty);
       expect(await cache.getRecord('payment_document', doc), isNotNull);
     } finally {
@@ -212,6 +301,7 @@ void main() {
       container.dispose();
       reader.close();
       writer.close();
+      await writerDb.close();
       await db.close();
     }
   });

@@ -397,13 +397,26 @@ void main() {
                 );
               }
             }
+            if (screen is ActivityMonitorScreen && !complete) {
+              // Пустой кэш не означает, что во всех категориях ноль ЛС.
+              expect(find.text('Злостные'), findsNothing);
+              expect(
+                find.textContaining('Завершите синхронизацию'),
+                findsOneWidget,
+              );
+              await tester.tap(find.text('Повторить'));
+              await tester.pumpAndSettle();
+              verify('Повторить');
+              expect(find.text('Ошибка загрузки'), findsOneWidget);
+              expect(find.text('Повторить').hitTestable(), findsOneWidget);
+            }
             final labels = switch (screen) {
-              ActivityMonitorScreen() => [
+              ActivityMonitorScreen() when complete => [
                 'Нерегулярные',
                 'Стабильные',
                 'Обещали',
                 'Досудебка / Суд',
-                'Суд. решение',
+                'Суд. решения',
                 'Злостные',
               ],
               WhatsappBroadcastScreen() => [
@@ -430,8 +443,24 @@ void main() {
               }
               verify(label);
               if (screen is ActivityMonitorScreen) {
-                final tabs = tester.widget<TabBar>(find.byType(TabBar));
-                expect((tabs.tabs[tabs.controller!.index] as Tab).text, label);
+                expect(find.text(label), findsOneWidget);
+                expect(
+                  find.ancestor(
+                    of: find.text(label),
+                    matching: find.byWidgetPredicate(
+                      (widget) =>
+                          widget is Semantics &&
+                          widget.properties.button == true &&
+                          widget.properties.selected == true,
+                    ),
+                  ),
+                  findsOneWidget,
+                  reason: 'Не выбрана категория $label',
+                );
+                expect(
+                  find.text('Петров'),
+                  label == 'Стабильные' ? findsOneWidget : findsNothing,
+                );
               }
               if (screen is WhatsappBroadcastScreen) {
                 if (width < 520) {
