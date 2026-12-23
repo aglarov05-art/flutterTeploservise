@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/import_policy_models.dart';
 import '../repositories/offline_bulk_accounts.dart';
+import '../utils/import_registry_name.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
@@ -505,6 +506,7 @@ class AccountsBulkService {
   /// квартир создалось бы сто счетов. Сервер разбирает файл заново.
   Future<BulkResult> importFile({
     required String filePath,
+    String? registryName,
     int? defaultLocationId,
     required String numberTemplate,
     String? jkuTemplate,
@@ -518,6 +520,7 @@ class AccountsBulkService {
   }) =>
       importUploadFile(
         file: UploadFile.fromPath(filePath),
+        registryName: registryName,
         defaultLocationId: defaultLocationId,
         numberTemplate: numberTemplate,
         jkuTemplate: jkuTemplate,
@@ -532,6 +535,7 @@ class AccountsBulkService {
 
   Future<Map<String, dynamic>> importUploadFileRaw({
     required UploadFile file,
+    String? registryName,
     int? defaultLocationId,
     int? forceLocationId,
     required String numberTemplate,
@@ -553,6 +557,7 @@ class AccountsBulkService {
     final formMap = <String, dynamic>{
       // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply).
       'file': await file.toMultipartFile(),
+      'registry_name': ?importRegistryName(registryName),
     };
     if (updatePolicy != null) {
       formMap['update_policy'] = updatePolicy.toJsonString();
@@ -607,6 +612,7 @@ class AccountsBulkService {
 
   Future<BulkResult> importUploadFile({
     required UploadFile file,
+    String? registryName,
     int? defaultLocationId,
     int? forceLocationId,
     required String numberTemplate,
@@ -626,6 +632,7 @@ class AccountsBulkService {
   }) async {
     final raw = await importUploadFileRaw(
       file: file,
+      registryName: registryName,
       defaultLocationId: defaultLocationId,
       forceLocationId: forceLocationId,
       numberTemplate: numberTemplate,
@@ -684,6 +691,7 @@ class AccountsBulkService {
   /// Создание счетов по уже разобранным строкам.
   Future<BulkResult> importRows({
     required List<Map<String, dynamic>> rows,
+    String? registryName,
     int? defaultLocationId,
     required String numberTemplate,
     String? jkuTemplate,
@@ -696,6 +704,7 @@ class AccountsBulkService {
       '/accounts/import-apartments/multi',
       data: {
         'apartments': rows,
+        'registry_name': ?importRegistryName(registryName),
         'default_location_id': ?defaultLocationId,
         'number_template': numberTemplate,
         if (jkuTemplate != null && jkuTemplate.isNotEmpty)

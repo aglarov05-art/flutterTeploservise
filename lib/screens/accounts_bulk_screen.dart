@@ -21,6 +21,7 @@ import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/registry_name_field.dart';
 
 /// Откуда брать номера квартир.
 enum _Source { range, list, file }
@@ -58,6 +59,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   // Заполнен по умолчанию: без идентификатора ЖКУ счёт не попадёт
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
   final _jkuTemplate = TextEditingController();
+  final _registryName = TextEditingController();
   final _area = TextEditingController();
   /// Подъезд на всю партию — колонка C листа «Жилые помещения» шаблона
   /// МКД. Колонка «Подъезд» в файле важнее этого значения.
@@ -149,7 +151,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
   @override
   void dispose() {
     for (final c in [_from, _to, _list, _numberTemplate, _jkuTemplate, _area,
-      _entrance, _paymentShare]) {
+      _entrance, _paymentShare, _registryName]) {
       c.dispose();
     }
     super.dispose();
@@ -274,6 +276,7 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
       if (_source == _Source.file) {
         data = await ref.read(accountsBulkServiceProvider).importUploadFileRaw(
               file: _selectedFile!,
+              registryName: _registryName.text,
               forceLocationId: widget.locationId,
               numberTemplate: _numberTemplate.text.trim(),
               jkuTemplate: _jkuTemplate.text.trim().isNotEmpty
@@ -669,6 +672,17 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
           'автоматически.',
           style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(140)),
         ),
+        if (_selectedFile != null) ...[
+          const SizedBox(height: 12),
+          RegistryNameField(
+            controller: _registryName,
+            fileName: _selectedFile!.name,
+            enabled: !_busy,
+            onChanged: () {
+              if (_result != null) setState(() => _result = null);
+            },
+          ),
+        ],
         if (missingKey) ...[
           const SizedBox(height: 10),
           Container(
@@ -764,6 +778,8 @@ class _AccountsBulkScreenState extends ConsumerState<AccountsBulkScreen>
       // Замечания прошлого файла к новому отношения не имеют.
       _fileWarnings = const [];
       _fileName = upload.name;
+      _selectedFile = null;
+      _registryName.clear();
     });
     try {
       final form = FormData.fromMap({

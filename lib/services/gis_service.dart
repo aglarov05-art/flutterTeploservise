@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/import_policy_models.dart';
+import '../utils/import_registry_name.dart';
 import '../utils/safe_filename.dart';
 import '../utils/upload_file.dart';
 
@@ -542,12 +543,14 @@ class GisService {
   /// листы, замечания) и показывается экраном построчно.
   Future<Map<String, dynamic>> importPortalBundle(
     List<String> filePaths, {
+    String? registryName,
     bool fillEmptyOnly = true,
     bool reconcile = true,
     bool reconcileOnly = false,
   }) =>
       importPortalBundleFiles(
         filePaths.map(UploadFile.fromPath).toList(),
+        registryName: registryName,
         fillEmptyOnly: fillEmptyOnly,
         reconcile: reconcile,
         reconcileOnly: reconcileOnly,
@@ -555,6 +558,7 @@ class GisService {
 
   Future<Map<String, dynamic>> importPortalBundleFiles(
     List<UploadFile> files, {
+    String? registryName,
     bool fillEmptyOnly = true,
     bool reconcile = true,
     bool reconcileOnly = false,
@@ -565,7 +569,9 @@ class GisService {
     bool dryRun = false,
     int? previewLimit,
   }) async {
-    final form = FormData();
+    final form = FormData.fromMap({
+      if (!reconcileOnly) 'registry_name': ?importRegistryName(registryName),
+    });
     for (final file in files) {
       // Пересоздаём MultipartFile на каждый вызов (Dry-Run -> Apply безопасно на Web/IO).
       form.files.add(MapEntry('files', await file.toMultipartFile()));
@@ -647,6 +653,7 @@ class GisService {
   Future<GisImportResult> import(
     String kind,
     String filePath, {
+    String? registryName,
     bool fillEmptyOnly = false,
     int? boilerHouseId,
     ImportUpdatePolicy? updatePolicy,
@@ -657,6 +664,7 @@ class GisService {
       importUpload(
         kind,
         UploadFile.fromPath(filePath),
+        registryName: registryName,
         fillEmptyOnly: fillEmptyOnly,
         boilerHouseId: boilerHouseId,
         updatePolicy: updatePolicy,
@@ -668,6 +676,7 @@ class GisService {
   Future<Map<String, dynamic>> importUploadRaw(
     String kind,
     UploadFile file, {
+    String? registryName,
     bool fillEmptyOnly = false,
     int? boilerHouseId,
     ImportUpdatePolicy? updatePolicy,
@@ -695,6 +704,8 @@ class GisService {
 
     final formMap = <String, dynamic>{
       'file': await file.toMultipartFile(),
+      if (kind == 'mkd' || kind == 'ls')
+        'registry_name': ?importRegistryName(registryName),
     };
     if (updatePolicy != null) {
       formMap['update_policy'] = updatePolicy.toJsonString();
@@ -741,6 +752,7 @@ class GisService {
   Future<GisImportResult> importUpload(
     String kind,
     UploadFile file, {
+    String? registryName,
     bool fillEmptyOnly = false,
     int? boilerHouseId,
     ImportUpdatePolicy? updatePolicy,
@@ -751,6 +763,7 @@ class GisService {
     final raw = await importUploadRaw(
       kind,
       file,
+      registryName: registryName,
       fillEmptyOnly: fillEmptyOnly,
       boilerHouseId: boilerHouseId,
       updatePolicy: updatePolicy,

@@ -23,6 +23,7 @@ import '../utils/offline_write.dart';
 import '../widgets/copyable_reasons.dart';
 import '../widgets/field_update_policy_card.dart';
 import '../widgets/ios_ui.dart';
+import '../widgets/registry_name_field.dart';
 import 'import_center/import_center_screen.dart';
 
 /// Откуда брать помещения.
@@ -64,6 +65,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   // Заполнен по умолчанию: без идентификатора ЖКУ счёт не попадёт
   // в выгрузку ГИС — портал сопоставляет записи именно по нему.
   final _jkuTemplate = TextEditingController();
+  final _registryName = TextEditingController();
   final _search = TextEditingController();
   Timer? _searchTimer;
   String _query = '';
@@ -163,7 +165,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   void dispose() {
     _highlightClearTimer?.cancel();
     _searchTimer?.cancel();
-    for (final c in [_numberTemplate, _jkuTemplate, _search]) {
+    for (final c in [_numberTemplate, _jkuTemplate, _registryName, _search]) {
       c.dispose();
     }
     super.dispose();
@@ -386,6 +388,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       if (!mounted || _session != TenantService.sessionGeneration) return;
       setState(() {
         _parsed = parsed;
+        _registryName.clear();
         _fileName = upload.name;
         _selectedFile = snapshot;
         // Файл без колонки адреса относится к одному дому — его
@@ -397,6 +400,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         setState(() {
           _error = _errorText(e);
           _parsed = null;
+          _registryName.clear();
           _fileName = null;
           _selectedFile = null;
         });
@@ -623,6 +627,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     _mode, _selected.join(','), _clearForce, _clearOrphans, _selectedFile,
     _defaultLocationId, _replaceExisting, _premisesType, _accountType,
     _numberTemplate.text, _jkuTemplate.text, _updatePolicy.toJsonString(),
+    _registryName.text.trim(),
   );
 
   bool _isPreviewCurrent(int revision, Record snapshot) {
@@ -676,6 +681,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             Text(isFile
                 ? 'ЛС в домах из файла «${_fileName ?? ''}»'
                 : 'ЛС в выбранных домах · $_selectedCount'),
+            if (isFile && _registryName.text.trim().isNotEmpty)
+              Text('Реестр «${_registryName.text.trim()}»'),
             if (before != null && after != null) _accountChange(before, after),
             Text('Создать ${preview.wouldCreate} · Обновить ${preview.updated}'),
             if (preview.unchanged > 0) Text('Без изменений ${preview.unchanged}'),
@@ -723,6 +730,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       final result = _mode == _Mode.fromFile
           ? await service.importUploadFile(
               file: _selectedFile!,
+              registryName: _registryName.text,
               defaultLocationId: _defaultLocationId,
               numberTemplate: _numberTemplate.text.trim(),
               jkuTemplate: jku.isEmpty ? null : jku,
@@ -1382,6 +1390,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           ],
         ),
         if (parsed != null) ...[
+          const SizedBox(height: 12),
+          RegistryNameField(
+            controller: _registryName,
+            fileName: _selectedFile!.name,
+            enabled: !_busy,
+            onChanged: () {
+              if (_result != null) setState(() => _result = null);
+            },
+          ),
           const SizedBox(height: 12),
           _buildParsedSummary(parsed),
         ],

@@ -228,6 +228,61 @@ void main() {
   });
 
   group('AccountsBulkService & DataImportService bytes/UploadFile', () {
+    test('Имя реестра идёт в форму файла или в корень JSON только при заполнении', () async {
+      final adapter = _MockDioAdapter();
+      final service = AccountsBulkService(createDio(adapter));
+      final file = UploadFile(name: 'ЛС.xlsx', bytes: Uint8List(4));
+      const rows = [{'apartment': '17'}];
+      for (final name in [null, '   ', '  Отдел продаж  ']) {
+        await service.importUploadFile(
+          file: file,
+          registryName: name,
+          numberTemplate: '{apt}',
+          premisesType: 'Жилое помещение',
+          accountType: 'ЛС УО',
+        );
+        final upload = adapter.lastRequest!;
+        expect(upload.path, '/accounts/import-apartments/file');
+        expect(upload.queryParameters, isNot(contains('registry_name')));
+        final fields = Map.fromEntries((upload.data as FormData).fields);
+        await service.importRows(
+          rows: rows,
+          registryName: name,
+          numberTemplate: '{apt}',
+          premisesType: 'Жилое помещение',
+          accountType: 'ЛС УО',
+        );
+        expect(adapter.lastRequest!.path, '/accounts/import-apartments/multi');
+        final body = adapter.lastRequest!.data as Map;
+        expect(body['apartments'], rows);
+        for (final payload in [fields, body]) {
+          if (name == null || name.trim().isEmpty) {
+            expect(payload, isNot(contains('registry_name')));
+          } else {
+            expect(payload['registry_name'], 'Отдел продаж');
+          }
+        }
+      }
+    });
+
+    test('Слишком длинное или многострочное имя реестра не отправляется', () async {
+      final adapter = _MockDioAdapter();
+      final service = AccountsBulkService(createDio(adapter));
+      for (final name in ['Продажи\n2026', 'А' * 141]) {
+        await expectLater(
+          service.importRows(
+            rows: const [{'apartment': '7'}],
+            registryName: name,
+            numberTemplate: '{apt}',
+            premisesType: 'Жилое помещение',
+            accountType: 'ЛС УО',
+          ),
+          throwsArgumentError,
+        );
+      }
+      expect(adapter.lastRequest, isNull);
+    });
+
     test('downloadTemplateBytes & previewUploadFile work without filesystem', () async {
       final adapter = _MockDioAdapter();
       adapter.replyBytes([1, 3, 5, 7]);

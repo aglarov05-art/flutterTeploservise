@@ -36,6 +36,7 @@ import '../receipt_diagnostics_screen.dart';
 import '../receipt_reconcile_screen.dart';
 import '../../widgets/missing_house_policy_card.dart';
 import '../../widgets/month_year_picker_dialog.dart';
+import '../../widgets/registry_name_field.dart';
 import '../address_compare_screen.dart' if (dart.library.js_interop) '../web_modules.dart' show AddressCompareScreen;
 
 /// Единый центр массовой загрузки данных:
@@ -95,6 +96,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   final _activeStepKey = GlobalKey();
   final _gisKindFieldKey = GlobalKey<FormFieldState<String>>();
   int? _selectedBoilerHouseId;
+  final _registryName = TextEditingController();
 
   // Параметры Шага 2 (таблица ЛС)
   final _numberTemplate = TextEditingController(text: '{house}-{apt}');
@@ -293,6 +295,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         _autoBackfill = res.recommendedAutoBackfill;
       }
       if (swapNote != null) {
+        _registryName.clear();
         _invalidatePreview();
       }
     });
@@ -304,6 +307,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     _scrollController.dispose();
     _numberTemplate.dispose();
     _jkuTemplate.dispose();
+    _registryName.dispose();
     super.dispose();
   }
 
@@ -376,6 +380,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       '$_replaceExisting',
       _numberTemplate.text.trim(),
       _jkuTemplate.text.trim(),
+      if (_supportsRegistryName) _registryName.text.trim(),
       basePolicyJson,
     ].join('::');
   }
@@ -510,6 +515,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _scenario = next;
       _inspectingXls = false;
       _files.clear();
+      _registryName.clear();
       _xlsFile2 = null;
       _periodAutoDetected = false;
       _autoDetectedFromFilename = null;
@@ -580,7 +586,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       if (!mounted || picked == null || picked.files.isEmpty) return;
 
       setState(() {
-        if (!multiple) _files.clear();
+        if (!multiple) {
+          _files.clear();
+          _registryName.clear();
+        }
         for (final pf in picked.files) {
           final upload = UploadFile.fromPlatformFile(pf);
           if (upload != null) _files[upload.key] = upload;
@@ -777,6 +786,16 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   bool get _supportsDryRun => !_isAppealsImport;
 
+  bool get _supportsRegistryName => switch (_scenario) {
+        ImportScenario.mkdTemplate ||
+        ImportScenario.gisAccountsTemplate ||
+        ImportScenario.accountsTable ||
+        ImportScenario.gisPortalBundle ||
+        ImportScenario.billingXls => true,
+        ImportScenario.gisExtraTemplates ||
+        ImportScenario.legacyMigration => false,
+      };
+
   void _showQueuedCheck() {
     setState(() {
       _busy = _busyDryRun = false;
@@ -845,6 +864,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
               dryRun: isDryRun,
               boilerHouseId: _selectedBoilerHouseId,
               forceLocationId: widget.lockedLocationId,
+              registryName: _supportsRegistryName && !isReconcileOnly
+                  ? _registryName.text
+                  : null,
               numberTemplate: _numberTemplate.text.trim().isEmpty
                   ? '{house}-{apt}'
                   : _numberTemplate.text.trim(),
@@ -1360,6 +1382,9 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     'Сценарий: ${_scenario.title}',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
+                  if (_supportsRegistryName &&
+                      _registryName.text.trim().isNotEmpty)
+                    Text('Реестр «${_registryName.text.trim()}»'),
                   const SizedBox(height: 8),
                   if (criticalDiagnostics.isNotEmpty)
                     Container(
@@ -1832,7 +1857,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   key: ValueKey((_scenario, _gisExtraKind)),
                   scenario: _scenario, kind: _gisExtraKind,
                   lockedLocationId: widget.lockedLocationId,
-                  onOpen: (files, second, period) async {
+                  onOpen: (files, second, period, registryName) async {
                     if (!await _confirmSourceChange('Сохранённая проверка') || !mounted || _busy) {
                       return;
                     }
@@ -1844,6 +1869,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                         ..clear()
                         ..addEntries(files.map((f) => MapEntry(f.key, f)));
                       _xlsFile2 = second;
+                      _registryName.text = registryName ?? '';
                       if (period != null) _selectedPeriod = period;
                       _dumpPreview = null;
                       _error = null;
@@ -2232,6 +2258,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                           : () {
                               setState(() {
                                 _files.remove(entry.key);
+                                if (_files.isEmpty) _registryName.clear();
                                 if (_scenario == ImportScenario.billingXls) {
                                   _applyAutoPeriodFromMainXls();
                                   _inspectingXls = false;
@@ -2249,6 +2276,20 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                   ],
                 ),
               ),
+            if (_supportsRegistryName) ...[
+              const SizedBox(height: 8),
+              RegistryNameField(
+                controller: _registryName,
+                fileName: _files.values.first.name,
+                isBundle: isBundle,
+                enabled: !_busy,
+                onChanged: () {
+                  if (_result != null) {
+                    setState(() => _invalidatePreview(clearOverrides: false));
+                  }
+                },
+              ),
+            ],
           ],
           if (_scenario == ImportScenario.billingXls) ...[
             const Divider(height: 18),

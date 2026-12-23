@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/import_policy_models.dart';
+import '../utils/import_registry_name.dart';
 import '../utils/upload_file.dart';
 import 'base_api_service.dart';
 
@@ -84,6 +85,7 @@ class ImportXlsService {
 
   Future<Map<String, dynamic>> importXls({
     required UploadFile file,
+    String? registryName,
     UploadFile? file2,
     required String periodDate,
     String updateMode = 'merge',
@@ -103,6 +105,8 @@ class ImportXlsService {
     final formMap = <String, dynamic>{
       // Новый MultipartFile на каждый вызов — безопасно при Dry-Run -> Apply.
       'file': await file.toMultipartFile(),
+      // Источник домов и ЛС — основная оборотка, не файл оплат file2.
+      'registry_name': ?importRegistryName(registryName),
       'period_date': periodDate,
       'update_mode': updateMode,
       'dry_run': dryRun.toString(),

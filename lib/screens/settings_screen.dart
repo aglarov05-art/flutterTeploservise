@@ -1294,7 +1294,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     icon: Icons.fact_check_outlined,
                     iconColor: const Color(0xFF16796D),
                     keywords: const [
-                      'сбыт', 'махачкалатеплосервис', 'база сбыта', 'нет в гис жкх',
+                      'источник', 'импорт', 'загруженные реестры', 'нет в гис жкх',
                       'дома', 'помещения', 'реестр', 'выгрузка', 'excel', 'pdf',
                     ],
                     page: const SalesRegistryScreen(),

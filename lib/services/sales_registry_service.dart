@@ -18,18 +18,44 @@ enum SalesEntity { houses, premises }
 
 enum SalesScope { all, missing }
 
+class RegistrySource {
+  RegistrySource.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      name = json['name'] as String,
+      houses = json['houses'] as int,
+      premises = json['premises'] as int?,
+      missingHouses = json['missing_houses'] as int,
+      missingPremises = json['missing_premises'] as int? {
+    if (id.isEmpty || name.trim().isEmpty) throw const FormatException();
+  }
+
+  final String id;
+  final String name;
+  final int houses;
+  final int? premises;
+  final int missingHouses;
+  final int? missingPremises;
+
+  bool hasMissing(SalesEntity entity) => entity == SalesEntity.houses
+      ? missingHouses > 0
+      : (missingPremises ?? 0) > 0;
+}
+
 class SalesFilter {
   const SalesFilter({
+    required this.sourceId,
     required this.entity,
     required this.scope,
     required this.search,
   });
 
+  final String sourceId;
   final SalesEntity entity;
   final SalesScope scope;
   final String search;
 
   Map<String, Object> toJson() => {
+    'source_id': sourceId,
     'entity': entity.name,
     'scope': scope.name,
     'search': search.trim(),
@@ -64,7 +90,7 @@ class SalesRegistryService {
   static const _path = '/ai-reports/sales-registry';
   static const pageSize = 50;
 
-  // Оба POST только читают данные текущей организации. При обрыве связи
+  // Запросы только читают данные текущей организации. При обрыве связи
   // их нельзя ставить в очередь на отправку или подменять локальным кэшем.
   Options _options({bool export = false}) => Options(
     responseType: export ? ResponseType.bytes : ResponseType.json,
@@ -80,6 +106,19 @@ class SalesRegistryService {
       httpOnlyExtraKey: true,
     },
   );
+
+  Future<List<RegistrySource>> sources(CancelToken token) async {
+    final response = await _dio.post<Map<String, dynamic>>(
+      '$_path/sources',
+      data: const <String, Object>{},
+      options: _options(),
+      cancelToken: token,
+    );
+    return (response.data!['sources'] as List)
+        .cast<Map<String, dynamic>>()
+        .map(RegistrySource.fromJson)
+        .toList(growable: false);
+  }
 
   Future<SalesPage> read(
     SalesFilter filter,

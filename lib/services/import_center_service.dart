@@ -225,6 +225,7 @@ class ImportCenterService {
     required ImportUpdatePolicy policy,
     required bool dryRun,
     int? boilerHouseId,
+    String? registryName,
     // Для Шага 2 (таблица ЛС):
     int? defaultLocationId,
     int? forceLocationId,
@@ -259,6 +260,7 @@ class ImportCenterService {
         final raw = await _gisService.importUploadRaw(
           'mkd',
           files.first,
+          registryName: registryName,
           boilerHouseId: boilerHouseId,
           updatePolicy: policy,
           createMissingHouses: policy.missing.createMissingHouses,
@@ -273,6 +275,7 @@ class ImportCenterService {
         final raw = await _gisService.importUploadRaw(
           'ls',
           files.first,
+          registryName: registryName,
           boilerHouseId: boilerHouseId,
           updatePolicy: policy,
           createMissingHouses: policy.missing.createMissingHouses,
@@ -285,6 +288,7 @@ class ImportCenterService {
       case ImportScenario.accountsTable:
         final raw = await _accountsBulkService.importUploadFileRaw(
           file: files.first,
+          registryName: registryName,
           defaultLocationId: defaultLocationId,
           forceLocationId: forceLocationId,
           numberTemplate: numberTemplate,
@@ -304,6 +308,7 @@ class ImportCenterService {
       case ImportScenario.gisPortalBundle:
         final raw = await _gisService.importPortalBundleFiles(
           files,
+          registryName: reconcileOnly ? null : registryName,
           reconcile: reconcile,
           reconcileOnly: reconcileOnly,
           boilerHouseId: boilerHouseId,
@@ -334,6 +339,7 @@ class ImportCenterService {
       case ImportScenario.billingXls:
         final raw = await _importXlsService.importXls(
           file: files.first,
+          registryName: registryName,
           file2: xlsFile2,
           periodDate: periodDate ?? _currentPeriodStr(),
           tariffService: tariffService,

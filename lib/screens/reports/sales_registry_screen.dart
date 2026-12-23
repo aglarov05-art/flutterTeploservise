@@ -15,12 +15,13 @@ import '../../services/pulse_query_export.dart';
 import '../../services/sales_registry_service.dart';
 import '../../services/tenant_service.dart';
 import '../../utils/compact_house_address.dart';
+import '../../utils/safe_filename.dart';
 import '../../utils/web_download.dart';
 import '../../widgets/ios_ui.dart';
 
 class SalesRegistryScreen extends ConsumerStatefulWidget {
   const SalesRegistryScreen({super.key});
-  static const title = 'Сбыт Махачкалатеплосервис';
+  static const title = 'Загруженные реестры';
 
   static bool allowed(PermissionSnapshot rights) =>
       rights.isLoaded &&
@@ -31,7 +32,7 @@ class SalesRegistryScreen extends ConsumerStatefulWidget {
     final objects = rights.hasPermission(PermissionKey.accountRead)
         ? 'Дома и помещения'
         : 'Дома';
-    return '$objects из базы Сбыта · сверка с ГИС ЖКХ';
+    return '$objects по источникам загрузки';
   }
 
   @override
@@ -45,6 +46,8 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
   final _scroll = ScrollController();
   final _count = NumberFormat.decimalPattern('ru');
   static const _size = SalesRegistryService.pageSize;
+  List<RegistrySource>? _sources;
+  RegistrySource? _source;
   SalesEntity _entity = SalesEntity.houses;
   SalesScope _scope = SalesScope.all;
   SalesPage? _page;
@@ -56,8 +59,12 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
   String? _error;
   String? _notice;
 
-  SalesFilter get _filter =>
-      SalesFilter(entity: _entity, scope: _scope, search: _search.text);
+  SalesFilter get _filter => SalesFilter(
+    sourceId: _source!.id,
+    entity: _entity,
+    scope: _scope,
+    search: _search.text,
+  );
 
   bool _readable(PermissionSnapshot p) =>
       SalesRegistryScreen.allowed(p) &&
@@ -86,13 +93,13 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     });
     ref.listenManual(isOfflineProvider, (_, offline) {
       if (offline) {
-        setState(_reset);
+        setState(_clearSources);
       } else {
-        _load();
+        _refresh();
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _load();
+      if (mounted) _refresh();
     });
   }
 
@@ -109,11 +116,17 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     _page = null;
   }
 
+  void _clearSources() {
+    _reset();
+    _source = null;
+    _sources = null;
+  }
+
   void _expire() {
     if (!mounted || _expired) return;
     setState(() {
       _expired = true;
-      _reset();
+      _clearSources();
       _search.clear();
     });
   }
@@ -137,8 +150,59 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
   bool _current(CancelToken token) =>
       _request == token && !token.isCancelled && _active;
 
-  void _load({int offset = 0, bool debounce = false}) {
+  Future<void> _refresh() async {
     if (!_active) return;
+    final previous = _source?.id;
+    final token = CancelToken();
+    setState(() {
+      _clearSources();
+      _request = token;
+    });
+    try {
+      final sources = await ref
+          .read(salesRegistryServiceProvider)
+          .sources(token);
+      if (!_current(token)) return;
+      final unitsAllowed = ref
+          .read(permissionStateProvider)
+          .hasPermission(PermissionKey.accountRead);
+      final visible = sources
+          .where((s) => s.houses > 0 || (unitsAllowed && (s.premises ?? 0) > 0))
+          .toList();
+      if (visible.isEmpty) {
+        setState(() => _sources = const []);
+        return;
+      }
+      _sources = visible;
+      final selected = visible.firstWhere(
+        (s) => s.id == previous,
+        orElse: () => visible.first,
+      );
+      _select(selected, refresh: selected.id == previous);
+    } catch (error) {
+      _failed(error, token);
+    }
+  }
+
+  void _select(RegistrySource source, {bool refresh = false}) {
+    if (!_active) return;
+    _source = source;
+    final keep =
+        refresh &&
+        (_entity == SalesEntity.houses
+            ? source.houses > 0
+            : (source.premises ?? 0) > 0);
+    if (!keep) {
+      _entity = source.houses > 0 ? SalesEntity.houses : SalesEntity.premises;
+      _scope = SalesScope.all;
+      _search.clear();
+    }
+    if (!source.hasMissing(_entity)) _scope = SalesScope.all;
+    _load(offset: keep ? _offset : 0);
+  }
+
+  void _load({int offset = 0, bool debounce = false}) {
+    if (!_active || _source == null) return;
     if (_scroll.hasClients && _scroll.offset > 0) _scroll.jumpTo(0);
     final token = CancelToken();
     setState(() {
@@ -157,7 +221,7 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     if (error is DioException) {
       return switch (error.response?.statusCode) {
         401 || 403 => 'Доступ изменился. Откройте отчёт заново.',
-        404 => 'Сервер пока не поддерживает отчёт Сбыта.',
+        404 => 'Реестр недоступен. Обновите список источников.',
         422 => 'Уточните запрос и попробуйте ещё раз.',
         429 => 'Слишком много запросов. Повторите через минуту.',
         _ => 'Не удалось получить данные. Проверьте соединение и повторите.',
@@ -208,6 +272,7 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     }
     final token = CancelToken();
     final selected = _filter;
+    final source = _source!;
     setState(() {
       _request = token;
       _exporting = format;
@@ -231,14 +296,18 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
           ? 'Нет_в_ГИС_ЖКХ'
           : 'Все';
       final date = DateTime.now().toIso8601String().substring(0, 10);
-      final name = 'Сбыт_${label}_${scope}_$date.${format.name}';
+      final prefix = safeFileName(
+        String.fromCharCodes(source.name.runes.take(42)),
+        fallback: 'Реестр',
+      );
+      final name = '${prefix}_${label}_${scope}_$date.${format.name}';
       saving = true;
       if (kIsWeb) {
         await triggerWebDownload(bytes, name, mimeType: format.mimeType);
         if (_current(token)) _notice = 'Файл передан браузеру.';
       } else {
         final saved = await FilePicker.saveFile(
-          dialogTitle: 'Сохранить отчёт Сбыта',
+          dialogTitle: 'Сохранить реестр',
           fileName: name,
           type: FileType.custom,
           allowedExtensions: [format.name],
@@ -277,9 +346,7 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
           if (!blocked && !offline)
             IconButton(
               tooltip: 'Обновить',
-              onPressed: _exporting == null
-                  ? () => _load(offset: _offset)
-                  : null,
+              onPressed: _exporting == null ? _refresh : null,
               icon: const Icon(Icons.refresh_rounded),
             ),
         ],
@@ -298,6 +365,8 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
                       textAlign: TextAlign.center,
                     ),
                   )
+                : _source == null
+                ? _catalogState()
                 : ListView.builder(
                     controller: _scroll,
                     padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
@@ -309,7 +378,7 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
                       if (index > rows.length) return _footer();
                       final row = rows[index - 1];
                       return _SalesTile(
-                        key: ValueKey((_entity, row.id)),
+                        key: ValueKey((_source!.id, _entity, row.id)),
                         row: row,
                         premise: _entity == SalesEntity.premises,
                       );
@@ -321,11 +390,108 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     );
   }
 
+  Widget _catalogState() {
+    if (_sources == null && _error == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            _error == null
+                ? Icons.folder_open_rounded
+                : Icons.cloud_off_outlined,
+            size: 40,
+            color: Theme.of(context).colorScheme.primary,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            _error ?? 'Нет доступных реестров',
+            style: Theme.of(context).textTheme.titleMedium,
+            textAlign: TextAlign.center,
+          ),
+          if (_error == null) ...[
+            const SizedBox(height: 8),
+            const Text(
+              'После загрузки домов или помещений в Центре импорта здесь появятся доступные вам реестры.',
+              textAlign: TextAlign.center,
+            ),
+          ] else
+            TextButton(onPressed: _refresh, child: const Text('Повторить')),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourcePicker(RegistrySource current, bool unitsAllowed) {
+    final sources = _sources!;
+    final colors = Theme.of(context).colorScheme;
+    Widget counts(RegistrySource s) => Text(
+      [
+        if (s.houses > 0) 'Домов ${_count.format(s.houses)}',
+        if (unitsAllowed && s.premises != null)
+          'Помещений ${_count.format(s.premises)}',
+      ].join(' · '),
+      style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+    );
+    final title = Text(
+      current.name,
+      style: const TextStyle(fontWeight: FontWeight.w600),
+    );
+    final icon = Icon(Icons.folder_outlined, color: colors.primary);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      elevation: 0,
+      color: colors.surfaceContainerLowest,
+      clipBehavior: Clip.antiAlias,
+      child: sources.length == 1
+          ? ListTile(leading: icon, title: title, subtitle: counts(current))
+          : ExpansionTile(
+              key: ValueKey(current.id),
+              leading: icon,
+              title: title,
+              subtitle: counts(current),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              children: [
+                const Divider(height: 1),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 240),
+                  child: ListView.builder(
+                    primary: false,
+                    shrinkWrap: true,
+                    itemCount: sources.length,
+                    itemBuilder: (_, i) {
+                      final source = sources[i];
+                      final selected = source.id == current.id;
+                      return ListTile(
+                        selected: selected,
+                        title: Text(source.name),
+                        subtitle: counts(source),
+                        trailing: selected
+                            ? const Icon(Icons.check_rounded)
+                            : null,
+                        onTap: selected ? null : () => _select(source),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
   Widget _controls(PermissionSnapshot rights) {
     final colors = Theme.of(context).colorScheme;
+    final source = _source!;
     final page = _page;
     final busy = _exporting != null;
-    final canShowUnits = rights.hasPermission(PermissionKey.accountRead);
+    final unitsAllowed = rights.hasPermission(PermissionKey.accountRead);
+    final switchEntity =
+        unitsAllowed && source.houses > 0 && (source.premises ?? 0) > 0;
+    final switchScope = source.hasMissing(_entity);
     final entity = IosSegmentedControl<SalesEntity>(
       segments: const {
         SalesEntity.houses: 'Дома',
@@ -335,12 +501,13 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
       onChanged: (value) {
         if (_entity == value) return;
         _entity = value;
+        if (!source.hasMissing(value)) _scope = SalesScope.all;
         _load();
       },
     );
     final scope = IosSegmentedControl<SalesScope>(
       segments: const {
-        SalesScope.all: 'Вся база Сбыта',
+        SalesScope.all: 'Все записи',
         SalesScope.missing: 'Нет в ГИС ЖКХ',
       },
       selected: _scope,
@@ -353,24 +520,28 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        LayoutBuilder(
-          builder: (context, c) {
-            if (!canShowUnits) return scope;
-            if (c.maxWidth < 610) {
-              return Column(
-                children: [entity, const SizedBox(height: 8), scope],
+        _sourcePicker(source, unitsAllowed),
+        if (switchEntity || switchScope) ...[
+          LayoutBuilder(
+            builder: (context, c) {
+              if (!switchEntity) return scope;
+              if (!switchScope) return entity;
+              if (c.maxWidth < 610) {
+                return Column(
+                  children: [entity, const SizedBox(height: 8), scope],
+                );
+              }
+              return Row(
+                children: [
+                  Expanded(child: entity),
+                  const SizedBox(width: 16),
+                  Expanded(child: scope),
+                ],
               );
-            }
-            return Row(
-              children: [
-                Expanded(child: entity),
-                const SizedBox(width: 16),
-                Expanded(child: scope),
-              ],
-            );
-          },
-        ),
-        const SizedBox(height: 12),
+            },
+          ),
+          const SizedBox(height: 12),
+        ],
         IosSearchBar(
           controller: _search,
           hintText: _entity == SalesEntity.houses
@@ -382,7 +553,9 @@ class _SalesRegistryScreenState extends ConsumerState<SalesRegistryScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 10, 4, 8),
           child: Text(
-            '«Нет в ГИС ЖКХ» — пометка на момент загрузки Сбыта. Текущий статус на портале не проверяется.',
+            switchScope
+                ? 'Текущие данные организации. «Нет в ГИС ЖКХ» — только по отметке сверки при загрузке.'
+                : 'Данные организации на текущий момент.',
             style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
           ),
         ),
@@ -524,26 +697,24 @@ class _SalesTile extends StatelessWidget {
     final gis = row.details[premise ? 'ГИС № помещения' : 'ГИС № дома'];
     final kind = row.details[premise ? 'Тип помещения' : 'Тип дома'];
     final area = row.details['Площадь, м²'];
-    final units = row.details['Помещений Сбыта'];
+    final units = row.details['Помещений из источника'];
     final info = [
       ?kind,
       if (area != null) '$area м²',
-      if (!premise && units != null) 'Помещений Сбыта — $units',
+      if (!premise && units != null) 'Помещений в реестре $units',
       if (gis != null) 'ГИС № $gis',
     ].join(' · ');
-    final statusColor = row.missing ? colors.error : colors.primary;
-    final label = row.missing ? 'Нет в ГИС ЖКХ' : 'Было в базе';
     final wide = MediaQuery.sizeOf(context).width >= 760;
     final status = Container(
       decoration: BoxDecoration(
-        color: statusColor.withValues(alpha: .09),
+        color: colors.error.withValues(alpha: .09),
         borderRadius: BorderRadius.circular(7),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       child: Text(
-        label,
+        'Нет в ГИС ЖКХ',
         style: TextStyle(
-          color: statusColor,
+          color: colors.error,
           fontSize: 12,
           fontWeight: FontWeight.w600,
         ),
@@ -573,21 +744,29 @@ class _SalesTile extends StatelessWidget {
                 ),
               ),
             ),
-            if (wide) status,
+            if (wide && row.missing) status,
           ],
         ),
-        subtitle: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (info.isNotEmpty)
-              Text(
-                info,
-                style: TextStyle(color: colors.onSurfaceVariant, fontSize: 13),
+        subtitle: info.isEmpty && (!row.missing || wide)
+            ? null
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (info.isNotEmpty)
+                    Text(
+                      info,
+                      style: TextStyle(
+                        color: colors.onSurfaceVariant,
+                        fontSize: 13,
+                      ),
+                    ),
+                  if (!wide && row.missing)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: status,
+                    ),
+                ],
               ),
-            if (!wide)
-              Padding(padding: const EdgeInsets.only(top: 4), child: status),
-          ],
-        ),
         children: [Builder(builder: (_) => _details(context))],
       ),
     );

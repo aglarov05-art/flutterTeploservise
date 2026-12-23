@@ -213,6 +213,78 @@ void main() {
   });
 
   group('Dry-Run -> Apply recreates fresh MultipartFile on every request', () {
+    test('Имя реестра уходит только в форму импорта домов и помещений', () async {
+      final adapter = _RecordingAdapter();
+      final dio = makeDio(adapter);
+      final center = ImportCenterService(
+        dio: dio,
+        gisService: GisService(dio),
+        accountsBulkService: AccountsBulkService(dio),
+        importXlsService: ImportXlsService(dio),
+        dataImportService: DataImportService(dio),
+      );
+      final main = UploadFile(name: 'Реестр.xlsx', bytes: Uint8List(4));
+      final second = UploadFile(name: 'Дополнение.xlsx', bytes: Uint8List(4));
+      final payment = UploadFile(name: '2BD9.xls', bytes: Uint8List(4));
+      for (final scenario in [
+        ImportScenario.mkdTemplate,
+        ImportScenario.gisAccountsTemplate,
+        ImportScenario.gisPortalBundle,
+        ImportScenario.billingXls,
+      ]) {
+        final bundle = scenario == ImportScenario.gisPortalBundle;
+        final billing = scenario == ImportScenario.billingXls;
+        Future<ImportExecutionResult> submit(String? name, {bool check = false,
+            bool reconcileOnly = false}) =>
+            center.execute(
+              scenario: scenario,
+              files: [main, if (bundle) second],
+              xlsFile2: billing ? payment : null,
+              policy: const ImportUpdatePolicy(),
+              dryRun: check,
+              reconcileOnly: reconcileOnly,
+              registryName: name,
+            );
+        for (final check in [true, false]) {
+          for (final name in [null, '   ', '  Отдел продаж  ']) {
+            await submit(name, check: check);
+            final req = adapter.requests.last;
+            final form = req.data as FormData;
+            expect(req.queryParameters, isNot(contains('registry_name')));
+            expect(form.files.map((e) => e.value.filename), [
+              main.name,
+              if (bundle) second.name,
+              if (billing) payment.name,
+            ]);
+            final names = form.fields.where((e) => e.key == 'registry_name');
+            expect(names.map((e) => e.value),
+                name == null || name.trim().isEmpty ? [] : ['Отдел продаж']);
+          }
+        }
+        final count = adapter.requests.length;
+        await expectLater(submit('A' * 141), throwsArgumentError);
+        expect(adapter.requests, hasLength(count));
+        if (bundle) {
+          await submit('Отдел продаж', reconcileOnly: true);
+          final req = adapter.requests.last;
+          expect(req.queryParameters['reconcile_only'], isTrue);
+          expect(Map.fromEntries((req.data as FormData).fields),
+              isNot(contains('registry_name')));
+        }
+      }
+      await center.execute(
+        scenario: ImportScenario.gisExtraTemplates,
+        files: [payment],
+        policy: const ImportUpdatePolicy(),
+        dryRun: true,
+        registryName: 'Отдел продаж',
+      );
+      final req = adapter.requests.last;
+      expect(req.path, '/gis/import/payment-documents');
+      expect(Map.fromEntries((req.data as FormData).fields),
+          isNot(contains('registry_name')));
+    });
+
     test('МКД передаёт большой файл и сообщает прогресс проверки и записи', () async {
       final adapter = _RecordingAdapter();
       final dio = makeDio(adapter);

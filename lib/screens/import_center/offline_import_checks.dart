@@ -21,7 +21,7 @@ class OfflineImportChecks extends ConsumerWidget {
   final ImportScenario scenario;
   final String kind;
   final int? lockedLocationId;
-  final void Function(List<UploadFile>, UploadFile?, DateTime?) onOpen;
+  final void Function(List<UploadFile>, UploadFile?, DateTime?, String?) onOpen;
 
   const OfflineImportChecks({
     super.key,
@@ -83,7 +83,12 @@ class OfflineImportChecks extends ConsumerWidget {
             .hasPermission(payload['permission'] as String)) {
       return;
     }
-    onOpen(files, second, DateTime.tryParse('${fields['period_date']}'));
+    onOpen(
+      files,
+      second,
+      DateTime.tryParse('${fields['period_date']}'),
+      fields['registry_name'] as String?,
+    );
   }
 
   Future<void> _remove(

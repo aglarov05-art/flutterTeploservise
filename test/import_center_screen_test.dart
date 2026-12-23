@@ -149,6 +149,16 @@ void main() {
         });
   }
 
+  // Кнопки идут за предпросмотром, их ListView строит по мере прокрутки.
+  Future<void> revealAction(WidgetTester tester, Finder button) =>
+      tester.scrollUntilVisible(
+        button,
+        150,
+        scrollable: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ).first,
+      );
+
   testWidgets('Из инцидентов подтверждаем обращения ГИС, без реквизитов ПД', (tester) async {
     tester.view.physicalSize = const Size(320, 568);
     tester.view.devicePixelRatio = 1;
@@ -166,6 +176,7 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('import_registry_name')), findsNothing);
     final apply = find.byKey(const Key('import_center_apply_btn'));
     await tester.scrollUntilVisible(
       apply,
@@ -333,7 +344,7 @@ void main() {
 
     // Запускаем Dry-Run.
     final dryBtn = find.byKey(const ValueKey('import_center_dry_run_btn'));
-    await tester.ensureVisible(dryBtn);
+    await revealAction(tester, dryBtn);
     await tester.pumpAndSettle();
     await tester.tap(dryBtn);
     await tester.pumpAndSettle();
@@ -394,6 +405,9 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('import_registry_name')), 'Дома фонда',
+    );
     final check = find.byKey(const ValueKey('import_center_dry_run_btn'));
     await tester.ensureVisible(check);
     await tester.pumpAndSettle();
@@ -403,11 +417,12 @@ void main() {
     expect(find.text('Показано 2 из 92715.'), findsOneWidget);
     expect(find.textContaining('привязаны к одной котельной'), findsNothing);
     final apply = find.byKey(const ValueKey('import_center_apply_btn'));
-    await tester.ensureVisible(apply);
+    await revealAction(tester, apply);
     await tester.pumpAndSettle();
     await tester.tap(apply);
     await tester.pumpAndSettle();
     expect(find.text('…и ещё 92713'), findsOneWidget);
+    expect(find.text('Реестр «Дома фонда»'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('import_apply_confirm_btn')));
     await tester.pumpAndSettle();
     expect(find.text('Созданы новые дома (92715)'), findsOneWidget);
@@ -476,6 +491,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Включаем автосоздание и выбираем котельную №1 по умолчанию.
+    final name = find.byKey(const ValueKey('import_registry_name'));
+    expect(tester.widget<TextField>(name).decoration?.hintText, 'baosna');
+    await tester.enterText(name, 'Оборотка');
     await tester.tap(find.byKey(const ValueKey('missing_houses_create_switch')));
     await tester.pumpAndSettle();
     await tester
@@ -528,6 +546,9 @@ void main() {
     expect(xlsPosts.length, 2);
     final dryFd = xlsPosts[0].data as FormData;
     final applyFd = xlsPosts[1].data as FormData;
+    for (final form in [dryFd, applyFd]) {
+      expect(Map.fromEntries(form.fields)['registry_name'], 'Оборотка');
+    }
     expect(identical(dryFd.files.first.value, applyFd.files.first.value), isFalse);
 
     final policyStr =
@@ -535,6 +556,125 @@ void main() {
     final decoded = jsonDecode(policyStr) as Map<String, dynamic>;
     final map = (decoded['missing'] as Map)['house_boiler_map'] as Map;
     expect(map['вторая2'], 2);
+  });
+
+  for (final scenario in [
+    ImportScenario.gisAccountsTemplate,
+    ImportScenario.gisPortalBundle,
+  ]) {
+    testWidgets('Название реестра ГИС для ${scenario.name}', (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final adapter = _CenterAdapter();
+      setupBaseHandlers(adapter, housesTotal: 1);
+      final bundle = scenario == ImportScenario.gisPortalBundle;
+      await tester.pumpWidget(wrapApp(
+        adapter,
+        ImportCenterScreen(
+          initialScenario: scenario,
+          initialFiles: [
+            UploadFile(name: 'ЛС.xlsx', bytes: Uint8List(4)),
+            if (bundle) UploadFile(name: 'Дома.zip', bytes: Uint8List(4)),
+          ],
+        ),
+      ));
+      await tester.pumpAndSettle();
+      final name = find.byKey(const ValueKey('import_registry_name'));
+      await tester.ensureVisible(name);
+      final field = tester.widget<TextField>(name);
+      expect(field.decoration?.helperText,
+          contains('Одинаковое название объединяет загрузки без дублей'));
+      if (bundle) {
+        expect(field.decoration?.helperText, contains('имя каждого файла'));
+        await tester.enterText(name, 'Выгрузка ГИС');
+        final remove = find.byTooltip('Убрать').first;
+        await tester.ensureVisible(remove);
+        await tester.tap(remove);
+        await tester.pumpAndSettle();
+        expect(field.controller!.text, 'Выгрузка ГИС');
+      } else {
+        expect(field.decoration?.hintText, 'ЛС');
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Файл с одними оплатами не предлагает создать реестр домов', (tester) async {
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter);
+    adapter.on('POST', '/import/xls/inspect', (_) => {
+          'file_kind': 'bd9',
+          'swapped_files': true,
+        });
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.billingXls,
+        initialFiles: [UploadFile(name: '2BD9.xls', bytes: Uint8List(4))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('import_registry_name')), findsNothing);
+    expect(find.text('2BD9.xls'), findsOneWidget);
+  });
+
+  testWidgets('Имя реестра таблицы ЛС сохраняется при проверке и записи', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final adapter = _CenterAdapter();
+    setupBaseHandlers(adapter, housesTotal: 2);
+    const endpoint = '/accounts/import-apartments/file';
+    adapter.on('POST', endpoint, (opts) => {
+          'dry_run': opts.queryParameters['dry_run'],
+          'created': 1,
+        });
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialScenario: ImportScenario.accountsTable,
+        initialFiles: [UploadFile(name: 'Сверка 12.26.xlsx', bytes: Uint8List(10))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final name = find.byKey(const ValueKey('import_registry_name'));
+    await tester.ensureVisible(name);
+    final field = tester.widget<TextField>(name);
+    expect(field.decoration?.labelText, 'Название реестра');
+    expect(field.decoration?.hintText, 'Сверка 12.26');
+    expect(field.decoration?.helperText, contains('Загруженные реестры'));
+    expect(field.maxLength, 140);
+    expect(field.controller!.text, isEmpty);
+    await tester.enterText(name, '  Отдел продаж  ');
+    await tester.pumpAndSettle();
+    final scroll = find.byWidgetPredicate(
+      (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+    ).first;
+    Future<void> tapKey(String key) async {
+      final button = find.byKey(ValueKey(key));
+      await tester.scrollUntilVisible(button, 150, scrollable: scroll);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await tapKey('import_center_dry_run_btn');
+    await tapKey('import_center_apply_btn');
+    final imports = adapter.requests.where((r) => r.path == endpoint);
+    expect(imports.map((r) => r.queryParameters['dry_run']), [true, false]);
+    for (final post in imports) {
+      final fields = Map.fromEntries((post.data as FormData).fields);
+      expect(fields['registry_name'], 'Отдел продаж');
+    }
+    final remove = find.byTooltip('Убрать');
+    await tester.scrollUntilVisible(remove, -150, scrollable: scroll);
+    await tester.pumpAndSettle();
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(name, findsNothing);
+    expect(field.controller!.text, isEmpty);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
