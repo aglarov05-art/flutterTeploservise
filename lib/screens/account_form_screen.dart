@@ -25,6 +25,7 @@ import '../utils/ru_phone_formatter.dart';
 import '../widgets/account_phone_dialog.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../widgets/property_note.dart';
 import 'account_details_screen.dart';
 import 'resource_rules_screen.dart';
 import 'account_dossier_360_screen.dart';
@@ -493,6 +494,7 @@ class _AccountFormScreenState extends ConsumerState<AccountFormScreen>
               Text(premiseTitle, style: Theme.of(context).textTheme.titleMedium),
             if (source != null)
               Text(source, style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+            PropertyNote(widget.account?.notes),
 
             if (_isEditing) ...[
               const SizedBox(height: 8),

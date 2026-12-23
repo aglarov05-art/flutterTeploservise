@@ -158,6 +158,30 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('В доме видно примечание квартиры без ЛС, пустые строки скрыты', (
+    tester,
+  ) async {
+    const note = 'Помещение из базы Сбыта Махачкалатеплосервис\nнет в ГИС ЖКХ';
+    get('/accounts/', [
+      for (final id in [1, 2])
+        {
+          'id': id,
+          'location_id': 1,
+          'location_name': 'Дом 1',
+          'account_number': null,
+          'gis_premises_number': '$id-А',
+          'gis_premises_type': 'Жилое помещение',
+          'notes': id == 1 ? note : '   ',
+        },
+    ]);
+    await start(tester, const AccountsListScreen(locationId: 1), full: false);
+    expect(find.text('Квартира № 1-А'), findsOneWidget);
+    expect(find.text('Квартира № 2-А'), findsOneWidget);
+    expect(find.text(note), findsOneWidget);
+    expect(find.byIcon(Icons.notes_rounded), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final full in [true, false]) {
     testWidgets(
       'Карточка ЛС на 320 показывает идентификаторы и действия по правам ($full)',

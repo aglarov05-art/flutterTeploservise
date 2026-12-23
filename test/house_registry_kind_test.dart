@@ -7,6 +7,7 @@ import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/services/offline_cache_store.dart';
 import 'package:teploservice_flutter/utils/directory_search.dart';
 import 'package:teploservice_flutter/utils/gis_registry.dart';
+import 'package:teploservice_flutter/widgets/address_directory_row.dart';
 import 'package:teploservice_flutter/widgets/house_detail/house_info_card.dart';
 
 SavedLocationResponse _house(int id, String? kind) => SavedLocationResponse(
@@ -18,6 +19,7 @@ SavedLocationResponse _house(int id, String? kind) => SavedLocationResponse(
   gisHouseKind: kind,
   gisUniqueNumber: '05-0000$id',
   additionalData: const {
+    'notes': 'Дом из базы Сбыта Махачкалатеплосервис',
     'building_kind': 'private',
     'building_height_m': 5,
     'gis_registry': {
@@ -37,9 +39,22 @@ void main() {
     });
     expect(old.premiseTitle, 'Помещение без номера');
     expect(old.registrySourceLabel, isNull);
+    expect(old.notes, isNull);
+    expect(old.toJson(), isNot(contains('notes')));
     expect(gisPremiseRowTitle({'id': 11, 'account_number': 'ACC-12'}), isNull);
     expect(gisRegistrySourceLabel('unknown', '2026-12-21'), isNull);
     expect(gisRegistrySourceLabel('public', '2026-02-31'), 'Открытый реестр ГИС ЖКХ');
+  });
+
+  test('Примечание сохраняется без номера ЛС и не подменяет источник ГИС', () {
+    final unit = AccountResponse.fromJson({
+      'id': 42,
+      'created_at': '2026-01-01',
+      'account_number': null,
+      'notes': 'Помещение из базы Сбыта',
+    });
+    expect(AccountResponse.fromJson(unit.toJson()).notes, 'Помещение из базы Сбыта');
+    expect(unit.registrySourceLabel, isNull);
   });
   test(
     'Тип берётся из реестра независимо от этажности и старого 3D-контура',
@@ -153,6 +168,22 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Помещения · Открытый реестр ГИС ЖКХ · 13.12.2026'), findsOneWidget);
+    expect(find.text('Дом из базы Сбыта Махачкалатеплосервис'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('В справочнике адресов примечание показывается отдельно от адреса', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    final result = showAddressDetails(context, _house(3, 'MKD'));
+    await tester.pumpAndSettle();
+    expect(find.text('Примечание'), findsOneWidget);
+    expect(find.text('Дом из базы Сбыта Махачкалатеплосервис'), findsOneWidget);
+    expect(find.text('Ленина, 5'), findsOneWidget);
+    await tester.tap(find.byTooltip('Закрыть'));
+    await tester.pumpAndSettle();
+    expect(await result, isFalse);
   });
 }

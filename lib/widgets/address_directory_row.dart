@@ -632,6 +632,8 @@ Future<bool> showAddressDetails(
     'Кадастровый номер': ?_value(house.cadastralNumber),
     'ФИАС / ГАР': ?_value(house.fiasHouseGuid),
     'Управляющая компания': ?_value(house.managementCompanyName),
+    if (house.additionalData?['notes'] case final String notes)
+      'Примечание': ?_value(notes),
   };
   final facts = <String, String>{
     if (_area(house) case final area?) 'Площадь': '$area м²',

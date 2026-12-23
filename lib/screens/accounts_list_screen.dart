@@ -33,6 +33,7 @@ import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/offline_guard.dart';
+import '../widgets/property_note.dart';
 import '../widgets/resilient_ui.dart';
 import 'account_dossier_360_screen.dart';
 import 'account_form_screen.dart';
@@ -1622,6 +1623,7 @@ class _AccountsListScreenState extends ConsumerState<AccountsListScreen>
                 if (premiseTitle == null && premiseUid.isNotEmpty)
                   Text('ГИС № помещения $premiseUid',
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                PropertyNote(account['notes']),
                 if (cadastral.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),

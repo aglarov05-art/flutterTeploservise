@@ -4,6 +4,7 @@ import '../../models/location_models.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
+import '../property_note.dart';
 import '../../utils/gis_registry.dart';
 
 /// Карточка «Информация о доме» в стиле iOS 27.2.1 Liquid Glass.
@@ -294,6 +295,7 @@ class HouseInfoCard extends StatelessWidget {
                 if (premisesSource != null)
                   Text('Помещения · $premisesSource',
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                PropertyNote(location.additionalData?['notes']),
                 const SizedBox(height: 12),
 
                 // Сетка характеристик (2–3 колонки адаптивно)

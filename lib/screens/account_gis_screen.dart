@@ -20,6 +20,7 @@ import '../utils/offline_write.dart';
 import '../utils/realtime_screen_mixin.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/live_conflict_guard.dart';
+import '../widgets/property_note.dart';
 import '../utils/gis_registry.dart';
 
 /// Правка полей ГИС ЖКХ у лицевого счёта.
@@ -636,6 +637,7 @@ class _AccountGisScreenState extends ConsumerState<AccountGisScreen>
                                     fontSize: 15, fontWeight: FontWeight.w700)),
                             if (widget.account.registrySourceLabel case final source?)
                               Text(source, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                            PropertyNote(widget.account.notes),
                             if (widget.account.fio != null)
                               Text(widget.account.fio!,
                                   style: TextStyle(

@@ -362,6 +362,8 @@ class AccountResponse {
   final int? locationId;
   final String accountNumber;
   final String? address;
+  @JsonKey(includeIfNull: false)
+  final String? notes;
   final String? fio;
   final String? phone;
   final String? email;
@@ -423,6 +425,7 @@ class AccountResponse {
     this.locationId,
     required this.accountNumber,
     this.address,
+    this.notes,
     this.fio,
     this.phone,
     this.email,
