@@ -28,6 +28,7 @@ class _Permissions extends PermissionStateNotifier {
       PermissionKey.meterRead: true,
       PermissionKey.accountUpdate: full,
       PermissionKey.accountCreate: full,
+      PermissionKey.accountDelete: full,
       PermissionKey.meterWrite: full,
       PermissionKey.meterReadings: full,
       PermissionKey.meterGisExchange: full,
@@ -243,6 +244,31 @@ void main() {
     expect(find.textContaining('ВЫБРАНО 1'), findsOneWidget);
     await tap(tester, find.text('Снять все'));
     expect(find.textContaining('ВЫБРАНО 0'), findsOneWidget);
+  });
+
+  testWidgets('Очистка ЛС показывает свежий прогноз до записи, отмена безопасна', (tester) async {
+    get('/accounts/bulk-generate/candidates', {'houses': [
+      {'id': 1, 'name': 'Дом 1', 'apartments': 100, 'accounts_count': 99},
+    ]});
+    final calls = <bool>[];
+    api.on('POST', '/api/v1/accounts/clear-by-houses', (request) {
+      final preview = request.data['dry_run'] as bool;
+      calls.add(preview);
+      return FakeReply(200, {
+        'dry_run': preview, 'total': 98, 'would_delete': 70, 'kept_with_history': 28,
+      });
+    });
+    await start(tester, const AccountsMassScreen(), size: const Size(390, 740));
+    await tap(tester, find.text('Очистка'));
+    await tap(tester, find.text('Только со счетами'));
+    await tap(tester, find.text('Удалить'));
+    expect(find.text('Было 98 → Станет 28'), findsOneWidget);
+    expect(calls, [true]);
+    await tap(tester, find.text('Отмена'));
+    expect(calls, [true]);
+    await tap(tester, find.text('Удалить'));
+    await tap(tester, find.descendant(of:find.byType(AlertDialog), matching:find.text('Удалить')));
+    expect(calls, [true, true, false]);
   });
 
   const portrait = Size(390, 844);

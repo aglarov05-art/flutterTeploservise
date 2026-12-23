@@ -11,6 +11,8 @@ import '../models/permission_key.dart';
 import '../services/accounts_bulk_service.dart';
 import '../services/file_export_helper.dart';
 import '../services/permission_service.dart';
+import '../services/request_trace.dart';
+import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
 import '../utils/app_theme.dart';
 import '../utils/realtime_list_patcher.dart';
@@ -105,16 +107,14 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   bool _loading = true;
   String? _loadError;
 
-  /// Разобранный файл, его имя и путь.
-  ///
-  /// Путь нужен для создания: на сервер уходит сам файл, а не строки
-  /// предпросмотра — тех приходит только первая сотня.
+  /// Снимок файла сохраняется до подтверждения. Изменения на диске его не меняют.
   ParsedApartments? _parsed;
   String? _fileName;
   UploadFile? _selectedFile;
   int? _defaultLocationId;
 
   bool _busy = false;
+  final _session = TenantService.sessionGeneration;
   int _request = 0;
   int _revision = 0;
   bool _refreshing = false;
@@ -243,6 +243,9 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   }
 
   String _errorText(Object e) {
+    final reference = serverErrorWithReference(e);
+    if (reference != null) return reference;
+    if (e is FormatException) return e.message;
     // Клиент новее сервера: замена не выполнена, счета не тронуты.
     if (e is BulkReplaceUnsupported) return e.toString();
     if (e is DioException) {
@@ -368,7 +371,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     );
     final pf = picked?.files.single;
     final upload = pf != null ? UploadFile.fromPlatformFile(pf) : null;
-    if (upload == null || !mounted) return;
+    if (upload == null || !mounted || _session != TenantService.sessionGeneration) return;
 
     setState(() {
       _busy = true;
@@ -376,13 +379,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
       _result = null;
     });
     try {
+      final snapshot = await AccountsBulkService.freezeUpload(upload);
+      if (!mounted || _session != TenantService.sessionGeneration) return;
       final parsed =
-          await ref.read(accountsBulkServiceProvider).previewUploadFile(upload);
-      if (!mounted) return;
+          await ref.read(accountsBulkServiceProvider).previewUploadFile(snapshot);
+      if (!mounted || _session != TenantService.sessionGeneration) return;
       setState(() {
         _parsed = parsed;
         _fileName = upload.name;
-        _selectedFile = upload;
+        _selectedFile = snapshot;
         // Файл без колонки адреса относится к одному дому — его
         // оператор выберет сам.
         if (!parsed.multiHouse) _defaultLocationId = null;
@@ -410,7 +415,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   /// Чистка дублей адресной базы: сначала пробный прогон, потом спрос.
   bool _confirmStillCurrent(int revision) {
-    if (revision == _revision && !_refreshing) return true;
+    if (_session == TenantService.sessionGeneration && revision == _revision && !_refreshing) return true;
     _toast('Данные изменились. Проверьте обновлённый список и повторите действие.');
     return false;
   }
@@ -438,6 +443,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     if (!mounted) return;
     setState(() => _busy = false);
 
+    if (!plan.dryRun || !_confirmStillCurrent(revision)) return;
     if (plan.wouldRemove == 0) {
       _toast('Дублей в адресной базе нет');
       return;
@@ -446,15 +452,24 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
     final confirmed = await showIosConfirmDialog(
       context,
       title: 'Убрать дубли?',
-      message: 'Будет удалено ${plan.wouldRemove} лишних записей '
-          'по ${plan.groupsTotal} адресам.\n\n'
-          'Это адресная база для кнопки «Копировать из…». Дома '
-          'котельных, дома со счетами, подъездами и инцидентами не '
-          'затрагиваются — на каждый адрес останется одна запись.',
+      message: [
+        if (plan.locationsBefore != null && plan.locationsAfter != null)
+          'Записей по адресам с дублями\nБыло ${plan.locationsBefore} → Станет ${plan.locationsAfter}',
+        'Будет удалено ${plan.wouldRemove} записей по ${plan.groupsTotal} адресам.',
+        'Занятые дубли останутся. Удаление необратимо.',
+      ].join('\n\n'),
+      isDestructive: true,
       confirmLabel: 'Убрать',
       icon: Icons.cleaning_services_rounded,
     );
-    if (!confirmed || !mounted || !_confirmStillCurrent(revision)) return;
+    if (!confirmed ||
+        !mounted ||
+        !_confirmStillCurrent(revision) ||
+        !ref
+            .read(permissionStateProvider)
+            .hasPermission(PermissionKey.savedLocationDelete)) {
+      return;
+    }
 
     setState(() => _busy = true);
     try {
@@ -503,7 +518,15 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   Future<void> _clear() async {
     final revision = _revision;
-    final count = _selectedAccountsCount;
+    final snapshot = _previewInput;
+    await _clearPreview();
+    if (!mounted || !_isPreviewCurrent(revision, snapshot)) return;
+    final plan = _clearResult;
+    if (plan == null || !plan.dryRun) return;
+    if (plan.wouldDelete <= 0) {
+      _toast('Нет счетов для удаления');
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -518,19 +541,16 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
             const Expanded(child: Text('Удалить лицевые счета?')),
           ],
         ),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              [
-                if (count > 0)
-                  'Будет удалено до $count счетов по $_selectedCount домам.',
-                if (_clearOrphans && _orphanAccounts > 0)
-                  'Плюс $_orphanAccounts счетов из адресной базы '
-                      '(дома без котельной).',
-              ].join('\n\n'),
-            ),
+            Text('ЛС в выбранных домах${_clearOrphans ? ' и адресной базе' : ''}'),
+            _accountChange(plan.total, plan.total - plan.wouldDelete),
+            Text('Будет удалено ${plan.wouldDelete}'),
+            if (plan.keptWithHistory > 0)
+              Text('Сохранится с историей платежей ${plan.keptWithHistory}'),
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(10),
@@ -564,7 +584,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         ],
       ),
     );
-    if (confirmed != true || !mounted || !_confirmStillCurrent(revision)) return;
+    if (confirmed != true || !mounted || !_isPreviewCurrent(revision, snapshot)) return;
 
     setState(() {
       _busy = true;
@@ -598,28 +618,49 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
   /// Пробный прогон: сервер считает итог, ничего не записывая.
   Future<void> _preview() => _run(dryRun: true);
 
+  // The dialog must describe the very same selection and input that is sent.
+  Record get _previewInput => (
+    _mode, _selected.join(','), _clearForce, _clearOrphans, _selectedFile,
+    _defaultLocationId, _replaceExisting, _premisesType, _accountType,
+    _numberTemplate.text, _jkuTemplate.text, _updatePolicy.toJsonString(),
+  );
+
+  bool _isPreviewCurrent(int revision, Record snapshot) {
+    if (!_confirmStillCurrent(revision)) return false;
+    final permissions = ref.read(permissionStateProvider);
+    if (_previewInput != snapshot ||
+        (_mode != _Mode.clear && !permissions.hasPermission(PermissionKey.accountCreate)) ||
+        ((_mode == _Mode.clear || (_mode == _Mode.fromFile && _replaceExisting)) &&
+            !permissions.hasPermission(PermissionKey.accountDelete))) {
+      _toast('Параметры или права изменились. Проверьте выбор заново.');
+      return false;
+    }
+    return true;
+  }
+
+  Widget _accountChange(int before, int after) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 8),
+    child: Text('Было $before → Станет $after',
+        style: Theme.of(context).textTheme.titleMedium),
+  );
+
   Future<void> _create() async {
     final revision = _revision;
-    final confirmed = await _confirm();
-    if (confirmed != true || !mounted || !_confirmStillCurrent(revision)) return;
+    final snapshot = _previewInput;
+    await _preview();
+    if (!mounted || !_isPreviewCurrent(revision, snapshot)) return;
+    final preview = _result;
+    if (preview == null || !preview.dryRun) return;
+    final confirmed = await _confirm(preview);
+    if (confirmed != true || !mounted || !_isPreviewCurrent(revision, snapshot)) return;
     await _run(dryRun: false);
   }
 
-  Future<bool?> _confirm() {
+  Future<bool?> _confirm(BulkResult preview) {
     final isFile = _mode == _Mode.fromFile;
-    final count = isFile ? _fileRowsCount : _plannedCount;
-    final where = isFile
-        ? 'по файлу «${_fileName ?? ''}»'
-        : 'по $_selectedCount домам';
     final replacing = isFile && _replaceExisting;
-
-    // При замене спрашиваем иначе: это удаление, и число удаляемых
-    // счетов оператор должен увидеть ДО запуска, а не в итоге.
-    // Берём его из пробного прогона, если он уже был.
-    final preview = _result;
-    final willDelete = (preview != null && preview.replaced)
-        ? preview.deleted
-        : null;
+    final before = isFile ? preview.accountsBefore : _selectedAccountsCount;
+    final after = isFile ? preview.accountsAfter : _selectedAccountsCount + preview.wouldCreate;
 
     return showDialog<bool>(
       context: context,
@@ -627,55 +668,29 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         title: Text(replacing
             ? 'Заменить лицевые счета?'
             : 'Создать лицевые счета?'),
+        scrollable: true,
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(isFile
+                ? 'ЛС в домах из файла «${_fileName ?? ''}»'
+                : 'ЛС в выбранных домах · $_selectedCount'),
+            if (before != null && after != null) _accountChange(before, after),
+            Text('Создать ${preview.wouldCreate} · Обновить ${preview.updated}'),
+            if (preview.unchanged > 0) Text('Без изменений ${preview.unchanged}'),
+            if (preview.unresolvedAddresses.isNotEmpty)
+              Text('Не найдено адресов ${preview.unresolvedAddresses.length}'),
+            if (preview.warningsTotal > 0)
+              Text('Предупреждений ${preview.warningsTotal}. Проверьте список перед записью.'),
             if (replacing) ...[
-              Text(
-                'Счета домов из файла «${_fileName ?? ''}» будут '
-                'заменены данными файла: $count строк.',
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppTheme.orange(ctx).withAlpha(28),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      willDelete == null
-                          ? 'Прежние счета этих домов будут удалены.'
-                          : 'Будет удалено счетов: $willDelete',
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Счёт с платежами, квитанциями или кассовыми '
-                      'операциями не удаляется — обновляется. Остальные '
-                      'удаляются вместе с показаниями счётчиков.',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                    if (willDelete == null) ...[
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Нажмите «Проверить», чтобы увидеть точное число '
-                        'до записи.',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ] else
-              Text(
-                'Будет создано до $count счетов $where.\n\n'
-                'Помещения, для которых счёт уже есть, пропускаются — '
-                'повторный запуск ничего не продублирует.',
-              ),
+              const SizedBox(height: 10),
+              Text('Будет удалено счетов: ${preview.deleted}',
+                  style: TextStyle(color: AppTheme.red(ctx), fontWeight: FontWeight.w600)),
+              Text('Из них отсутствуют в файле ${preview.deletedAbsent}. '
+                  'Вместе со счетами удалятся показания счётчиков.'),
+              Text('Дополнительно сохранится без замены из-за платёжной истории ${preview.keptWithHistory}'),
+            ],
           ],
         ),
         actions: [
@@ -763,6 +778,12 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(tenantSessionProvider) != _session) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Счета по квартирам')),
+        body: const Center(child: Text('Сеанс изменился. Откройте экран заново.')),
+      );
+    }
     final canCreate = ref
         .watch(permissionStateProvider)
         .hasPermission(PermissionKey.accountCreate);
@@ -786,7 +807,7 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
           ? const Center(child: CircularProgressIndicator())
           : _loadError != null
               ? _buildLoadError()
-              : _buildBody(canCreate),
+              : AbsorbPointer(absorbing: _busy, child: _buildBody(canCreate)),
       // Итог и кнопка — закреплены снизу: список домов длинный, и
       // прокручивать его до кнопки на каждый запуск неудобно.
       bottomNavigationBar: _loading || _loadError != null
@@ -1139,10 +1160,8 @@ class _AccountsMassScreenState extends ConsumerState<AccountsMassScreen>
         icon: Icons.cleaning_services_rounded,
         iconColor: Colors.indigo,
         title: 'Убрать дубли из общей базы',
-        subtitle:
-            'Адресная база для кнопки «Копировать из…»: на один адрес '
-            'останется одна запись. Дома котельных и дома со счетами '
-            'не затрагиваются.',
+        subtitle: 'В адресной базе «Копировать из…» останутся основной дом '
+            'и все занятые дубли.',
         onTap: _busy ? null : _dedupe,
       ),
     );

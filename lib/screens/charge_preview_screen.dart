@@ -214,6 +214,7 @@ class _ChargePreviewScreenState extends ConsumerState<ChargePreviewScreen>
             ),
             style: Theme.of(context).textTheme.headlineSmall,
           ),
+          if (preview.chargeChange case final change?) Text(change),
           if (data['recalc_exact'] != null)
             Text(
               'Начислено ${billingNumber(data['total_exact'], money: true)} · '

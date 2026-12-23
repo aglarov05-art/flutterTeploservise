@@ -243,6 +243,9 @@ void main() {
       await tap(tester, find.text('Удалить месяцы'));
       await tap(tester, find.text('Выбрать все'));
       expect(find.text('Удалить выбранные месяцы (1)'), findsOneWidget);
+      await tap(tester, find.text('Удалить выбранные месяцы (1)'));
+      expect(find.text('Было 7 ПД → Станет 0 ПД'), findsOneWidget);
+      await tap(tester, find.descendant(of:find.byType(AlertDialog), matching:find.text('Отмена')));
       await tap(tester, find.text('Все дома'));
       await tap(tester, find.text('Дом 42'));
       expect(find.text('Итоги недоступны'), findsOneWidget);

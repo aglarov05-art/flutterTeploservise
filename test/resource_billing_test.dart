@@ -59,6 +59,7 @@ const revision =
 const response = {
   'revision': revision,
   'total_exact': '0.00',
+  'prior_total_exact': '349.20',
   'recalc_exact': '-30.01',
   'payable_exact': '-30.01',
   'accounts_processed': 1,
@@ -206,6 +207,7 @@ void main() {
       expect(find.textContaining('ИПУ 1/1'), findsOneWidget);
       expect(find.textContaining('12,125 → 12,125 м³'), findsOneWidget);
       expect(find.text('Перерасчёт -30,01 ₽'), findsOneWidget);
+      expect(find.textContaining('Было 349,20 ₽ → Станет 0,00 ₽'), findsOneWidget);
       expect(
         api.requests.where((r) => r.path.endsWith('mass-charge')),
         isEmpty,

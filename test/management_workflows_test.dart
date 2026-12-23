@@ -420,6 +420,26 @@ void main() {
     expect(calls.last.queryParameters, calls[calls.length - 2].queryParameters);
   });
 
+  testWidgets('Подтверждение начисления показывает суммы и отправляет проверенную ревизию', (t) async {
+    final revision = 'a' * 64;
+    api.routes['/tariffs/mass-charge/summary'] = (_) => {
+      'prior_total_exact': '85.00',
+      'total_exact': '200.35',
+      'charges_made': 2,
+      'requires_review': false,
+      'revision': revision,
+    };
+    api.routes['/tariffs/mass-charge'] = (_) => {'charged': 2, 'total_amount': 200.35};
+    await api.start(t, const BillingScreen());
+    await _tap(t, find.textContaining('Запустить начисление'));
+    expect(find.textContaining('Было 85,00 ₽ → Станет 200,35 ₽'), findsOneWidget);
+    expect(api.requests.where((r) => r.method == 'POST'), isEmpty);
+    await _tap(t, find.text('Начислить'));
+    final post = api.requests.singleWhere((r) => r.method == 'POST');
+    expect(post.path, '/tariffs/mass-charge');
+    expect(post.data['preview_revision'], revision);
+  });
+
   testWidgets(
     'Начисление в одном доме можно отменить без записи и подтвердить с верным домом',
     (t) async {

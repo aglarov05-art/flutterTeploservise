@@ -85,6 +85,8 @@ class BulkResult {
 
   /// Сколько будет создано в пробном прогоне.
   final int wouldCreate;
+  final int? accountsBefore;
+  final int? accountsAfter;
   final int skipped;
   final List<String> warnings;
   final List<BulkHouseResult> houses;
@@ -116,6 +118,8 @@ class BulkResult {
     this.offlineQueued = false,
     required this.created,
     required this.wouldCreate,
+    this.accountsBefore,
+    this.accountsAfter,
     required this.skipped,
     required this.warnings,
     required this.houses,
@@ -134,6 +138,8 @@ class BulkResult {
         offlineQueued: json['offline_queued'] == true,
         created: (json['created'] as num?)?.toInt() ?? 0,
         wouldCreate: (json['would_create'] as num?)?.toInt() ?? 0,
+        accountsBefore: (json['accounts_before'] as num?)?.toInt(),
+        accountsAfter: (json['accounts_after'] as num?)?.toInt(),
         skipped: (json['skipped'] as num?)?.toInt() ?? 0,
         warnings: ((json['warnings'] as List?) ?? const [])
             .map((e) => e.toString())
@@ -324,6 +330,8 @@ class DedupeResult {
   final bool dryRun;
   final int removed;
   final int wouldRemove;
+  final int? locationsBefore;
+  final int? locationsAfter;
 
   /// Сколько адресов имело дубли.
   final int groupsTotal;
@@ -333,6 +341,8 @@ class DedupeResult {
     required this.removed,
     required this.wouldRemove,
     required this.groupsTotal,
+    this.locationsBefore,
+    this.locationsAfter,
   });
 
   factory DedupeResult.fromJson(Map<String, dynamic> json) => DedupeResult(
@@ -340,6 +350,8 @@ class DedupeResult {
         removed: (json['removed'] as num?)?.toInt() ?? 0,
         wouldRemove: (json['would_remove'] as num?)?.toInt() ?? 0,
         groupsTotal: (json['groups_total'] as num?)?.toInt() ?? 0,
+        locationsBefore: (json['locations_before'] as num?)?.toInt(),
+        locationsAfter: (json['locations_after'] as num?)?.toInt(),
       );
 }
 
@@ -363,6 +375,27 @@ class AccountsBulkService {
   final OfflineBulkAccounts Function()? offline;
 
   AccountsBulkService(this._dio, {this.offline});
+
+  /// Для разбора, предпросмотра и записи используем одну версию таблицы.
+  /// Лимит совпадает с MAX_APARTMENTS_FILE в API.
+  static Future<UploadFile> freezeUpload(UploadFile upload) async {
+    const limit = 10 * 1024 * 1024;
+    const oversized = FormatException('Размер файла превышает 10 МБ');
+    final source = upload.bytes;
+    final Uint8List snapshot;
+    if (source != null) {
+      if (source.length > limit) throw oversized;
+      snapshot = Uint8List.fromList(source);
+    } else {
+      final buffer = BytesBuilder(copy: false);
+      await for (final chunk in File(upload.path!).openRead(0, limit + 1)) {
+        if (buffer.length + chunk.length > limit) throw oversized;
+        buffer.add(chunk);
+      }
+      snapshot = buffer.takeBytes();
+    }
+    return UploadFile(name: upload.name, bytes: snapshot.asUnmodifiableView());
+  }
 
   /// Разбор больших таблиц и создание тысяч счетов идут дольше обычного
   /// запроса, поэтому таймаут поднят.

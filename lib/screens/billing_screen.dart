@@ -6,10 +6,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 import '../models/location_models.dart';
 import '../services/base_api_service.dart';
+import '../services/month_readiness.dart';
 import '../services/resource_billing_service.dart';
 import '../services/tenant_service.dart';
 import 'accountant_help_screen.dart';
 import 'charge_preview_screen.dart';
+import 'month_readiness_screen.dart';
 import '../providers/connectivity_provider.dart';
 import 'offline_billing_dialog.dart';
 import '../utils/app_theme.dart';
@@ -27,8 +29,10 @@ import '../utils/house_row_search.dart';
 
 // После закрытия предпросмотра не удерживаем в памяти формулы всех ЛС.
 typedef _PreviewSummary = ({
-  String scope, String readinessText, int session, BillingRow? command,
+  String scope, String readinessText, String? chargeChange, int session, BillingRow? command,
 });
+
+enum _CloseAction { review, confirm }
 
 /// Экран массового начисления — аналог nachtm.prg / NACHIK.PRG из FoxPro.
 /// Позволяет выбрать период, дом и услуги, запустить массовое начисление
@@ -53,8 +57,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
 
   // Результат
   bool _isCharging = false;
+  bool _checkingCharge = false;
   bool _isUndoing = false;
   bool _isClosingPeriod = false;
+  bool _checkingPeriod = false;
   bool _isUndoingClose = false;
   bool _isDeletingPeriods = false;
   bool _isUndoingBackfill = false;
@@ -130,6 +136,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               _preview = (
                 scope: jsonEncode(preview.selection),
                 readinessText: preview.readinessText,
+                chargeChange: preview.chargeChange,
                 session: preview.session,
                 command: preview.canApply ? preview.toCommand() : null,
               );
@@ -310,11 +317,41 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     }
 
     if (ref.read(isOfflineProvider)) return _planOffline(closing: false);
+    if (_checkingCharge) return;
     final preview = _currentPreview;
     if (preview != null && (preview.command == null || preview.session != session) ||
         _readingsChangedFor == jsonEncode(selection)) {
       return _openPreview();
     }
+    var change = preview?.chargeChange;
+    var command = preview?.command;
+    if (preview == null) {
+      setState(() => _checkingCharge = true);
+      ChargePreview? summary;
+      Object? failure;
+      try {
+        summary = await ResourceBillingService(ref.read(dioProvider)).summary(selection);
+      } catch (e) {
+        failure = e;
+      } finally {
+        if (mounted) setState(() => _checkingCharge = false);
+      }
+      if (!mounted || ModalRoute.isCurrentOf(context) != true ||
+          session != TenantService.sessionGeneration || jsonEncode(selection) != jsonEncode(_selection)) {
+        return;
+      }
+      if (summary != null) {
+        if (!summary.canApply) return _openPreview();
+        change = summary.chargeChange;
+        command = summary.toCommand();
+      } else if (failure is! DioException ||
+          (failure.type != DioExceptionType.connectionError &&
+              !const {404, 405}.contains(failure.response?.statusCode))) {
+        setState(() => _error = ErrorMessageMapper.map(failure ?? const FormatException()));
+        return;
+      }
+    }
+    if (!mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -351,6 +388,8 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
               'Режим',
               _copyPrevious ? 'Копия прошлого месяца' : 'Расчёт по тарифам',
             ),
+            const SizedBox(height: 8),
+            Text(change ?? 'Сверка сумм недоступна. Начисление пройдёт без сравнения.'),
             const SizedBox(height: 14),
             _warningBox(
               ctx,
@@ -387,7 +426,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
         throw const FormatException();
       }
       final result = await ResourceBillingService(ref.read(dioProvider))
-          .apply(preview?.command ?? selection);
+          .apply(command ?? selection);
       if (mounted) {
         setState(() {
           _result = result;
@@ -474,19 +513,51 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
     if (mounted) setState(() => _isUndoing = false);
   }
 
-  /// Закрытие текущего периода (POST /payment-documents/period/close):
-  /// создаёт платёжные документы следующего месяца, перенося долг конца → долг начала.
+  Future<void> _openReadiness() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => MonthReadinessScreen(
+        month: _selectedDate,
+        locationId: _selectedLocationId,
+        scope: _selectedLocationName,
+      ),
+    ));
+    if (mounted) await _loadRecentPeriods(silent: true);
+  }
+
+  /// Закрытие текущего периода переносит долг в документы следующего месяца.
   Future<void> _closePeriod() async {
     if (ref.read(isOfflineProvider)) return _planOffline(closing: true);
+    if (_checkingPeriod) return;
+    final session = TenantService.sessionGeneration;
+    final month = _selectedDate;
+    final location = _selectedLocationId;
+    bool sameScope() => mounted && session == TenantService.sessionGeneration &&
+        month == _selectedDate && location == _selectedLocationId;
     // Финансовый предохранитель кассы: нельзя закрывать смену/период, пока
     // в локальной очереди есть неотправленные платежи.
-    final allowed = await CashierFinancialGuard.checkBeforeShiftClose(context, ref);
-    if (!allowed || !mounted) return;
+    setState(() => _checkingPeriod = true);
+    MonthReadiness? report;
+    String? failure;
+    try {
+      final allowed = await CashierFinancialGuard.checkBeforeShiftClose(context, ref);
+      if (!allowed || !sameScope()) return;
+      try {
+        report = await MonthReadiness.load(
+            ref.read(dioProvider), month, location, summary: true);
+      } catch (e) {
+        failure = ErrorMessageMapper.map(e);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingPeriod = false);
+    }
+    if (!mounted || !sameScope() || ModalRoute.of(context)?.isCurrent != true) return;
 
     final nextMonth = DateTime(_selectedDate.year, _selectedDate.month + 1, 1);
-    final confirmed = await showDialog<bool>(
+    final caution = report == null || report.errors > 0;
+    final action = await showDialog<_CloseAction>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         icon: const IosSquircleIcon(
           icon: Icons.event_available_rounded,
           color: AppTheme.systemMint,
@@ -505,30 +576,45 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
             const SizedBox(height: 8),
             _infoRow(ctx, Icons.home_rounded, 'Дом', _selectedLocationName),
             const SizedBox(height: 14),
+            if (report != null) ...[
+              Text(report.projection),
+              const SizedBox(height: 8),
+              Text(report.counts, style: const TextStyle(fontWeight: FontWeight.w600)),
+              if (!report.metersChecked) const Text('Проверка ПУ недоступна с текущими правами'),
+            ] else
+              Text('Сверка недоступна. $failure'),
+            TextButton.icon(
+              onPressed: () => Navigator.pop(ctx, _CloseAction.review),
+              icon: const Icon(Icons.fact_check_outlined),
+              label: const Text('Открыть проверку'),
+            ),
             _warningBox(
               ctx,
               AppTheme.systemMint,
               'Создаст недостающие ПД на следующий месяц с переносом долгов и '
-              'переплат (по базовым и доп. услугам). Если следующий месяц уже '
-              'создан — сверит входящие остатки и протянет изменения вперёд по '
-              'всем последующим месяцам.',
+              'переплат по базовым и дополнительным услугам. В следующих '
+              'месяцах обновит остатки до первого импортированного ПД. '
+              'Импортированные документы сохранят исходное сальдо.',
             ),
           ],
         ),
         actions: [
           TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
+              onPressed: () => Navigator.pop(ctx),
               child: const Text('Отмена')),
           FilledButton.icon(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () => Navigator.pop(ctx, _CloseAction.confirm),
             icon: const Icon(Icons.lock_clock, size: 18),
-            label: const Text('Закрыть период'),
-            style: FilledButton.styleFrom(backgroundColor: AppTheme.systemMint),
+            label: Text(report == null ? 'Закрыть без сверки'
+                : caution ? 'Закрыть с ошибками' : 'Закрыть период'),
+            style: FilledButton.styleFrom(
+                backgroundColor: caution ? AppTheme.orange(ctx) : AppTheme.systemMint),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (!mounted || !sameScope() || action == null) return;
+    if (action == _CloseAction.review) return _openReadiness();
 
     setState(() {
       _isClosingPeriod = true;
@@ -554,13 +640,13 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
           receiveTimeout: const Duration(seconds: 180),
         ),
       );
-      if (resp.statusCode == 200 && mounted) {
+      if (resp.statusCode == 200 && sameScope()) {
         setState(() =>
             _closePeriodResult = Map<String, dynamic>.from(resp.data as Map));
         _loadRecentPeriods();
       }
     } catch (e) {
-      if (mounted) setState(() => _error = ErrorMessageMapper.map(e));
+      if (sameScope()) setState(() => _error = ErrorMessageMapper.map(e));
     }
     if (mounted) setState(() => _isClosingPeriod = false);
   }
@@ -757,14 +843,14 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                     ctx,
                     Icons.description_outlined,
                     'Документов',
-                    '$totalDocs ПД',
+                    'Было $totalDocs ПД → Станет 0 ПД',
                   ),
                   const SizedBox(height: 8),
                   _infoRow(
                     ctx,
                     Icons.calculate_outlined,
                     'Начислено',
-                    '${_formatMoney(totalCharged)} ₽',
+                    '${_formatMoney(totalCharged)} ₽ → 0,00 ₽',
                   ),
                   if (hasPayments) ...[
                     const SizedBox(height: 8),
@@ -772,7 +858,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       ctx,
                       Icons.payments_outlined,
                       'Оплачено',
-                      '${_formatMoney(totalPaid)} ₽',
+                      '${_formatMoney(totalPaid)} ₽ → 0,00 ₽',
                     ),
                   ],
                   const SizedBox(height: 8),
@@ -1063,8 +1149,10 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
       children: [
         Icon(icon, size: 17, color: cs.onSurface.withAlpha(135)),
         const SizedBox(width: 8),
-        Text('$label: ',
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+        Flexible(
+          child: Text('$label: ',
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+        ),
         Expanded(child: Text(value, style: const TextStyle(fontSize: 13.5))),
       ],
     );
@@ -1125,7 +1213,9 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                 // Кнопка запуска
                 ...(() {
                   final busy = _isCharging ||
+                      _checkingCharge ||
                       _isUndoing ||
+                      _checkingPeriod ||
                       _isClosingPeriod ||
                       _isUndoingClose ||
                       _isDeletingPeriods ||
@@ -1173,6 +1263,11 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                                     'Проверьте заполнение ИПУ и ОДПУ до записи в документы.'),
                             const SizedBox(height: 8),
                             OutlinedButton.icon(
+                              onPressed: busy ? null : _openReadiness,
+                              icon: const Icon(Icons.fact_check_outlined),
+                              label: const Text('Готовность месяца'),
+                            ),
+                            OutlinedButton.icon(
                               onPressed: busy || (!_selectAll && _selectedServices.isEmpty)
                                   ? null : _openPreview,
                               icon: const Icon(Icons.preview_outlined),
@@ -1188,7 +1283,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                       height: 52,
                       child: FilledButton.icon(
                         onPressed: busy ? null : _runMassCharge,
-                        icon: _isCharging
+                        icon: _isCharging || _checkingCharge
                             ? const SizedBox(
                                 width: 18,
                                 height: 18,
@@ -1199,6 +1294,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                         label: Text(
                           _isCharging
                               ? 'Начисление...'
+                              : _checkingCharge ? 'Сверка сумм…'
                               : offline ? 'Предпросмотр начисления без сети'
                               : 'Запустить начисление (${_formatPeriod(_selectedDate)})',
                           style: const TextStyle(
@@ -1213,7 +1309,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                         height: 48,
                         child: OutlinedButton.icon(
                           onPressed: busy ? null : _closePeriod,
-                          icon: _isClosingPeriod
+                          icon: _isClosingPeriod || _checkingPeriod
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
@@ -1222,7 +1318,7 @@ class _BillingScreenState extends ConsumerState<BillingScreen>
                                 )
                               : const Icon(Icons.lock_clock, size: 20),
                           label: Text(
-                            _isClosingPeriod
+                            _checkingPeriod ? 'Сверка периода...' : _isClosingPeriod
                                 ? 'Закрытие периода...'
                                 : offline ? 'Запланировать закрытие периода'
                                 : 'Закрыть период (${_formatPeriod(_selectedDate)})',

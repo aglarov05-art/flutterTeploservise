@@ -2,6 +2,8 @@ import 'package:dio/dio.dart';
 import 'package:uuid/uuid.dart';
 
 import '../utils/meter_number.dart';
+import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart';
 import 'tenant_service.dart';
 
 typedef BillingRow = Map<String, dynamic>;
@@ -109,6 +111,13 @@ class ChargePreview {
       data['charges_made'] > 0 &&
       MeterNumber.tryParse(data['total_exact']?.toString(), maxInt: 30) != null;
 
+  String? get chargeChange {
+    if (data['prior_total_exact'] == null || !canApply) return null;
+    final before = billingNumber(data['prior_total_exact'], money: true);
+    final after = billingNumber(data['total_exact'], money: true);
+    return 'Начисления по выбранным услугам без перерасчёта\nБыло $before → Станет $after';
+  }
+
   String get readinessText =>
       'ИПУ ${readiness['individual_ready'] ?? 0}/${readiness['individual'] ?? 0}'
       '   ·   ОДПУ ${readiness['collective_ready'] ?? 0}/${readiness['collective'] ?? 0}';
@@ -123,6 +132,41 @@ class ResourceBillingService {
   ResourceBillingService(this.dio);
   final Dio dio;
   static const _timeout = Duration(seconds: 180);
+
+  /// Reuses the full preview's revision without downloading all account lines.
+  Future<ChargePreview> summary(BillingRow selection) async {
+    final session = TenantService.sessionGeneration;
+    final result = await dio.get(
+      '/tariffs/mass-charge/summary',
+      queryParameters: selection,
+      options: Options(
+        receiveTimeout: _timeout,
+        listFormat: ListFormat.multi,
+        extra: const {
+          offlineNoStoreExtraKey: true,
+          offlineSkipFallbackExtraKey: true,
+          retrySkipExtraKey: true,
+        },
+      ),
+    );
+    final raw = result.data;
+    if (session != TenantService.sessionGeneration ||
+        result.extra[offlineCacheExtraKey] == true ||
+        raw is! Map ||
+        raw['requires_review'] is! bool ||
+        raw['revision'] is! String ||
+        MeterNumber.tryParse(
+              raw['prior_total_exact']?.toString(),
+              maxInt: 30,
+            ) ==
+            null) {
+      throw const FormatException();
+    }
+    return ChargePreview(Map.unmodifiable(selection), {
+      ...BillingRow.from(raw),
+      'house_required': raw['requires_review'],
+    }, session);
+  }
 
   Future<ChargePreview> preview(BillingRow selection) async {
     final session = TenantService.sessionGeneration;
