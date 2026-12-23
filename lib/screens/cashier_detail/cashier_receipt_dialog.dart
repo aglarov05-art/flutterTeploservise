@@ -1133,8 +1133,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             // Услуги (адаптивно по выбранному стандарту)
             if (isCompactStyle) ...[
               Text(
-                'Долг на начало: ${formatRub(d.totalDebtStart)} · Начислено: ${formatRub(d.totalCharged)}'
-                '${d.totalRecalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatRub(d.totalRecalc, showSign: true)}' : ''}',
+                'Долг на начало: ${formatRubForUi(d.totalDebtStart)} · Начислено: ${formatRubForUi(d.totalCharged)}'
+                '${d.totalRecalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatRubForUi(d.totalRecalc, showSign: true)}' : ''}',
                 style: const TextStyle(fontSize: 12, color: muted),
               ),
               if (svcs.isNotEmpty) ...[
@@ -1155,13 +1155,13 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ),
                     ),
                     Text(
-                      '= ${formatRub(svcs[idx].paid >= 0.005 ? svcs[idx].paid : svcs[idx].debtEnd)}',
+                      '= ${formatRubForUi(svcs[idx].paid >= 0.005 ? svcs[idx].paid : svcs[idx].debtEnd)}',
                       style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
                     ),
                   ],
                 ),
                 Text(
-                  '   1.000 x ${formatMoneyNumber(svcs[idx].paid >= 0.005 ? svcs[idx].paid : svcs[idx].debtEnd)} · БЕЗ НДС',
+                  '   1.000 x ${formatMoneyNumberForUi(svcs[idx].paid >= 0.005 ? svcs[idx].paid : svcs[idx].debtEnd)} · БЕЗ НДС',
                   style: const TextStyle(fontSize: 11, color: muted),
                 ),
                 const SizedBox(height: 4),
@@ -1179,17 +1179,17 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ),
                     ),
                     Text(
-                      formatRub(s.paid >= 0.005 ? s.paid : s.debtEnd),
+                      formatRubForUi(s.paid >= 0.005 ? s.paid : s.debtEnd),
                       style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800),
                     ),
                   ],
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Долг на начало: ${formatMoneyNumber(s.debtStart)} · Начислено: ${formatMoneyNumber(s.charged)}'
-                  '${s.recalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatMoneyNumber(s.recalc, showSign: true)}' : ''}'
-                  ' · Оплачено: ${formatMoneyNumber(s.paid)}'
-                  ' · Итого: ${formatMoneyNumber(s.debtEnd)}',
+                  'Долг на начало: ${formatMoneyNumberForUi(s.debtStart)} · Начислено: ${formatMoneyNumberForUi(s.charged)}'
+                  '${s.recalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatMoneyNumberForUi(s.recalc, showSign: true)}' : ''}'
+                  ' · Оплачено: ${formatMoneyNumberForUi(s.paid)}'
+                  ' · Итого: ${formatMoneyNumberForUi(s.debtEnd)}',
                   style: const TextStyle(fontSize: 11.5, color: muted),
                 ),
                 const SizedBox(height: 6),
@@ -1221,7 +1221,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  formatRub(
+                  formatRubForUi(
                     hasPayment
                         ? d.totalPaid
                         : (d.totalDebt >= 0.005 ? d.totalDebt : 0.0),
@@ -1267,7 +1267,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   children: [
                     const Text('СУММА БЕЗ НДС:', style: TextStyle(fontSize: 11.5, color: muted)),
                     Text(
-                      formatRub(hasPayment ? d.totalPaid : (d.totalDebt >= 0.005 ? d.totalDebt : 0.0)),
+                      formatRubForUi(hasPayment ? d.totalPaid : (d.totalDebt >= 0.005 ? d.totalDebt : 0.0)),
                       style: const TextStyle(fontSize: 11.5, color: muted),
                     ),
                   ],
@@ -1353,7 +1353,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                       else if (m.status == 'partial' &&
                                           m.remaining >= 0.005)
                                         TextSpan(
-                                          text: ' (ост. ${formatRub(m.remaining)})',
+                                          text: ' (ост. ${formatRubForUi(m.remaining)})',
                                           style: const TextStyle(
                                             fontSize: 11.5,
                                             color: muted,
@@ -1375,7 +1375,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                               ),
                               const SizedBox(width: 8),
                               Text(
-                                formatRub(m.amount),
+                                formatRubForUi(m.amount),
                                 style: const TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
@@ -1442,7 +1442,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(
-                      '• ${b.displayLabel} — ${formatRub(b.amount)}',
+                      '• ${b.displayLabel} — ${formatRubForUi(b.amount)}',
                       style: const TextStyle(fontSize: 12.5),
                     ),
                   )
@@ -1459,12 +1459,12 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               Text(
                 d.totalDebt >= 0.005
                     ? (d.balanceAfterPayment?.label ??
-                        'Остаток долга после оплаты: ${formatRub(d.totalDebt)}')
+                        'Остаток долга после оплаты: ${formatRubForUi(d.totalDebt)}')
                     : (d.effectivePaymentPeriodDisplay?.toShort != null &&
                             d.effectivePaymentPeriodDisplay!.items
                                 .any((it) => it.isAdvance)
                         ? 'Задолженности нет · оплачено по ${d.effectivePaymentPeriodDisplay!.toShort} включительно'
-                        : 'Задолженность погашена полностью (0,00 ₽)'),
+                        : 'Задолженность погашена полностью (0,00\u00A0₽)'),
                 key: const Key('receipt_balance_after_text'),
                 style: TextStyle(
                   fontSize: 13,
@@ -1479,7 +1479,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             if (d.penaltiesTotal >= 0.005) ...[
               const SizedBox(height: 4),
               Text(
-                'Неустойки/пени (справочно): ${formatRub(d.penaltiesTotal)}',
+                'Неустойки/пени (справочно): ${formatRubForUi(d.penaltiesTotal)}',
                 style: const TextStyle(fontSize: 12, color: muted),
               ),
             ],
@@ -1500,7 +1500,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '${hasPayment ? 'Остаток' : 'К оплате'}: ${formatRub(d.totalDebt)}',
+                      '${hasPayment ? 'Остаток' : 'К оплате'}: ${formatRubForUi(d.totalDebt)}',
                       style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
                     ),
                   ],
@@ -1581,8 +1581,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    'Показана 1 оплата (${formatRub(d.totalPaid)}). '
-                    'Всего за месяц оплачено ${formatRub(docPaid)} (есть другие оплаченные услуги).',
+                    'Показана 1 оплата (${formatRubForUi(d.totalPaid)}). '
+                    'Всего за месяц оплачено ${formatRubForUi(docPaid)} (есть другие оплаченные услуги).',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
@@ -1642,7 +1642,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             if (service.summary.isNotEmpty) Text(service.summary),
             if (service.formula.isNotEmpty) SelectableText(service.formula),
             if (service.recalc.abs() >= 0.005)
-              Text('Перерасчёт ${formatRub(service.recalc, showSign: true)}'),
+              Text('Перерасчёт ${formatRubForUi(service.recalc, showSign: true)}'),
           ],
         ],
       ),
@@ -1677,10 +1677,10 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   Expanded(
                     child: Text(
                       d.totalPaid >= 0.005
-                          ? 'Оплачено: ${formatRub(d.totalPaid)}'
+                          ? 'Оплачено: ${formatRubForUi(d.totalPaid)}'
                           : (d.totalDebt >= 0.005
-                              ? 'К оплате: ${formatRub(d.totalDebt)}'
-                              : 'Оплачено: ${formatRub(d.totalPaid)}'),
+                              ? 'К оплате: ${formatRubForUi(d.totalDebt)}'
+                              : 'Оплачено: ${formatRubForUi(d.totalPaid)}'),
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w800,
@@ -1709,8 +1709,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   d.totalRecalc.abs() >= 0.005) ...[
                 const SizedBox(height: 4),
                 Text(
-                  'Долг на начало: ${formatRub(d.totalDebtStart)} · Начислено: ${formatRub(d.totalCharged)}'
-                  '${d.totalRecalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatRub(d.totalRecalc, showSign: true)}' : ''}',
+                  'Долг на начало: ${formatRubForUi(d.totalDebtStart)} · Начислено: ${formatRubForUi(d.totalCharged)}'
+                  '${d.totalRecalc.abs() >= 0.005 ? ' · Перерасчёт: ${formatRubForUi(d.totalRecalc, showSign: true)}' : ''}',
                   style: TextStyle(
                     fontSize: 11,
                     color: Theme.of(context).colorScheme.onSurface.withAlpha(170),
@@ -1732,7 +1732,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        formatRub(d.totalPaid >= 0.005 ? s.paid : s.debtEnd),
+                        formatRubForUi(d.totalPaid >= 0.005 ? s.paid : s.debtEnd),
                         style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
                       ),
                     ],
@@ -1770,7 +1770,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                               Expanded(
                                 child: Text(
                                   '• ${m.displayLabel}'
-                                  '${m.isAdvance ? ' (авансом)' : (m.status == 'partial' && m.remaining >= 0.005 ? ' (ост. ${formatRub(m.remaining)})' : '')}',
+                                  '${m.isAdvance ? ' (авансом)' : (m.status == 'partial' && m.remaining >= 0.005 ? ' (ост. ${formatRubForUi(m.remaining)})' : '')}',
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: m.isAdvance
@@ -1781,7 +1781,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                formatRub(m.amount),
+                                formatRubForUi(m.amount),
                                 style: const TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
@@ -1833,7 +1833,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(
-                        '• ${b.displayLabel}: ${formatRub(b.amount)}',
+                        '• ${b.displayLabel}: ${formatRubForUi(b.amount)}',
                         style: const TextStyle(fontSize: 12),
                       ),
                     )
@@ -1847,8 +1847,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                       ? (d.effectivePaymentPeriodDisplay?.toShort != null &&
                               d.effectivePaymentPeriodDisplay!.items
                                   .any((it) => it.isAdvance)
-                          ? 'Задолженность: 0,00 ₽ · оплачено по ${d.effectivePaymentPeriodDisplay!.toShort}'
-                          : 'Задолженность: 0,00 ₽')
+                          ? 'Задолженность: 0,00\u00A0₽ · оплачено по ${d.effectivePaymentPeriodDisplay!.toShort}'
+                          : 'Задолженность: 0,00\u00A0₽')
                       : d.balanceAfterPayment!.label,
                   key: const Key('receipt_balance_after_text'),
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
@@ -2395,18 +2395,18 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               children: [
                 if (numbered) cell('${i + 1}', align: TextAlign.center, fitSingleLine: true),
                 cell(svcs[i].label),
-                cell(formatMoneyNumber(svcs[i].debtStart), align: TextAlign.right, fitSingleLine: true),
-                cell(formatMoneyNumber(svcs[i].charged), align: TextAlign.right, fitSingleLine: true),
+                cell(formatMoneyNumberForUi(svcs[i].debtStart), align: TextAlign.right, fitSingleLine: true),
+                cell(formatMoneyNumberForUi(svcs[i].charged), align: TextAlign.right, fitSingleLine: true),
                 if (hasRecalc)
                   cell(
                     svcs[i].recalc.abs() >= 0.005
-                        ? formatMoneyNumber(svcs[i].recalc, showSign: true)
+                        ? formatMoneyNumberForUi(svcs[i].recalc, showSign: true)
                         : '0,00',
                     align: TextAlign.right,
                     fitSingleLine: true,
                   ),
-                cell(formatMoneyNumber(svcs[i].paid), align: TextAlign.right, fitSingleLine: true),
-                cell(formatMoneyNumber(svcs[i].debtEnd), align: TextAlign.right, fitSingleLine: true),
+                cell(formatMoneyNumberForUi(svcs[i].paid), align: TextAlign.right, fitSingleLine: true),
+                cell(formatMoneyNumberForUi(svcs[i].debtEnd), align: TextAlign.right, fitSingleLine: true),
               ],
             ),
           TableRow(
@@ -2414,19 +2414,19 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             children: [
               if (numbered) cell('', bold: true),
               cell('ИТОГО', bold: true, fitSingleLine: true),
-              cell(formatMoneyNumber(sumStart), bold: true, align: TextAlign.right, fitSingleLine: true),
-              cell(formatMoneyNumber(sumCharged), bold: true, align: TextAlign.right, fitSingleLine: true),
+              cell(formatMoneyNumberForUi(sumStart), bold: true, align: TextAlign.right, fitSingleLine: true),
+              cell(formatMoneyNumberForUi(sumCharged), bold: true, align: TextAlign.right, fitSingleLine: true),
               if (hasRecalc)
                 cell(
                   sumRecalc.abs() >= 0.005
-                      ? formatMoneyNumber(sumRecalc, showSign: true)
+                      ? formatMoneyNumberForUi(sumRecalc, showSign: true)
                       : '0,00',
                   bold: true,
                   align: TextAlign.right,
                   fitSingleLine: true,
                 ),
-              cell(formatMoneyNumber(sumPaid), bold: true, align: TextAlign.right, fitSingleLine: true),
-              cell(formatMoneyNumber(sumEnd), bold: true, align: TextAlign.right, fitSingleLine: true),
+              cell(formatMoneyNumberForUi(sumPaid), bold: true, align: TextAlign.right, fitSingleLine: true),
+              cell(formatMoneyNumberForUi(sumEnd), bold: true, align: TextAlign.right, fitSingleLine: true),
             ],
           ),
         ],
@@ -2526,9 +2526,9 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                         children: [
                           Text(
                             d.totalPaid >= 0.005
-                                ? 'ИТОГО ОПЛАЧЕНО: ${formatRub(d.totalPaid)}'
+                                ? 'ИТОГО ОПЛАЧЕНО: ${formatRubForUi(d.totalPaid)}'
                                 : (d.totalDebt >= 0.005
-                                    ? 'ИТОГО К ОПЛАТЕ: ${formatRub(d.totalDebt)}'
+                                    ? 'ИТОГО К ОПЛАТЕ: ${formatRubForUi(d.totalDebt)}'
                                     : 'ЗАДОЛЖЕННОСТИ НЕТ'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -2560,7 +2560,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                   final names = paidSvcs.map((s) => s.label).join(', ');
                                   final chg = paidSvcs.fold<double>(0, (acc, s) => acc + s.charged);
                                   return Text(
-                                    'По услуге: $names${chg >= 0.005 ? ' (${formatMoneyNumber(chg)} ₽/мес)' : ''}',
+                                    'По услуге: $names${chg >= 0.005 ? ' (${formatMoneyNumberForUi(chg)}\u00A0₽/мес)' : ''}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -2781,8 +2781,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               children: [
                 Text(
                   hasPayment
-                      ? 'ОПЛАЧЕНО: ${formatRub(d.totalPaid)}'
-                      : (hasDebt ? 'К ОПЛАТЕ: ${formatRub(d.totalDebt)}' : 'ДОЛГА НЕТ (0,00 ₽)'),
+                      ? 'ОПЛАЧЕНО: ${formatRubForUi(d.totalPaid)}'
+                      : (hasDebt ? 'К ОПЛАТЕ: ${formatRubForUi(d.totalDebt)}' : 'ДОЛГА НЕТ (0,00\u00A0₽)'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2799,7 +2799,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
           ),
           const SizedBox(height: 2),
           Text(
-            'Долг на начало: ${formatRub(d.totalDebtStart)} · Начислено: ${formatRub(d.totalCharged)}'
+            'Долг на начало: ${formatRubForUi(d.totalDebtStart)} · Начислено: ${formatRubForUi(d.totalCharged)}'
             '${svcs.isNotEmpty ? ' · ${svcs.map((s) => s.label).join(', ')}' : ''}',
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
@@ -2943,8 +2943,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                 children: [
                                   Text(
                                     d.totalPaid >= 0.005
-                                        ? 'ИТОГО ОПЛАЧЕНО: ${formatRub(d.totalPaid)}'
-                                        : 'ИТОГО К ОПЛАТЕ: ${formatRub(d.totalDebt)}',
+                                        ? 'ИТОГО ОПЛАЧЕНО: ${formatRubForUi(d.totalPaid)}'
+                                        : 'ИТОГО К ОПЛАТЕ: ${formatRubForUi(d.totalDebt)}',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -3160,8 +3160,8 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                                           children: [
                                             Text(
                                               hasPayment
-                                                  ? 'СУММА: ${formatRub(d.totalPaid)}'
-                                                  : 'К ОПЛАТЕ: ${formatRub(d.totalDebt)}',
+                                                  ? 'СУММА: ${formatRubForUi(d.totalPaid)}'
+                                                  : 'К ОПЛАТЕ: ${formatRubForUi(d.totalDebt)}',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
@@ -3325,7 +3325,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
                   ),
                 ),
                 Text(
-                  '= ${formatRub(hasPayment ? svcs[i].paid : svcs[i].debtEnd)}',
+                  '= ${formatRubForUi(hasPayment ? svcs[i].paid : svcs[i].debtEnd)}',
                   style: TextStyle(fontSize: fs - 0.6, fontWeight: FontWeight.w700),
                 ),
               ],
@@ -3346,7 +3346,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
               ),
               const SizedBox(width: 3),
               Text(
-                '= ${formatRub(mainSum)}',
+                '= ${formatRubForUi(mainSum)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -3445,7 +3445,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
             ),
             const SizedBox(width: 3),
             Text(
-              formatRub(m.amount),
+              formatRubForUi(m.amount),
               style: TextStyle(
                 fontSize: rowFs,
                 fontWeight: FontWeight.w700,
@@ -3527,7 +3527,7 @@ class _CashierReceiptDialogState extends ConsumerState<CashierReceiptDialog>
         if (d.totalDebt >= 0.005 && d.debtBreakdown.isNotEmpty) ...[
           for (final b in d.debtBreakdown)
             Text(
-              'Долг (${b.displayLabel}): ${formatRub(b.amount)}',
+              'Долг (${b.displayLabel}): ${formatRubForUi(b.amount)}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: fs - 0.5, color: Colors.red.shade900),

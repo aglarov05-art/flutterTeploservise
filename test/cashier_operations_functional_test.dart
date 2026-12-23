@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/cashier_detail_models.dart';
@@ -207,6 +208,29 @@ Future<void> _amount(WidgetTester tester, String value, {int field = 0}) async {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+  testWidgets('Ctrl+Enter в кассе использует валидацию и защиту от повторов', (tester) async {
+    Future<void> submit() async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    f.pending = true;
+    await f.open(tester);
+    await _amount(tester, '4,,9');
+    await submit();
+    expect(f.writes, isEmpty);
+    expect(_key('cashier_validation_error'), findsOneWidget);
+    await _amount(tester, '35,40');
+    await submit();
+    await submit();
+    expect(f.writes.single.path, '/payment-documents/77/pay-auto');
+    f.complete.complete();
+    await tester.pumpAndSettle();
+    expect(f.writes, hasLength(1));
+  });
+
   for (final width in [320.0, 960.0]) {
     testWidgets('Порядок расчёта и время на вкладках истории, ширина $width', (
       tester,
@@ -282,9 +306,9 @@ void main() {
         find.textContaining('начисления → перерасчёты → оплаты'),
         findsOneWidget,
       );
-      expect(find.textContaining('«Журнал кассира»'), findsOneWidget);
-      final payment = find.textContaining('139,50 ₽');
-      final recalc = find.textContaining('189,75 ₽');
+      expect(find.textContaining('«Журнал»'), findsOneWidget);
+      final payment = find.textContaining('139,50\u00A0₽');
+      final recalc = find.textContaining('189,75\u00A0₽');
       expect(
         tester.getTopLeft(payment).dy,
         lessThan(tester.getTopLeft(recalc).dy),
@@ -477,7 +501,7 @@ void main() {
         expect(
           find.descendant(
             of: snack,
-            matching: find.textContaining(formatRub(amount)),
+            matching: find.textContaining(formatRubForUi(amount)),
           ),
           findsOneWidget,
         );

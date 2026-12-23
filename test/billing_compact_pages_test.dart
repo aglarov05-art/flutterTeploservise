@@ -12,7 +12,9 @@ import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart
 import 'package:teploservice_flutter/screens/accounts_list_screen.dart';
 import 'package:teploservice_flutter/screens/archives_screen.dart';
 import 'package:teploservice_flutter/screens/benefits_screen.dart';
+import 'package:teploservice_flutter/screens/cashier_detail/cashier_unified_history.dart';
 import 'package:teploservice_flutter/screens/cashier_detail_screen.dart';
+import 'package:teploservice_flutter/widgets/ios_ui.dart';
 import 'package:teploservice_flutter/screens/debt_notices_screen.dart';
 import 'package:teploservice_flutter/screens/extra_services_screen.dart';
 import 'package:teploservice_flutter/screens/off_balance_screen.dart';
@@ -219,22 +221,81 @@ void main() {
         await t.pumpAndSettle();
         for (final label in [
           'Аванс на начало',
-          '1 234 567,89 ₽',
-          '7 654 321,98 ₽',
-          '2 345 678,45 ₽',
-          '−1 111 111,25 ₽',
+          '1\u00A0234\u00A0567,89\u00A0₽',
+          '7\u00A0654\u00A0321,98\u00A0₽',
+          '2\u00A0345\u00A0678,45\u00A0₽',
+          '−1\u00A0111\u00A0111,25\u00A0₽',
         ]) {
           _visibleText(t, find.text(label).first);
         }
         final total = find.byKey(const Key('cashier_debt_badge_amount'));
-        expect(t.widget<Text>(total).data, '2 962 964,39 ₽');
+        expect(t.widget<Text>(total).data, '2\u00A0962\u00A0964,39\u00A0₽');
         _visibleText(t, total);
         final first = t.getTopLeft(find.text('Аванс на начало'));
-        final last = t.getBottomRight(find.text('−1 111 111,25 ₽').first);
+        final last = t.getBottomRight(find.text('−1\u00A0111\u00A0111,25\u00A0₽').first);
         expect(last.dy - first.dy, lessThan(size.height * .4));
       }
     });
   }
+  for (final dark in [false, true]) {
+    testWidgets('Касса — справка, PDF, чек и край списка, тёмная тема $dark', (
+      t,
+    ) async {
+      t.view.padding = const FakeViewPadding(bottom: 34);
+      await startCashier(t, const Size(375, 700), dark: dark);
+      final guide = find.byKey(const ValueKey('accountant_help_button'));
+      final pdf = find.byKey(const Key('cashier_appbar_pdf_btn'));
+      for (final finder in [guide, pdf]) {
+        expect(t.widget(finder), isA<IosCircleIconButton>());
+        expect(t.getSize(finder), const Size(34, 34));
+      }
+      expect(t.getRect(guide).overlaps(t.getRect(pdf)), isFalse);
+      final bar = find.byKey(const Key('cashier_mobile_bottom_bar'));
+      final receipt = find.byKey(const Key('cashier_mobile_receipt_btn'));
+      expect(
+        find.descendant(of: receipt, matching: find.text('Чек')),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Выдать чек об оплате'), findsOneWidget);
+      expect(find.byTooltip('Квитанция PDF'), findsOneWidget);
+      expect(t.getRect(receipt).height, greaterThanOrEqualTo(44));
+      expect(t.getRect(receipt).bottom, lessThanOrEqualTo(700 - 34));
+      final decoration =
+          t.widget<DecoratedBox>(bar).decoration as BoxDecoration;
+      expect(decoration.border!.top.width, greaterThanOrEqualTo(1));
+      expect(decoration.boxShadow, isNotEmpty);
+      await _scrollToEnd(t);
+      final bottom = t.getBottomLeft(find.byType(CashierUnifiedHistory)).dy;
+      expect(t.getTopLeft(bar).dy - bottom, greaterThanOrEqualTo(47.9));
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'Ошибка обновления скрывает оплату и блокирует PDF устаревшего ПД',
+    (t) async {
+      await startCashier(t, _phone);
+      expect(find.text('Принять оплату'), findsOneWidget);
+      routes['/payment-documents/1/details'] = (_) => 'unexpected response';
+      await t.tap(find.byTooltip('Обновить'));
+      await t.pumpAndSettle();
+      expect(find.text('Повторить'), findsOneWidget);
+      expect(find.byKey(const Key('cashier_mobile_bottom_bar')), findsNothing);
+      final pdf = find.byKey(const Key('cashier_appbar_pdf_btn'));
+      expect(t.widget<IosCircleIconButton>(pdf).onPressed, isNull);
+      routes['/payment-documents/1/details'] = (_) => {
+        ..._account(1),
+        'period_date': _period,
+        'totals': {'paid': 100},
+        'services': [],
+      };
+      await t.tap(find.text('Повторить'));
+      await t.pumpAndSettle();
+      expect(find.text('Принять оплату'), findsOneWidget);
+      expect(t.widget<IosCircleIconButton>(pdf).onPressed, isNotNull);
+    },
+  );
+
   for (final (label, key) in [
     ('Принять оплату', 'cashier_smart_amount_field'),
     ('Оплата по услуге', 'cashier_service_amount_field'),
@@ -278,7 +339,7 @@ void main() {
       (t) async {
         await startCashier(t, const Size(960, 442), dark: dark);
         final total = find.byKey(const Key('cashier_debt_badge_amount'));
-        expect(t.widget<Text>(total).data, '2 962 964,39 ₽');
+        expect(t.widget<Text>(total).data, '2\u00A0962\u00A0964,39\u00A0₽');
         _visibleText(t, total);
         for (final label in ['Одной суммой', 'По услуге', 'Вручную']) {
           final selected = find.text(label);
@@ -434,7 +495,9 @@ void main() {
     });
   }
 
-  testWidgets('Помещения без ЛС показывают номер и источник вместо ACC-id', (t) async {
+  testWidgets('Помещения без ЛС показывают номер и источник вместо ACC-id', (
+    t,
+  ) async {
     routes['/accounts/'] = (_) => [
       {
         'id': 42,
@@ -462,7 +525,9 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('Помещение без платёжных реквизитов видно по номеру ГИС', (t) async {
+  testWidgets('Помещение без платёжных реквизитов видно по номеру ГИС', (
+    t,
+  ) async {
     routes['/accounts/'] = (_) => [
       for (final id in [42, 43])
         {

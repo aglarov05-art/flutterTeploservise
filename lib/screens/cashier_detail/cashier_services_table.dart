@@ -3,10 +3,11 @@ import 'package:flutter/material.dart';
 import '../../models/cashier_detail_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/money_label.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
 
-/// Интерактивная таблица услуг (Desktop >= 720px) / карточки услуг (Mobile < 720px).
+/// Таблица услуг при доступной ширине от 620 px, иначе карточки.
 ///
 /// Поддерживает:
 /// - бейдж «Доп.» для дополнительных услуг (`isExtra`);
@@ -67,13 +68,28 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
         ? widget.services.where((s) => !s.isAllZero).toList()
         : widget.services;
 
-    return IosGlassCard(
-      key: const Key('cashier_services_table_card'),
-      padding: EdgeInsets.symmetric(
-        horizontal: widget.compact ? 12 : 14,
-        vertical: widget.compact ? 10 : 14,
-      ),
-      child: Column(
+    Widget content({required bool useTable}) {
+      // В узкой колонке десктопа шапка остаётся над прокручиваемым списком.
+      final toggleBelow = !useTable && !widget.isolateScroll;
+      final zeroToggle = zeroCount > 0 && hasNonZero
+          ? FilterChip(
+              key: const Key('cashier_hide_zero_services_chip'),
+              selected: !_hideZero,
+              label: Text(
+                _hideZero
+                    ? 'Показать нулевые ($zeroCount)'
+                    : 'Скрыть нулевые ($zeroCount)',
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              visualDensity: VisualDensity.compact,
+              materialTapTargetSize: toggleBelow
+                  ? MaterialTapTargetSize.padded
+                  : MaterialTapTargetSize.shrinkWrap,
+              onSelected: (showZero) => setState(() => _hideZero = !showZero),
+            )
+          : null;
+
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Wrap(
@@ -112,20 +128,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                   ),
                 ],
               ),
-              if (zeroCount > 0 && hasNonZero)
-                FilterChip(
-                  key: const Key('cashier_hide_zero_services_chip'),
-                  selected: !_hideZero,
-                  label: Text(
-                    _hideZero
-                        ? 'Показать нулевые ($zeroCount)'
-                        : 'Скрыть нулевые ($zeroCount)',
-                    style: const TextStyle(fontSize: 11.5),
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  onSelected: (showZero) => setState(() => _hideZero = !showZero),
-                ),
+              if (!toggleBelow && zeroToggle != null) zeroToggle,
             ],
           ),
           SizedBox(height: widget.compact ? 8 : 12),
@@ -139,15 +142,26 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                 ),
               ),
             )
+          else if (useTable)
+            _buildDesktopTable(context, visible, cs, accent, green, orange, red)
           else
-            LayoutBuilder(builder: (ctx, box) {
-              final useTable = box.maxWidth >= 620;
-              if (useTable) {
-                return _buildDesktopTable(ctx, visible, cs, accent, green, orange, red);
-              }
-              return _buildMobileCards(ctx, visible, cs, accent, green, orange, red);
-            }),
+            _buildMobileCards(context, visible, cs, accent, green, orange, red),
+          if (toggleBelow && zeroToggle != null) ...[
+            const SizedBox(height: 6),
+            zeroToggle,
+          ],
         ],
+      );
+    }
+
+    return IosGlassCard(
+      key: const Key('cashier_services_table_card'),
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.compact ? 12 : 14,
+        vertical: widget.compact ? 10 : 14,
+      ),
+      child: LayoutBuilder(
+        builder: (_, box) => content(useTable: box.maxWidth >= 620),
       ),
     );
   }
@@ -180,7 +194,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               Expanded(flex: 32, child: Text('Услуга', style: headerStyle)),
               Expanded(flex: 13, child: Text('На начало', textAlign: TextAlign.right, style: headerStyle)),
               Expanded(flex: 13, child: Text('Начислено', textAlign: TextAlign.right, style: headerStyle)),
-              Expanded(flex: 13, child: Text('Перерасч.', textAlign: TextAlign.right, style: headerStyle)),
+              Expanded(flex: 13, child: Text('Перерасчёт', textAlign: TextAlign.right, style: headerStyle)),
               Expanded(flex: 13, child: Text('Оплачено', textAlign: TextAlign.right, style: headerStyle)),
               Expanded(flex: 16, child: Text('Итого', textAlign: TextAlign.right, style: headerStyle)),
             ],
@@ -224,7 +238,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               Expanded(
                 flex: 13,
                 child: Text(
-                  formatMoneyNumber(widget.totals.debtStart),
+                  formatMoneyNumberForUi(widget.totals.debtStart),
                   textAlign: TextAlign.right,
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
@@ -232,7 +246,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               Expanded(
                 flex: 13,
                 child: Text(
-                  formatMoneyNumber(widget.totals.charged),
+                  formatMoneyNumberForUi(widget.totals.charged),
                   textAlign: TextAlign.right,
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                 ),
@@ -240,7 +254,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               Expanded(
                 flex: 13,
                 child: Text(
-                  formatMoneyNumber(widget.totals.recalc, showSign: true),
+                  formatMoneyNumberForUi(widget.totals.recalc, showSign: true),
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     fontSize: 12,
@@ -254,7 +268,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
               Expanded(
                 flex: 13,
                 child: Text(
-                  formatMoneyNumber(widget.totals.paid),
+                  formatMoneyNumberForUi(widget.totals.paid),
                   textAlign: TextAlign.right,
                   style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: green),
                 ),
@@ -263,8 +277,8 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                 flex: 16,
                 child: Text(
                   widget.totals.debtEnd <= -0.005
-                      ? 'Аванс ${formatRub(widget.totals.debtEnd.abs())}'
-                      : formatRub(widget.totals.debtEnd),
+                      ? 'Аванс ${formatRubForUi(widget.totals.debtEnd.abs())}'
+                      : formatRubForUi(widget.totals.debtEnd),
                   textAlign: TextAlign.right,
                   style: TextStyle(
                     fontSize: 12.5,
@@ -338,7 +352,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             Expanded(
               flex: 13,
               child: Text(
-                formatMoneyNumber(s.debtStart),
+                formatMoneyNumberForUi(s.debtStart),
                 textAlign: TextAlign.right,
                 style: TextStyle(fontSize: 12, color: cs.onSurface.withAlpha(190)),
               ),
@@ -346,7 +360,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             Expanded(
               flex: 13,
               child: _charge(s, Text(
-                formatMoneyNumber(s.charged),
+                formatMoneyNumberForUi(s.charged),
                 textAlign: TextAlign.right,
                 style: const TextStyle(fontSize: 12),
               )),
@@ -354,7 +368,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             Expanded(
               flex: 13,
               child: Text(
-                s.recalc.abs() < 0.005 ? '—' : formatMoneyNumber(s.recalc, showSign: true),
+                s.recalc.abs() < 0.005 ? '—' : formatMoneyNumberForUi(s.recalc, showSign: true),
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 12,
@@ -367,7 +381,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             Expanded(
               flex: 13,
               child: Text(
-                s.paid < 0.005 ? '—' : formatMoneyNumber(s.paid),
+                s.paid < 0.005 ? '—' : formatMoneyNumberForUi(s.paid),
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 12,
@@ -379,7 +393,7 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
             Expanded(
               flex: 16,
               child: Text(
-                s.isOverpaid ? 'Аванс ${formatRub(s.debtEnd.abs())}' : formatRub(s.debtEnd),
+                s.isOverpaid ? 'Аванс ${formatRubForUi(s.debtEnd.abs())}' : formatRubForUi(s.debtEnd),
                 textAlign: TextAlign.right,
                 style: TextStyle(
                   fontSize: 12.5,
@@ -480,11 +494,87 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
     required bool isLast,
   }) {
     final compact = widget.compact;
+    final onTap = widget.onServiceTap;
+    final incomingAdvance = s.debtStart <= -0.005;
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 3,
+          children: [
+            Wrap(
+              spacing: 6,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  s.label,
+                  style: TextStyle(
+                    fontSize: compact ? 13 : 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (s.isExtra) _extraChip(),
+              ],
+            ),
+            MoneyLabel(
+              formatRubForUi(s.debtEnd.abs()),
+              label: s.isOverpaid ? 'Переплата' : null,
+              style: TextStyle(
+                fontSize: compact ? 13 : 13.5,
+                fontWeight: FontWeight.w800,
+                color: s.hasDebt
+                    ? red
+                    : (s.isOverpaid ? AppTheme.systemMint : green),
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: compact ? 3 : 6),
+        Wrap(
+          spacing: 12,
+          runSpacing: compact ? 2 : 4,
+          children: [
+            _mobileMetric(
+              cs,
+              incomingAdvance ? 'Вх. аванс' : 'Вх. долг',
+              formatRubForUi(s.debtStart.abs()),
+            ),
+            _charge(
+              s,
+              _mobileMetric(
+                cs,
+                'Начислено',
+                formatRubForUi(s.charged.abs() < 0.005 ? 0 : s.charged),
+              ),
+            ),
+            if (s.recalc.abs() >= 0.005)
+              _mobileMetric(
+                cs,
+                'Перерасчёт',
+                formatRubForUi(s.recalc, showSign: true),
+              ),
+            if (s.paid >= 0.005)
+              _mobileMetric(cs, 'Оплачено', formatRubForUi(s.paid), color: green),
+          ],
+        ),
+        if (s.gisStatus != null && s.gisStatus!.isNotEmpty) ...[
+          SizedBox(height: compact ? 2 : 4),
+          Text(
+            'ГИС: ${s.gisStatus}',
+            style: TextStyle(fontSize: 11, color: orange),
+          ),
+        ],
+      ],
+    );
     return Padding(
       padding: EdgeInsets.only(bottom: isLast ? 0 : (compact ? 6 : 8)),
       child: InkWell(
         key: Key('cashier_service_row_${s.key}'),
-        onTap: widget.onServiceTap == null ? null : () => widget.onServiceTap!(s),
+        onTap: onTap == null ? null : () => onTap(s),
         borderRadius: BorderRadius.circular(compact ? 12 : 14),
         child: Container(
           padding: compact
@@ -501,64 +591,15 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
                   : AppTheme.glassBorder(context),
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            s.label,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: compact ? 13 : 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                        if (s.isExtra) ...[
-                          const SizedBox(width: 6),
-                          _extraChip(),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    s.isOverpaid
-                        ? 'Переплата ${formatRub(s.debtEnd.abs())}'
-                        : formatRub(s.debtEnd),
-                    style: TextStyle(
-                      fontSize: compact ? 13 : 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: s.hasDebt
-                          ? red
-                          : (s.isOverpaid ? AppTheme.systemMint : green),
-                    ),
-                  ),
-                ],
-              ),
-              SizedBox(height: compact ? 3 : 6),
-              Wrap(
-                spacing: 12,
-                runSpacing: compact ? 2 : 4,
-                children: [
-                  _mobileMetric(cs, 'Нач.', formatRub(s.debtStart)),
-                  _charge(s, _mobileMetric(cs, 'Начис.', formatRub(s.charged))),
-                  if (s.recalc.abs() >= 0.005)
-                    _mobileMetric(cs, 'Перер.', formatRub(s.recalc, showSign: true)),
-                  if (s.paid >= 0.005)
-                    _mobileMetric(cs, 'Опл.', formatRub(s.paid), color: green),
-                ],
-              ),
-              if (s.gisStatus != null && s.gisStatus!.isNotEmpty) ...[
-                SizedBox(height: compact ? 2 : 4),
-                Text(
-                  'ГИС: ${s.gisStatus}',
-                  style: TextStyle(fontSize: 11, color: orange),
+              Expanded(child: body),
+              if (onTap != null) ...[
+                const SizedBox(width: 5),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 18,
+                  color: cs.onSurfaceVariant,
                 ),
               ],
             ],
@@ -569,19 +610,14 @@ class _CashierServicesTableState extends State<CashierServicesTable> {
   }
 
   Widget _mobileMetric(ColorScheme cs, String label, String val, {Color? color}) {
-    return Text.rich(
-      TextSpan(
-        text: '$label: ',
-        style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(140)),
-        children: [
-          TextSpan(
-            text: val,
-            style: TextStyle(
-              fontWeight: FontWeight.w600,
-              color: color ?? cs.onSurface.withAlpha(220),
-            ),
-          ),
-        ],
+    return MoneyLabel(
+      val,
+      label: '$label:',
+      labelStyle: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+      style: TextStyle(
+        fontSize: 11.5,
+        fontWeight: FontWeight.w600,
+        color: color ?? cs.onSurface.withAlpha(220),
       ),
     );
   }

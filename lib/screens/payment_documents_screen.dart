@@ -4,7 +4,6 @@ import 'package:universal_io/universal_io.dart';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
@@ -28,20 +27,24 @@ import '../services/user_cache_service.dart';
 import '../utils/app_theme.dart';
 import '../utils/error_message_mapper.dart';
 import '../utils/io_error_checks.dart';
-import '../utils/money_format.dart' show formatRub;
+import '../utils/money_format.dart' show formatRubForUi;
 import '../utils/network_errors.dart';
 import '../utils/offline_write.dart';
 import '../utils/platform_info.dart';
 import '../utils/realtime_list_patcher.dart';
 import '../utils/realtime_screen_mixin.dart';
+import '../widgets/filter_strip.dart';
 import '../widgets/gis_appeals_actions.dart';
 import '../widgets/gis_payment_docs_actions.dart';
 import '../widgets/ios_ui.dart';
 import '../widgets/legal_case_badge.dart';
 import '../widgets/legal_case_sheet.dart';
 import '../widgets/month_year_picker_dialog.dart';
+import '../widgets/money_label.dart';
 import '../widgets/resilient_ui.dart';
 import '../widgets/sync_center_sheet.dart';
+import '../widgets/payment_document_actions.dart';
+import 'accountant_help_screen.dart';
 import 'cashier_detail_screen.dart';
 import 'cashier_help_screen.dart';
 import 'off_balance_screen.dart';
@@ -1219,6 +1222,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   }
 
   Future<void> _exportFile(String format) async {
+    if (_isExporting || !ref.read(permissionStateProvider).hasReportAccess) return;
     // Для досудебных — показываем диалог настроек
     final isDosudebnoye = format == 'dosudebnoye' || format == 'obshee-dosudebnoye';
     final isCourtOrder = format == 'court-order';
@@ -1256,6 +1260,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       extraParams = result;
     }
 
+    if (_isExporting || !ref.read(permissionStateProvider).hasReportAccess) return;
     final extMap = {'excel': 'xlsx', 'baosna-xml': 'xml', 'baosna-json': 'json', 'baosna-xls': 'xlsx'};
     final fallbackExt = isCourtOrder
         ? (extraParams['output_format'] == 'single' ? 'docx' : 'zip')
@@ -2640,18 +2645,44 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  List<PopupMenuEntry<String>> _exportItems(BuildContext context) => [
-      PopupMenuItem(value: 'excel', child: ListTile(leading: IosSquircleIcon(icon: Icons.table_chart_rounded, color: AppTheme.green(context), size: 28), title: const Text('Excel (.xlsx)'))),
-      PopupMenuItem(value: 'pdf', child: ListTile(leading: IosSquircleIcon(icon: Icons.picture_as_pdf_rounded, color: AppTheme.red(context), size: 28), title: const Text('PDF таблица'))),
-      const PopupMenuDivider(),
-      PopupMenuItem(value: 'dosudebnoye', child: ListTile(leading: IosSquircleIcon(icon: Icons.gavel_rounded, color: AppTheme.orange(context), size: 28), title: const Text('Досудебное (личное)'))),
-      PopupMenuItem(value: 'obshee-dosudebnoye', child: ListTile(leading: IosSquircleIcon(icon: Icons.list_alt_rounded, color: AppTheme.orange(context), size: 28), title: const Text('Досудебное (общее)'))),
-      PopupMenuItem(value: 'court-order', child: ListTile(leading: IosSquircleIcon(icon: Icons.balance_rounded, color: AppTheme.systemIndigo, size: 28), title: const Text('Заявление на судебный приказ (DOCX)'))),
-      const PopupMenuDivider(),
-      PopupMenuItem(value: 'baosna-xml', child: ListTile(leading: IosSquircleIcon(icon: Icons.code_rounded, color: AppTheme.systemTeal, size: 28), title: const Text('БАОСНА (XML)'))),
-      PopupMenuItem(value: 'baosna-json', child: ListTile(leading: IosSquircleIcon(icon: Icons.data_object_rounded, color: AppTheme.systemIndigo, size: 28), title: const Text('БАОСНА (JSON)'))),
-      PopupMenuItem(value: 'baosna-xls', child: ListTile(leading: IosSquircleIcon(icon: Icons.grid_on_rounded, color: AppTheme.green(context), size: 28), title: const Text('БАОСНА (XLS)'))),
-    ];
+  Future<void> _openMobileActions() async {
+    final selection = await showDocumentActions(
+      context,
+      'Действия',
+      documentActions(ref.read(permissionStateProvider), mobile: true),
+      exporting: _isExporting,
+    );
+    if (mounted && selection != null) await _selectDocumentAction(selection);
+  }
+
+  Future<void> _selectDocumentAction(DocumentAction action) async {
+    // Права могли измениться, пока меню было открыто.
+    if (!mounted || !action.allowed(ref.read(permissionStateProvider))) return;
+    switch (action) {
+      case DocumentAction.reconcile:
+        _openReconcile();
+      case DocumentAction.diagnostics:
+        _openDiagnostics();
+      case DocumentAction.offBalance:
+        await _openOffBalance();
+      case DocumentAction.cashier:
+        await Navigator.push<void>(context,
+            MaterialPageRoute(builder: (_) => const CashierHelpScreen()));
+      case DocumentAction.accountant:
+        await openAccountantHelp(context, topic: AccountantTopic.account);
+      case DocumentAction.export:
+      case DocumentAction.baosna:
+        if (_isExporting) return;
+        final selection = await showDocumentActions(
+          context,
+          action.label,
+          action == DocumentAction.export ? documentExports : baosnaFormats,
+        );
+        if (mounted && selection != null) await _selectDocumentAction(selection);
+      default:
+        await _exportFile(action.format!);
+    }
+  }
 
   void _openReconcile() => Navigator.push(
     context,
@@ -2754,70 +2785,43 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             ),
             const SizedBox(width: 6),
           ],
-          if (isWideScreen) ...[
-            IosCirclePopupMenuButton<String>(
-              icon: Icons.upload_rounded,
+          if (screenWidth >= 720 && perms.hasReportAccess) ...[
+            IosCirclePopupMenuButton<DocumentAction>(
+              key: const Key('payment_docs_export_btn'),
+              icon: Icons.ios_share_rounded,
               tooltip: 'Экспорт',
               size: 34,
               iconSize: 18,
               enabled: !_isExporting,
               isLoading: _isExporting,
-              onSelected: _exportFile,
-              itemBuilder: _exportItems,
-            ),
-            const SizedBox(width: 6),
-            IosCircleIconButton(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Обновить',
-              size: 34,
-              iconSize: 18,
-              onPressed: _loadDocuments,
+              onSelected: _selectDocumentAction,
+              itemBuilder: (ctx) => documentPopup(ctx, documentExports),
             ),
             const SizedBox(width: 6),
           ],
-          IosCirclePopupMenuButton<String>(
-            icon: Icons.more_horiz_rounded,
-            tooltip: 'Ещё',
-            onSelected: _exportFile,
-            itemBuilder: (ctx) => [
-              if (canScanReconcile || canReadReconcile)
-                PopupMenuItem(
-                  key: const Key('payment_docs_reconcile_btn'),
-                  onTap: _openReconcile,
-                  child: const Text('Сверка по чекам'),
-                ),
-              if (canReadReconcile)
-                PopupMenuItem(
-                  key: const Key('payment_docs_diagnostics_btn'),
-                  onTap: _openDiagnostics,
-                  child: const Text('Диагностика'),
-                ),
-              PopupMenuItem(
-                key: const Key('payment_docs_off_balance_btn'),
-                onTap: _openOffBalance,
-                child: const Text('Снятые с баланса'),
-              ),
-              PopupMenuItem(
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const CashierHelpScreen()),
-                ),
-                child: const Text('Инструкция кассира'),
-              ),
-              if (!isWideScreen) ...[
-                PopupMenuItem(
-                  onTap: _loadDocuments,
-                  child: const Text('Обновить'),
-                ),
-                const PopupMenuDivider(),
-                PopupMenuItem(
-                  enabled: false,
-                  child: Text(_isExporting ? 'Идёт экспорт…' : 'Экспорт'),
-                ),
-                if (!_isExporting) ..._exportItems(ctx),
-              ],
-            ],
+          IosCircleIconButton(
+            icon: Icons.refresh_rounded,
+            tooltip: 'Обновить',
+            size: 34,
+            iconSize: 18,
+            onPressed: _loadDocuments,
           ),
+          const SizedBox(width: 6),
+          if (screenWidth < 720)
+            IosCircleIconButton(
+              key: const Key('payment_docs_more_btn'),
+              icon: Icons.more_horiz_rounded,
+              tooltip: 'Ещё',
+              onPressed: _openMobileActions,
+            )
+          else
+            IosCirclePopupMenuButton<DocumentAction>(
+              key: const Key('payment_docs_more_btn'),
+              icon: Icons.more_horiz_rounded,
+              tooltip: 'Ещё',
+              onSelected: _selectDocumentAction,
+              itemBuilder: (ctx) => documentPopup(ctx, documentActions(perms, mobile: false)),
+            ),
           const SizedBox(width: 12),
         ],
       ),
@@ -2851,7 +2855,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               if (outbox.isEmpty) return const SizedBox.shrink();
               final color = outbox.hasProblems ? AppTheme.red(ctx) : AppTheme.orange(ctx);
               final sumNote = outbox.pendingAmount > 0
-                  ? ' (с учётом ${formatRub(outbox.pendingAmount)} в очереди отправки)'
+                  ? ' (с учётом ${formatRubForUi(outbox.pendingAmount)} в очереди отправки)'
                   : '';
               return Padding(
                 padding: EdgeInsets.fromLTRB(horizontalPad, 8, horizontalPad, 0),
@@ -3121,18 +3125,11 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
   Widget _buildFilterChips(double horizontalPad) {
     final red = AppTheme.red(context);
     final green = AppTheme.green(context);
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(
-        dragDevices: const {
-          PointerDeviceKind.touch,
-          PointerDeviceKind.mouse,
-          PointerDeviceKind.trackpad,
-          PointerDeviceKind.stylus,
-          PointerDeviceKind.invertedStylus,
-        },
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
+    return FilterStrip(
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      scrollKey: const PageStorageKey('payment_docs_filters'),
+      edgesKey: const Key('payment_docs_filter_edges'),
+      child: Padding(
         padding: EdgeInsets.symmetric(horizontal: horizontalPad, vertical: 4),
         child: Row(
         children: [
@@ -3246,8 +3243,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
       child: LayoutBuilder(builder: (context, constraints) {
         final items = [
-          _buildStatItem('Начисл.', totalCharged, orange),
-          _buildStatItem('Оплач.', totalPaid, green),
+          _buildStatItem('Начислено', totalCharged, orange),
+          _buildStatItem('Оплачено', totalPaid, green),
           _buildStatItem('Долг', totalDebt, totalDebt > 0 ? red : green),
           _buildStatItem('Должн.', debtorsCount.toDouble(), red, isCount: true),
         ];
@@ -3278,7 +3275,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
-              isCount ? '${value.toInt()}' : formatRub(value),
+              isCount ? '${value.toInt()}' : formatRubForUi(value),
               style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: color),
             ),
           ),
@@ -3300,7 +3297,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
               Text(label, style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(135))),
               const SizedBox(height: 2),
               Text(
-                isCount ? '${value.toInt()}' : formatRub(value),
+                isCount ? '${value.toInt()}' : formatRubForUi(value),
                 style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: color),
               ),
             ],
@@ -3330,27 +3327,27 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     };
 
     final paged = _documents.isNotEmpty && _documents.length < _totalCount;
-    final separateCount = MediaQuery.sizeOf(context).width < 520 &&
-        (paged || _totalCount >= 10000);
     final countLabel = paged
         ? 'Показано ${_documents.length} из $_totalCount док.'
         : '$_totalCount док.';
     final countText = Text(
       countLabel,
       key: const ValueKey('payment_docs_count_text'),
-      maxLines: separateCount ? null : 1,
       style: TextStyle(
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
         fontFeatures: const [FontFeature.tabularFigures()],
-        color: cs.onSurface.withAlpha(145),
+        color: cs.onSurface.withAlpha(185),
       ),
     );
 
     final sortControls = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(Icons.sort_rounded, size: 17, color: accent),
+        Tooltip(
+          message: 'Сортировка',
+          child: Icon(Icons.sort_rounded, size: 17, color: accent),
+        ),
         const SizedBox(width: 6),
         Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -3367,6 +3364,13 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
             value: _sortBy,
             underline: const SizedBox.shrink(),
             isDense: true,
+            // Ширина кнопки зависит от выбранного варианта, а меню
+            // вмещает и длинную подпись «Последние оплаты».
+            menuWidth: 250,
+            selectedItemBuilder: (_) => [
+              for (final entry in sortLabels.entries)
+                if (entry.key == _sortBy) Text(entry.value) else const SizedBox.shrink(),
+            ],
             style: TextStyle(
               fontSize: 13,
               color: cs.onSurface,
@@ -3404,84 +3408,71 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
       ],
     );
 
+    final exchange = GisExchangeBar(
+      canImport: canImportXls,
+      canExport: canExportGis,
+      isExporting: _isGisExporting,
+      compact: false,
+      importKey: const ValueKey('payment_docs_gis_import_btn'),
+      exportKey: const ValueKey('payment_docs_gis_export_btn'),
+      importTooltip: 'Загрузить платёжные документы (Импорт XLS)',
+      exportTooltip: 'Выгрузить шаблон платёжных документов ГИС ЖКХ',
+      onImport: _importPaymentDocsXls,
+      onExport: _exportGisPaymentDocs,
+    );
+
     return Padding(
       padding: EdgeInsets.fromLTRB(horizontalPad, 4, horizontalPad, 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (separateCount) countText,
-          if (showMobileGisBar) ...[
-            Row(
-              children: [
-                if (!separateCount) countText,
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: GisExchangeBar(
-                        canImport: canImportXls,
-                        canExport: canExportGis,
-                        isExporting: _isGisExporting,
-                        compact: false,
-                        importKey: const ValueKey('payment_docs_gis_import_btn'),
-                        exportKey: const ValueKey('payment_docs_gis_export_btn'),
-                        importTooltip: 'Загрузить платёжные документы (Импорт XLS)',
-                        exportTooltip: 'Выгрузить шаблон платёжных документов ГИС ЖКХ',
-                        onImport: _importPaymentDocsXls,
-                        onExport: _exportGisPaymentDocs,
-                      ),
-                    ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // На телефоне счётчик делит строку с обменом ГИС. Если прав на
+          // обмен нет, на этом же месте помещается сортировка.
+          final scale = MediaQuery.textScalerOf(context).scale(13) / 13;
+          final exchangeWidth = canImportXls && canExportGis ? 220 : 110;
+          final countWidth = paged ? 195 : 90;
+          final sortWidth = _sortBy == 'last_payment' ? 230 : 175;
+          final split = showMobileGisBar &&
+              box.maxWidth < (countWidth + exchangeWidth + sortWidth) * scale;
+
+          Widget line(Widget label, Widget controls) => Row(
+                children: [
+                  Expanded(child: label),
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: box.maxWidth * 0.68),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: controls),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
+                ],
+              );
+
+          if (!showMobileGisBar) return line(countText, sortControls);
+          if (!split) {
+            return line(
+              countText,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [exchange, const SizedBox(width: 12), sortControls],
+              ),
+            );
+          }
+          return Column(
+            children: [
+              line(countText, exchange),
+              const SizedBox(height: 2),
+              line(
                 Text(
                   'Сортировка',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
-                    color: cs.onSurface.withAlpha(125),
+                    color: cs.onSurface.withAlpha(175),
                   ),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: sortControls,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ] else
-            Row(
-              children: [
-                if (!separateCount) countText,
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      alignment: Alignment.centerRight,
-                      child: sortControls,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-        ],
+                sortControls,
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -3546,7 +3537,7 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
         : null;
     final apartmentNumber = apartment?.group(1) ?? doc['apartment']?.toString();
     final debt = IosStatusPill(
-      label: formatRub(totalDebtEnd),
+      label: formatRubForUi(totalDebtEnd),
       color: debtColor,
     );
     final period = Text(
@@ -3627,38 +3618,33 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         context, ref, documentId: docId, snapshot: doc['charge_breakdown'],
                         pending: pendingOpsCount > 0,
                       ),
-                      child: _miniTag('Начисл.', effectiveCharged, orange),
+                      child: _miniTag('Начислено', effectiveCharged, orange),
                     ),
-                    _miniTag('Оплач.', effectivePaid, green),
+                    _miniTag('Оплачено', effectivePaid, green),
                     if (lastPayDateFormatted != null)
-                      _sortBy == 'last_payment'
-                          ? IosStatusPill(
-                              label: 'Опл. $lastPayDateFormatted',
-                              color: green,
-                              showDot: true,
-                            )
-                          : Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.schedule_rounded,
-                                  size: 12,
-                                  color: green.withAlpha(200),
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  'Опл. $lastPayDateFormatted',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: green,
-                                    fontWeight: FontWeight.w500,
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: _sortBy == 'last_payment'
+                            ? IosStatusPill(
+                                label: 'Опл. $lastPayDateFormatted',
+                                color: green,
+                                showDot: true,
+                              )
+                            : Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.schedule_rounded, size: 12, color: green.withAlpha(200)),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'Опл. $lastPayDateFormatted',
+                                    style: TextStyle(fontSize: 11, color: green, fontWeight: FontWeight.w500),
                                   ),
-                                ),
-                              ],
-                            ),
+                                ],
+                              ),
+                      ),
                     if (pendingDocPaid > 0.001)
                       Text(
-                        'в очереди: ${formatRub(pendingDocPaid)}',
+                        'в очереди: ${formatRubForUi(pendingDocPaid)}',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
@@ -3675,8 +3661,8 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
                         ),
                       ),
                     if (isWide) ...[
-                      _miniTag('Д.нач', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
-                      _miniTag('Перер.', effectiveRecalc, accent),
+                      _miniTag('На начало', doc['total_debt_start'], cs.onSurface.withAlpha(140)),
+                      _miniTag('Перерасчёт', effectiveRecalc, accent, showSign: true),
                     ],
                     if (hasVisibleLegalBadge)
                       LegalCaseStatusBadge(
@@ -3717,12 +3703,18 @@ class _PaymentDocumentsScreenState extends ConsumerState<PaymentDocumentsScreen>
     );
   }
 
-  Widget _miniTag(String label, dynamic value, Color color) {
+  Widget _miniTag(String label, dynamic value, Color color, {bool showSign = false}) {
     final val = (value as num?)?.toDouble() ?? 0;
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Container(width: 6, height: 6, decoration: BoxDecoration(color: color.withAlpha(170), shape: BoxShape.circle)),
       const SizedBox(width: 4),
-      Flexible(child: Text('$label: ${formatRub(val)}', style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500))),
+      Flexible(
+        child: MoneyLabel(
+          formatRubForUi(val, showSign: showSign),
+          label: '$label:',
+          style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w500),
+        ),
+      ),
     ]);
   }
 

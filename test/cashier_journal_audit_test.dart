@@ -106,7 +106,7 @@ void main() {
           receipt = (txGroupId, operationId),
       onScan: (id) => scan = id,
     );
-    expect(find.text('990,25 ₽'), findsOneWidget);
+    expect(find.text('990,25\u00A0₽'), findsOneWidget);
     expect(find.textContaining('Отопление'), findsOneWidget);
     expect(find.textContaining('paid_'), findsNothing);
     expect(find.textContaining('heating'), findsNothing);
@@ -188,7 +188,7 @@ void main() {
       for (final id in [48, 46, 45, 42]) {
         expect(find.byKey(Key('journal_operation_$id')), findsOneWidget);
       }
-      expect(find.text('−950,25 ₽'), findsNWidgets(2));
+      expect(find.text('−950,25\u00A0₽'), findsNWidgets(2));
       expect(find.textContaining('(payment)'), findsNothing);
       expect(find.textContaining('recalc'), findsNothing);
       await tester.tap(find.text('Отмена операции').first);
@@ -221,7 +221,7 @@ void main() {
         },
         {..._payment, 'old_debt_end': 950.5, 'new_debt_end': 0.25},
       ]);
-      expect(find.text('950,25 ₽'), findsOneWidget);
+      expect(find.text('950,25\u00A0₽'), findsOneWidget);
       expect(find.textContaining('округление'), findsOneWidget);
       expect(find.byKey(const Key('journal_receipt_btn_42')), findsOneWidget);
       await tester.tap(find.text('Оплата'));

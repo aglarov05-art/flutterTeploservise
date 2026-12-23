@@ -82,6 +82,8 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
       widget.expandTrigger?.addListener(_onExpandTriggered);
     }
     if (oldWidget.accountId != widget.accountId) {
+      _summary = null;
+      _hiddenOnUnsupported = false;
       _load();
     }
   }
@@ -147,6 +149,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
         final code = e.response?.statusCode;
         if (code == 404 || code == 403) {
           setState(() {
+            _summary = null;
             _loading = false;
             _error = null;
             _hiddenOnUnsupported = true;
@@ -245,6 +248,15 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
     final orange = AppTheme.orange(context);
     final items = _summary?.items ?? const <MeterModel>[];
     final alertCount = _summary?.verificationAlertCount ?? 0;
+    final loaded = !_loading && _error == null;
+    final showReadingsHelp = loaded &&
+        widget.canAddReadings &&
+        items.any((meter) => meter.isActive);
+    final helpLabel = showReadingsHelp
+        ? 'Как внести показания'
+        : loaded && items.isEmpty && widget.canWrite
+            ? 'Как добавить ИПУ'
+            : 'Счётчики и поверка';
 
     return IosGlassCard(
       key: const Key('cashier_meters_card'),
@@ -273,7 +285,6 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                       const Flexible(
                         child: Text(
                           'Приборы учёта',
-                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 14.5,
                             fontWeight: FontWeight.w700,
@@ -319,7 +330,7 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                     key: const Key('cashier_meters_add_btn'),
                     onPressed: _openQuickCreate,
                     icon: const Icon(Icons.add_rounded, size: 16),
-                    label: const Text('+ ИПУ'),
+                    label: const Text('ИПУ', semanticsLabel: 'Добавить ИПУ'),
                     style: TextButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       visualDensity: VisualDensity.compact,
@@ -329,10 +340,6 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
                       ),
                     ),
                   ),
-                const MeterHelpButton(
-                  initialSection: MeterHelpSection.readings,
-                  compact: true,
-                ),
                 Icon(
                   _expanded
                       ? Icons.keyboard_arrow_up_rounded
@@ -345,9 +352,39 @@ class _CashierMetersCardState extends ConsumerState<CashierMetersCard>
           ),
 
           if (_expanded) ...[
-            const MeterFieldHint(
-              'Нажмите «Внести» для приёма показаний — введённая сумма оплаты в кассе не сбрасывается. Оранжевый или красный значок поверки предупреждает об окончании срока.',
-              padding: EdgeInsets.only(top: 6),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const Key('meter_help_btn'),
+                onPressed: () => showMeterHelpSheet(
+                  context,
+                  initialSection: showReadingsHelp
+                      ? MeterHelpSection.readings
+                      : MeterHelpSection.meters,
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                  visualDensity: VisualDensity.compact,
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                icon: const Icon(Icons.help_outline_rounded, size: 16),
+                label: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(helpLabel),
+                    if (showReadingsHelp)
+                      const MeterFieldHint(
+                        'Сумма оплаты не сбрасывается.',
+                        padding: EdgeInsets.zero,
+                      ),
+                  ],
+                ),
+              ),
             ),
             const SizedBox(height: 8),
             if (_loading)

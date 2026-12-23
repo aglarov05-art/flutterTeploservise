@@ -176,7 +176,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
                   Expanded(
                     child: Text(
                       '${p.targetOperation!.typeLabel} · '
-                      '${formatRub(p.targetOperation!.totalAmount)}'
+                      '${formatRubForUi(p.targetOperation!.totalAmount)}'
                       '${p.targetOperation!.servicesCount > 1 ? ' (${pluralRu(p.targetOperation!.servicesCount, 'услуга', 'услуги', 'услуг')})' : ''}',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                     ),
@@ -286,7 +286,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
                     Expanded(
                       flex: 6,
                       child: Text(
-                        '${formatRub(s.oldDebtEnd)} → ${formatRub(s.newDebtEnd)}',
+                        '${formatRubForUi(s.oldDebtEnd)} → ${formatRubForUi(s.newDebtEnd)}',
                         textAlign: TextAlign.right,
                         style: TextStyle(
                           fontSize: 11.5,
@@ -319,7 +319,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: Text(
-                      '${c['period_label'] ?? ''}: ${formatRub((c['covered'] as num?)?.toDouble() ?? 0)}'
+                      '${c['period_label'] ?? ''}: ${formatRubForUi((c['covered'] as num?)?.toDouble() ?? 0)}'
                       '${c['status'] == 'partial' ? ' (част.)' : ''}',
                       style: TextStyle(
                         fontSize: 11,
@@ -348,7 +348,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'В аванс (переплата): ${formatRub(p.overpaymentAmount)}',
+                      'В аванс (переплата): ${formatRubForUi(p.overpaymentAmount)}',
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -385,7 +385,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
                   const SizedBox(height: 4),
                   for (final fp in p.affectedFuturePeriods.take(4))
                     Text(
-                      '• ${fp.periodLabel}: ${formatRub(fp.oldDebtEnd)} → ${formatRub(fp.newDebtEnd)}',
+                      '• ${fp.periodLabel}: ${formatRubForUi(fp.oldDebtEnd)} → ${formatRubForUi(fp.newDebtEnd)}',
                       style: TextStyle(fontSize: 11, color: cs.onSurface.withAlpha(210)),
                     ),
                   if (p.affectedFuturePeriods.length > 4)
@@ -425,7 +425,7 @@ class CashierPreviewDiffBox extends StatelessWidget {
   }
 
   String _signedBalanceText(double val) {
-    if (val <= -0.005) return 'Переплата ${formatRub(val.abs())}';
-    return formatRub(val);
+    if (val <= -0.005) return 'Переплата ${formatRubForUi(val.abs())}';
+    return formatRubForUi(val);
   }
 }

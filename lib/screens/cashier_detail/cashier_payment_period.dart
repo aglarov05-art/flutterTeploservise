@@ -124,7 +124,7 @@ class CashierPaymentPeriod extends StatelessWidget {
               '$n мес. ($span)',
               style: const TextStyle(fontSize: 11.5),
             ),
-            tooltip: 'Остаток за период ${formatRub(price)}',
+            tooltip: 'Остаток за период ${formatRubForUi(price)}',
             onSelected: enabled ? (_) => onSelect(range, price) : null,
           ),
         );
@@ -201,7 +201,7 @@ class CashierPaymentPeriod extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               dense: true,
               title: Text(
-                'Списать копейки округления (${formatRub(delta, showSign: true)} до 0,00 ₽)',
+                'Списать копейки округления (${formatRubForUi(delta, showSign: true)} до 0,00\u00A0₽)',
                 style: const TextStyle(fontSize: 12),
               ),
               value: writeoff,

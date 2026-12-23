@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -286,10 +287,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('cashier_preview_diff_box')), findsOneWidget);
-    expect(find.textContaining('В аванс (переплата): 500,00 ₽'), findsOneWidget);
+    expect(find.textContaining('В аванс (переплата): 500,00\u00A0₽'), findsOneWidget);
     expect(find.textContaining('Каскад на 1 будущий период'), findsOneWidget);
 
-    // Переключаемся на «Журнал кассира» -> видим автора, кнопку «Чек» и баннер усечения.
+    // Переключаемся на «Журнал» -> видим автора, кнопку «Чек» и баннер усечения.
     await tester.ensureVisible(find.byKey(const Key('history_tab_journal')));
     await tester.tap(find.byKey(const Key('history_tab_journal')));
     await tester.pumpAndSettle();
@@ -343,11 +344,11 @@ void main() {
     expect(find.byKey(const Key('cashier_split_view')), findsNothing);
     expect(find.byKey(const Key('cashier_mobile_bottom_bar')), findsNothing);
     expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
-    // Переплата отображается без «−350 ₽»!
+    // Переплата отображается без «−350\u00A0₽»!
     expect(find.text('Переплата (аванс)'), findsOneWidget);
     expect(
       (tester.widget<Text>(find.byKey(const Key('cashier_debt_badge_amount')))).data,
-      '350,00 ₽',
+      '350,00\u00A0₽',
     );
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -598,27 +599,25 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('cashier_service_row_parking')), findsNothing);
 
-    // 3. Вкладка «По месяцам»: нет двойного минуса в формуле перерасчёта (-200 -> "− 200,00 ₽"),
-    //    показано «Нач.: 500,00 ₽», а «Оплач.: 0,00 ₽» не ярко-зелёное.
+    // Суммы в сводке сохраняют знаки. В раскрытии показаны услуги.
     await tester.ensureVisible(find.byKey(const Key('history_tab_months')));
     await tester.tap(find.byKey(const Key('history_tab_months')));
     await tester.pumpAndSettle();
-    expect(find.text('Нач.: 500,00 ₽'), findsOneWidget);
-    final zeroPaidText = tester.widget<Text>(find.text('Оплач.: 0,00 ₽'));
+    final month = find.byKey(const Key('period_card_77'));
+    Finder inMonth(String text) =>
+        find.descendant(of: month, matching: find.text(text));
+    for (final text in ['Вх. долг', '500,00\u00A0₽', 'Начислено', '1\u00A0000,00\u00A0₽',
+        'Перерасчёт', '−200,00\u00A0₽', 'Оплачено', '1\u00A0300,00\u00A0₽']) {
+      expect(inMonth(text), findsOneWidget);
+    }
+    final zeroPaidText = tester.widget<Text>(inMonth('0,00\u00A0₽'));
     expect(zeroPaidText.style?.color, isNot(equals(const Color(0xFF34C759))));
-    await tester.tap(find.text('Сентябрь 2026').last);
+    await tester.tap(inMonth('Сентябрь 2026'));
     await tester.pumpAndSettle();
-    final formulaText =
-        (tester.widget<Text>(find.byKey(const Key('period_formula_77')))).data ?? '';
-    expect(formulaText, contains('500,00 ₽ (нач.)'));
-    expect(formulaText, contains('+ 1 000,00 ₽ (начисл.)'));
-    expect(formulaText, contains('− 200,00 ₽ (перер.)'));
-    expect(formulaText, contains('− 0,00 ₽ (опл.)'));
-    expect(RegExp(r'\(нач\.\)').allMatches(formulaText).length, 1);
-    expect(formulaText, isNot(contains('− −')));
-    expect(formulaText, isNot(contains('− -')));
-    expect(formulaText, isNot(contains('+ −')));
-    expect(formulaText, isNot(contains('+ -')));
+    expect(inMonth('Начислено по услугам'), findsOneWidget);
+    expect(inMonth('Техобслуживание'), findsOneWidget);
+    expect(inMonth('Парковка'), findsNothing);
+    expect(find.textContaining('Формула:'), findsNothing);
 
     // 4. Раскрываем нулевые и кликаем по строке услуги — открывается вкладка «По услуге»
     await tester.ensureVisible(hideZeroChip);
@@ -956,7 +955,7 @@ void main() {
     expect(lowLedgerCtrl.offset, equals(0.0));
     expect(outerCtrl.offset, closeTo(pinnedOuterOffset, 0.01));
 
-    // Переключаемся на пустую вкладку «Журнал кассира (0)» и крутим колесо вниз и вверх:
+    // Переключаемся на пустую вкладку «Журнал» и крутим колесо вниз и вверх:
     // даже пустой список не пропускает скролл во внешний SingleChildScrollView!
     await tester.tap(find.byKey(const Key('history_tab_journal')));
     await tester.pumpAndSettle();
@@ -1035,14 +1034,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('по Апрель 2026 · Оплата 02.10.2026'), findsOneWidget);
-    expect(find.text('3 515,00 ₽'), findsOneWidget);
+    expect(find.text('3\u00A0515,00\u00A0₽'), findsOneWidget);
     expect(find.text('Июль 2026 — Декабрь 2026 · Оплата 02.10.2026'), findsOneWidget);
-    expect(find.text('6 163,20 ₽'), findsOneWidget);
+    expect(find.text('6\u00A0163,20\u00A0₽'), findsOneWidget);
   });
 
   testWidgets(
-      'Monthly tab formula uses (нач.) and (начисл.) without double signs for advance and +/- recalc',
+      'Месяцы — аванс, возврат, перерасчёт и переход к прошлому документу',
       (tester) async {
+    int? opened;
     final details = CashierDocumentDetails.fromJson({
       'id': 102,
       'account_id': 10,
@@ -1087,7 +1087,7 @@ void main() {
               operationsLoading: false,
               xlsDetails: const [],
               onLoadOperations: () {},
-              onOpenPeriodDoc: (_) {},
+              onOpenPeriodDoc: (id) => opened = id,
               onOpenReceipt: ({txGroupId, operationId}) {},
             ),
           ),
@@ -1103,26 +1103,21 @@ void main() {
     await tester.tap(find.text('Июнь 2026'));
     await tester.pumpAndSettle();
 
-    final mayFormula =
-        (tester.widget<Text>(find.byKey(const Key('period_formula_101')))).data ?? '';
-    expect(
-      mayFormula,
-      'Формула: −2 360,86 ₽ (нач.) + 1 030,80 ₽ (начисл.) + 3 391,66 ₽ (перер.) − 2 061,60 ₽ (опл.) = 0,00 ₽',
-    );
-    expect(RegExp(r'\(нач\.\)').allMatches(mayFormula).length, 1);
-    for (final bad in const ['+ −', '+ -', '− −', '− -']) {
-      expect(mayFormula, isNot(contains(bad)));
+    for (final (id, entries) in [
+      (101, ['Вх. аванс', '2\u00A0360,86\u00A0₽', '1\u00A0030,80\u00A0₽', '+3\u00A0391,66\u00A0₽', '2\u00A0061,60\u00A0₽', '0,00\u00A0₽']),
+      (102, ['Вх. долг', '0,00\u00A0₽', '1\u00A0030,80\u00A0₽', '−130,80\u00A0₽', '−100,00\u00A0₽', '1\u00A0000,00\u00A0₽']),
+    ]) {
+      for (final entry in entries) {
+        expect(find.descendant(
+          of: find.byKey(Key('period_card_$id')),
+          matching: find.text(entry),
+        ), findsOneWidget);
+      }
     }
-
-    final junFormula =
-        (tester.widget<Text>(find.byKey(const Key('period_formula_102')))).data ?? '';
-    expect(
-      junFormula,
-      'Формула: 0,00 ₽ (нач.) + 1 030,80 ₽ (начисл.) − 130,80 ₽ (перер.) + 100,00 ₽ (опл.) = 1 000,00 ₽',
-    );
-    for (final bad in const ['+ −', '+ -', '− −', '− -']) {
-      expect(junFormula, isNot(contains(bad)));
-    }
+    expect(find.textContaining('Формула:'), findsNothing);
+    expect(find.text('Нет разбивки по услугам за этот месяц'), findsOneWidget);
+    await tester.tap(find.text('Открыть документ'));
+    expect(opened, 101);
   });
 
   testWidgets(
@@ -1222,7 +1217,7 @@ void main() {
   testWidgets(
       'Mobile (375px, all permissions, dark theme): AppBar has no back-button overlap, '
       'overflow menu contains all secondary actions, period card has no text overlap '
-      'and active filter chip checkmark matches accent color', (tester) async {
+      'and the months segment selects the matching list', (tester) async {
     tester.view.physicalSize = const Size(375, 812);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1340,17 +1335,16 @@ void main() {
     await tester.tapAt(const Offset(10, 400));
     await tester.pumpAndSettle();
 
-    // 2. Вкладка «По месяцам»: контрастная галочка на выбранном чипе и нет наложения
-    //    бейджа «Текущий» с «Переплата 2 692,79 ₽».
+    // 2. Выбор «Месяцы» и отсутствие наложений в строке переплаты.
     final monthsTab = find.byKey(const Key('history_tab_months'));
     await tester.ensureVisible(monthsTab);
     await tester.tap(monthsTab);
     await tester.pumpAndSettle();
 
-    final monthsChoiceChip = tester.widget<ChoiceChip>(
-      find.descendant(of: monthsTab, matching: find.byType(ChoiceChip)),
+    final tabs = tester.widget<CupertinoSlidingSegmentedControl<String>>(
+      find.byKey(const Key('history_tabs')),
     );
-    expect(monthsChoiceChip.checkmarkColor, AppTheme.successGreen);
+    expect(tabs.groupValue, 'months');
 
     final badgeFinder = find.descendant(
       of: find.byKey(const Key('history_months_list')),
@@ -1362,16 +1356,16 @@ void main() {
     );
     final overpayAmountFinder = find.descendant(
       of: find.byKey(const Key('history_months_list')),
-      matching: find.text('2 692,79 ₽'),
+      matching: find.text('2\u00A0692,79\u00A0₽'),
     );
 
     expect(badgeFinder, findsOneWidget);
     expect(overpayLabelFinder, findsOneWidget);
-    expect(overpayAmountFinder, findsOneWidget);
+    expect(overpayAmountFinder, findsNWidgets(2));
 
     final badgeRect = tester.getRect(badgeFinder);
     final overpayLabelRect = tester.getRect(overpayLabelFinder);
-    final overpayAmountRect = tester.getRect(overpayAmountFinder);
+    final overpayAmountRect = tester.getRect(overpayAmountFinder.first);
 
     expect(badgeRect.overlaps(overpayLabelRect), isFalse);
     expect(badgeRect.overlaps(overpayAmountRect), isFalse);

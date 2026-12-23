@@ -873,7 +873,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
 
     final pendingOps =
         ref.watch(outboxDocItemsProvider(widget.docId)).value ?? const <OfflineOutboxDb>[];
-    final effectiveDetails = _details?.withPendingOutbox(pendingOps);
+    // A failed manual refresh may leave cached details in memory. Do not
+    // offer payment or a PDF for data the cashier can no longer see.
+    final effectiveDetails = _isLoading || _error != null || _deletedRemotely
+        ? null
+        : _details?.withPendingOutbox(pendingOps);
     final pendingPaidSum = _pendingPaymentSum(pendingOps);
     final offlineMutedColor = Theme.of(context).colorScheme.onSurface.withAlpha(90);
 
@@ -889,13 +893,16 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Карточка документа',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: isWideHeader
-                    ? null
-                    : const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  constraints.maxWidth < 360 ? 'Документ' : 'Карточка документа',
+                  semanticsLabel: 'Карточка документа',
+                  maxLines: 1,
+                  style: isWideHeader
+                      ? null
+                      : const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
               ),
               // На телефоне очередь и кнопки в одной строке перекрывают «Назад».
               if (!isWideHeader)
@@ -915,7 +922,9 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             effectiveDetails: effectiveDetails,
           ),
         ),
-        body: _isLoading
+        body: _deletedRemotely
+            ? const Center(child: Text('Документ удалён на другом устройстве'))
+            : _isLoading
             ? const Center(child: CircularProgressIndicator())
             : _error != null
                 ? (_isNetworkError
@@ -1021,6 +1030,14 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canScanReconcile,
     required CashierDocumentDetails? effectiveDetails,
   }) {
+    final guideButton = IosCircleIconButton(
+      key: const ValueKey('accountant_help_button'),
+      icon: Icons.help_outline_rounded,
+      size: 34,
+      iconSize: 18,
+      tooltip: 'Инструкция бухгалтера',
+      onPressed: () => openAccountantHelp(context, topic: AccountantTopic.account),
+    );
     final pdfButton = _downloadingPdf
         ? const Padding(
             padding: EdgeInsets.symmetric(horizontal: 8),
@@ -1038,12 +1055,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             tooltip: isOffline || _servedFromCache
                 ? 'Квитанция PDF по данным устройства'
                 : 'Квитанция PDF',
-            onPressed: !canReadAccount || _details == null ? null : _downloadReceiptPreview,
+            onPressed: !canReadAccount || effectiveDetails == null ? null : _downloadReceiptPreview,
           );
 
     if (!isWideHeader) {
       return [
-        const AccountantHelpButton(AccountantTopic.account),
+        guideButton,
+        const SizedBox(width: 6),
         pdfButton,
         const SizedBox(width: 6),
         IosCircleIconButton(
@@ -1079,7 +1097,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         size: 34,
         iconSize: 18,
         tooltip: 'Выдать чек',
-        onPressed: _details == null ? null : () => _openReceiptDialog(),
+        onPressed: effectiveDetails == null ? null : () => _openReceiptDialog(),
       ),
       const SizedBox(width: 5),
       IosCircleIconButton(
@@ -1088,9 +1106,11 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         size: 34,
         iconSize: 18,
         tooltip: 'Сведения для ГИС ЖКХ',
-        onPressed: !canReadAccount || _details == null ? null : _openGisExtras,
+        onPressed: !canReadAccount || effectiveDetails == null ? null : _openGisExtras,
       ),
-      const AccountantHelpButton(AccountantTopic.account),
+      const SizedBox(width: 5),
+      guideButton,
+      const SizedBox(width: 5),
       IosCircleIconButton(
         icon: Icons.menu_book_rounded,
         size: 34,
@@ -1122,10 +1142,10 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
             tooltip: isOffline
                 ? 'Удалить документ (недоступно офлайн)'
                 : 'Удалить документ',
-            onPressed: isOffline || _details == null ? null : _deleteDocument,
+            onPressed: isOffline || effectiveDetails == null ? null : _deleteDocument,
           ),
       ],
-      if (_details != null && _details!.accountId != null) ...[
+      if (effectiveDetails != null && effectiveDetails.accountId != null) ...[
         if (canScanReconcile || canReadReconcile) ...[
           const SizedBox(width: 5),
           IosCircleIconButton(
@@ -1146,7 +1166,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           IosCircleIconButton(
             key: const Key('cashier_appbar_legal_btn'),
             icon: Icons.gavel_rounded,
-            iconColor: effectiveDetails?.isActiveCourtDecision == true
+            iconColor: effectiveDetails.isActiveCourtDecision == true
                 ? AppTheme.red(context)
                 : AppTheme.systemPurple,
             size: 34,
@@ -1237,7 +1257,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
     required bool canScanReconcile,
     required CashierDocumentDetails? effectiveDetails,
   }) {
-    final hasAccount = _details != null && _details!.accountId != null;
+    final hasAccount = effectiveDetails?.accountId != null;
     final cs = Theme.of(context).colorScheme;
 
     Widget menuRow({
@@ -1279,11 +1299,12 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       iconSize: 18,
       isLoading: _deletingDocument,
       onSelected: (action) {
+        if (action != 'help' && (_isLoading || _error != null || _deletedRemotely)) return;
         switch (action) {
           case 'receipt':
-            if (_details != null) _openReceiptDialog();
+            if (effectiveDetails != null) _openReceiptDialog();
           case 'gis':
-            if (_details != null) _openGisExtras();
+            if (effectiveDetails != null) _openGisExtras();
           case 'reconcile':
             if (!isOffline) _openReceiptReconcileSheet();
           case 'legal':
@@ -1300,13 +1321,13 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               MaterialPageRoute(builder: (_) => const CashierHelpScreen()),
             );
           case 'delete':
-            if (_details != null) _deleteDocument();
+            if (effectiveDetails != null) _deleteDocument();
         }
       },
       itemBuilder: (ctx) => [
         PopupMenuItem<String>(
           value: 'receipt',
-          enabled: _details != null,
+          enabled: effectiveDetails != null,
           child: menuRow(
             icon: Icons.receipt_long_rounded,
             iconColor: AppTheme.green(ctx),
@@ -1315,7 +1336,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         ),
         PopupMenuItem<String>(
           value: 'gis',
-          enabled: canReadAccount && _details != null,
+          enabled: canReadAccount && effectiveDetails != null,
           child: menuRow(
             icon: Icons.playlist_add_rounded,
             iconColor: AppTheme.systemIndigo,
@@ -1386,7 +1407,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
           const PopupMenuDivider(),
           PopupMenuItem<String>(
             value: 'delete',
-            enabled: !isOffline && _details != null && !_deletingDocument,
+            enabled: !isOffline && effectiveDetails != null && !_deletingDocument,
             child: menuRow(
               icon: Icons.delete_outline_rounded,
               iconColor: AppTheme.red(ctx),
@@ -1834,7 +1855,7 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
       onRefresh: () => _loadDetails(),
       child: SingleChildScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 48),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1882,7 +1903,6 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
               const SizedBox(height: 12),
             ],
             buildUnifiedHistory(isolateScroll: false, fillHeight: false),
-            const SizedBox(height: 24),
           ],
         ),
       ),
@@ -1927,15 +1947,23 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
         child: Text('Оплата по услуге', textAlign: TextAlign.center, style: labelStyle),
       ),
     ];
-    return SafeArea(
-      top: false,
-      child: Container(
-        key: const Key('cashier_mobile_bottom_bar'),
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surface,
-          border: Border(top: BorderSide(color: AppTheme.glassBorder(context))),
-        ),
+    final colors = Theme.of(context).colorScheme;
+    return DecoratedBox(
+      key: const Key('cashier_mobile_bottom_bar'),
+      decoration: BoxDecoration(
+        color: colors.surface,
+        border: Border(top: BorderSide(color: colors.onSurface.withAlpha(dark ? 65 : 42))),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(dark ? 48 : 14),
+            blurRadius: 10,
+            offset: const Offset(0, -3),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(12, 10, 12, 8),
         child: Row(
           children: [
             if (canCreate)
@@ -1963,10 +1991,25 @@ class _CashierDetailScreenState extends ConsumerState<CashierDetailScreen>
                 ),
               ),
             const SizedBox(width: 6),
-            IconButton.filledTonal(
-              tooltip: 'Чек',
-              onPressed: () => _openReceiptDialog(),
-              icon: const Icon(Icons.receipt_long_rounded, size: 20),
+            Tooltip(
+              message: 'Выдать чек об оплате',
+              child: TextButton(
+                key: const Key('cashier_mobile_receipt_btn'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  foregroundColor: colors.onSurfaceVariant,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: () => _openReceiptDialog(),
+                child: const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.receipt_long_outlined, size: 20),
+                    Text('Чек', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
             ),
           ],
         ),

@@ -17,6 +17,7 @@ import '../../utils/money_format.dart';
 import '../../utils/network_errors.dart';
 import '../../utils/delivery_retry.dart';
 import '../../widgets/ios_ui.dart';
+import '../../widgets/operator_shortcuts.dart';
 import 'cashier_payment_period.dart';
 import 'cashier_preview_diff_box.dart';
 
@@ -591,9 +592,9 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           final paid = (res?['total_paid'] as num?)?.toDouble() ?? amt;
           final excess = (res?['capped_excess'] as num?)?.toDouble() ?? 0;
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} ($methodLabel) ожидает подтверждения сервера'
-              : 'Оплата ${formatRub(paid)} ($methodLabel) принята'
-                  '${excess > 0 ? ". Не зачислено сверх долга ${formatRub(excess)}" : ""}';
+              ? 'Оплата ${formatRubForUi(amt)} ($methodLabel) ожидает подтверждения сервера'
+              : 'Оплата ${formatRubForUi(paid)} ($methodLabel) принята'
+                  '${excess > 0 ? ". Не зачислено сверх долга ${formatRubForUi(excess)}" : ""}';
           _smartAmountCtrl.clear();
         } else if (_paySubMode == CashierPaySubMode.byService) {
           final amt = _cashierAmount(_serviceAmountCtrl.text);
@@ -630,7 +631,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(amt)} ($methodLabel) ожидает подтверждения сервера'
+              ? 'Оплата ${formatRubForUi(amt)} ($methodLabel) ожидает подтверждения сервера'
               : 'Оплата по услуге «$svcLabel» ($methodLabel) принята';
           _serviceAmountCtrl.clear();
         } else {
@@ -668,8 +669,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           );
           receiptTxGroupId = res?['tx_group_id']?.toString();
           successMsg = res == null
-              ? 'Оплата ${formatRub(total)} ($methodLabel) ожидает подтверждения сервера'
-              : 'Оплата ${formatRub(total)} ($methodLabel) принята';
+              ? 'Оплата ${formatRubForUi(total)} ($methodLabel) ожидает подтверждения сервера'
+              : 'Оплата ${formatRubForUi(total)} ($methodLabel) принята';
           for (final c in _manualCtrls.values) {
             c.clear();
           }
@@ -697,7 +698,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final res = await _executeOrEnqueue(
           endpoint: '/payment-documents/$docId/recalc',
           opType: OutboxOperationType.cashierRecalc,
-          title: 'Перерасчёт ($svcLabel) · ${formatRub(signed, showSign: true)}',
+          title: 'Перерасчёт ($svcLabel) · ${formatRubForUi(signed, showSign: true)}',
           amount: signed,
           payload: payload,
           onlineCall: () => svc.recalc(
@@ -732,7 +733,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final res = await _executeOrEnqueue(
           endpoint: '/payment-documents/$docId/charge',
           opType: OutboxOperationType.cashierCharge,
-          title: 'Начисление ($svcLabel) · +${formatRub(amt)}',
+          title: 'Начисление ($svcLabel) · +${formatRubForUi(amt)}',
           amount: amt,
           payload: payload,
           onlineCall: () => svc.charge(
@@ -760,7 +761,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         final res = await _executeOrEnqueue(
           endpoint: '/payment-documents/$docId/correct',
           opType: OutboxOperationType.cashierCorrection,
-          title: 'Корректировка ($svcLabel) · ${formatRub(val)}',
+          title: 'Корректировка ($svcLabel) · ${formatRubForUi(val)}',
           amount: val,
           payload: payload,
           onlineCall: () => svc.correct(
@@ -957,7 +958,12 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
       if (widget.canCreate) (CashierPanelMode.undoRedo, 'Отмена / Повтор', Icons.history_rounded),
     ];
 
-    return IosGlassCard(
+    final VoidCallback? submit = _mode == CashierPanelMode.undoRedo ||
+            _busy || widget.isDocumentDeleted || widget.refreshRequired ||
+            (_preview != null && !_preview!.canApply)
+        ? null
+        : () => _submit();
+    final panel = IosGlassCard(
       key: const Key('cashier_operation_panel'),
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -1147,11 +1153,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             const SizedBox(height: 12),
             FilledButton.icon(
               key: const Key('cashier_sheet_submit_btn'),
-              onPressed: (_busy ||
-                      widget.isDocumentDeleted || widget.refreshRequired ||
-                      (_preview != null && !_preview!.canApply))
-                  ? null
-                  : () => _submit(),
+              onPressed: submit,
               style: FilledButton.styleFrom(
                 backgroundColor: _mode == CashierPanelMode.pay
                     ? green
@@ -1174,6 +1176,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         ],
       ),
     );
+    return SubmitShortcut(onSubmit: submit, child: panel);
   }
 
   ButtonStyle _segmentStyle(BuildContext context) => SegmentedButton.styleFrom(
@@ -1288,7 +1291,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: InputDecoration(
               labelText: 'Сумма оплаты (₽)',
-              hintText: formatMoneyNumber(debt > 0 ? debt : 0),
+              hintText: formatMoneyNumberForUi(debt > 0 ? debt : 0),
               suffixText: '₽',
               errorText: _amountFieldError,
               isDense: true,
@@ -1309,7 +1312,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             children: [
               if (debt >= 0.005)
                 ActionChip(
-                  label: Text('Весь долг (${formatRub(debt)})', style: const TextStyle(fontSize: 11.5)),
+                  label: Text('Весь долг (${formatRubForUi(debt)})', style: const TextStyle(fontSize: 11.5)),
                   visualDensity: VisualDensity.compact,
                   onPressed: _busy
                       ? null
@@ -1322,7 +1325,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                 ),
               if (charged >= 0.005)
                 ActionChip(
-                  label: Text('Начислено (${formatRub(charged)})', style: const TextStyle(fontSize: 11.5)),
+                  label: Text('Начислено (${formatRubForUi(charged)})', style: const TextStyle(fontSize: 11.5)),
                   visualDensity: VisualDensity.compact,
                   onPressed: _busy
                       ? null
@@ -1383,7 +1386,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
               alignment: Alignment.centerLeft,
               child: ActionChip(
                 label: Text(
-                  'Закрыть долг по услуге (${formatRub(_currentServiceRow!.debtEnd)})',
+                  'Закрыть долг по услуге (${formatRubForUi(_currentServiceRow!.debtEnd)})',
                   style: const TextStyle(fontSize: 11.5),
                 ),
                 visualDensity: VisualDensity.compact,
@@ -1412,8 +1415,8 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
                         Text(s.label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
                         Text(
                           s.isOverpaid
-                              ? 'Аванс ${formatRub(s.debtEnd.abs())}'
-                              : 'Долг ${formatRub(s.debtEnd)}',
+                              ? 'Аванс ${formatRubForUi(s.debtEnd.abs())}'
+                              : 'Долг ${formatRubForUi(s.debtEnd)}',
                           style: TextStyle(
                             fontSize: 11,
                             color: s.hasDebt ? AppTheme.red(context) : green,
@@ -1651,7 +1654,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
         if (widget.details.lastUndoableSummary != null)
           Text(
             'Последняя активная: ${widget.details.lastUndoableSummary!.typeLabel} · '
-            '${formatRub(widget.details.lastUndoableSummary!.totalAmount)}'
+            '${formatRubForUi(widget.details.lastUndoableSummary!.totalAmount)}'
             '${widget.details.lastUndoableSummary!.servicesCount > 1 ? ' (${pluralRu(widget.details.lastUndoableSummary!.servicesCount, 'услуга', 'услуги', 'услуг')})' : ''}',
             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
           ),
@@ -1660,7 +1663,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               'Доступно восстановление: ${widget.details.lastRedoableSummary!.typeLabel} · '
-              '${formatRub(widget.details.lastRedoableSummary!.totalAmount)}'
+              '${formatRubForUi(widget.details.lastRedoableSummary!.totalAmount)}'
               '${widget.details.lastRedoableSummary!.servicesCount > 1 ? ' (${pluralRu(widget.details.lastRedoableSummary!.servicesCount, 'услуга', 'услуги', 'услуг')})' : ''}',
               style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: accent),
             ),
@@ -1739,7 +1742,7 @@ class _CashierOperationPanelState extends ConsumerState<CashierOperationPanel> {
           DropdownMenuItem(
             value: s.key,
             child: Text(
-              '${s.label}${s.isExtra ? ' (Доп.)' : ''} · ${s.isOverpaid ? 'аванс ${formatRub(s.debtEnd.abs())}' : formatRub(s.debtEnd)}',
+              '${s.label}${s.isExtra ? ' (Доп.)' : ''} · ${s.isOverpaid ? 'аванс ${formatRubForUi(s.debtEnd.abs())}' : formatRubForUi(s.debtEnd)}',
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 13),
             ),

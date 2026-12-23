@@ -100,6 +100,24 @@ String formatRub(
   return '${formatMoneyNumber(value, showSign: showSign, trimZeroCents: trimZeroCents)} ₽';
 }
 
+/// Суммы в карточках и диалогах не должны переноситься между разрядами
+/// или перед знаком рубля. В текстовых выгрузках сохраняем обычные пробелы.
+String formatMoneyNumberForUi(
+  num value, {
+  bool showSign = false,
+  bool trimZeroCents = false,
+}) => formatMoneyNumber(
+  value,
+  showSign: showSign,
+  trimZeroCents: trimZeroCents,
+).replaceAll(' ', '\u00A0');
+
+String formatRubForUi(
+  num value, {
+  bool showSign = false,
+  bool trimZeroCents = false,
+}) => '${formatMoneyNumberForUi(value, showSign: showSign, trimZeroCents: trimZeroCents)}\u00A0₽';
+
 /// Компактный формат для совместимости с legacy-бэйджами и тестами
 /// (`500 ₽`, `2000 ₽`, `1500.50 ₽` — без разрядных пробелов).
 String formatLegacyCompactNum(num value) {

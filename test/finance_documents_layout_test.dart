@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:teploservice_flutter/models/action_log_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/repositories/offline_outbox_repository.dart';
+import 'package:teploservice_flutter/screens/accountant_help_screen.dart';
 import 'package:teploservice_flutter/screens/activity_monitor_screen.dart';
 import 'package:teploservice_flutter/screens/audit_finance_screen.dart';
 import 'package:teploservice_flutter/screens/off_balance_screen.dart';
@@ -18,13 +19,16 @@ import 'package:teploservice_flutter/services/outbox_sync_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/server_reachability_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
+import 'package:teploservice_flutter/widgets/money_label.dart';
 import 'package:teploservice_flutter/widgets/ios_ui.dart' show IosStatusPill;
+import 'package:teploservice_flutter/widgets/payment_document_actions.dart';
 
 class _Permissions extends PermissionStateNotifier {
   @override
   PermissionSnapshot build() => const PermissionSnapshot(
     isLoaded: true,
     permissions: {
+      PermissionKey.accountRead: true,
       PermissionKey.accountCreate: true,
       PermissionKey.dataImport: true,
       PermissionKey.dataExport: true,
@@ -33,6 +37,14 @@ class _Permissions extends PermissionStateNotifier {
       PermissionKey.receiptReconcileScan: true,
       PermissionKey.legalCaseRead: true,
     },
+  );
+}
+
+class _DocumentsOnly extends PermissionStateNotifier {
+  @override
+  PermissionSnapshot build() => const PermissionSnapshot(
+    isLoaded: true,
+    permissions: {PermissionKey.accountRead: true},
   );
 }
 
@@ -202,7 +214,7 @@ void _complete(WidgetTester tester, String label) {
 
 Finder _debtPill(String amount) => find.descendant(
   of: find.byType(IosStatusPill),
-  matching: find.text(amount),
+  matching: find.text(amount.replaceAll(' ', '\u00A0')),
 );
 
 void _completeDebt(WidgetTester tester, String amount) {
@@ -211,17 +223,57 @@ void _completeDebt(WidgetTester tester, String amount) {
   expect(tester.renderObject<RenderParagraph>(text).didExceedMaxLines, isFalse);
 }
 
+Finder _metric(String caption, String amount) => find.descendant(
+  of: find.ancestor(of: find.text(caption), matching: find.byType(MoneyLabel)),
+  matching: find.text(amount),
+);
+
 void main() {
+  testWidgets('ПД — в карточке начислено 3 366,80 ₽ и оплачено 0,00 ₽', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      const PaymentDocumentsScreen(),
+      const Size(420, 915),
+      charged: 3366.80,
+      paid: 0.00,
+      debt: 17658.60,
+    );
+    for (final size in const [
+      Size(420, 915),
+      Size(320, 640),
+      Size(500, 800),
+      Size(900, 900),
+      Size(960, 900),
+    ]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      _completeDebt(tester, '17 658,60 ₽');
+      for (final (label, amount) in [
+        ('Начислено:', '3\u00A0366,80\u00A0₽'),
+        ('Оплачено:', '0,00\u00A0₽'),
+      ]) {
+        final metric = _metric(label, amount);
+        expect(metric.hitTestable(), findsOneWidget, reason: '$size $label');
+        final text = tester.renderObject<RenderParagraph>(metric);
+        expect(text.text.toPlainText(), amount);
+        expect(text.didExceedMaxLines, isFalse);
+      }
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   for (final (charged, paid, debt, c, p, d) in [
-    (200.0, 50.25, 149.75, '200,00 ₽', '50,25 ₽', '149,75 ₽'),
-    (0.25, 0.26, -0.01, '0,25 ₽', '0,26 ₽', '−0,01 ₽'),
+    (200.0, 50.25, 149.75, '200,00\u00A0₽', '50,25\u00A0₽', '149,75\u00A0₽'),
+    (0.25, 0.26, -0.01, '0,25\u00A0₽', '0,26\u00A0₽', '−0,01\u00A0₽'),
     (
       12345678.91,
       9876543.21,
       2469135.70,
-      '12 345 678,91 ₽',
-      '9 876 543,21 ₽',
-      '2 469 135,70 ₽',
+      '12\u00A0345\u00A0678,91\u00A0₽',
+      '9\u00A0876\u00A0543,21\u00A0₽',
+      '2\u00A0469\u00A0135,70\u00A0₽',
     ),
   ]) {
     testWidgets('ПД — точные копейки в сводке и строке, сальдо $d', (t) async {
@@ -249,10 +301,29 @@ void main() {
       for (final width in [320.0, 960.0]) {
         t.view.physicalSize = Size(width, width == 320 ? 568 : 900);
         await t.pumpAndSettle();
-        _complete(t, c);
-        _complete(t, p);
-        _complete(t, 'Начисл.: $c');
-        _complete(t, 'Оплач.: $p');
+        for (final (label, amount) in [
+          ('Начислено:', c),
+          ('Оплачено:', p),
+          if (width > 900) ...[
+            ('На начало:', '0,00\u00A0₽'),
+            ('Перерасчёт:', '0,00\u00A0₽'),
+          ],
+        ]) {
+          final metric = _metric(label, amount);
+          expect(metric, findsOneWidget);
+          expect(
+            t.renderObject<RenderParagraph>(metric).didExceedMaxLines,
+            isFalse,
+          );
+        }
+        for (final amount in [c, p]) {
+          expect(find.text(amount), findsNWidgets(2));
+          for (final text in t.renderObjectList<RenderParagraph>(
+            find.text(amount),
+          )) {
+            expect(text.didExceedMaxLines, isFalse);
+          }
+        }
         expect(find.text(d), findsNWidgets(2));
         for (final text in t.renderObjectList<RenderParagraph>(find.text(d))) {
           expect(text.didExceedMaxLines, isFalse);
@@ -260,6 +331,149 @@ void main() {
         _completeDebt(t, d);
         expect(t.takeException(), isNull);
       }
+    });
+  }
+
+  test('Доступ к меню ПД для сканирования, чтения и финансовых отчётов', () {
+    for (final permission in [
+      PermissionKey.receiptReconcileScan,
+      PermissionKey.receiptReconcileRead,
+      PermissionKey.reportRead,
+      PermissionKey.analyticsRead,
+      PermissionKey.accountRead,
+      PermissionKey.dataImport,
+    ]) {
+      final perms = PermissionSnapshot(
+        isLoaded: true,
+        permissions: {permission: true},
+      );
+      final actions = documentActions(
+        perms,
+        mobile: true,
+      ).values.expand((g) => g);
+      expect(
+        actions.contains(DocumentAction.reconcile),
+        [
+          PermissionKey.receiptReconcileScan,
+          PermissionKey.receiptReconcileRead,
+        ].contains(permission),
+      );
+      expect(
+        actions.contains(DocumentAction.diagnostics),
+        permission == PermissionKey.receiptReconcileRead,
+      );
+      expect(
+        actions.contains(DocumentAction.export),
+        [
+          PermissionKey.reportRead,
+          PermissionKey.analyticsRead,
+          PermissionKey.accountRead,
+        ].contains(permission),
+      );
+      for (final item in [
+        ...documentExports.values.expand((g) => g),
+        ...baosnaFormats.values.first,
+      ]) {
+        expect(item.allowed(perms), actions.contains(DocumentAction.export));
+      }
+    }
+  });
+
+  testWidgets(
+    'ПД — у действий общая ось, справка бухгалтера открывается из панели',
+    (t) async {
+      await _open(t, const PaymentDocumentsScreen(), const Size(420, 915));
+      expect(find.byTooltip('Обновить'), findsOneWidget);
+      await t.tap(find.byTooltip('Ещё'));
+      await t.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsOneWidget);
+      final sheet = find.byKey(const Key('payment_docs_action_sheet'));
+      expect(t.getSize(sheet).height, lessThan(915 * .85));
+      expect(
+        t
+            .widgetList<ModalBarrier>(find.byType(ModalBarrier))
+            .any(
+              (barrier) => barrier.dismissible && (barrier.color?.a ?? 0) > .3,
+            ),
+        isTrue,
+      );
+      final left = t.getTopLeft(find.text('Сверка по чекам')).dx;
+      for (final action in [
+        DocumentAction.reconcile,
+        DocumentAction.diagnostics,
+        DocumentAction.offBalance,
+        DocumentAction.cashier,
+        DocumentAction.accountant,
+        DocumentAction.export,
+      ]) {
+        expect(
+          find.descendant(of: sheet, matching: find.byIcon(action.icon)),
+          findsOneWidget,
+        );
+        expect(t.getTopLeft(find.text(action.label)).dx, left);
+      }
+      expect(find.text('Excel (.xlsx)'), findsNothing);
+      expect(find.textContaining('БАОСНА'), findsNothing);
+      await t.tap(find.text('Инструкция бухгалтера'));
+      await t.pumpAndSettle();
+      expect(find.byType(AccountantHelpScreen), findsOneWidget);
+      expect(
+        t
+            .widget<AccountantHelpScreen>(find.byType(AccountantHelpScreen))
+            .initialTopic,
+        AccountantTopic.account,
+      );
+      expect(find.byType(BottomSheet), findsNothing);
+    },
+  );
+
+  for (final size in [_small, _short, const Size(720, 780)]) {
+    testWidgets('ПД — выбор экспорта и БАОСНА, крупный шрифт при $size', (
+      t,
+    ) async {
+      await _open(t, const PaymentDocumentsScreen(), size);
+      t.platformDispatcher.textScaleFactorTestValue = 1.6;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpAndSettle();
+      Future<void> tap(Finder item) async {
+        await t.ensureVisible(item);
+        await t.pumpAndSettle();
+        await t.tap(item);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+      }
+
+      if (size.width < 720) {
+        await tap(find.byTooltip('Ещё'));
+        expect(find.text('PDF таблица'), findsNothing);
+        await tap(find.text('Экспорт'));
+      } else {
+        await tap(find.byTooltip('Экспорт'));
+      }
+      for (final label in [
+        'Таблицы',
+        'Excel (.xlsx)',
+        'PDF таблица',
+        'Взыскание и суд',
+        'Досудебное (личное)',
+        'Досудебное (общее)',
+        'Заявление на судебный приказ (DOCX)',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(find.text('БАОСНА (JSON)'), findsNothing);
+      expect(find.text('XML / JSON / XLS'), findsOneWidget);
+      await tap(find.text('Экспорт БАОСНА'));
+      for (final format in ['XML', 'JSON', 'XLS']) {
+        final row = find.text('БАОСНА ($format)');
+        await t.ensureVisible(row);
+        await t.pumpAndSettle();
+        expect(row.hitTestable(), findsOneWidget);
+      }
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.byType(PaymentDocumentsScreen), findsOneWidget);
     });
   }
 
@@ -272,11 +486,15 @@ void main() {
     _completeDebt(tester, '12 345 678,91 ₽');
     expect(find.textContaining('кв. 567Б'), findsOneWidget);
     expect(find.textContaining('ЛС 123456789012'), findsOneWidget);
-    for (final width in [320.0, 360.0, 899.0, 900.0]) {
+    for (final width in [320.0, 360.0, 719.0, 720.0, 899.0, 900.0]) {
       tester.view.physicalSize = Size(width, 740);
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Ещё'));
       await tester.pumpAndSettle();
+      expect(
+        find.byType(BottomSheet),
+        width < 720 ? findsOneWidget : findsNothing,
+      );
       expect(find.text('Сверка по чекам').hitTestable(), findsOneWidget);
       expect(find.text('Диагностика').hitTestable(), findsOneWidget);
       await tester.tapAt(const Offset(2, 2));
@@ -289,30 +507,109 @@ void main() {
     expect(find.byType(ReceiptDiagnosticsScreen), findsOneWidget);
   });
 
-  testWidgets(
-    'ПД — длинный счётчик оставляет место обмену и поиск сохраняет фокус',
-    (tester) async {
-      await _open(tester, const PaymentDocumentsScreen(), _small, paged: true);
-      final count = find.byKey(const Key('payment_docs_count_text'));
-      final exchange = find.byKey(const Key('payment_docs_gis_import_btn'));
-      expect(
-        tester.getBottomLeft(count).dy,
-        lessThanOrEqualTo(tester.getTopLeft(exchange).dy),
-      );
-      await tester.enterText(find.byType(TextField), '123');
-      tester.view.viewInsets = const FakeViewPadding(bottom: 280);
-      await tester.pump(const Duration(milliseconds: 600));
+  testWidgets('ПД — длинный счётчик рядом с ГИС и поиск сохраняет фокус', (
+    tester,
+  ) async {
+    await _open(tester, const PaymentDocumentsScreen(), _small, paged: true);
+    final count = find.byKey(const Key('payment_docs_count_text'));
+    final exchange = find.byKey(const Key('payment_docs_gis_import_btn'));
+    final sort = find.byKey(const Key('payment_docs_sort_dropdown'));
+    for (final width in [820.0, 420.0, 320.0]) {
+      tester.view.physicalSize = Size(width, 568);
       await tester.pumpAndSettle();
+      _complete(tester, 'Показано 100 из 14320 док.');
       expect(
-        tester
-            .widget<EditableText>(find.byType(EditableText))
-            .focusNode
-            .hasFocus,
-        isTrue,
+        tester.getCenter(count).dy,
+        closeTo(tester.getCenter(exchange).dy, 1),
       );
-      expect(tester.takeException(), isNull);
-    },
-  );
+      expect(tester.getRect(count).overlaps(tester.getRect(exchange)), isFalse);
+      if (width >= 820) {
+        expect(
+          tester.getCenter(sort).dy,
+          closeTo(tester.getCenter(count).dy, 1),
+        );
+      } else {
+        final gap =
+            tester.getTopLeft(find.text('Сортировка')).dy -
+            tester.getBottomLeft(count).dy;
+        expect(gap, inInclusiveRange(0, 20));
+      }
+    }
+    await tester.enterText(find.byType(TextField), '123');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ПД — без прав на обмен счётчик и сортировка в одном ряду', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      ProviderScope(
+        overrides: [permissionStateProvider.overrideWith(_DocumentsOnly.new)],
+        child: const PaymentDocumentsScreen(),
+      ),
+      _small,
+      paged: true,
+    );
+    final count = find.byKey(const Key('payment_docs_count_text'));
+    final sort = find.byKey(const Key('payment_docs_sort_dropdown'));
+    final order = find.byKey(const Key('payment_docs_sort_order_btn'));
+    expect(find.byKey(const Key('payment_docs_gis_import_btn')), findsNothing);
+    expect(find.byKey(const Key('payment_docs_gis_export_btn')), findsNothing);
+    expect(find.byTooltip('Сортировка'), findsOneWidget);
+    expect(tester.getCenter(sort).dy, closeTo(tester.getCenter(count).dy, 1));
+    await tester.tap(sort);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Последние оплаты').last);
+    await tester.pumpAndSettle();
+    expect(tester.widget<DropdownButton<String>>(sort).value, 'last_payment');
+    expect(tester.getCenter(order).dy, closeTo(tester.getCenter(count).dy, 1));
+    expect(find.byTooltip('По убыванию'), findsOneWidget);
+    await tester.tap(order);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('По возрастанию'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ПД — края фильтров затухают только со стороны скрытых кнопок', (
+    tester,
+  ) async {
+    await _open(tester, const PaymentDocumentsScreen(), _small);
+    final edges = find.byKey(const Key('payment_docs_filter_edges'));
+    final size = tester.getSize(edges);
+    void paintEdges(Canvas canvas) => tester
+        .widget<CustomPaint>(edges)
+        .foregroundPainter!
+        .paint(canvas, tester.getSize(edges));
+
+    expect(paintEdges, paintsExactlyCountTimes(#drawRect, 1));
+    expect(
+      paintEdges,
+      paints..rect(rect: Rect.fromLTWH(size.width - 24, 0, 24, size.height)),
+    );
+    await tester.drag(edges, const Offset(-120, 0));
+    await tester.pumpAndSettle();
+    expect(paintEdges, paintsExactlyCountTimes(#drawRect, 2));
+    await tester.drag(edges, const Offset(-1400, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('Сумма долга').hitTestable(), findsOneWidget);
+    expect(paintEdges, paintsExactlyCountTimes(#drawRect, 1));
+    expect(
+      paintEdges,
+      paints..rect(rect: Rect.fromLTWH(0, 0, 24, size.height)),
+    );
+    tester.view.physicalSize = const Size(1440, 900);
+    await tester.pumpAndSettle();
+    expect(paintEdges, paintsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('ПД — прокрутка по итогам открывает запись целиком в 568×300', (
     tester,

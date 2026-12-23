@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/material.dart';
 
 import '../../models/action_log_models.dart';
@@ -5,10 +6,13 @@ import '../../models/cashier_detail_models.dart';
 import '../../utils/app_theme.dart';
 import '../../utils/finance_audit.dart';
 import '../../utils/money_format.dart';
+import '../../widgets/filter_strip.dart';
 import '../../widgets/finance_audit_card.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/isolated_scroll_area.dart';
+import '../../widgets/money_label.dart';
 import '../../widgets/review_common_widgets.dart';
+import 'cashier_month_card.dart';
 
 extension _JournalLine on CashierOperationItem {
   // В журнале кассы номер и вид исходной операции записаны в служебной
@@ -35,14 +39,14 @@ extension _JournalLine on CashierOperationItem {
 
   String get changeSummary =>
       originalType == 'payment' || oldValue == null || newValue == null
-          ? formatRub(amount)
-          : '${formatRub(oldValue!)} → ${formatRub(newValue!)}';
+          ? formatRubForUi(amount)
+          : '${formatRubForUi(oldValue!)} → ${formatRubForUi(newValue!)}';
 }
 
-/// Единая история лицевого счёта и документа с вкладками `ReviewFilterPillBar`:
+/// Единая история лицевого счёта и документа с тремя вкладками:
 /// - **События** (банковская выписка + локальные pending-платежи, фильтры, поиск)
-/// - **По месяцам** (формула строки БЕЗ бага двойного минуса, переход на период)
-/// - **Журнал кассира** (группировка по `tx_group_id`, автор, `old → new`, «Чек», `truncated`)
+/// - **Месяцы** (итоги, разбивка по услугам и переход к документу)
+/// - **Журнал** (группировка по `tx_group_id`, автор, `old → new`, «Чек», `truncated`)
 /// + сворачиваемый блок XLS-детализации с корректным склонением.
 ///
 /// На Desktop/Web ([isolateScroll] == `true`) каждая вкладка прокручивается
@@ -296,23 +300,23 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       required bool isolateTabScroll,
     }) =>
         _activeTab == 'ledger'
-            ? _buildLedgerTab(
-                context,
-                ledgerReversed,
-                cs,
-                accent,
-                green,
-                orange,
-                expandList: expandList,
-                isolateTabScroll: isolateTabScroll,
+            ? LayoutBuilder(
+                builder: (ctx, box) => _buildLedgerTab(
+                  ctx,
+                  ledgerReversed,
+                  cs,
+                  accent,
+                  green,
+                  orange,
+                  expandList: expandList,
+                  isolateTabScroll: isolateTabScroll,
+                  stackAmounts: box.maxWidth <
+                      MediaQuery.textScalerOf(ctx).scale(13) * 18,
+                ),
               )
             : (_activeTab == 'months'
                 ? _buildMonthsTab(
-                    context,
                     cs,
-                    accent,
-                    green,
-                    orange,
                     expandList: expandList,
                     isolateTabScroll: isolateTabScroll,
                   )
@@ -394,39 +398,78 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       ],
     );
 
-    // Вкладки ReviewFilterPillBar в стиле AddressCompareScreen / ImportCenter
-    final tabsBar = ReviewFilterPillBar(
-      activeKey: _activeTab,
-      tabs: [
-        ReviewFilterTab(
-          keyValue: 'ledger',
-          label: 'События',
-          count: ledgerReversed.length,
-          color: accent,
-          widgetKey: const Key('history_tab_ledger'),
-        ),
-        ReviewFilterTab(
-          keyValue: 'months',
-          label: 'По месяцам',
-          count: widget.details.periodHistory.length,
-          color: green,
-          widgetKey: const Key('history_tab_months'),
-        ),
-        ReviewFilterTab(
-          keyValue: 'journal',
-          label: 'Журнал кассира',
-          count: opsCount,
-          color: orange,
-          widgetKey: const Key('history_tab_journal'),
-        ),
-      ],
-      onSelected: (k) {
-        setState(() => _activeTab = k);
-        if (k == 'journal' &&
-            widget.operationsPage == null &&
-            !widget.operationsLoading) {
-          widget.onLoadOperations();
-        }
+    final tabsBar = LayoutBuilder(
+      builder: (context, box) {
+        const fontSize = 13.0;
+        final events = 'События · ${ledgerReversed.length}';
+        final months = 'Месяцы · ${widget.details.periodHistory.length}';
+        final journal = widget.operationsPage == null
+            ? 'Журнал'
+            : 'Журнал · $opsCount';
+        // На узком экране сначала уступают место счётчики. Для VoiceOver
+        // оставляем полные подписи при любом размере шрифта.
+        final font = MediaQuery.textScalerOf(context).scale(fontSize);
+        final length = events.length + months.length + journal.length;
+        final showCounts = box.maxWidth >= 28 + length * font * 0.56;
+
+        Widget segment(String key, String title, String label) => ConstrainedBox(
+              key: Key('history_tab_$key'),
+              constraints: BoxConstraints(minHeight: widget.fillHeight ? 32 : 40),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    title,
+                    semanticsLabel: label,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: fontSize,
+                      color: key == _activeTab ? cs.onPrimary : cs.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            );
+
+        return SizedBox(
+          width: double.infinity,
+          child: CupertinoSlidingSegmentedControl<String>(
+            key: const Key('history_tabs'),
+            groupValue: _activeTab,
+            thumbColor: Color.lerp(cs.primary, cs.onSurface, 0.12)!,
+            proportionalWidth: true,
+            children: {
+              'ledger': segment(
+                'ledger',
+                showCounts ? events : 'События',
+                'События (${ledgerReversed.length})',
+              ),
+              'months': segment(
+                'months',
+                showCounts ? months : 'Месяцы',
+                'Месяцы (${widget.details.periodHistory.length})',
+              ),
+              'journal': segment(
+                'journal',
+                showCounts ? journal : 'Журнал',
+                widget.operationsPage == null
+                    ? 'Журнал кассира'
+                    : 'Журнал кассира ($opsCount)',
+              ),
+            },
+            onValueChanged: (key) {
+              if (key == null || key == _activeTab) return;
+              setState(() => _activeTab = key);
+              if (key == 'journal' &&
+                  widget.operationsPage == null &&
+                  !widget.operationsLoading) {
+                widget.onLoadOperations();
+              }
+            },
+          ),
+        );
       },
     );
 
@@ -542,6 +585,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
     Color green,
     Color orange, {
     required bool expandList,
+    required bool stackAmounts,
     required bool isolateTabScroll,
   }) {
     final red = AppTheme.red(context);
@@ -602,19 +646,39 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
       onChanged: (_) => setState(() {}),
     );
 
-    final chipsRow = SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    // Немного усиливаем контраст системного синего для мелкой подписи.
+    final selectedFill = Color.lerp(cs.primary, cs.onSurface, 0.12)!;
+    Widget chip(String key, String label) {
+      final selected = _ledgerKindFilter == key;
+      return ChoiceChip(
+        key: Key('ledger_filter_$key'),
+        label: Text(label, maxLines: 1, softWrap: false),
+        labelStyle: TextStyle(
+          fontSize: 12,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? cs.onPrimary : cs.onSurface,
+        ),
+        selected: selected,
+        showCheckmark: false,
+        selectedColor: selectedFill,
+        side: BorderSide(color: selected ? selectedFill : cs.outlineVariant),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: widget.fillHeight
+            ? MaterialTapTargetSize.shrinkWrap
+            : MaterialTapTargetSize.padded,
+        onSelected: (_) => setState(() => _ledgerKindFilter = key),
+      );
+    }
+
+    final chipsRow = FilterStrip(
+      backgroundColor: cs.surface,
+      scrollKey: const PageStorageKey('history_ledger_filters'),
+      edgesKey: const Key('history_filter_edges'),
       child: Row(
         children: [
-          for (final (k, lbl) in kindChips) ...[
-            ChoiceChip(
-              label: Text(lbl, style: const TextStyle(fontSize: 11.5)),
-              selected: _ledgerKindFilter == k,
-              visualDensity: VisualDensity.compact,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              onSelected: (_) => setState(() => _ledgerKindFilter = k),
-            ),
-            const SizedBox(width: 6),
+          for (final (key, label) in kindChips) ...[
+            if (key != 'all') const SizedBox(width: 6),
+            chip(key, label),
           ],
         ],
       ),
@@ -649,19 +713,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             },
           )
         else ...[
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final (k, lbl) in kindChips)
-                ChoiceChip(
-                  label: Text(lbl, style: const TextStyle(fontSize: 11.5)),
-                  selected: _ledgerKindFilter == k,
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _ledgerKindFilter = k),
-                ),
-            ],
-          ),
+          chipsRow,
           const SizedBox(height: 8),
           searchField,
         ],
@@ -712,7 +764,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Text(
                       'Порядок расчёта остатка за одну дату — начисления → перерасчёты → оплаты → корректировки. '
-                      'Чтобы увидеть операции по времени, откройте «Журнал кассира».',
+                      'Чтобы увидеть операции по времени, откройте «Журнал».',
                       style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant),
                     ),
                   );
@@ -732,6 +784,39 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                   'opening' => Icons.flag_rounded,
                   _ => Icons.edit_note_rounded,
                 };
+
+                Widget link(String label, IconData icon, Color ink) => Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(label, style: TextStyle(
+                            fontSize: 11.5, fontWeight: FontWeight.w600, color: ink,
+                          )),
+                        ),
+                        const SizedBox(width: 3),
+                        Icon(icon, size: 14, color: ink),
+                      ],
+                    );
+
+                final amounts = Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    MoneyLabel(
+                      formatRubForUi(e.amount, showSign: true),
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                        color: e.amount < -0.005 ? green : (e.amount > 0.005 ? red : cs.onSurface),
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    MoneyLabel(
+                      formatRubForUi(e.balanceAfter.abs()),
+                      label: e.balanceAfter <= -0.005 ? 'Аванс' : 'Остаток',
+                      style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(150)),
+                    ),
+                  ],
+                );
 
                 return Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
@@ -794,13 +879,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                 if (e.docId != null && e.docId != widget.details.id)
                                   InkWell(
                                     onTap: () => widget.onOpenPeriodDoc(e.docId!),
-                                    child: Text(
-                                      'Открыть ${e.periodLabel ?? formatPeriodRu(e.periodDate)} →',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: accent,
-                                      ),
+                                    child: link(
+                                      'Открыть ${e.periodLabel ?? formatPeriodRu(e.periodDate)}',
+                                      Icons.chevron_right_rounded,
+                                      accent,
                                     ),
                                   ),
                                 if (e.kind == 'opening' &&
@@ -809,13 +891,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                   InkWell(
                                     key: const Key('ledger_opening_backfill_btn'),
                                     onTap: widget.onBackfillOpeningDebt,
-                                    child: const Text(
-                                      'Разбить по месяцам →',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.systemIndigo,
-                                      ),
+                                    child: link(
+                                      'Разбить по месяцам',
+                                      Icons.chevron_right_rounded,
+                                      AppTheme.systemIndigo,
                                     ),
                                   ),
                                 if (e.kind == 'payment' &&
@@ -826,13 +905,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                       txGroupId: e.txGroupId,
                                       operationId: e.operationId,
                                     ),
-                                    child: Text(
-                                      'Чек 🧾',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: green,
-                                      ),
+                                    child: link(
+                                      'Чек',
+                                      Icons.receipt_long_outlined,
+                                      green,
                                     ),
                                   ),
                                 if (e.hasReceiptScan &&
@@ -882,30 +958,18 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
                                   ),
                               ],
                             ),
+                            if (stackAmounts)
+                              Align(
+                                alignment: Alignment.centerRight,
+                                child: amounts,
+                              ),
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text(
-                            formatRub(e.amount, showSign: true),
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                              color: e.amount < -0.005 ? green : (e.amount > 0.005 ? red : cs.onSurface),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            e.balanceAfter <= -0.005
-                                ? 'Аванс ${formatRub(e.balanceAfter.abs())}'
-                                : 'Остаток ${formatRub(e.balanceAfter)}',
-                            style: TextStyle(fontSize: 10.5, color: cs.onSurface.withAlpha(150)),
-                          ),
-                        ],
-                      ),
+                      if (!stackAmounts) ...[
+                        const SizedBox(width: 8),
+                        amounts,
+                      ],
                     ],
                   ),
                 );
@@ -917,15 +981,10 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
   }
 
   Widget _buildMonthsTab(
-    BuildContext context,
-    ColorScheme cs,
-    Color accent,
-    Color green,
-    Color orange, {
+    ColorScheme cs, {
     required bool expandList,
     required bool isolateTabScroll,
   }) {
-    final red = AppTheme.red(context);
     final rows = widget.details.periodHistory;
     Widget content;
     if (rows.isEmpty) {
@@ -967,206 +1026,25 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
           physics: physics,
           padding: EdgeInsets.only(right: isolateTabScroll ? 10 : 0),
           itemCount: rows.length,
-          itemBuilder: (c, idx) =>
-              _periodMonthCard(c, rows[idx], cs, accent, green, orange, red),
+          itemBuilder: (c, idx) {
+            final row = rows[idx];
+            return CashierMonthCard(
+              key: Key('period_card_${row.id}'),
+              period: row,
+              details: widget.details,
+              expanded: _expandedPeriods.contains(row.id),
+              onToggle: () => setState(() {
+                if (!_expandedPeriods.add(row.id)) _expandedPeriods.remove(row.id);
+              }),
+              onOpenPeriodDoc: widget.onOpenPeriodDoc,
+            );
+          },
         ),
       );
     }
     return expandList
         ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [content])
         : content;
-  }
-
-  Widget _periodMonthCard(
-    BuildContext context,
-    CashierPeriodRow r,
-    ColorScheme cs,
-    Color accent,
-    Color green,
-    Color orange,
-    Color red,
-  ) {
-    final isExpanded = _expandedPeriods.contains(r.id);
-    final endColor = r.isDebt ? red : (r.isOverpayment ? AppTheme.systemMint : green);
-    // Фикс бага двойного минуса и дубля (нач.) в формуле расчёта месяца.
-    final chargedTerm = r.charged < -0.005
-        ? ' − ${formatRub(r.charged.abs())} (начисл.)'
-        : ' + ${formatRub(r.charged.abs())} (начисл.)';
-    final recalcTerm = r.recalc.abs() < 0.005
-        ? ''
-        : (r.recalc < 0
-            ? ' − ${formatRub(r.recalc.abs())} (перер.)'
-            : ' + ${formatRub(r.recalc.abs())} (перер.)');
-    final paidTerm = r.paid < -0.005
-        ? ' + ${formatRub(r.paid.abs())} (опл.)'
-        : ' − ${formatRub(r.paid.abs())} (опл.)';
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: r.isCurrent ? accent.withAlpha(18) : AppTheme.subtleFill(context),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: r.isCurrent ? accent.withAlpha(120) : AppTheme.glassBorder(context),
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () {
-              setState(() {
-                if (isExpanded) {
-                  _expandedPeriods.remove(r.id);
-                } else {
-                  _expandedPeriods.add(r.id);
-                }
-              });
-            },
-            child: LayoutBuilder(
-              builder: (ctx, box) {
-                final stackOverpayment = r.isOverpayment && box.maxWidth < 400;
-                final balanceWidget = stackOverpayment
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Переплата',
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: endColor.withAlpha(220),
-                              height: 1.1,
-                            ),
-                          ),
-                          Text(
-                            formatRub(r.balance.abs()),
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w800,
-                              color: endColor,
-                              height: 1.2,
-                            ),
-                          ),
-                        ],
-                      )
-                    : Text(
-                        r.isOverpayment
-                            ? 'Переплата ${formatRub(r.balance.abs())}'
-                            : formatRub(r.balance),
-                        textAlign: TextAlign.end,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w800,
-                          color: endColor,
-                        ),
-                      );
-
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            formatPeriodRu(r.periodDate),
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          if (r.isCurrent)
-                            ReviewStatusBadge(
-                              label: 'Текущий',
-                              icon: Icons.radio_button_checked_rounded,
-                              color: accent,
-                              compact: true,
-                            ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Flexible(
-                      flex: 0,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          balanceWidget,
-                          const SizedBox(width: 4),
-                          Icon(
-                            isExpanded
-                                ? Icons.keyboard_arrow_up_rounded
-                                : Icons.keyboard_arrow_down_rounded,
-                            size: 18,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 12,
-            runSpacing: 4,
-            children: [
-              if (r.prevBalance.abs() >= 0.005)
-                Text(
-                  r.prevBalance <= -0.005
-                      ? 'Нач.: аванс ${formatRub(r.prevBalance.abs())}'
-                      : 'Нач.: ${formatRub(r.prevBalance)}',
-                  style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(155)),
-                ),
-              Text('Начисл.: ${formatRub(r.charged)}', style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(180))),
-              Text(
-                'Оплач.: ${formatRub(r.paid)}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: r.paid >= 0.005 ? green : cs.onSurface.withAlpha(130),
-                ),
-              ),
-              if (r.recalc.abs() >= 0.005)
-                Text('Перер.: ${formatRub(r.recalc, showSign: true)}', style: TextStyle(fontSize: 11.5, color: orange)),
-            ],
-          ),
-          if (isExpanded) ...[
-            const Divider(height: 14),
-            Text(
-              'Формула: ${formatRub(r.prevBalance)} (нач.)$chargedTerm$recalcTerm$paidTerm = ${formatRub(r.computedBalance)}',
-              key: Key('period_formula_${r.id}'),
-              style: TextStyle(fontSize: 11.5, color: cs.onSurface.withAlpha(200)),
-            ),
-            if ((r.balance - r.computedBalance).abs() > 0.01)
-              Padding(
-                padding: const EdgeInsets.only(top: 3),
-                child: Text(
-                  'Ручная корректировка сальдо: ${formatRub(r.balance - r.computedBalance, showSign: true)}',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: orange),
-                ),
-              ),
-            if (!r.isCurrent) ...[
-              const SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  onPressed: () => widget.onOpenPeriodDoc(r.id),
-                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                  label: const Text('Открыть документ'),
-                ),
-              ),
-            ],
-          ],
-        ],
-      ),
-    );
   }
 
   Widget _buildJournalTab(
@@ -1417,7 +1295,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
               ),
               const SizedBox(width: 8),
               Text(
-                formatRub(totalAmt, showSign: !isPayment),
+                formatRubForUi(totalAmt, showSign: !isPayment),
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w800,
@@ -1565,7 +1443,7 @@ class _CashierUnifiedHistoryState extends State<CashierUnifiedHistory> {
             ),
           ),
           Text(
-            formatRub(amount),
+            formatRubForUi(amount),
             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
           ),
         ],

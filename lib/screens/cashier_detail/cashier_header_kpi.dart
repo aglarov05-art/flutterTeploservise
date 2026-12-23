@@ -222,10 +222,10 @@ class CashierHeaderKpi extends StatelessWidget {
               // ── 4 KPI-плитки ──
               LayoutBuilder(builder: (ctx, box) {
                 final amounts = [
-                  formatRub(totals.debtStart.abs()),
-                  formatRub(totals.charged),
-                  formatRub(totals.paid),
-                  formatRub(totals.recalc, showSign: true),
+                  formatRubForUi(totals.debtStart.abs()),
+                  formatRubForUi(totals.charged),
+                  formatRubForUi(totals.paid),
+                  formatRubForUi(totals.recalc, showSign: true),
                 ];
                 // На широком шрифте или при увеличении текста лучше перенести
                 // показатели в отдельные строки, чем уменьшать цифры до нечитаемых.
@@ -379,82 +379,30 @@ class CashierHeaderKpi extends StatelessWidget {
                         key: const Key('cashier_penalties_chip'),
                         onTap: onOpenPenalties,
                         borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: compact ? 4 : 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: orange.withAlpha(24),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: orange.withAlpha(100)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.gavel_rounded, size: 15, color: orange),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(
-                                  'Неустойки / пени: ${formatRub(details.penaltiesSummary.total)} '
-                                  '(${details.penaltiesSummary.count})',
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: orange,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Icon(Icons.chevron_right_rounded, size: 15, color: orange),
-                            ],
-                          ),
+                        child: _moneyChip(
+                          context,
+                          icon: Icons.gavel_rounded,
+                          color: orange,
+                          label: 'Неустойки / пени (${details.penaltiesSummary.count})',
+                          value: details.penaltiesSummary.total,
+                          showArrow: true,
                         ),
                       ),
                     if (details.advance.available > 0.005)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: AppTheme.systemMint.withAlpha(26),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppTheme.systemMint.withAlpha(110)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.savings_rounded, size: 15, color: AppTheme.systemMint),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Аванс на счёте: ${formatRub(details.advance.available)}',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                            ),
-                          ],
-                        ),
+                      _moneyChip(
+                        context,
+                        icon: Icons.savings_rounded,
+                        color: AppTheme.systemMint,
+                        label: 'Аванс на счёте',
+                        value: details.advance.available,
                       ),
                     if (details.advance.appliedNow > 0.005)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: green.withAlpha(22),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: green.withAlpha(90)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.check_circle_outline_rounded, size: 15, color: green),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Зачтён аванс: ${formatRub(details.advance.appliedNow)}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: green,
-                              ),
-                            ),
-                          ],
-                        ),
+                      _moneyChip(
+                        context,
+                        icon: Icons.check_circle_outline_rounded,
+                        color: green,
+                        label: 'Зачтён аванс',
+                        value: details.advance.appliedNow,
                       ),
                   ],
                 ),
@@ -472,8 +420,66 @@ class CashierHeaderKpi extends StatelessWidget {
     );
   }
 
+  // Системные цвета рассчитаны на заливку, для текста усиливаем контраст.
+  Color _onTint(BuildContext context, Color color) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Color.alphaBlend(
+      dark ? Colors.white.withAlpha(64) : Colors.black.withAlpha(112),
+      color.withAlpha(255),
+    );
+  }
+
+  Widget _moneyChip(
+    BuildContext context, {
+    required IconData icon,
+    required Color color,
+    required String label,
+    required double value,
+    bool showArrow = false,
+  }) {
+    final ink = _onTint(context, color);
+    final style = TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: ink);
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 4 : 6),
+      decoration: BoxDecoration(
+        color: color.withAlpha(24),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withAlpha(100)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: ink),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              runSpacing: 2,
+              children: [
+                Text(label, style: style),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(formatRubForUi(value), maxLines: 1, style: style),
+                ),
+              ],
+            ),
+          ),
+          if (showArrow) ...[
+            const SizedBox(width: 4),
+            Icon(Icons.chevron_right_rounded, size: 15, color: ink),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _accountMeta(BuildContext context, ThemeData theme, Widget statusBadge) {
     final cs = theme.colorScheme;
+    final area = details.area
+        ?.toString()
+        .replaceFirst(RegExp(r'\.0$'), '')
+        .replaceFirst('.', ',');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -590,8 +596,8 @@ class CashierHeaderKpi extends StatelessWidget {
           runSpacing: 3,
           children: [
             _metaItem(cs, Icons.credit_card_rounded, 'Л/С ${details.accountNumber ?? '—'}'),
-            if (details.area != null)
-              _metaItem(cs, Icons.square_foot_rounded, '${details.area} м²'),
+            if (area != null)
+              _metaItem(cs, Icons.square_foot_rounded, '$area м²'),
             if (details.roomsCount != null)
               _metaItem(cs, Icons.meeting_room_rounded, 'Комнат: ${details.roomsCount}'),
             if (compact)
@@ -628,9 +634,10 @@ class CashierHeaderKpi extends StatelessWidget {
     const waGreen = Color(0xFF25D366);
     final accent = AppTheme.accent(context);
     final color = hasPhone ? waGreen : accent;
+    final ink = _onTint(context, color);
     final display = hasPhone
         ? formatRuPhoneDisplay(details.phone)
-        : '+ Добавить телефон (WhatsApp)';
+        : 'Добавить телефон (WhatsApp)';
 
     final chip = Container(
       key: const Key('cashier_header_phone_chip'),
@@ -649,23 +656,22 @@ class CashierHeaderKpi extends StatelessWidget {
           Icon(
             hasPhone ? Icons.phone_rounded : Icons.add_call,
             size: 13.5,
-            color: color,
+            color: ink,
           ),
           const SizedBox(width: 5),
           Flexible(
             child: Text(
               display,
-              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
-                color: color,
+                color: ink,
               ),
             ),
           ),
           if (onEditPhone != null && hasPhone) ...[
             const SizedBox(width: 5),
-            Icon(Icons.edit_rounded, size: 12.5, color: color.withAlpha(200)),
+            Icon(Icons.edit_rounded, size: 12.5, color: ink),
           ],
         ],
       ),
@@ -703,50 +709,86 @@ class CashierHeaderKpi extends StatelessWidget {
     Color color,
     bool isOverpaid,
   ) {
-    final orange = AppTheme.orange(context);
-    final displayText = formatRub(debtEnd.abs(), trimZeroCents: !isOverpaid);
+    final ink = _onTint(context, color);
+    final displayText = formatRubForUi(debtEnd.abs(), trimZeroCents: !isOverpaid);
+    final label = isOverpaid ? 'Переплата (аванс)' : 'Итого к оплате';
+    final labelStyle = TextStyle(
+      fontSize: compact ? 11 : 12,
+      fontWeight: FontWeight.w600,
+      color: ink,
+    );
+    final amountStyle = TextStyle(
+      fontSize: compact ? 20 : (isWide ? 25 : 22),
+      fontWeight: FontWeight.w800,
+      color: ink,
+      letterSpacing: -0.4,
+    );
+    final caption = Text(label, style: labelStyle);
+    final amount = FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerRight,
+      child: Text(
+        displayText,
+        key: const Key('cashier_debt_badge_amount'),
+        maxLines: 1,
+        style: amountStyle,
+      ),
+    );
 
     return IosGlassCard(
+      key: const Key('cashier_debt_badge'),
       tintColor: color,
       padding: EdgeInsets.symmetric(
-        horizontal: compact ? 12 : 16,
+        horizontal: compact || !isWide ? 12 : 16,
         vertical: compact ? 7 : 12,
       ),
       borderRadius: 14,
       child: Column(
-        crossAxisAlignment: isWide ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        crossAxisAlignment: isWide ? CrossAxisAlignment.end : CrossAxisAlignment.stretch,
         children: [
-          Text(
-            isOverpaid ? 'Переплата (аванс)' : 'Итого к оплате',
-            style: TextStyle(
-              fontSize: compact ? 11 : 12,
-              fontWeight: FontWeight.w600,
-              color: color.withAlpha(220),
-            ),
-          ),
-          SizedBox(height: compact ? 1 : 3),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              displayText,
-              key: const Key('cashier_debt_badge_amount'),
-              style: TextStyle(
-                fontSize: compact ? 20 : (isWide ? 25 : 22),
-                fontWeight: FontWeight.w800,
-                color: color,
-                letterSpacing: -0.4,
-              ),
-            ),
-          ),
+          if (isWide) ...[
+            caption,
+            SizedBox(height: compact ? 1 : 3),
+            amount,
+          ] else
+            LayoutBuilder(builder: (ctx, box) {
+              // Для длинных сумм и крупного текста отдаём числу отдельную
+              // строку, прежде чем оно станет мельче 14 с учётом масштаба.
+              const gap = 8.0;
+              final minWidth = TextPainter.computeWidth(
+                text: TextSpan(
+                  style: DefaultTextStyle.of(ctx).style,
+                  children: [
+                    TextSpan(text: label, style: labelStyle),
+                    TextSpan(text: displayText, style: amountStyle.copyWith(fontSize: 14)),
+                  ],
+                ),
+                textScaler: MediaQuery.textScalerOf(ctx),
+                textDirection: Directionality.of(ctx),
+              );
+              if (minWidth + gap > box.maxWidth) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [caption, const SizedBox(height: 3), amount],
+                );
+              }
+              return Row(
+                children: [
+                  caption,
+                  const SizedBox(width: gap),
+                  Expanded(child: amount),
+                ],
+              );
+            }),
           if (pendingPaidSum > 0.001) ...[
             const SizedBox(height: 3),
             Text(
-              '(с учётом ${formatRub(pendingPaidSum, trimZeroCents: true)} в очереди отправки)',
+              '(с учётом ${formatRubForUi(pendingPaidSum, trimZeroCents: true)} в очереди отправки)',
               key: const Key('cashier_debt_pending_note'),
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
-                color: orange,
+                color: _onTint(context, AppTheme.orange(context)),
               ),
             ),
           ],
@@ -777,7 +819,7 @@ class CashierHeaderKpi extends StatelessWidget {
         style: TextStyle(
           fontSize: compact ? 12.5 : 13.5,
           fontWeight: FontWeight.w700,
-          color: color,
+          color: _onTint(context, color),
         ),
         maxLines: 1,
       ),

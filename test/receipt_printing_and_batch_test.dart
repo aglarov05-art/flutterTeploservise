@@ -356,7 +356,7 @@ void main() {
     expect(find.textContaining('Долг на начало:'), findsWidgets);
     expect(find.textContaining('Начислено:'), findsWidgets);
     expect(find.textContaining('• Сентябрь'), findsOneWidget);
-    expect(find.textContaining('1 200,00 ₽'), findsWidgets);
+    expect(find.textContaining('1\u00A0200,00\u00A0₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_advance_box')), findsOneWidget);
     expect(find.textContaining('Аванс в счёт Ноября 2026 (частично): 500,00 ₽'), findsWidgets);
     expect(find.byKey(const Key('receipt_balance_after_text')), findsOneWidget);
@@ -1278,7 +1278,7 @@ void main() {
         expect(find.textContaining('Чек Ч-423087'), findsOneWidget);
         expect(find.textContaining('Техобслуживание'), findsWidgets);
         expect(find.textContaining('ОДН Электричество'), findsWidgets);
-        expect(find.textContaining('8 837,31 ₽'), findsWidgets);
+        expect(find.textContaining('8\u00A0837,31\u00A0₽'), findsWidgets);
         expect(find.byKey(const Key('receipt_partial_operation_banner')), findsNothing);
 
         // Переключаемся на «Последняя оплата» -> появляется баннер-подсказка о других оплатах месяца
@@ -1286,8 +1286,8 @@ void main() {
         await tester.pumpAndSettle();
         expect(requestedUrls, ['document', 'operation']);
         expect(find.byKey(const Key('receipt_partial_operation_banner')), findsOneWidget);
-        expect(find.textContaining('460,40 ₽'), findsWidgets);
-        expect(find.textContaining('8 837,31 ₽'), findsWidgets);
+        expect(find.textContaining('460,40\u00A0₽'), findsWidgets);
+        expect(find.textContaining('8\u00A0837,31\u00A0₽'), findsWidgets);
 
         // Клик по кнопке в баннере возвращает полный чек со всеми услугами
         await tester.tap(find.byKey(const Key('receipt_switch_to_full_month_btn')));

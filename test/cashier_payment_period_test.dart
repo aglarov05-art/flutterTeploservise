@@ -180,7 +180,7 @@ void main() {
       ];
       await _amount(tester, '3017,53');
       expect(find.textContaining('Октябрь:'), findsOneWidget);
-      expect(find.text('Ноябрь: 0,04 ₽ (част.)'), findsOneWidget);
+      expect(find.text('Ноябрь: 0,04\u00A0₽ (част.)'), findsOneWidget);
       expect(find.textContaining('Декабрь:'), findsNothing);
     },
   );
@@ -264,7 +264,7 @@ void main() {
       final api = await _panel(tester);
       api.rounding = 0.50;
       await _amount(tester, '8973.25');
-      expect(find.textContaining('+0,50 ₽ до 0,00 ₽'), findsOneWidget);
+      expect(find.textContaining('+0,50\u00A0₽ до 0,00\u00A0₽'), findsOneWidget);
       await _tap(tester, 'cashier_rounding_switch');
       expect(api.previews.last['auto_writeoff_rounding'], isTrue);
       expect(find.text('Округление · ТО'), findsOneWidget);
@@ -300,7 +300,7 @@ void main() {
       api.rounding = -0.22;
       await _amount(tester, '8973.97');
       await _tap(tester, 'cashier_period_3m');
-      expect(find.textContaining('−0,22 ₽ до 0,00 ₽'), findsOneWidget);
+      expect(find.textContaining('−0,22\u00A0₽ до 0,00\u00A0₽'), findsOneWidget);
       await _tap(tester, 'cashier_rounding_switch');
       expect(api.previews.last['auto_writeoff_rounding'], isTrue);
       api.offline = true;
