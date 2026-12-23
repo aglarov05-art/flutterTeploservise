@@ -4,6 +4,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'incident_models.dart' show isWithdrawnGisStatus;
 
 double? _asDouble(dynamic v) {
   if (v == null) return null;
@@ -2146,11 +2147,15 @@ class AppealVerificationItemModel {
   final DateTime? resolvedAt;
   final bool isGisAppeal;
   final String? gisAppealNumber;
+  final String? gisAppealStatus;
   final String? gisAddress;
   final String? gisPremisesNumber;
   final String? gisAnswerText;
   final List<String> houseAddresses;
   final IncidentTelemetryVerificationModel? verification;
+
+  bool get isGisWithdrawn => isGisAppeal && isWithdrawnGisStatus(gisAppealStatus);
+  String get effectiveStatus => isGisWithdrawn ? 'closed' : status;
 
   const AppealVerificationItemModel({
     required this.incidentId,
@@ -2162,6 +2167,7 @@ class AppealVerificationItemModel {
     this.resolvedAt,
     this.isGisAppeal = false,
     this.gisAppealNumber,
+    this.gisAppealStatus,
     this.gisAddress,
     this.gisPremisesNumber,
     this.gisAnswerText,
@@ -2181,6 +2187,7 @@ class AppealVerificationItemModel {
       resolvedAt: _asDate(json['resolved_at']),
       isGisAppeal: json['is_gis_appeal'] == true,
       gisAppealNumber: json['gis_appeal_number']?.toString(),
+      gisAppealStatus: json['gis_appeal_status']?.toString(),
       gisAddress: json['gis_address']?.toString(),
       gisPremisesNumber: json['gis_premises_number']?.toString(),
       gisAnswerText: json['gis_answer_text']?.toString(),

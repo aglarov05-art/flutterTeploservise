@@ -102,6 +102,37 @@ void main() {
     );
   });
 
+  test('Отозванное обращение нельзя возобновить офлайн из старого меню', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = SyncRepository(db);
+    await repo.upsertIncidents([
+      IncidentResponse(
+        id: 42,
+        status: IncidentStatus.resolved,
+        gisAppealGuid: 'gis-42',
+        gisAppealStatus: 'Отозвано',
+        gisAnswerMarkDone: true,
+        createdAt: '2026-01-01T00:00:00Z',
+      ),
+    ]);
+    for (final status in [IncidentStatus.open, IncidentStatus.inProgress]) {
+      await expectLater(
+        repo.updateIncidentOffline(
+          IncidentUpdate(id: 42, status: status),
+          resume: status == IncidentStatus.open,
+        ),
+        throwsStateError,
+      );
+    }
+    expect(await db.select(db.pendingChanges).get(), isEmpty);
+    await repo.updateIncidentOffline(IncidentUpdate(id: 42, gisAnswerMarkDone: false));
+    final after = (await repo.watchIncidentById(42).first)!;
+    expect(after.status, IncidentStatus.resolved);
+    expect(after.isActiveNow, isFalse);
+    expect(after.needsGisReply, isFalse);
+  });
+
   test(
     'После синхронизации отзыва красный статус исчезает при сохранённом open',
     () async {

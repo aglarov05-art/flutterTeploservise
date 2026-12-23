@@ -124,6 +124,7 @@ class _Fixture {
     String? startedAt,
     String? finishedAt,
     String? registration,
+    String? portalStatus,
   }) : original = IncidentResponse(
          id: 45,
          status: IncidentStatus.open,
@@ -135,6 +136,7 @@ class _Fixture {
          finishedAt: finishedAt,
          gisAppealGuid: registration == null ? null : 'test-45',
          gisAppealDate: registration,
+         gisAppealStatus: portalStatus,
        );
   final IncidentResponse original;
 
@@ -192,6 +194,7 @@ class _Fixture {
       tester.element(find.byType(IncidentFormScreen)),
       listen: false,
     );
+    if (original.isGisWithdrawn) return;
     await tester.ensureVisible(find.text('В работе'));
     await tester.tap(find.text('В работе'));
     await tester.pumpAndSettle();
@@ -241,6 +244,31 @@ class _Fixture {
 void main() {
   late _Fixture f;
   setUp(() => f = _Fixture());
+
+  testWidgets('Правка отозванного обращения не меняет статус', (t) async {
+    f = _Fixture(
+      registration: '2026-12-01T10:27:19Z',
+      portalStatus: 'Отозвано',
+    );
+    await f.open(t);
+    expect(find.text('Отозвано'), findsOneWidget);
+    expect(find.text('Открыт'), findsNothing);
+    expect(find.text('В работе'), findsNothing);
+    expect(find.text('Время решения'), findsNothing);
+    final provider = incidentFormControllerProvider(f.original);
+    final controller = f.container.read(provider.notifier);
+    controller.updateStatus(IncidentStatus.inProgress);
+    expect(f.container.read(provider).status, IncidentStatus.closed);
+    controller.updateDescription('Новое описание');
+    await t.pumpAndSettle();
+    await f.save(t);
+    final json = f.service.edits.single.$2.toJson();
+    expect(json['description'], 'Новое описание');
+    expect(json.containsKey('status'), isFalse);
+    expect(json.containsKey('resolved_at'), isFalse);
+    f.service.done.complete(f.original);
+    await f.closed(t);
+  });
 
   testWidgets('ГИС на 320 px показывает срок и не пересылает расписание', (
     t,

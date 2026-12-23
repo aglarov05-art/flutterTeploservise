@@ -589,7 +589,7 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
             case IncidentTelemetryFilter.notConfirmed:
               if (v == null || !v.isNotConfirmed) return false;
             case IncidentTelemetryFilter.relapse:
-              if (v == null || !v.isRelapse) return false;
+              if (inc.isGisWithdrawn || v == null || !v.isRelapse) return false;
             case IncidentTelemetryFilter.all:
               break;
           }

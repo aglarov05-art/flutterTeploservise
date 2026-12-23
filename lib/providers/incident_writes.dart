@@ -17,6 +17,9 @@ Future<WriteOutcome> setIncidentClosed(
   IncidentResponse incident, {
   required bool closed,
 }) {
+  if (incident.isGisWithdrawn) {
+    throw StateError('Обращение отозвано в ГИС ЖКХ');
+  }
   final id = incident.id;
   final service = ref.read(incidentServiceProvider);
   final repo = ref.read(syncRepositoryProvider);

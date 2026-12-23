@@ -176,6 +176,20 @@ Future<void> _type(WidgetTester t, String value) async {
 }
 
 void main() {
+  testWidgets('Текст по отозванному обращению не меняет исполнение и отправку', (t) async {
+    final api = await _open(t, status: 'Отозвано');
+    expect(find.text('Отметить обращение исполненным'), findsNothing);
+    expect(find.text('Отправить ответ заявителю автоматически'), findsNothing);
+    await _type(t, 'Проверили адрес');
+    await _tap(t, _save);
+    final patch = api.writes.single.toJson();
+    expect(patch['gis_answer_text'], 'Проверили адрес');
+    expect(patch.containsKey('gis_answer_mark_done'), isFalse);
+    expect(patch.containsKey('gis_answer_auto_send'), isFalse);
+    expect(patch.containsKey('status'), isFalse);
+    expect(find.textContaining('Текущий статус обращения не допускает выгрузку'), findsOneWidget);
+  });
+
   testWidgets('Ответ и выбранный исполнитель записываются до отправки', (t) async {
     final journal = _Journal();
     final api = await _open(t, journal: journal);

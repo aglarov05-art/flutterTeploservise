@@ -119,8 +119,7 @@ class IncidentHeaderCard extends ConsumerWidget {
     }
 
     final isScheduled = incident.isScheduledLocal;
-    final isClosed = incident.status == IncidentStatus.resolved ||
-        incident.status == IncidentStatus.closed;
+    final isClosed = incident.isClosedInApp;
     final isActive = !isScheduled && !isClosed;
     final toggleLabel = incident.isGisAppeal
         ? (isActive ? 'Закрыть в Teplo4' : 'Возобновить в Teplo4')
@@ -221,7 +220,8 @@ class IncidentHeaderCard extends ConsumerWidget {
     final hasAuthorProfile =
         showAuthorRow && usersMap[incident.reportedBy] != null;
 
-    final showActions = onEdit != null || onStatusToggle != null;
+    final showToggle = onStatusToggle != null && !incident.isGisWithdrawn;
+    final showActions = onEdit != null || showToggle;
 
     return BaseCard(
       padding: EdgeInsets.zero,
@@ -568,7 +568,7 @@ class IncidentHeaderCard extends ConsumerWidget {
                             icon: const Icon(Icons.edit_rounded, size: 17),
                             label: const Text('Редактировать'),
                           ),
-                        if (onStatusToggle != null)
+                        if (showToggle)
                           FilledButton.icon(
                             onPressed: (isScheduled || isTogglingStatus)
                                 ? null

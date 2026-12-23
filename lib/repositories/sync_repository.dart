@@ -1076,15 +1076,22 @@ class SyncRepository {
     await _db.transaction(() async {
       _ensureActive();
       final editsReply = update.gisAnswerText != null || update.gisAnswerMarkDone != null;
-      final previous = editsReply
+      final opening = resume || update.status == IncidentStatus.open ||
+          update.status == IncidentStatus.inProgress;
+      final previous = editsReply || opening
           ? await (_db.select(_db.incidents)..where((t) => t.backendId.equals(id))).getSingleOrNull()
           : null;
+      final gis = previous?.gisAppealGuid?.isNotEmpty ?? false;
+      final withdrawn = gis && isWithdrawnGisStatus(previous?.gisAppealStatus);
+      if (withdrawn && opening) {
+        throw StateError('Обращение отозвано в ГИС ЖКХ');
+      }
       final wasResolved = previous?.status == IncidentStatus.resolved.name;
-      final gisDone = update.gisAnswerDraftOnly != true &&
+      final gisDone = !withdrawn && update.gisAnswerDraftOnly != true &&
           update.gisAnswerMarkDone == true &&
           (update.gisAnswerText?.trim().isNotEmpty ?? false) &&
           !wasResolved && previous?.status != IncidentStatus.closed.name;
-      final gisReopen = update.gisAnswerDraftOnly != true &&
+      final gisReopen = !withdrawn && update.gisAnswerDraftOnly != true &&
           update.gisAnswerMarkDone == false && previous?.gisAnswerMarkDone == true && wasResolved;
       final localStatus = gisDone ? IncidentStatus.resolved :
           gisReopen ? IncidentStatus.inProgress : update.status;
@@ -1192,10 +1199,6 @@ class SyncRepository {
       }
       if (resume) {
         // ГИС отсчитывает срок с регистрации, в том числе при возобновлении.
-        final incident = await (_db.select(_db.incidents)
-              ..where((t) => t.backendId.equals(id)))
-            .getSingleOrNull();
-        final gis = incident?.gisAppealGuid?.isNotEmpty ?? false;
         await (_db.update(_db.incidents)..where((t) => t.backendId.equals(id)))
             .write(IncidentsCompanion(
           finishedAt: gis ? const Value.absent() : const Value(null),

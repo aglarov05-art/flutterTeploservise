@@ -714,7 +714,7 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                                         .onSurfaceVariant),
                             showDot: true,
                           ),
-                          if (existingVerif.recoveryShortLabel != null)
+                          if (gis?.isGisWithdrawn != true && existingVerif.recoveryShortLabel != null)
                             IosStatusPill(
                               label: existingVerif.recoveryShortLabel!,
                               color: existingVerif.isRelapse
@@ -761,7 +761,12 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                   ),
                 ),
                 const SizedBox(height: 8),
-                Wrap(
+                if (gis?.isGisWithdrawn == true)
+                  IosStatusPill(
+                    label: 'Отозвано',
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  )
+                else Wrap(
                   spacing: 8,
                   runSpacing: 8,
                   children: IncidentStatus.values.map((s) {
@@ -1018,7 +1023,8 @@ class _IncidentFormScreenState extends ConsumerState<IncidentFormScreen> {
                     ),
                   ],
                 ],
-                if (state.status == IncidentStatus.resolved || state.status == IncidentStatus.closed) ...[
+                if (gis?.isGisWithdrawn != true &&
+                    (state.status == IncidentStatus.resolved || state.status == IncidentStatus.closed)) ...[
                   const SizedBox(height: 10),
                   ListTile(
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.fieldCornerRadius)),

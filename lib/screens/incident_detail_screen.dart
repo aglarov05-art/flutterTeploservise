@@ -270,11 +270,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
       }
       return;
     }
-    final isClosed = incident.status == IncidentStatus.resolved ||
-        incident.status == IncidentStatus.closed;
     setState(() => _togglingStatus = true);
     try {
-      final outcome = await setIncidentClosed(ref, incident, closed: !isClosed);
+      final outcome = await setIncidentClosed(ref, incident, closed: !incident.isClosedInApp);
       if (!mounted) return;
       if (outcome == WriteOutcome.queued && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -444,9 +442,7 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
     if (incident.isScheduledLocal) {
       return ('Запланирован', AppTheme.systemIndigo);
     }
-    final isClosed = incident.status == IncidentStatus.resolved ||
-        incident.status == IncidentStatus.closed;
-    if (isClosed) {
+    if (incident.isClosedInApp) {
       return (
         incident.status == IncidentStatus.closed ? 'Закрыт' : 'Решён',
         AppTheme.green(context),
@@ -1062,8 +1058,9 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                         IncidentTelemetryVerificationCard(
                           incidentId: incident.id,
                           isGisAppeal: incident.isGisAppeal,
+                          isGisWithdrawn: incident.isGisWithdrawn,
                           canEdit: canEdit,
-                          incidentStatus: incident.status?.name,
+                          incidentStatus: incident.effectiveStatus?.name,
                           refreshToken: _verifRefreshToken,
                           onAppliedToGis: _refresh,
                           onOpenDigitalTwin: canReadBoilerHouse

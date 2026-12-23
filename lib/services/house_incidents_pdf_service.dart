@@ -171,16 +171,11 @@ class HouseIncidentsPdfService {
   static final _bgBlue = PdfColor.fromInt(0xFFEAF3FF);
 
   /// Проверяет, завершён ли инцидент.
-  static bool isResolved(IncidentResponse incident) {
-    return incident.status == IncidentStatus.resolved ||
-        incident.status == IncidentStatus.closed;
-  }
+  static bool isResolved(IncidentResponse incident) => incident.isClosedInApp;
 
   /// Фильтрует список инцидентов по [scope].
   ///
-  /// Активные — все незавершённые (`status != resolved && status != closed`),
-  /// завершённые — `resolved || closed`. Так сумма активных и завершённых
-  /// всегда совпадает с общим количеством.
+  /// Отозванные обращения входят только в завершённые и в общую выборку.
   static List<IncidentResponse> filterByScope(
     List<IncidentResponse> incidents,
     HouseIncidentsPdfScope scope,
@@ -956,6 +951,7 @@ class HouseIncidentsPdfService {
   static (String, PdfColor, PdfColor) _statusPresentation(
     IncidentResponse incident,
   ) {
+    if (incident.isGisWithdrawn) return ('Отозвано', _inkSecondary, _surfaceSoft);
     if (isResolved(incident)) {
       final label = incident.status == IncidentStatus.closed
           ? 'Закрыт'
@@ -1005,6 +1001,7 @@ class HouseIncidentsPdfService {
 
   static String _formatResolvedOrFinished(IncidentResponse incident) {
     final resolved = _parseAndFormat(incident.resolvedAt);
+    if (incident.isGisWithdrawn) return resolved ?? '—';
     final finished = _parseAndFormat(incident.finishedAt);
     if (isResolved(incident)) {
       return resolved ?? finished ?? '—';

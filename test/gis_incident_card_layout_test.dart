@@ -472,6 +472,50 @@ void main() {
     );
   }
 
+  for (final status in [IncidentStatus.open, IncidentStatus.closed]) {
+    testWidgets('Отозвано — нет смены статуса в журнале и карточке ($status)', (
+      tester,
+    ) async {
+      final record = IncidentResponse(
+        id: 42,
+        title: 'Проверка отопления',
+        status: status,
+        gisAppealGuid: 'test',
+        gisAppealStatus: '  ОТОЗВАНО ',
+        gisAppealDate: '2020-12-24T08:30:45Z',
+      );
+      await open(tester, const Size(390, 844), record: record);
+      expect(find.text('Отозвано'), findsOneWidget);
+      final card = find.byKey(const Key('incident_card_42'));
+      await tester.tap(card);
+      await _settle(tester);
+      expect(find.byType(IncidentDetailScreen), findsOneWidget);
+      expect(find.text('Отозвано'), findsWidgets);
+      expect(find.text('Редактировать'), findsOneWidget);
+      expect(find.text('Закрыть в Teplo4'), findsNothing);
+      expect(find.text('Возобновить в Teplo4'), findsNothing);
+      expect(find.text('Отметить обращение исполненным'), findsNothing);
+      expect(find.text('Ответ просрочен'), findsNothing);
+      await tester.pageBack();
+      await _settle(tester);
+
+      await tester.tap(find.byTooltip('Действия'));
+      await _settle(tester);
+      expect(find.text('Редактировать'), findsOneWidget);
+      expect(find.text('Закрыть в Teplo4'), findsNothing);
+      expect(find.text('Возобновить в Teplo4'), findsNothing);
+      await tester.tapAt(const Offset(10, 10));
+      await _settle(tester);
+
+      await tester.drag(card, const Offset(-300, 0));
+      await _settle(tester);
+      expect(find.text('Редакт.'), findsOneWidget);
+      expect(find.text('Возобновить'), findsNothing);
+      expect(find.text('Завершить'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'Локальное закрытие и выгрузка не прячут просрочку до подтверждения ГИС',
     (tester) async {

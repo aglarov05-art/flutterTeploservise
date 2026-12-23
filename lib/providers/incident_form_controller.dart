@@ -68,7 +68,7 @@ class IncidentFormController extends _$IncidentFormController {
         boilerHouseId: initialIncident.boilerHouseId,
         title: initialIncident.title ?? '',
         description: initialIncident.description ?? '',
-        status: initialIncident.status ?? IncidentStatus.open,
+        status: initialIncident.effectiveStatus ?? IncidentStatus.open,
         severity: _severityOption(initialIncident.severity ?? '1'),
         stopHotWater: initialIncident.resourceHotWaterStopped == 1,
         stopHeating: initialIncident.resourceHeatingStopped == 1,
@@ -145,6 +145,7 @@ class IncidentFormController extends _$IncidentFormController {
   void updateTitle(String value) => state = state.copyWith(title: value);
   void updateDescription(String value) => state = state.copyWith(description: value);
   void updateStatus(IncidentStatus value) {
+    if (initialIncident?.isGisWithdrawn == true) return;
     // «Закрыт» — тоже завершение: раньше resolvedAt ставился только для
     // «Решён», и у закрытых инцидентов время решения оставалось пустым,
     // хотя форма показывает для них поле «Время решения».
@@ -1367,6 +1368,7 @@ class IncidentFormController extends _$IncidentFormController {
       if (state.id != null) {
         final orig = initialIncident;
         final gis = orig?.isGisAppeal == true;
+        final withdrawn = orig?.isGisWithdrawn == true;
         final segEmpty = !hasBoilerHouse ||
             (state.pipeSegmentId == null &&
                 (state.pipeSegmentLocalUuid == null ||
@@ -1408,7 +1410,7 @@ class IncidentFormController extends _$IncidentFormController {
               tempCleared && (!hasBoilerHouse || orig?.isTemporaryRepair == true),
           title: state.title,
           description: state.description,
-          status: state.status,
+          status: withdrawn ? null : state.status,
           severity: state.severity == _savedSeverity ? null : state.severity,
           resourceHotWaterStopped: state.stopHotWater ? 1 : 0,
           resourceHeatingStopped: state.stopHeating ? 1 : 0,
@@ -1417,7 +1419,7 @@ class IncidentFormController extends _$IncidentFormController {
           assignedTo: state.assignedTo,
           notificationConfig: state.notificationConfig,
           createdAt: gis ? null : state.createdAt.toUtc().toIso8601String(),
-          resolvedAt: state.resolvedAt?.toUtc().toIso8601String(),
+          resolvedAt: withdrawn ? null : state.resolvedAt?.toUtc().toIso8601String(),
           startedAt: gis ? null : _changedTime(state.startedAt, _savedStart),
           finishedAt: gis ? null : _changedTime(state.finishedAt, _savedFinish),
           autoResolveOnFinish: gis ? null : state.autoResolveOnFinish,

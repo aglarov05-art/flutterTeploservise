@@ -216,10 +216,10 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
           ? 'insufficient_data'
           : verification.verdict;
       if (_verdictFilter != null && vCode != _verdictFilter) return false;
-      if (_statusFilter == 'open' && !const {'open', 'in_progress'}.contains(item.status)) {
+      if (_statusFilter == 'open' && !const {'open', 'in_progress'}.contains(item.effectiveStatus)) {
         return false;
       }
-      if (_statusFilter == 'resolved' && !const {'resolved', 'closed'}.contains(item.status)) {
+      if (_statusFilter == 'resolved' && !const {'resolved', 'closed'}.contains(item.effectiveStatus)) {
         return false;
       }
       if (q.isNotEmpty) {
@@ -366,7 +366,7 @@ class _TwinAppealsTabState extends ConsumerState<TwinAppealsTab>
                           }),
                         ),
                         _AppealFilterPill(
-                          label: 'Устранено',
+                          label: 'Завершено',
                           count: data.resolvedCount,
                           color: green,
                           selected: _statusFilter == 'resolved',
@@ -860,6 +860,8 @@ class _AppealCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (item.isGisWithdrawn)
+                IosStatusPill(label: 'Отозвано', color: Theme.of(context).colorScheme.onSurfaceVariant),
               if (v?.isTraining == true)
                 IosStatusPill(label: 'Тренажёр', color: orange, showDot: true),
               IosStatusPill(
@@ -902,7 +904,8 @@ class _AppealCard extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 10),
-          _FiveStepProgressStrip(verif: v, incidentStatus: item.status),
+          if (!item.isGisWithdrawn)
+            _FiveStepProgressStrip(verif: v, incidentStatus: item.effectiveStatus),
 
           // Блок «Сопоставление с данными»
           if (v != null) ...[
@@ -988,7 +991,7 @@ class _AppealCard extends StatelessWidget {
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                IosStatusPill(
+                if (!item.isGisWithdrawn) IosStatusPill(
                   label: 'Пост-контроль: ${v.recoveryLabel}',
                   color: recColor,
                   icon: v.recoveryStatus == 'verified'
@@ -1002,7 +1005,7 @@ class _AppealCard extends StatelessWidget {
                     label: 'Реакция: ${_formatSlaMinutes(v.responseSlaMinutes)}',
                     color: accent,
                   ),
-                if (v.resolutionSlaMinutes != null)
+                if (!item.isGisWithdrawn && v.resolutionSlaMinutes != null)
                   IosStatusPill(
                     label: 'Устранение: ${_formatSlaMinutes(v.resolutionSlaMinutes)}',
                     color: accent,
@@ -1033,7 +1036,7 @@ class _AppealCard extends StatelessWidget {
                       : const Icon(Icons.refresh_rounded, size: 15),
                   label: const Text('Перепроверить', style: TextStyle(fontSize: 12)),
                 ),
-              if (canWrite && reply != null && item.isGisAppeal)
+              if (canWrite && reply != null && item.isGisAppeal && !item.isGisWithdrawn)
                 FilledButton.tonalIcon(
                   onPressed: isBusy ? null : onApplyDraft,
                   style: FilledButton.styleFrom(
@@ -1120,6 +1123,7 @@ class _EvidenceChip extends StatelessWidget {
 class IncidentTelemetryVerificationCard extends ConsumerStatefulWidget {
   final int incidentId;
   final bool isGisAppeal;
+  final bool isGisWithdrawn;
   final bool canEdit;
   final String? incidentStatus;
   final int refreshToken;
@@ -1132,6 +1136,7 @@ class IncidentTelemetryVerificationCard extends ConsumerStatefulWidget {
     super.key,
     required this.incidentId,
     this.isGisAppeal = false,
+    this.isGisWithdrawn = false,
     this.canEdit = false,
     this.incidentStatus,
     this.refreshToken = 0,
@@ -1375,7 +1380,10 @@ class _IncidentTelemetryVerificationCardState
             ],
           ),
           const SizedBox(height: 10),
-          _FiveStepProgressStrip(verif: v, incidentStatus: widget.incidentStatus),
+          if (widget.isGisWithdrawn)
+            IosStatusPill(label: 'Отозвано', color: Theme.of(context).colorScheme.onSurfaceVariant)
+          else
+            _FiveStepProgressStrip(verif: v, incidentStatus: widget.incidentStatus),
           const SizedBox(height: 10),
 
           if (_loading)
@@ -1509,7 +1517,7 @@ class _IncidentTelemetryVerificationCardState
               runSpacing: 6,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                IosStatusPill(
+                if (!widget.isGisWithdrawn) IosStatusPill(
                   label: 'Пост-контроль: ${v.recoveryLabel}',
                   color: recColor,
                   icon: v.recoveryStatus == 'verified'
@@ -1523,7 +1531,7 @@ class _IncidentTelemetryVerificationCardState
                     label: 'Реакция: ${_formatSlaMinutes(v.responseSlaMinutes)}',
                     color: accent,
                   ),
-                if (v.resolutionSlaMinutes != null)
+                if (!widget.isGisWithdrawn && v.resolutionSlaMinutes != null)
                   IosStatusPill(
                     label: 'Устранение: ${_formatSlaMinutes(v.resolutionSlaMinutes)}',
                     color: accent,
@@ -1602,7 +1610,7 @@ class _IncidentTelemetryVerificationCardState
                     icon: const Icon(Icons.refresh_rounded, size: 15),
                     label: const Text('Перепроверить', style: TextStyle(fontSize: 12)),
                   ),
-                  if (widget.isGisAppeal && reply != null)
+                  if (widget.isGisAppeal && !widget.isGisWithdrawn && reply != null)
                     FilledButton.tonalIcon(
                       onPressed: _busy ? null : _applyDraft,
                       style: FilledButton.styleFrom(

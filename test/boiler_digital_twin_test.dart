@@ -1873,6 +1873,70 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Двойник показывает отозванные заявки только в завершённых', (
+    tester,
+  ) async {
+    final appeals = BoilerHouseAppealsModel.fromJson({
+      'boiler_house_id': 14,
+      'total': 3,
+      'in_progress_count': 1,
+      'resolved_count': 2,
+      'items': [
+        for (final (id, status) in [(1, 'closed'), (2, 'open'), (3, 'open')])
+          {
+            'incident_id': id,
+            'title': 'Заявка $id',
+            'status': status,
+            'created_at': '2026-12-01T10:00:00Z',
+            'is_gis_appeal': true,
+            if (id != 3) 'gis_appeal_status': '  ОТОЗВАНО ',
+            if (id == 2) 'verification': {
+              'incident_id': id,
+              'recovery_status': 'pending',
+              'draft_resident_reply': 'Черновик',
+              'resolution_sla_minutes': 19,
+            },
+          },
+      ],
+    });
+    int? opened;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: TwinAppealsTab(
+                boilerHouseId: 14,
+                initialAppeals: appeals,
+                canWrite: true,
+                onOpenIncidentById: (id) => opened = id,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Отозвано'), findsNWidgets(2));
+    expect(find.text('Подставить в ГИС'), findsNothing);
+    expect(find.textContaining('Ожидает пост-контроля'), findsNothing);
+    expect(find.textContaining('Устранение:'), findsNothing);
+    await tester.tap(find.text('В работе: 1'));
+    await tester.pumpAndSettle();
+    expect(find.text('Отозвано'), findsNothing);
+    expect(find.text('Заявка 3'), findsOneWidget);
+    await tester.tap(find.text('Завершено: 2'));
+    await tester.pumpAndSettle();
+    expect(find.text('Отозвано'), findsNWidgets(2));
+    expect(find.text('Заявка 3'), findsNothing);
+    final action = find.text('Открыть инцидент').first;
+    await tester.ensureVisible(action);
+    await tester.pumpAndSettle();
+    await tester.tap(action);
+    expect(opened, 1);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'Phase 5: TwinAppealsTab and IncidentTelemetryVerificationCard render verdicts, disclaimer, recovery and filters without overflow',
       (tester) async {

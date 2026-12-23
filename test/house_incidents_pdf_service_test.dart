@@ -139,6 +139,25 @@ void main() {
   });
 
   group('HouseIncidentsPdfService.filterByScope', () {
+    test('Отозванное обращение из старого кэша входит в завершённые', () {
+      final item = IncidentResponse(
+        id: 12,
+        status: IncidentStatus.open,
+        gisAppealGuid: 'gis-12',
+        gisAppealStatus: '  ОТОЗВАНО ',
+      );
+      expect(item.effectiveStatus, IncidentStatus.closed);
+      expect(item.isGisCompletionConfirmed, isFalse);
+      expect(
+        HouseIncidentsPdfService.filterByScope([item], HouseIncidentsPdfScope.active),
+        isEmpty,
+      );
+      expect(
+        HouseIncidentsPdfService.filterByScope([item], HouseIncidentsPdfScope.resolved),
+        [item],
+      );
+    });
+
     test('корректно разделяет all, active и resolved', () {
       final all = HouseIncidentsPdfService.filterByScope(
         sampleIncidents,

@@ -467,8 +467,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
       return;
     }
     final withNotice = review?.sendSettings == true && _notice.enabled;
-    final markDone = _markDone;
-    final autoSend = _autoSend;
+    final markDone = _saved.isGisWithdrawn ? null : _markDone;
+    final autoSend = _saved.isGisWithdrawn ? null : _autoSend;
     // Только явное сохранение подтверждает текст из сессии ИИ.
     final confirmAnswer = text.isNotEmpty &&
         (_draftWarnings != null ||
@@ -536,8 +536,8 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
         });
         return;
       }
-      bool confirmed(bool? value, bool requested) =>
-          value == null ? !confirmAnswer : value == requested;
+      bool confirmed(bool? value, bool? requested) =>
+          requested == null || (value == null ? !confirmAnswer : value == requested);
       if (!confirmed(updated.gisAnswerMarkDone, markDone) ||
           !confirmed(updated.gisAnswerAutoSend, autoSend)) {
         setState(() {
@@ -679,8 +679,10 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
               children: [
                 if (hasStatus)
                   IosStatusPill(
-                    label: inc.gisAppealStatus!,
-                    color: _appealStatusColor(context, inc.gisAppealStatus),
+                    label: inc.isGisWithdrawn ? 'Отозвано' : inc.gisAppealStatus!,
+                    color: inc.isGisWithdrawn
+                        ? theme.colorScheme.onSurfaceVariant
+                        : _appealStatusColor(context, inc.gisAppealStatus),
                     showDot: true,
                   ),
                 if (inc.gisAnswerNotRequired)
@@ -1160,7 +1162,7 @@ class _GisAppealCardState extends ConsumerState<GisAppealCard> {
           ),
           const SizedBox(height: 12),
         ],
-        Container(
+        if (!_saved.isGisWithdrawn) Container(
           decoration: BoxDecoration(
             color: AppTheme.subtleFill(context),
             borderRadius: BorderRadius.circular(14),

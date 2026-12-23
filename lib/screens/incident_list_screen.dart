@@ -494,7 +494,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final overdueCount = viewModels.where((v) => v.raw.isOverdue).length;
     final unreadIncidents = viewModels.where((v) => (unreadCounts[v.raw.id] ?? 0) > 0).length;
     final relapseCount = hasRso
-        ? viewModels.where((v) => v.telemetryVerification?.isRelapse == true).length
+        ? viewModels.where((v) => !v.raw.isGisWithdrawn && v.telemetryVerification?.isRelapse == true).length
         : 0;
     final confirmedTelemCount = hasRso
         ? viewModels.where((v) => v.telemetryVerification?.isConfirmed == true).length
@@ -860,7 +860,6 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final perms = ref.read(permissionStateProvider);
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
     final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
-    final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
     final resolvedBhId = inc.boilerHouseId ?? vm.telemetryVerification?.boilerHouseId;
 
     return Slidable(
@@ -869,8 +868,8 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         motion: const ScrollMotion(),
         extentRatio: 0.65,
         children: [
-          if (canUpdate) ...[
-            if (isDone)
+          if (canUpdate && !inc.isGisWithdrawn) ...[
+            if (inc.isClosedInApp)
               _buildCustomSlidableAction(
                 label: 'Возобновить',
                 icon: Icons.refresh_rounded,
@@ -912,10 +911,10 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     required bool showPopupActions,
   }) {
     final inc = vm.raw;
-    final isDone = inc.status == IncidentStatus.resolved || inc.status == IncidentStatus.closed;
     final perms = ref.read(permissionStateProvider);
     final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final canUpdate = perms.hasPermission(PermissionKey.incidentUpdate);
+    final canChangeStatus = canUpdate && !inc.isGisWithdrawn;
     final canDelete = perms.hasPermission(PermissionKey.incidentDelete);
     final canReadBoilerHouse = hasRso &&
         (perms.hasPermission(PermissionKey.boilerHouseRead) ||
@@ -979,7 +978,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 title: const Text('Редактировать'),
               ),
             ),
-          if (canUpdate && !isDone)
+          if (canChangeStatus && !inc.isClosedInApp)
             PopupMenuItem(
               value: 'complete',
               child: ListTile(
@@ -993,7 +992,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                 title: Text(inc.isGisAppeal ? 'Закрыть в Teplo4' : 'Завершить'),
               ),
             ),
-          if (canUpdate && isDone)
+          if (canChangeStatus && inc.isClosedInApp)
             PopupMenuItem(
               value: 'resume',
               child: ListTile(
@@ -1086,7 +1085,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
       lastChatMessageAuthor: vm.lastChatMessageAuthor,
       lastChatMessageTime: vm.lastChatMessageTime,
       telemetryVerdict: vm.telemetryVerification?.verdict,
-      telemetryRecoveryStatus: vm.telemetryVerification?.recoveryStatus,
+      telemetryRecoveryStatus: inc.isGisWithdrawn ? null : vm.telemetryVerification?.recoveryStatus,
       unreadChatCount: doneInJournal ? 0 : (unreadCounts[inc.id] ?? 0),
       incidentId: inc.id,
       onTap: () {

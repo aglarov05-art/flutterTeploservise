@@ -4,6 +4,9 @@ import 'equipment_models.dart';
 
 part 'incident_models.g.dart';
 
+bool isWithdrawnGisStatus(String? status) =>
+    status?.trim().toLowerCase() == 'отозвано';
+
 /// Старые записи и обращения из ГИС содержат словесную степень серьёзности.
 /// В Drift и в форме инцидента используется числовой код.
 int? incidentSeverityCode(String? raw) => switch (raw?.trim().toLowerCase()) {
@@ -340,7 +343,16 @@ class IncidentResponse {
   };
 
   /// Отзыв прекращает ожидание ответа, но не подтверждает его отправку.
-  bool get isGisWithdrawn => _portalStatus == 'отозвано';
+  late final bool isGisWithdrawn = isGisAppeal && isWithdrawnGisStatus(gisAppealStatus);
+
+  /// Старые снимки отозванного обращения могут содержать open. Для
+  /// синхронизации сохраняем исходный status, для работы используем closed.
+  IncidentStatus? get effectiveStatus =>
+      isGisWithdrawn ? IncidentStatus.closed : status;
+
+  bool get isClosedInApp =>
+      effectiveStatus == IncidentStatus.resolved ||
+      effectiveStatus == IncidentStatus.closed;
 
   /// Сохранение черновика может локально закрыть инцидент. Даже отметка
   /// выгрузки XLSX ещё не подтверждает, что портал принял ответ.
@@ -352,11 +364,7 @@ class IncidentResponse {
 
   /// Вкладка журнала отражает завершение работ в Teplo4. Срок ответа на
   /// портале проверяется отдельно, в том числе у завершённых инцидентов.
-  bool get isDoneInJournal =>
-      status == IncidentStatus.resolved ||
-      status == IncidentStatus.closed ||
-      isGisCompletionConfirmed ||
-      isGisWithdrawn;
+  bool get isDoneInJournal => isClosedInApp || isGisCompletionConfirmed;
 
   /// На карте показываем только текущие работы из журнала. У отозванного
   /// обращения ГИС внутренний статус может по-прежнему быть open.
