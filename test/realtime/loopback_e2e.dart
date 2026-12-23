@@ -1,5 +1,6 @@
 // Run via backend's isolated PostgreSQL test with TEPLO_FLUTTER_E2E=1.
-// Every request must travel through the test server's two loopback sockets.
+// Business queries and commands travel through two loopback sockets.
+// The explicitly no-cache location count uses the normal HTTP adapter.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -13,6 +14,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/database/database.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
+import 'package:teploservice_flutter/providers/connectivity_provider.dart';
 import 'package:teploservice_flutter/providers/management_company_providers.dart';
 import 'package:teploservice_flutter/repositories/sync_repository.dart';
 import 'package:teploservice_flutter/screens/management_company_list_screen.dart';
@@ -227,6 +229,9 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final writer = _Device('flutter-writer', org, base, token);
       final reader = _Device('flutter-reader', org, base, token);
+      reader.http.on('GET', '/api/v1/locations/count', (request) {
+        return const FakeReply(200, {'count': 1});
+      });
       writer.transport.bind(
         (
           _, {
@@ -240,6 +245,7 @@ void main() {
         overrides: [
           dioProvider.overrideWithValue(reader.dio),
           databaseProvider.overrideWithValue(db),
+          isOfflineProvider.overrideWithValue(false),
           realtimeTransportProvider.overrideWithValue(reader.transport),
           permissionStateProvider.overrideWith(_Rights.new),
         ],
@@ -503,7 +509,10 @@ void main() {
           () async => !reader.applying,
         );
         expect(writer.http.calls, isEmpty);
-        expect(reader.http.calls, isEmpty);
+        expect(reader.http.calls, ['GET /api/v1/locations/count']);
+        expect(reader.http.requests.single.headers.entries
+            .where((e) => e.key.toLowerCase() == 'cache-control')
+            .map((e) => e.value), ['no-store, no-cache']);
       } finally {
         await tester.pumpWidget(const SizedBox.shrink());
         await reader.close();

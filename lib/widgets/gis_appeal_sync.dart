@@ -49,15 +49,12 @@ class GisAppealSync {
       if (allowed(PermissionKey.incidentRead)) 'incident',
       if (accounts && allowed(PermissionKey.accountRead)) 'account',
     };
-    // Сервер рассылает reload в том числе отправителю. При обрыве WebSocket
-    // читаем только изменённые разделы через тот же обработчик и кэш Drift.
-    if (scopes.isEmpty ||
-        _ref.read(isOfflineProvider) ||
-        _ref.read(realtimeServiceProvider).isConnected) {
-      return;
-    }
+    if (scopes.isEmpty || _ref.read(isOfflineProvider)) return;
+    // Открытый сокет ещё не означает, что клиент догоняет журнал этой организации.
+    final service = _ref.read(realtimeServiceProvider);
+    if (service.isConnected && service.transport?.replayActive == true) return;
     await _ref
         .read(dataSyncServiceProvider)
-        .applyCommittedScopes(scopes, recovery: true);
+        .applyCommittedScopes(scopes, recovery: true, gisAppealImport: accounts);
   }
 }

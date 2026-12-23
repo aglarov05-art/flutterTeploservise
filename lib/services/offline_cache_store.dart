@@ -788,6 +788,32 @@ class OfflineCacheStore {
     return {for (final row in result) row.read<String>('name')};
   }
 
+  /// Account fields are repeated on every period of a payment document.
+  /// Probe one period per account using cached_records_parent. No archive
+  /// scan, and no global download when only contact information changed.
+  Future<Set<int>> staleDocumentAccounts() async {
+    final rows = await _db.customSelect(r'''
+      SELECT d.parent_id AS id
+      FROM cached_records a
+      JOIN cached_records d ON d.rowid = (
+        SELECT p.rowid FROM cached_records p
+        WHERE p.collection = 'payment_document' AND p.parent_id = CAST(a.record_id AS INTEGER)
+          AND p.record_id NOT LIKE '-%'
+        LIMIT 1
+      )
+      WHERE a.collection = 'account' AND CAST(a.record_id AS INTEGER) > 0
+        AND (json_extract(d.body, '$.location_id') IS NOT a.parent_id
+          OR json_extract(d.body, '$.fio') IS NOT json_extract(a.body, '$.fio')
+          OR (json_extract(d.body, '$.account_number') IS NOT json_extract(a.body, '$.account_number')
+              AND NOT (coalesce(trim(json_extract(d.body, '$.account_number')), '') = ''
+                       AND json_extract(a.body, '$.account_number') IS ('ACC-' || a.record_id)))
+          OR json_extract(d.body, '$.jku_identifier') IS NOT json_extract(a.body, '$.jku_identifier')
+          OR (json_type(a.body, '$.ownership_share') IS NOT NULL AND
+              json_extract(d.body, '$.ownership_share') IS NOT json_extract(a.body, '$.ownership_share')))
+    ''').get();
+    return {for (final row in rows) row.read<int>('id')};
+  }
+
   /// Replace only authoritative keys. A missing key is a tombstone, while a
   /// queued local delete must not be resurrected by a delayed GET.
   Future<void> replaceKeys(

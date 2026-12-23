@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -34,11 +35,71 @@ final realtimeTransportProvider = Provider<RealtimeTransport>((ref) {
   return transport;
 });
 
+enum ReplayPhase {
+  waiting,
+  disabled,
+  wrongOrganization,
+  subscribed,
+  applying,
+  catchingUp,
+  retrying,
+  invalidPage,
+}
+
+// Only fixed categories may reach the UI. Exceptions can contain credentials,
+// request URLs, or the contents of a failed business operation.
+enum ReplayIssue {
+  readCursor,
+  request,
+  gap,
+  decode,
+  apply,
+  access,
+  network,
+  server,
+  saveCursor,
+  acknowledge,
+}
+
+/// Counts pages for one connection. Multiple changes can share a page.
+/// A lost ACK can cause a second delivery without a second local commit.
+class ReplayDiagnostics extends ChangeNotifier {
+  ReplayPhase _phase = ReplayPhase.waiting;
+  ReplayIssue? _issue;
+  int _received = 0, _applied = 0, _acknowledged = 0, _retries = 0;
+  DateTime? _lastReceived, _lastApplied;
+  Duration? _lastApplyTime;
+
+  ReplayPhase get phase => _phase;
+  ReplayIssue? get issue => _issue;
+  int get received => _received;
+  int get applied => _applied;
+  int get acknowledged => _acknowledged;
+  int get retries => _retries;
+  DateTime? get lastReceived => _lastReceived;
+  DateTime? get lastApplied => _lastApplied;
+  Duration? get lastApplyTime => _lastApplyTime;
+
+  void _report(ReplayPhase phase, [ReplayIssue? issue]) {
+    _phase = phase;
+    _issue = issue;
+    notifyListeners();
+  }
+
+  void _reset() {
+    _received = _applied = _acknowledged = _retries = 0;
+    _lastReceived = _lastApplied = null;
+    _lastApplyTime = null;
+    _report(ReplayPhase.waiting);
+  }
+}
+
 /// One negotiated socket shared with Dio. A session owns its requests and cursor.
 /// Legacy servers ignore hello and continue to use the original HTTP adapter.
 class RealtimeTransport {
   RealtimeTransport(this._currentOrg);
   final int? Function() _currentOrg;
+  final diagnostics = ReplayDiagnostics();
   final _pending = <String, Completer<Frame>>{};
   void Function(Frame)? _send;
   ApplyChanges? _apply;
@@ -58,7 +119,8 @@ class RealtimeTransport {
   int _after = 0;
 
   bool get _current => _org != null && _org == _currentOrg();
-  bool get replayActive => _resumed && _current && !_replayFailed;
+  bool get replayActive => _resumed && _current && !_replayFailed &&
+      diagnostics.phase != ReplayPhase.invalidPage && diagnostics.phase != ReplayPhase.retrying;
   bool canRoute(Uri uri) =>
       _rpc && _current && _origin == uri.origin && _pending.length < 16;
 
@@ -93,6 +155,7 @@ class RealtimeTransport {
     _epoch = '';
     _after = 0;
     _org = _uid = null;
+    diagnostics._reset();
     for (final completer in _pending.values) {
       if (!completer.isCompleted) {
         completer.completeError(StateError('WebSocket disconnected'));
@@ -116,6 +179,11 @@ class RealtimeTransport {
               : frame['device_id']?.toString() ?? 'local';
           _rpc = frame['rpc'] == true;
           _replay = frame['replay'] == true;
+          if (!_current) {
+            diagnostics._report(ReplayPhase.wrongOrganization);
+          } else if (!_replay) {
+            diagnostics._report(ReplayPhase.disabled);
+          }
           resume();
         }
       case 'result':
@@ -146,8 +214,9 @@ class RealtimeTransport {
     _retryStep = 0;
   }
 
-  void _retryReplay() {
+  void _retryReplay(ReplayIssue issue) {
     _replayFailed = true;
+    diagnostics._report(ReplayPhase.retrying, issue);
     if (_retry != null || !_current || !_replay) return;
     final generation = _generation;
     final delay = Duration(milliseconds: 80 << _retryStep);
@@ -166,6 +235,7 @@ class RealtimeTransport {
     if (!_current || !_replay || _busy || _apply == null) return;
     final generation = _generation;
     _busy = true;
+    var stage = ReplayIssue.readCursor;
     try {
       if (!_resumed) {
         final stored = await readCursor(_key);
@@ -187,11 +257,18 @@ class RealtimeTransport {
         }
       }
       _resumed = true;
+      stage = ReplayIssue.request;
       _sendResume();
+      if (_replayFailed) {
+        diagnostics._retries++;
+        diagnostics._report(ReplayPhase.retrying, diagnostics.issue);
+      } else {
+        diagnostics._report(ReplayPhase.subscribed);
+      }
     } catch (_) {
       if (generation == _generation) {
         _resumed = false;
-        _retryReplay();
+        _retryReplay(stage);
       }
     } finally {
       if (generation == _generation) _busy = false;
@@ -215,6 +292,7 @@ class RealtimeTransport {
       'epoch': _epoch,
       'applied_through': _after,
     });
+    diagnostics._acknowledged++;
   }
 
   Future<void> _consume(Frame frame, int generation) async {
@@ -230,18 +308,33 @@ class RealtimeTransport {
         through < 0 ||
         through > head ||
         effects is! Map) {
+      diagnostics._report(ReplayPhase.invalidPage);
       return;
     }
+    diagnostics._received++;
+    diagnostics._lastReceived = DateTime.now().toUtc();
+    final elapsed = Stopwatch()..start();
     _busy = true;
+    var stage = ReplayIssue.decode;
+    final next = through < head
+        ? ReplayPhase.catchingUp
+        : ReplayPhase.subscribed;
     try {
       if (_epoch == epoch && through == _after && frame['after'] != _after) {
+        stage = ReplayIssue.acknowledge;
         _ack(); // ACK may have been lost after local commit.
+        _cancelRetry();
+        _replayFailed = false;
+        diagnostics._report(next);
         return;
       }
       if (frame['after'] != _after ||
           (!reset &&
               ((_epoch.isNotEmpty && epoch != _epoch) || through <= _after))) {
+        stage = ReplayIssue.request;
         _sendResume();
+        diagnostics._retries++;
+        diagnostics._report(ReplayPhase.retrying, ReplayIssue.gap);
         return;
       }
       final ids = <String, Set<String>>{};
@@ -253,6 +346,8 @@ class RealtimeTransport {
         }
       }
       final cursor = frame['last_action_id'];
+      stage = ReplayIssue.apply;
+      diagnostics._report(ReplayPhase.applying);
       await _apply!(
         reset ? {'system'} : effects.keys.cast<String>().toSet(),
         recovery: reset || frame['recovery'] == true,
@@ -263,22 +358,36 @@ class RealtimeTransport {
             : null,
       );
       if (generation != _generation || !_current) return;
+      stage = ReplayIssue.saveCursor;
       final stored = await saveCursor(
         _key,
         jsonEncode({'epoch': epoch, 'after': through}),
       );
       if (generation != _generation || !_current) return;
       if (!stored) {
-        _retryReplay();
+        _retryReplay(stage);
         return;
       }
       _cancelRetry();
       _replayFailed = false;
       _epoch = epoch;
       _after = through;
+      diagnostics._applied++;
+      diagnostics._lastApplied = DateTime.now().toUtc();
+      diagnostics._lastApplyTime = elapsed.elapsed;
+      stage = ReplayIssue.acknowledge;
       _ack();
-    } catch (_) {
-      if (generation == _generation) _retryReplay();
+      diagnostics._report(next);
+    } catch (error) {
+      if (generation != _generation) return;
+      if (stage == ReplayIssue.apply && error is DioException) {
+        stage = switch (error.response?.statusCode) {
+          401 || 403 => ReplayIssue.access,
+          null => ReplayIssue.network,
+          _ => ReplayIssue.server,
+        };
+      }
+      _retryReplay(stage);
     } finally {
       if (generation == _generation) _busy = false;
     }

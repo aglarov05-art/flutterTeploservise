@@ -1,13 +1,32 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:teploservice_flutter/models/action_log_models.dart';
 import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/screens/action_log_list_screen.dart';
 import 'package:teploservice_flutter/services/action_log_service.dart';
+import 'package:teploservice_flutter/services/device_id_service.dart';
+import 'package:teploservice_flutter/services/realtime_service.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart';
+import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/widgets/websocket_diagnostics_sheet.dart';
+
+class _ConnectedSocket extends RealtimeService {
+  _ConnectedSocket(RealtimeTransport transport)
+    : super(
+        SecureStorageService(),
+        DeviceIdService(SecureStorageService()),
+        transport: transport,
+      );
+
+  @override
+  bool get isConnected => true;
+}
 
 class _FakeActionLogService extends Fake implements ActionLogService {
   @override
@@ -84,6 +103,79 @@ void main() {
   });
 
   group('WebSocketDiagnosticsSheet widget', () {
+    testWidgets('v3 показывает получение, ошибку и повтор до записи изменений', (
+      tester,
+    ) async {
+      SharedPreferences.setMockInitialValues({});
+      final transport = RealtimeTransport(() => 12);
+      final socket = _ConnectedSocket(transport);
+      addTearDown(socket.dispose);
+      final first = Completer<void>();
+      var attempts = 0;
+      transport.bind((
+        _, {
+        required recovery,
+        required entityIds,
+        required actionHead,
+      }) async {
+        if (++attempts == 1) await first.future;
+      });
+      transport.open('https://diagnostics.test', (_) {});
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            realtimeTransportProvider.overrideWithValue(transport),
+            realtimeServiceProvider.overrideWithValue(socket),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: WebSocketDiagnosticsSheet(
+                cursorLoader: () async => 5,
+                statsLoader: () async => {'local_only': true},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ждём подключения'), findsOneWidget);
+      transport.handle({
+        'v': 3, 'type': 'ready', 'organization_id': 12, 'user_id': 4, 'replay': true,
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Подписка v3 запрошена'), findsOneWidget);
+      final page = {
+        'v': 3, 'type': 'changes', 'organization_id': 12,
+        'epoch': 'e', 'after': 0, 'through': 1, 'head': 1,
+        'effects': {'incident': null},
+      };
+      transport.handle({...page, 'organization_id': 99});
+      expect(socket.incomingEventsCount, 0);
+      transport.handle(page);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Применяем изменения'), findsOneWidget);
+      expect(socket.incomingEventsCount, 1);
+      expect(socket.lastEventAt, isNotNull);
+      expect(socket.ackedMessagesCount, 0);
+      first.completeError(StateError('token=secret'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(find.textContaining('Не удалось применить'), findsOneWidget);
+      expect(find.textContaining('secret'), findsNothing);
+      expect(find.textContaining('повторных запросов 1'), findsOneWidget);
+      expect(socket.ackedMessagesCount, 0);
+      transport.handle(page);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('получено 2 · применено 1'), findsOneWidget);
+      expect(find.textContaining('Не удалось применить'), findsNothing);
+      expect(socket.ackedMessagesCount, 1);
+      expect(socket.incomingEventsCount, 2);
+      transport.detach();
+      expect(socket.incomingEventsCount, 2);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('На 320×568 длинные подписи показателей переносятся целиком', (
       tester,
     ) async {

@@ -13,6 +13,7 @@ import '../repositories/sync_repository.dart';
 import '../services/base_api_service.dart';
 import '../services/realtime_event_bus.dart';
 import '../services/realtime_service.dart';
+import '../services/realtime_transport.dart';
 import '../services/sync_service.dart';
 import '../utils/app_theme.dart';
 import 'ios_ui.dart';
@@ -173,6 +174,31 @@ String formatWsTimestamp(String? raw) {
     return s.length >= 19 ? s.substring(0, 19).replaceFirst('T', ' ') : s;
   }
 }
+
+String _replayStatus(ReplayDiagnostics replay) => switch (replay.phase) {
+  ReplayPhase.waiting => 'Ждём подключения к журналу изменений v3',
+  ReplayPhase.disabled => 'Сервер не включил журнал изменений v3',
+  ReplayPhase.wrongOrganization => 'Подключение относится к другой организации',
+  ReplayPhase.subscribed => replay.applied == 0
+      ? 'Подписка v3 запрошена, ждём изменений'
+      : 'Последние полученные изменения v3 применены',
+  ReplayPhase.applying => 'Применяем изменения v3 на устройстве',
+  ReplayPhase.catchingUp => 'Ждём следующую часть изменений v3',
+  ReplayPhase.invalidPage => 'Некорректный пакет v3, ждём повторной доставки',
+  ReplayPhase.retrying => 'Повторяем синхронизацию v3. ${switch (replay.issue) {
+    ReplayIssue.readCursor => 'Не удалось прочитать позицию в журнале',
+    ReplayIssue.request => 'Не удалось запросить изменения',
+    ReplayIssue.gap => 'Пропущена часть изменений',
+    ReplayIssue.decode => 'Не удалось разобрать пакет',
+    ReplayIssue.apply => 'Не удалось применить изменения на устройстве',
+    ReplayIssue.access => 'Сервер отказал в доступе',
+    ReplayIssue.network => 'Нет ответа от сервера',
+    ReplayIssue.server => 'Сервер вернул ошибку',
+    ReplayIssue.saveCursor => 'Не удалось сохранить позицию в журнале',
+    ReplayIssue.acknowledge => 'Не удалось отправить подтверждение',
+    null => 'Ждём ответа сервера',
+  }}',
+};
 
 /// Информативная панель диагностики WebSocket-соединений организации.
 class WebSocketDiagnosticsSheet extends ConsumerStatefulWidget {
@@ -489,8 +515,15 @@ class _WebSocketDiagnosticsSheetState
   }) {
     final ws = ref.read(realtimeServiceProvider);
     final connected = ws.isConnected;
-    final statusColor =
-        connected ? AppTheme.green(context) : AppTheme.orange(context);
+    final replay = ref.read(realtimeTransportProvider).diagnostics;
+    final statusColor = !connected
+        ? AppTheme.orange(context)
+        : switch (replay.phase) {
+            ReplayPhase.subscribed when replay.applied > 0 => AppTheme.green(context),
+            ReplayPhase.subscribed || ReplayPhase.applying || ReplayPhase.catchingUp =>
+              AppTheme.accent(context),
+            _ => AppTheme.orange(context),
+          };
     final cursorText = _syncCursor != null ? '#$_syncCursor' : '—';
 
     return Container(
@@ -526,6 +559,23 @@ class _WebSocketDiagnosticsSheetState
               ),
             ],
           ),
+          if (connected) ...[
+            const SizedBox(height: 10),
+            Text(_replayStatus(replay), style: TextStyle(color: statusColor)),
+            if (replay.received > 0 || replay.retries > 0)
+              Text(
+                'Пакеты v3 за это соединение · получено ${replay.received} · '
+                'применено ${replay.applied} · повторных запросов ${replay.retries}',
+                style: TextStyle(color: subtleText, fontSize: 12),
+              ),
+            if (replay.lastReceived != null)
+              Text(
+                'Получен пакет ${formatWsTimestamp(replay.lastReceived?.toIso8601String())}'
+                '\nПоследнее применение ${formatWsTimestamp(replay.lastApplied?.toIso8601String())}'
+                '${replay.lastApplyTime == null ? '' : ' · ${replay.lastApplyTime!.inMilliseconds} мс'}',
+                style: TextStyle(color: subtleText, fontSize: 12),
+              ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 16,

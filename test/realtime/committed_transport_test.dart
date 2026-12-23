@@ -101,6 +101,34 @@ void main() {
     dio.close();
   });
 
+  test('diagnostics distinguish disabled replay, waiting and catch-up', () async {
+    socket.handle({..._ready, 'replay': false});
+    expect(socket.diagnostics.phase, ReplayPhase.disabled);
+    socket.open(url, frames.add);
+    socket.handle({..._ready, 'organization_id': 12});
+    expect(socket.diagnostics.phase, ReplayPhase.wrongOrganization);
+    socket.open(url, frames.add);
+    socket.handle(_ready);
+    expect(socket.diagnostics.phase, ReplayPhase.waiting);
+    socket.bind((
+      _, {
+      required recovery,
+      required entityIds,
+      required actionHead,
+    }) async {});
+    await _tick();
+    socket.handle({..._changes(), 'head': 0});
+    expect(socket.diagnostics.phase, ReplayPhase.invalidPage);
+    expect(socket.diagnostics.received, 0);
+    socket.handle({..._changes(), 'head': 2});
+    await _tick();
+    expect(socket.diagnostics.phase, ReplayPhase.catchingUp);
+    socket.handle(_changes(after: 1, through: 2));
+    await _tick();
+    expect(socket.diagnostics.phase, ReplayPhase.subscribed);
+    expect(socket.diagnostics.applied, 2);
+  });
+
   test(
     'cursor persists after local work, duplicate delivery and reconnect do not reapply',
     () async {
@@ -122,6 +150,8 @@ void main() {
       });
       socket.handle(_ready);
       await _tick();
+      expect(socket.diagnostics.phase, ReplayPhase.subscribed);
+      expect(socket.diagnostics.received, 0);
       expect(frames.last['after'], 0);
       expect(frames.last['include_cursor'], isTrue);
       socket.handle({
@@ -131,13 +161,28 @@ void main() {
       });
       socket.handle(_changes());
       expect(frames.last['type'], 'resume');
+      expect(socket.diagnostics.phase, ReplayPhase.applying);
+      expect(socket.diagnostics.lastReceived, isNotNull);
+      expect(socket.diagnostics.lastApplied, isNull);
+      expect(socket.diagnostics.received, 1);
+      expect(socket.diagnostics.applied, 0);
       applying.complete();
       await _tick();
       expect(frames.last['applied_through'], 1);
       socket.handle(_changes());
       expect(applied, 1);
+      expect(socket.diagnostics.received, 2);
+      expect(socket.diagnostics.applied, 1);
+      expect(socket.diagnostics.acknowledged, 2);
+      expect(socket.diagnostics.lastApplied, isNotNull);
+      expect(socket.diagnostics.lastApplyTime, isNotNull);
       expect(frames.where((f) => f['type'] == 'applied').length, 2);
       socket.open(url, frames.add);
+      expect(socket.diagnostics.phase, ReplayPhase.waiting);
+      expect(socket.diagnostics.lastReceived, isNull);
+      expect(socket.diagnostics.lastApplied, isNull);
+      expect(socket.diagnostics.received, 0);
+      expect(socket.diagnostics.applied, 0);
       socket.handle(_ready);
       await _tick();
       expect(frames.last['after'], 1);
@@ -171,6 +216,9 @@ void main() {
       await _tick();
       socket.handle(_changes(after: 4, through: 5));
       expect(frames.last['after'], 0);
+      expect(socket.diagnostics.issue, ReplayIssue.gap);
+      expect(socket.replayActive, isFalse);
+      expect(socket.diagnostics.retries, 1);
       socket.handle(_changes());
       await _tick();
       expect(calls, 1);
@@ -212,11 +260,17 @@ void main() {
       expect(retry['after'], 0);
       expect(frames.where((f) => f['type'] == 'applied'), isEmpty);
       expect(socket.replayActive, isFalse);
+      expect(socket.diagnostics.phase, ReplayPhase.retrying);
+      expect(socket.diagnostics.issue, ReplayIssue.apply);
+      expect(socket.diagnostics.applied, 0);
+      expect(socket.diagnostics.retries, 1);
       socket.handle(_changes());
       await _tick();
       expect(attempts, 2);
       expect(frames.last['applied_through'], 1);
       expect(socket.replayActive, isTrue);
+      expect(socket.diagnostics.issue, isNull);
+      expect(socket.diagnostics.applied, 1);
     },
   );
 

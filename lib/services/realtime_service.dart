@@ -119,6 +119,8 @@ class RealtimeService {
   int _incomingEventsCount = 0;
   int _ackedMessagesCount = 0;
   int _ackBatchesCount = 0;
+  int _replayReceived = 0;
+  int _replayAcknowledged = 0;
   DateTime? _lastEventAt;
   final _diagnosticsController = StreamController<void>.broadcast();
   int get incomingEventsCount => _incomingEventsCount;
@@ -126,6 +128,22 @@ class RealtimeService {
   int get ackBatchesCount => _ackBatchesCount;
   DateTime? get lastEventAt => _lastEventAt;
   Stream<void> get onDiagnosticsChanged => _diagnosticsController.stream;
+
+  // The totals span reconnects. v3 resets its own page counts on detach.
+  void _onReplayDiagnostics() {
+    final replay = transport!.diagnostics;
+    if (replay.received > _replayReceived) {
+      _incomingEventsCount += replay.received - _replayReceived;
+      _lastEventAt = DateTime.now();
+    }
+    if (replay.acknowledged > _replayAcknowledged) {
+      _ackedMessagesCount += replay.acknowledged - _replayAcknowledged;
+      _ackBatchesCount += replay.acknowledged - _replayAcknowledged;
+    }
+    _replayReceived = replay.received;
+    _replayAcknowledged = replay.acknowledged;
+    _emit(_diagnosticsController, null);
+  }
 
   /// Connection state (true = connected)
   final _connectionStateController = StreamController<bool>.broadcast();
@@ -173,7 +191,9 @@ class RealtimeService {
         _isServerUnreachable = isServerUnreachable,
         _isBackgroundAllowed = isBackgroundAllowed,
         _nudgePingTimeout = nudgePingTimeout,
-        _onNudgeReconnectOverride = onNudgeReconnectOverride;
+        _onNudgeReconnectOverride = onNudgeReconnectOverride {
+    transport?.diagnostics.addListener(_onReplayDiagnostics);
+  }
 
   /// Пауза при уходе [BackgroundProcessGate] из режима `active` (offline / login / transitioning).
   void pauseForGate(BackgroundProcessMode mode) {
@@ -952,6 +972,7 @@ class RealtimeService {
     // Флаг ДО disconnect(): сам disconnect эмитит connectionState, а
     // контроллеры мы сейчас закроем.
     _disposed = true;
+    transport?.diagnostics.removeListener(_onReplayDiagnostics);
     _ackFlushTimer?.cancel();
     _pendingAckIds.clear();
     disconnect();

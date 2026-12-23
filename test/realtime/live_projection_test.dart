@@ -283,7 +283,8 @@ void main() {
       'data': account(101, 20),
     });
     expect(ws.ackRequests, isEmpty);
-    expect(sync.started, isFalse);
+    // Reserve ordering synchronously. ACK still waits for the Drift commit.
+    expect(sync.started, isTrue);
     expect(
       await sync.applied.future.timeout(const Duration(seconds: 5)),
       isTrue,
@@ -306,6 +307,148 @@ void main() {
     ]);
     expect(await db.select(db.incidents).get(), isEmpty);
     expect(await cursor(), isNull);
+  });
+
+  test('Занятый архив не задерживает создание и правку инцидента по WS', () async {
+    await cache.markWarmed('payment_documents');
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final dio = container.read(dioProvider);
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
+      if (options.path == '/payment-documents/') {
+        started.complete();
+        await release.future;
+      }
+      handler.next(options);
+    }));
+    server.on('GET', '/api/v1/payment-documents/', (_) => const FakeReply(200, {'items': []}));
+    await sync.start();
+    void deliver(int id, String type, String action) {
+      ws.input.add({
+        'type': 'action_sync',
+        'msg_id': 'm$id',
+        'data': {
+          'id': id,
+          'action_type': action,
+          'entity_type': type,
+          'entity_id': type == 'incident' ? 5 : 0,
+          if (type == 'incident') 'entity_data': {'id': 5, 'title': 'Версия $id'},
+        },
+      });
+    }
+
+    final bus = container.read(realtimeEventBusProvider);
+    final documentsDone = bus.onEntity('payment_document').first;
+    deliver(101, 'payment_document', 'reload');
+    await started.future.timeout(const Duration(seconds: 3));
+    try {
+      final incidentDone = bus.onEntity('incident').take(2).toList();
+      deliver(102, 'incident', 'create');
+      deliver(103, 'incident', 'update');
+      await incidentDone.timeout(const Duration(seconds: 3));
+      expect((await repo.watchAllIncidents().first).single.title, 'Версия 103');
+      expect(ws.ackRequests, ['m102', 'm103']);
+      expect(await repo.getSyncCursor(SyncService.replayKey), 0);
+    } finally {
+      release.complete();
+      await documentsDone.timeout(const Duration(seconds: 3));
+    }
+    expect(await cursor(), 103);
+    expect(ws.ackRequests, ['m102', 'm103', 'm101']);
+  });
+
+  test('Маркер ГИС без v3 обновляет ЛС и сохраняет локальный архив', () async {
+    await seedAccount();
+    await cache.putRecords('payment_document', [
+      const OfflineRecord('9', {
+        'id': 9, 'account_id': 7, 'location_id': 10, 'account_number': ' ', 'ownership_share': '1/2',
+      }, parentId: 7),
+    ]);
+    server.on('GET', '/api/v1/accounts/', (_) => const FakeReply(200, [
+      {'id': 7, 'location_id': 10, 'phone': '123', 'account_number': 'ACC-7'},
+    ]));
+    await replay(101, [
+      {
+        'id': 101,
+        'entity_type': 'account',
+        'action_type': 'reload',
+        'entity_id': 0,
+        'changes': {'gis_appeal_import': true},
+      },
+    ]);
+    expect((await cache.getRecord('account', '7'))?['phone'], '123');
+    expect(await cache.getRecord('payment_document', '9'), isNotNull);
+    expect(server.calls, ['GET /api/v1/sync/status', 'GET /api/v1/accounts/']);
+  });
+
+  test('Широкий пакет без ID обновляет журнал и документы только перенесённого ЛС', () async {
+    await seedAccount();
+    await cache.putRecords('payment_document', [
+      for (final id in [7, 8])
+        OfflineRecord('$id', {'id': id, 'account_id': id, 'location_id': 10}, parentId: id),
+    ]);
+    server.on('GET', '/api/v1/accounts/', (_) => const FakeReply(200, [
+      {'id': 7, 'location_id': 10, 'phone': '123'},
+      {'id': 8, 'location_id': 11},
+    ]));
+    server.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, [{'id': 42}]));
+    server.on('GET', '/api/v1/payment-documents/', (_) => const FakeReply(200, {
+      'items': [{'id': 8, 'account_id': 8, 'location_id': 11}],
+    }));
+    await sync.applyCommittedScopes({'account', 'incident'}, recovery: false);
+    final requests = server.requests.where((r) => r.path == '/payment-documents/');
+    expect(requests.single.queryParameters['account_id'], 8);
+    expect((await cache.getRecord('payment_document', '7'))?['location_id'], 10);
+    expect((await cache.getRecord('payment_document', '8'))?['location_id'], 11);
+    expect((await db.select(db.incidents).getSingle()).backendId, 42);
+  });
+
+  test('Явное изменение ПД в общем пакете сохраняет сверку платёжного архива', () async {
+    await cache.markWarmed('payment_documents');
+    server.on('GET', '/api/v1/incidents/', (_) => const FakeReply(200, []));
+    server.on('GET', '/api/v1/payment-documents/', (_) => const FakeReply(200, {
+      'items': [{'id': 8, 'account_id': 8, 'total_paid': 17}],
+    }));
+    await sync.applyCommittedScopes({'account', 'incident', 'payment_document'}, recovery: true);
+    expect((await cache.getRecord('payment_document', '8'))?['total_paid'], 17);
+  });
+
+  test('Событие v3 не обходит ожидающую смену прав из action_sync', () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    await cache.markWarmed('payment_documents');
+    container.read(dioProvider).interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
+      if (options.path == '/payment-documents/') {
+        started.complete();
+        await release.future;
+      }
+      handler.next(options);
+    }));
+    server.on('GET', '/api/v1/payment-documents/', (_) => const FakeReply(200, {'items': []}));
+    server.on('GET', '/api/v1/incidents/5', (_) => const FakeReply(200, {'id': 5}));
+    final events = <String>[];
+    final sub = container.read(realtimeEventBusProvider).all.listen((e) => events.add(e.entityType));
+    addTearDown(sub.cancel);
+    await sync.start();
+    ws.input.add({
+      'type': 'action_sync',
+      'data': {'id': 101, 'entity_type': 'payment_document', 'entity_id': 0, 'action_type': 'reload'},
+    });
+    await started.future.timeout(const Duration(seconds: 3));
+    ws.input.add({
+      'type': 'action_sync',
+      'data': {'id': 102, 'entity_type': 'user_permission', 'entity_id': 1, 'action_type': 'update'},
+    });
+    final applied = sync.applyCommittedScopes(
+      {'incident'},
+      entityIds: {'incident': {'5'}},
+      actionHead: 102,
+      recovery: false,
+    );
+    release.complete();
+    await applied.timeout(const Duration(seconds: 3));
+    await Future<void>.delayed(Duration.zero);
+    expect(events, ['payment_document', 'user_permission', 'incident']);
   });
 
   test(

@@ -432,9 +432,17 @@ class _MyAppState extends ConsumerState<MyApp> with WidgetsBindingObserver {
       // WS и онлайне не должно рвать сокет, дёргать /auth/refresh и мигать баннером,
       // но обязано тихо догнать возможный gap через checkAndFillGap / incrementalSync.
       if (!offlineNow && realtime.isConnected && away < const Duration(seconds: 5)) {
+        final epoch = _sessionEpoch;
         Future.microtask(() async {
-          if (!mounted || !_syncInitialized) return;
+          if (!mounted || !_syncInitialized || epoch != _sessionEpoch) return;
           try {
+            // iOS может прервать TCP даже при краткой блокировке. Сначала
+            // проверяем сокет, иначе запрос сверки уйдёт в зависший канал.
+            if (AppPlatform.isMobile && pausedAt != null) {
+              await realtime.nudgedReconnect(reason: 'short_mobile_resume');
+              if (!mounted || !_syncInitialized || epoch != _sessionEpoch) return;
+              if (ref.read(isOfflineProvider)) return;
+            }
             final dataSync = ref.read(dataSyncServiceProvider);
             final syncService = ref.read(syncServiceProvider);
             final filledGap = await syncService.checkAndFillGap(dataSync.lastWSActionLogId);

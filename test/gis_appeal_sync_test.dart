@@ -14,11 +14,19 @@ import 'package:teploservice_flutter/services/data_sync_service.dart';
 import 'package:teploservice_flutter/services/gis_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
 import 'package:teploservice_flutter/services/realtime_service.dart';
+import 'package:teploservice_flutter/services/realtime_transport.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
 import 'package:teploservice_flutter/widgets/gis_appeal_sync.dart';
 
+class _Replay extends Fake implements RealtimeTransport {
+  @override
+  bool replayActive = true;
+}
+
 class _Socket extends Fake implements RealtimeService {
+  @override
+  final _Replay transport = _Replay();
   @override
   bool isConnected = false;
 }
@@ -31,7 +39,9 @@ class _Sync extends Fake implements DataSyncService {
     required bool recovery,
     Map<String, Set<String>> entityIds = const {},
     int? actionHead,
+    bool gisAppealImport = false,
   }) async {
+    if (scopes.contains('account')) expect(gisAppealImport, isTrue);
     if (recovery) calls.add(scopes);
   }
 }
@@ -181,6 +191,16 @@ void main() {
     updated: 1,
     raw: {'accounts_enriched': 1},
   );
+  testWidgets('Открытый WS без активного v3 требует сверки после импорта', (tester) async {
+    final h = _Harness();
+    h.socket.isConnected = true;
+    h.socket.transport.replayActive = false;
+    final sync = await h.open(tester);
+    sync.afterImport(enriched);
+    expect(h.sync.calls, [
+      {'incident', 'account'},
+    ]);
+  });
   for (final readIncidents in [true, false]) {
     testWidgets(
       'Соблюдение прав после обогащения ЛС, incident.read=$readIncidents',

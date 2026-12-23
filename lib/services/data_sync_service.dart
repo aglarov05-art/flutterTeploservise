@@ -58,6 +58,34 @@ final dataSyncServiceProvider = Provider<DataSyncService>((ref) {
   return service;
 });
 
+// Only independent domains can overtake each other. A reset, permission
+// change or a write spanning domains waits on both and blocks both.
+class _SyncOrder {
+  Future<void> _incidents = Future.value();
+  Future<void> _other = Future.value();
+
+  static const _independent = {
+    'account', 'account_phone', 'payment_document', 'xls_payment_detail',
+    'receipt_reconcile', 'receipt_reconcile_batch', 'cashier_operation',
+    'cashier_shift', 'action_log', 'operation_job', 'resident_profile',
+  };
+
+  Future<T> run<T>(Set<String> scopes, Future<T> Function() body) {
+    final incidentOnly = scopes.length == 1 && scopes.contains('incident');
+    final independent = scopes.isNotEmpty && scopes.every(_independent.contains);
+    final previous = incidentOnly
+        ? _incidents
+        : independent
+            ? _other
+            : Future.wait([_incidents, _other]).then<void>((_) {});
+    final result = previous.then((_) => body());
+    final done = result.then<void>((_) {}, onError: (Object _) {});
+    if (!independent) _incidents = done;
+    if (!incidentOnly) _other = done;
+    return result;
+  }
+}
+
 /// Processes incoming WebSocket `action_sync` messages and applies them to the
 /// local Drift database, OfflineCacheStore, and typed [RealtimeEventBus].
 class DataSyncService {
@@ -80,13 +108,13 @@ class DataSyncService {
   final _processedMsgIds = <String>{};
   final _knownProjections = <String>{};
   String? _appliedAccess;
-  Future<void> _deliveryQueue = Future.value();
-  Future<void> _processingQueue = Future.value();
+  final _inFlightMsgIds = <String>{};
+  final _processingQueue = _SyncOrder();
 
-  Future<T> _serialize<T>(Future<T> Function() body) {
+  Future<T> _serialize<T>(Future<T> Function() body, {Set<String> scopes = const {}}) {
     final generation = _generation;
-    final result = _processingQueue.then((_) async {
-      // Replay and live changes share this writer. Do not invalidate the
+    return _processingQueue.run(scopes, () async {
+      // Replay and live changes share ordering. Do not invalidate the
       // initial pages while they are being fetched. Wait outside Drift,
       // before advancing any cursor, and check ownership again on wakeup.
       while (_syncRepo.openingMap != null) {
@@ -97,8 +125,6 @@ class DataSyncService {
       }
       return body();
     });
-    _processingQueue = result.then<void>((_) {}, onError: (Object _) {});
-    return result;
   }
 
   // BATCH MODE: suppress per-action batch completion notifications during bulk sync
@@ -166,7 +192,7 @@ class DataSyncService {
     );
 
     _messageSubscription = _realtimeService.messages.listen(
-      (message) => _handleMessage(message),
+      (message) => unawaited(_handleMessage(message)),
       onError: (e) => dev.log('[DataSync] Stream error: $e', name: 'SYNC'),
       onDone: () => dev.log('[DataSync] Stream closed', name: 'SYNC'),
     );
@@ -192,33 +218,33 @@ class DataSyncService {
     _appliedAccess = null;
     _knownProjections.clear();
     _processedMsgIds.clear();
+    _inFlightMsgIds.clear();
     _messageSubscription?.cancel();
     _messageSubscription = null;
     _permissionSubscription?.cancel();
     _permissionSubscription = null;
   }
 
-  /// Live traffic and replay share a writer. An action marker and its Drift
-  /// projection commit together. A deleted entity retains its marker so that
-  /// an older HTTP page cannot resurrect the row after an app restart.
+  /// An action marker and its Drift projection commit together. A deleted
+  /// entity retains its marker so older HTTP pages cannot resurrect it.
   Future<bool> processAction(Map<String, dynamic> actionData) async {
     try {
       final generation = _syncRepo.replayGeneration;
+      final event = RealtimeDomainEvent.fromActionMap(actionData);
       return await _serialize(() async {
         if (generation != _syncRepo.replayGeneration) {
           _recovery.add(null);
           return false;
         }
-        return _applyAction(actionData);
-      });
+        return _applyAction(actionData, event);
+      }, scopes: {event.entityType, ...event.affectedScopes});
     } catch (error, stack) {
       dev.log('Realtime apply failed', error: error, stackTrace: stack, name: 'SYNC');
       return false;
     }
   }
 
-  Future<bool> _applyAction(Map<String, dynamic> actionData) async {
-    var event = RealtimeDomainEvent.fromActionMap(actionData);
+  Future<bool> _applyAction(Map<String, dynamic> actionData, RealtimeDomainEvent event) async {
     final entityType = event.entityType;
     if (entityType.isEmpty || event.rawAction.isEmpty) return false;
     final actionId = event.actionLogId;
@@ -241,7 +267,15 @@ class DataSyncService {
     // A reload can require network I/O. Never hold SQLite while awaiting it.
     if (event.isBulkReload) {
       final scopes = {...event.affectedScopes, if (!event.isSystemReload) entityType};
-      await _refreshScopes(scopes, recovery: true, entityIds: const {});
+      final appeal = event.changes?['gis_appeal_import'] == true &&
+          const {'incident', 'account'}.contains(entityType) &&
+          scopes.every(const {'incident', 'account', 'account_phone'}.contains);
+      // The GIS reload is a compatibility notification for the same committed
+      // changes. v3 owns its own durable cursor and retries incomplete pages.
+      // Never advance that cursor or mark the projection as installed here.
+      if (appeal && _realtimeService.transport?.replayActive == true) return true;
+      if (appeal && scopes.contains('account')) scopes.add('account_phone');
+      await _refreshScopes(scopes, recovery: true, entityIds: const {}, appeal: appeal);
     } else if (entityType == 'incident' &&
         event.action != RealtimeAction.delete &&
         event.entityData?['gis_pretrial_refresh'] == true) {
@@ -686,7 +720,7 @@ class DataSyncService {
     }
   }
 
-  // _applyAction runs on the serialized writer, inside the projection transaction.
+  // Drift serializes the projection transactions even during parallel network reads.
   Set<String>? _pendingHttpPaths;
   Future<void> _invalidateHttp(String pathPrefix) async {
     final pending = _pendingHttpPaths;
@@ -891,55 +925,58 @@ class DataSyncService {
   // WS message handler
   // ---------------------------------------------------------------------------
 
-  void _handleMessage(Map<String, dynamic> message) {
+  Future<void> _handleMessage(Map<String, dynamic> message) async {
     final generation = _generation;
     final msgId = message['msg_id']?.toString();
-    _deliveryQueue = _deliveryQueue.then((_) async {
-      if (generation != _generation) return;
-      try {
-        if (msgId != null && _processedMsgIds.contains(msgId)) {
-          _realtimeService.ackMessage(msgId);
+    final raw = message['type'] == 'action_sync' ? message['data'] : message;
+    // Reserve the action in the same order as v3 and HTTP immediately.
+    // A second queue could let v3 overtake an already received permission reset.
+    if (msgId != null && msgId.isNotEmpty && !_inFlightMsgIds.add(msgId)) return;
+    try {
+      if (msgId != null && _processedMsgIds.contains(msgId)) {
+        _realtimeService.ackMessage(msgId);
+        return;
+      }
+      final type = message['type'];
+      if (type == 'action_sync' || message.containsKey('action_type')) {
+        if (raw is! Map || !await processAction(Map<String, dynamic>.from(raw))) {
+          if (generation == _generation) _recovery.add(null);
           return;
         }
-        final type = message['type'];
-        final raw = type == 'action_sync' ? message['data'] : message;
-        if (type == 'action_sync' || message.containsKey('action_type')) {
-          if (raw is! Map || !await processAction(Map<String, dynamic>.from(raw))) {
-            if (generation == _generation) _recovery.add(null);
-            return;
-          }
-        } else if (type == 'user_location') {
-          final locData = message['data'] as Map<String, dynamic>? ?? message;
-          _publishBusEvent(
-            RealtimeDomainEvent(
-              entityType: 'user_location',
-              action: RealtimeAction.update,
-              rawAction: 'update',
-              entityId: locData['user_id']?.toString(),
-              entityIdInt: _parseInt(locData['user_id']),
-              entityData: locData,
-              receivedAt: DateTime.now(),
-            ),
-          );
-        }
-        if (generation != _generation || msgId == null || msgId.isEmpty) return;
-        if (_processedMsgIds.length >= 1000) _processedMsgIds.remove(_processedMsgIds.first);
-        _processedMsgIds.add(msgId);
-        _realtimeService.ackMessage(msgId);
-      } catch (e, stack) {
-        dev.log('Realtime delivery failed', error: e, stackTrace: stack, name: 'SYNC');
-        if (generation == _generation) _recovery.add(null);
+      } else if (type == 'user_location') {
+        final locData = message['data'] as Map<String, dynamic>? ?? message;
+        _publishBusEvent(
+          RealtimeDomainEvent(
+            entityType: 'user_location',
+            action: RealtimeAction.update,
+            rawAction: 'update',
+            entityId: locData['user_id']?.toString(),
+            entityIdInt: _parseInt(locData['user_id']),
+            entityData: locData,
+            receivedAt: DateTime.now(),
+          ),
+        );
       }
-    });
+      if (generation != _generation || msgId == null || msgId.isEmpty) return;
+      if (_processedMsgIds.length >= 1000) _processedMsgIds.remove(_processedMsgIds.first);
+      _processedMsgIds.add(msgId);
+      _realtimeService.ackMessage(msgId);
+    } catch (e, stack) {
+      dev.log('Realtime delivery failed', error: e, stackTrace: stack, name: 'SYNC');
+      if (generation == _generation) _recovery.add(null);
+    } finally {
+      if (generation == _generation && msgId != null) _inFlightMsgIds.remove(msgId);
+    }
   }
 
-  /// Committed notifications share the same serial writer as replay. The
+  /// Committed notifications share ordering with replay. The
   /// caller advances the server sequence only after this future succeeds.
   Future<void> applyCommittedScopes(
     Set<String> scopes, {
     required bool recovery,
     Map<String, Set<String>> entityIds = const {},
     int? actionHead,
+    bool gisAppealImport = false,
   }) {
     if (scopes.isEmpty) return Future.value();
     return _serialize(() async {
@@ -966,6 +1003,7 @@ class DataSyncService {
         permissionsChanged ? {'system'} : selected,
         recovery: recovery,
         entityIds: entityIds,
+        appeal: gisAppealImport,
         resetReplay: reset,
         actionHead: actionHead,
         onInvalidated: readAhead ? () => events.forEach(bus.publishForRemoteReaders) : null,
@@ -975,7 +1013,7 @@ class DataSyncService {
       for (final event in events) {
         bus.publish(event, includeRemoteReaders: !readAhead);
       }
-    });
+    }, scopes: scopes);
   }
 
   RealtimeDomainEvent _committedEvent(String scope, Map<String, Set<String>> entityIds) {
@@ -1026,13 +1064,14 @@ class DataSyncService {
         ),
       );
     }
-  });
+  }, scopes: scopes.toSet());
 
   Future<void> _refreshScopes(
     Set<String> scopes, {
     required bool recovery,
     required Map<String, Set<String>> entityIds,
     bool resetReplay = false,
+    bool appeal = false,
     int? actionHead,
     void Function()? onInvalidated,
   }) async {
@@ -1338,6 +1377,16 @@ class DataSyncService {
     }
 
     Future<void> refreshCaches() async {
+      // A large GIS import or an object-level restriction can hide all IDs.
+      // The journal may also have folded unrelated writes into this page:
+      // always honour an explicit billing change and repair moved accounts.
+      final checkDocumentParents = !full &&
+          (appeal || scopes.contains('incident')) &&
+          scopes.contains('account') &&
+          realtimePointIds(entityIds['account'], limit: 12) == null &&
+          !scopes.any(const {'payment_document', 'cashier_operation', 'receipt_reconcile'}.contains) &&
+          permissions.hasPermission(PermissionKey.accountRead) &&
+          known.remove('payment_document');
       if (!full && bootstrapIds) {
         // New servers emit these child changes explicitly. A parent edit by
         // itself does not require copying every phone or XLS payment again.
@@ -1374,6 +1423,12 @@ class DataSyncService {
                     companyUpdate && permissions.hasPermission(PermissionKey.savedLocationRead),
               ),
         );
+      }
+      if (checkDocumentParents && known.contains('account')) {
+        final affected = await store.staleDocumentAccounts();
+        await pool.each(affected, (id) => _refreshFinancialRows(
+          store, const {'account'}, {'account': {'$id'}}, {'payment_document'}, rows, ensureActive,
+        ));
       }
     }
 
