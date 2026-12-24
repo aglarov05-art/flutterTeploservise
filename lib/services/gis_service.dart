@@ -15,6 +15,7 @@ import '../utils/upload_file.dart';
 import 'base_api_service.dart';
 import 'gis_pd_components.dart';
 import 'offline_cache_interceptor.dart' show offlineNoStoreExtraKey;
+import 'retry_interceptor.dart' show retrySkipExtraKey;
 
 final gisServiceProvider = Provider<GisService>((ref) {
   final dio = ref.watch(dioProvider);
@@ -742,6 +743,8 @@ class GisService {
       },
       // Разбор большого файла на сервере (10k+ ЛС) может занять несколько минут.
       options: Options(
+        // Потеря ответа не означает откат записи. Проверяем журнал заданий.
+        extra: {if (kind == 'mkd' && !dryRun) retrySkipExtraKey: true},
         sendTimeout: const Duration(minutes: 5),
         receiveTimeout: const Duration(minutes: 10),
       ),

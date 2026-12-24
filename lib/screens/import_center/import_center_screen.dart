@@ -22,7 +22,9 @@ import '../../services/import_xls_service.dart';
 import '../../services/permission_service.dart';
 import '../../services/sync_service.dart';
 import '../../utils/app_theme.dart';
+import '../../utils/error_message_mapper.dart';
 import '../../utils/gis_dictionaries.dart';
+import '../../utils/network_errors.dart' show isNetworkError;
 import '../../utils/realtime_screen_mixin.dart';
 import '../../utils/upload_file.dart';
 import '../../widgets/copyable_reasons.dart';
@@ -32,6 +34,7 @@ import '../../widgets/gis_appeal_sync.dart';
 import '../../widgets/import_preview_manager.dart';
 import '../../widgets/ios_ui.dart';
 import '../../widgets/meters/meter_gis_exchange_sheet.dart';
+import '../operation_jobs_screen.dart';
 import '../receipt_diagnostics_screen.dart';
 import '../receipt_reconcile_screen.dart';
 import '../../widgets/missing_house_policy_card.dart';
@@ -131,6 +134,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
   ({String text, bool error})? _appealsStatus;
   final _uploadProgress = ValueNotifier<double>(0);
   String? _error;
+  String? _unconfirmedMkdStart;
   ImportExecutionResult? _result;
   String? _lastDryRunSignature;
   ItemOverrides _itemOverrides = const ItemOverrides();
@@ -348,6 +352,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
 
   void _invalidatePreview({bool clearOverrides = true}) {
     _result = null;
+    _unconfirmedMkdStart = null;
     _appealsStatus = null;
     _lastDryRunSignature = null;
     if (clearOverrides) {
@@ -815,6 +820,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     bool skipConfirm = false,
     ItemOverrides? overridesOverride,
   }) async {
+    if (_busy) return null;
     if (_files.isEmpty) {
       setState(() => _error = 'Выберите файл для загрузки');
       return null;
@@ -986,6 +992,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       return null;
     }
 
+    final startedAt = TimeOfDay.now();
     setState(() {
       _busy = true;
       _busyDryRun = dryRun;
@@ -993,6 +1000,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
       _uploadProgress.value = 0;
       _appealsStatus = null;
       _error = null;
+      _unconfirmedMkdStart = null;
     });
 
     try {
@@ -1082,10 +1090,10 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
           return null;
         }
       }
-      if (mounted) setState(() => _error = _errorText(e));
+      _reportImportError(e, dryRun: dryRun, startedAt: startedAt);
       return null;
     } catch (e) {
-      if (mounted) setState(() => _error = _errorText(e));
+      _reportImportError(e, dryRun: dryRun, startedAt: startedAt);
       return null;
     } finally {
       if (mounted) {
@@ -1662,6 +1670,52 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
     );
   }
 
+  void _reportImportError(
+    Object error, {
+    required bool dryRun,
+    required TimeOfDay startedAt,
+  }) {
+    if (!mounted) return;
+    setState(() {
+      if (_scenario != ImportScenario.mkdTemplate) {
+        _error = _errorText(error);
+        return;
+      }
+      // Прежний предпросмотр не подтверждает результат текущего запроса.
+      _invalidatePreview(clearOverrides: false);
+      if (error is DioException &&
+          error.type == DioExceptionType.connectionTimeout) {
+        _error = 'Не удалось подключиться к серверу. '
+            '${dryRun ? 'Проверка' : 'Загрузка'} не началась. Проверьте соединение.';
+      } else if (isNetworkError(error) ||
+          (error is DioException && error.response?.statusCode == 408)) {
+        if (dryRun) {
+          _error = 'Не удалось получить результат проверки. '
+              'Данные не изменены. Можно повторить проверку без записи.';
+        } else {
+          // Идентификатор задания доступен только в ответе сервера.
+          // Нельзя считать последнее задание результатом именно этого запроса.
+          _unconfirmedMkdStart = MaterialLocalizations.of(context)
+              .formatTimeOfDay(startedAt, alwaysUse24HourFormat: true);
+        }
+      } else {
+        _error = ErrorMessageMapper.map(error);
+      }
+    });
+  }
+
+  Widget _jobsButton() => TextButton.icon(
+        key: const ValueKey('import_center_jobs_btn'),
+        icon: const Icon(Icons.history_rounded, size: 18),
+        label: const Text('Мои задания'),
+        onPressed: () async {
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const OperationJobsScreen()),
+          );
+          if (mounted) await _loadOverview();
+        },
+      );
+
   String _errorText(Object e) {
     if (e is DioException) {
       final data = e.response?.data;
@@ -1674,7 +1728,7 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
         }
         return '$detail';
       }
-      return e.message ?? 'Ошибка сети';
+      return ErrorMessageMapper.map(e);
     }
     return '$e';
   }
@@ -1960,7 +2014,11 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                     );
                   },
                 ),
-              if (_error != null) ...[
+              if (_scenario == ImportScenario.mkdTemplate &&
+                  _busy &&
+                  !_busyDryRun)
+                Align(alignment: Alignment.centerLeft, child: _jobsButton()),
+              if (_error != null || _unconfirmedMkdStart != null) ...[
                 const SizedBox(height: 12),
                 IosGlassCard(
                   tintColor: red,
@@ -1971,9 +2029,19 @@ class _ImportCenterScreenState extends ConsumerState<ImportCenterScreen>
                       Icon(Icons.error_outline_rounded, color: red, size: 20),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          _error!,
-                          style: TextStyle(fontSize: 13, color: red),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _error ??
+                                  'Ответ сервера не получен. Изменения могли '
+                                  'сохраниться. Перед повторной отправкой файла '
+                                  'проверьте задание «Импорт из ГИС ЖКХ», '
+                                  'запущенное около $_unconfirmedMkdStart.',
+                              style: TextStyle(fontSize: 13, color: red),
+                            ),
+                            if (_unconfirmedMkdStart != null) _jobsButton(),
+                          ],
                         ),
                       ),
                     ],

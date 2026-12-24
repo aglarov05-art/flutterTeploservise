@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -19,6 +20,7 @@ import 'package:teploservice_flutter/services/auth_service.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/utils/upload_file.dart';
@@ -43,7 +45,8 @@ class _CenterAdapter implements HttpClientAdapter {
     }
     final key = '${options.method} ${options.path}';
     final fn = handlers[key];
-    final body = fn != null ? fn(options) : const <String, dynamic>{};
+    final result = fn != null ? fn(options) : const <String, dynamic>{};
+    final body = result is Future ? await result : result;
     return ResponseBody.fromBytes(
       utf8.encode(jsonEncode(body)),
       200,
@@ -372,6 +375,125 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('Шаг 1. Загрузите шаблон'), findsOneWidget);
+  });
+
+  Future<void> startMkd(
+    WidgetTester tester,
+    _CenterAdapter adapter, {
+    bool dryRun = false,
+  }) async {
+    tester.view.physicalSize = const Size(1000, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    setupBaseHandlers(adapter);
+    await tester.pumpWidget(wrapApp(
+      adapter,
+      ImportCenterScreen(
+        initialFiles: [UploadFile(name: 'МКД.xlsx', bytes: Uint8List(20))],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    final button = find.byKey(ValueKey(
+      dryRun ? 'import_center_dry_run_btn' : 'import_center_apply_btn',
+    ));
+    await revealAction(tester, button);
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    if (!dryRun) {
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('import_apply_confirm_btn')));
+    }
+    await tester.pump();
+  }
+
+  const jobs = ValueKey('import_center_jobs_btn');
+  const mkdPath = '/gis/import/houses';
+
+  testWidgets('МКД после потери ответа открывает задания без повторной записи',
+      (tester) async {
+    final adapter = _CenterAdapter();
+    final pending = Completer<Object?>();
+    adapter.on('POST', mkdPath, (_) => pending.future);
+    adapter.on('GET', '/operation-jobs/', (_) => {
+          'total': 1,
+          'items': [
+            {
+              'id': 'job',
+              'kind': 'gis_import',
+              'status': 'completed',
+              'result': {'updated': 42},
+            },
+          ],
+        });
+    await startMkd(tester, adapter);
+    await tester.pump(const Duration(milliseconds: 400));
+    final request = adapter.requests.singleWhere((r) => r.path == mkdPath);
+    expect(request.queryParameters['dry_run'], isNull);
+    expect(request.receiveTimeout, const Duration(minutes: 10));
+    expect(RetryInterceptor.canRetryRequest(request), isFalse);
+    expect(find.byKey(jobs), findsOneWidget);
+    pending.completeError(DioException.receiveTimeout(
+      timeout: request.receiveTimeout!,
+      requestOptions: request,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ответ сервера не получен'), findsOneWidget);
+    expect(find.textContaining('receiveTimeout'), findsNothing);
+    expect(find.textContaining('Данные не изменены'), findsNothing);
+    await tester.ensureVisible(find.byKey(jobs));
+    await tester.tap(find.byKey(jobs));
+    await tester.pumpAndSettle();
+    expect(find.text('Импорт из ГИС ЖКХ'), findsOneWidget);
+    expect(find.text('Обновлено 42'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(adapter.requests.where((r) => r.method == 'POST'), hasLength(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('МКД при тайм-ауте проверки не предлагает искать задание записи',
+      (tester) async {
+    final adapter = _CenterAdapter();
+    adapter.on('POST', mkdPath, (request) => throw DioException.receiveTimeout(
+          timeout: request.receiveTimeout!,
+          requestOptions: request,
+        ));
+    await startMkd(tester, adapter, dryRun: true);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Данные не изменены'), findsOneWidget);
+    expect(find.byKey(jobs), findsNothing);
+    final request = adapter.requests.singleWhere((r) => r.method == 'POST');
+    expect(request.queryParameters['dry_run'], isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('МКД различает отсутствие соединения и отказ проверки данных',
+      (tester) async {
+    final adapter = _CenterAdapter();
+    adapter.on('POST', mkdPath, (request) => throw DioException.connectionTimeout(
+          timeout: const Duration(seconds: 12),
+          requestOptions: request,
+        ));
+    await startMkd(tester, adapter);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Загрузка не началась'), findsOneWidget);
+    expect(find.byKey(jobs), findsNothing);
+    adapter.on('POST', mkdPath, (request) => throw DioException.badResponse(
+          statusCode: 422,
+          requestOptions: request,
+          response: Response(
+            requestOptions: request,
+            statusCode: 422,
+            data: {'detail': 'Некорректный шаблон МКД'},
+          ),
+        ));
+    final check = find.byKey(const ValueKey('import_center_dry_run_btn'));
+    await tester.ensureVisible(check);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(find.text('Некорректный шаблон МКД'), findsOneWidget);
+    expect(find.byKey(jobs), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Краткий ответ МКД сохраняет полные итоги проверки и записи',
