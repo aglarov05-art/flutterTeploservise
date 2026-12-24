@@ -14,6 +14,7 @@ import '../services/base_api_service.dart';
 import '../services/permission_service.dart';
 import '../services/tenant_service.dart';
 import '../utils/directory_search.dart';
+import '../utils/incident_search.dart';
 import '../widgets/offline_guard.dart';
 import 'account_details_screen.dart';
 import 'account_dossier_360_screen.dart';
@@ -249,22 +250,12 @@ class _PaletteState extends ConsumerState<_Palette> {
     final can = widget.rights.hasPermission;
     if (can(PermissionKey.incidentRead)) {
       final exact = int.tryParse(query.replaceFirst(RegExp(r'^№\s*'), ''));
-      bool matches(String? text) =>
-          text?.toLowerCase().replaceAll('ё', 'е').contains(query) == true;
-      final incidents = data.incidents.where(
-        (i) => widget.hasRso || !isBoilerOnlyIncident(i),
-      );
+      final textSearch = IncidentTextSearch(query);
+      final incidents = data.incidents;
       for (final i in [
         if (exact != null) ...incidents.where((i) => i.id == exact),
         ...incidents
-            .where(
-              (i) =>
-                  i.id != exact &&
-                  (matches(i.title) ||
-                      matches(i.gisAppealNumber) ||
-                      matches(i.gisAddress) ||
-                      matches(i.description)),
-            )
+            .where((i) => i.id != exact && textSearch.matches(i))
             .take(6),
       ]) {
         yield _Result.page(

@@ -916,11 +916,14 @@ class _IncidentDetailScreenState extends ConsumerState<IncidentDetailScreen> {
                           canResolve: canResolveClamp,
                         ),
                       ],
-                      if (incident.description != null &&
-                          incident.description!.trim().isNotEmpty) ...[
+                      if ((incident.description?.trim().isNotEmpty ?? false) ||
+                          incident.gisSummary != null || incident.gisTopic != null) ...[
                         const SizedBox(height: 14),
                         IncidentDescriptionCard(
-                          description: incident.description!,
+                          description: incident.description,
+                          topic: incident.gisTopic,
+                          summary: incident.gisSummary,
+                          source: incident.gisBriefSource,
                         ),
                       ],
                       if (hasRso && incident.boilerHouse != null) ...[

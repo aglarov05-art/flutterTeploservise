@@ -70,6 +70,7 @@ class IncidentAiSettings {
     this.letterSessions = false,
     this.directorNotes = false,
     this.queryMode,
+    this.autoAppealBrief,
     this.supportsQueryChromium = false,
     this.pulseAssistant = false,
   });
@@ -95,6 +96,8 @@ class IncidentAiSettings {
   final bool letterSessions;
   final bool directorNotes;
   final QueryMode? queryMode;
+  // null — сервер не поддерживает настройку, поле не включаем в PUT.
+  final bool? autoAppealBrief;
   final bool supportsQueryChromium;
   final bool pulseAssistant;
   final Map<IncidentAiEngine, IncidentAiAvailability> providers;
@@ -130,6 +133,7 @@ class IncidentAiSettings {
       letterSessions: json['ai_letter_sessions'] == true,
       directorNotes: json['ai_director_notes'] == true,
       queryMode: QueryMode.parse(json['pulse_query_llm_mode']),
+      autoAppealBrief: json['auto_appeal_brief'] as bool?,
       supportsQueryChromium: json['pulse_query_chromium'] == true,
       pulseAssistant: json['pulse_assistant'] == true,
       providers: providers,
@@ -202,6 +206,7 @@ class IncidentAiSettings {
     'allow_user_override': allowUserOverride,
     'default_tone': defaultTone.id,
     'pulse_query_llm_mode': ?queryMode?.name,
+    'auto_appeal_brief': ?autoAppealBrief,
   };
 }
 

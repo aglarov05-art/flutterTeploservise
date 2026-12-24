@@ -9,6 +9,7 @@ import 'package:teploservice_flutter/models/api_models.dart';
 import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
+import 'package:teploservice_flutter/models/organization_models.dart';
 import 'package:teploservice_flutter/models/permission_key.dart';
 import 'package:teploservice_flutter/models/user_role.dart';
 import 'package:teploservice_flutter/providers/app_update_provider.dart';
@@ -20,6 +21,7 @@ import 'package:teploservice_flutter/screens/command_palette.dart';
 import 'package:teploservice_flutter/screens/settings_screen.dart';
 import 'package:teploservice_flutter/services/base_api_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
 import 'package:teploservice_flutter/widgets/operator_shortcuts.dart';
 
@@ -55,7 +57,16 @@ class _Map extends MapData {
         createdAt: '',
       ),
     ],
-    incidents: [IncidentResponse(id: 321, title: 'Порыв')],
+    incidents: [
+      IncidentResponse(
+        id: 321,
+        title: 'Порыв',
+        boilerHouseId: 7,
+        gisTopic: 'Водоотведение',
+        gisSummary: 'Повреждение трубы',
+        gisText: 'Подтоплен цокольный этаж',
+      ),
+    ],
   );
 }
 
@@ -73,7 +84,11 @@ class _Fixture {
   late final _Permissions permissions;
   final search = find.byKey(const Key('operator_search'));
 
-  Future<void> start(WidgetTester tester, Set<String> keys) async {
+  Future<void> start(
+    WidgetTester tester,
+    Set<String> keys, {
+    OrganizationFunction function = OrganizationFunction.both,
+  }) async {
     permissions = _Permissions(keys);
     final dio = Dio();
     addTearDown(dio.close);
@@ -107,6 +122,7 @@ class _Fixture {
         overrides: [
           dioProvider.overrideWithValue(dio),
           permissionStateProvider.overrideWith(() => permissions),
+          currentOrganizationFunctionProvider.overrideWithBuild((_, _) => function),
           mapDataProvider.overrideWith(_Map.new),
           currentUserProvider.overrideWith(
             (_) async => APIUserResponse(
@@ -312,6 +328,23 @@ void main() {
       expect(f.requests, isEmpty);
     },
   );
+
+  testWidgets('В УК инцидент без дома доступен по номеру только с правом чтения', (
+    tester,
+  ) async {
+    await f.start(tester, {PermissionKey.incidentRead}, function: OrganizationFunction.uk);
+    await f.keyboard(tester);
+    for (final query in ['321', 'водоотведение', 'повреждение', 'цокольный']) {
+      await f.enter(tester, query);
+      expect(find.text('№321 · Порыв'), findsOneWidget, reason: query);
+    }
+    f.permissions.revoke();
+    await tester.pumpAndSettle();
+    await f.keyboard(tester);
+    await f.enter(tester, '321');
+    expect(find.text('№321 · Порыв'), findsNothing);
+    expect(f.requests, isEmpty);
+  });
 
   testWidgets('Локальные объекты карты и журнала без сети, ↑↓ и Enter', (
     tester,

@@ -9246,6 +9246,39 @@ class $IncidentsTable extends Incidents
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _gisTopicMeta = const VerificationMeta(
+    'gisTopic',
+  );
+  @override
+  late final GeneratedColumn<String> gisTopic = GeneratedColumn<String>(
+    'gis_topic',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisSummaryMeta = const VerificationMeta(
+    'gisSummary',
+  );
+  @override
+  late final GeneratedColumn<String> gisSummary = GeneratedColumn<String>(
+    'gis_summary',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _gisBriefSourceMeta = const VerificationMeta(
+    'gisBriefSource',
+  );
+  @override
+  late final GeneratedColumn<String> gisBriefSource = GeneratedColumn<String>(
+    'gis_brief_source',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _gisDueDateMeta = const VerificationMeta(
     'gisDueDate',
   );
@@ -9769,6 +9802,9 @@ class $IncidentsTable extends Incidents
     gisApplicantPhone,
     gisAppealStatus,
     gisText,
+    gisTopic,
+    gisSummary,
+    gisBriefSource,
     gisDueDate,
     gisAnswerNotRequired,
     gisCollective,
@@ -10127,6 +10163,27 @@ class $IncidentsTable extends Incidents
       context.handle(
         _gisTextMeta,
         gisText.isAcceptableOrUnknown(data['gis_text']!, _gisTextMeta),
+      );
+    }
+    if (data.containsKey('gis_topic')) {
+      context.handle(
+        _gisTopicMeta,
+        gisTopic.isAcceptableOrUnknown(data['gis_topic']!, _gisTopicMeta),
+      );
+    }
+    if (data.containsKey('gis_summary')) {
+      context.handle(
+        _gisSummaryMeta,
+        gisSummary.isAcceptableOrUnknown(data['gis_summary']!, _gisSummaryMeta),
+      );
+    }
+    if (data.containsKey('gis_brief_source')) {
+      context.handle(
+        _gisBriefSourceMeta,
+        gisBriefSource.isAcceptableOrUnknown(
+          data['gis_brief_source']!,
+          _gisBriefSourceMeta,
+        ),
       );
     }
     if (data.containsKey('gis_due_date')) {
@@ -10656,6 +10713,18 @@ class $IncidentsTable extends Incidents
         DriftSqlType.string,
         data['${effectivePrefix}gis_text'],
       ),
+      gisTopic: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_topic'],
+      ),
+      gisSummary: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_summary'],
+      ),
+      gisBriefSource: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}gis_brief_source'],
+      ),
       gisDueDate: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}gis_due_date'],
@@ -10868,6 +10937,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
   final String? gisApplicantPhone;
   final String? gisAppealStatus;
   final String? gisText;
+  final String? gisTopic;
+  final String? gisSummary;
+  final String? gisBriefSource;
   final String? gisDueDate;
   final bool gisAnswerNotRequired;
   final String? gisCollective;
@@ -10948,6 +11020,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     this.gisApplicantPhone,
     this.gisAppealStatus,
     this.gisText,
+    this.gisTopic,
+    this.gisSummary,
+    this.gisBriefSource,
     this.gisDueDate,
     required this.gisAnswerNotRequired,
     this.gisCollective,
@@ -11114,6 +11189,15 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     }
     if (!nullToAbsent || gisText != null) {
       map['gis_text'] = Variable<String>(gisText);
+    }
+    if (!nullToAbsent || gisTopic != null) {
+      map['gis_topic'] = Variable<String>(gisTopic);
+    }
+    if (!nullToAbsent || gisSummary != null) {
+      map['gis_summary'] = Variable<String>(gisSummary);
+    }
+    if (!nullToAbsent || gisBriefSource != null) {
+      map['gis_brief_source'] = Variable<String>(gisBriefSource);
     }
     if (!nullToAbsent || gisDueDate != null) {
       map['gis_due_date'] = Variable<String>(gisDueDate);
@@ -11369,6 +11453,15 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       gisText: gisText == null && nullToAbsent
           ? const Value.absent()
           : Value(gisText),
+      gisTopic: gisTopic == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisTopic),
+      gisSummary: gisSummary == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisSummary),
+      gisBriefSource: gisBriefSource == null && nullToAbsent
+          ? const Value.absent()
+          : Value(gisBriefSource),
       gisDueDate: gisDueDate == null && nullToAbsent
           ? const Value.absent()
           : Value(gisDueDate),
@@ -11568,6 +11661,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       ),
       gisAppealStatus: serializer.fromJson<String?>(json['gisAppealStatus']),
       gisText: serializer.fromJson<String?>(json['gisText']),
+      gisTopic: serializer.fromJson<String?>(json['gisTopic']),
+      gisSummary: serializer.fromJson<String?>(json['gisSummary']),
+      gisBriefSource: serializer.fromJson<String?>(json['gisBriefSource']),
       gisDueDate: serializer.fromJson<String?>(json['gisDueDate']),
       gisAnswerNotRequired: serializer.fromJson<bool>(
         json['gisAnswerNotRequired'],
@@ -11713,6 +11809,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
       'gisApplicantPhone': serializer.toJson<String?>(gisApplicantPhone),
       'gisAppealStatus': serializer.toJson<String?>(gisAppealStatus),
       'gisText': serializer.toJson<String?>(gisText),
+      'gisTopic': serializer.toJson<String?>(gisTopic),
+      'gisSummary': serializer.toJson<String?>(gisSummary),
+      'gisBriefSource': serializer.toJson<String?>(gisBriefSource),
       'gisDueDate': serializer.toJson<String?>(gisDueDate),
       'gisAnswerNotRequired': serializer.toJson<bool>(gisAnswerNotRequired),
       'gisCollective': serializer.toJson<String?>(gisCollective),
@@ -11826,6 +11925,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     Value<String?> gisApplicantPhone = const Value.absent(),
     Value<String?> gisAppealStatus = const Value.absent(),
     Value<String?> gisText = const Value.absent(),
+    Value<String?> gisTopic = const Value.absent(),
+    Value<String?> gisSummary = const Value.absent(),
+    Value<String?> gisBriefSource = const Value.absent(),
     Value<String?> gisDueDate = const Value.absent(),
     bool? gisAnswerNotRequired,
     Value<String?> gisCollective = const Value.absent(),
@@ -11950,6 +12052,11 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
         ? gisAppealStatus.value
         : this.gisAppealStatus,
     gisText: gisText.present ? gisText.value : this.gisText,
+    gisTopic: gisTopic.present ? gisTopic.value : this.gisTopic,
+    gisSummary: gisSummary.present ? gisSummary.value : this.gisSummary,
+    gisBriefSource: gisBriefSource.present
+        ? gisBriefSource.value
+        : this.gisBriefSource,
     gisDueDate: gisDueDate.present ? gisDueDate.value : this.gisDueDate,
     gisAnswerNotRequired: gisAnswerNotRequired ?? this.gisAnswerNotRequired,
     gisCollective: gisCollective.present
@@ -12159,6 +12266,13 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ? data.gisAppealStatus.value
           : this.gisAppealStatus,
       gisText: data.gisText.present ? data.gisText.value : this.gisText,
+      gisTopic: data.gisTopic.present ? data.gisTopic.value : this.gisTopic,
+      gisSummary: data.gisSummary.present
+          ? data.gisSummary.value
+          : this.gisSummary,
+      gisBriefSource: data.gisBriefSource.present
+          ? data.gisBriefSource.value
+          : this.gisBriefSource,
       gisDueDate: data.gisDueDate.present
           ? data.gisDueDate.value
           : this.gisDueDate,
@@ -12325,6 +12439,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           ..write('gisApplicantPhone: $gisApplicantPhone, ')
           ..write('gisAppealStatus: $gisAppealStatus, ')
           ..write('gisText: $gisText, ')
+          ..write('gisTopic: $gisTopic, ')
+          ..write('gisSummary: $gisSummary, ')
+          ..write('gisBriefSource: $gisBriefSource, ')
           ..write('gisDueDate: $gisDueDate, ')
           ..write('gisAnswerNotRequired: $gisAnswerNotRequired, ')
           ..write('gisCollective: $gisCollective, ')
@@ -12418,6 +12535,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
     gisApplicantPhone,
     gisAppealStatus,
     gisText,
+    gisTopic,
+    gisSummary,
+    gisBriefSource,
     gisDueDate,
     gisAnswerNotRequired,
     gisCollective,
@@ -12502,6 +12622,9 @@ class IncidentDb extends DataClass implements Insertable<IncidentDb> {
           other.gisApplicantPhone == this.gisApplicantPhone &&
           other.gisAppealStatus == this.gisAppealStatus &&
           other.gisText == this.gisText &&
+          other.gisTopic == this.gisTopic &&
+          other.gisSummary == this.gisSummary &&
+          other.gisBriefSource == this.gisBriefSource &&
           other.gisDueDate == this.gisDueDate &&
           other.gisAnswerNotRequired == this.gisAnswerNotRequired &&
           other.gisCollective == this.gisCollective &&
@@ -12589,6 +12712,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
   final Value<String?> gisApplicantPhone;
   final Value<String?> gisAppealStatus;
   final Value<String?> gisText;
+  final Value<String?> gisTopic;
+  final Value<String?> gisSummary;
+  final Value<String?> gisBriefSource;
   final Value<String?> gisDueDate;
   final Value<bool> gisAnswerNotRequired;
   final Value<String?> gisCollective;
@@ -12669,6 +12795,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.gisApplicantPhone = const Value.absent(),
     this.gisAppealStatus = const Value.absent(),
     this.gisText = const Value.absent(),
+    this.gisTopic = const Value.absent(),
+    this.gisSummary = const Value.absent(),
+    this.gisBriefSource = const Value.absent(),
     this.gisDueDate = const Value.absent(),
     this.gisAnswerNotRequired = const Value.absent(),
     this.gisCollective = const Value.absent(),
@@ -12750,6 +12879,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     this.gisApplicantPhone = const Value.absent(),
     this.gisAppealStatus = const Value.absent(),
     this.gisText = const Value.absent(),
+    this.gisTopic = const Value.absent(),
+    this.gisSummary = const Value.absent(),
+    this.gisBriefSource = const Value.absent(),
     this.gisDueDate = const Value.absent(),
     this.gisAnswerNotRequired = const Value.absent(),
     this.gisCollective = const Value.absent(),
@@ -12831,6 +12963,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Expression<String>? gisApplicantPhone,
     Expression<String>? gisAppealStatus,
     Expression<String>? gisText,
+    Expression<String>? gisTopic,
+    Expression<String>? gisSummary,
+    Expression<String>? gisBriefSource,
     Expression<String>? gisDueDate,
     Expression<bool>? gisAnswerNotRequired,
     Expression<String>? gisCollective,
@@ -12924,6 +13059,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       if (gisApplicantPhone != null) 'gis_applicant_phone': gisApplicantPhone,
       if (gisAppealStatus != null) 'gis_appeal_status': gisAppealStatus,
       if (gisText != null) 'gis_text': gisText,
+      if (gisTopic != null) 'gis_topic': gisTopic,
+      if (gisSummary != null) 'gis_summary': gisSummary,
+      if (gisBriefSource != null) 'gis_brief_source': gisBriefSource,
       if (gisDueDate != null) 'gis_due_date': gisDueDate,
       if (gisAnswerNotRequired != null)
         'gis_answer_not_required': gisAnswerNotRequired,
@@ -13028,6 +13166,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     Value<String?>? gisApplicantPhone,
     Value<String?>? gisAppealStatus,
     Value<String?>? gisText,
+    Value<String?>? gisTopic,
+    Value<String?>? gisSummary,
+    Value<String?>? gisBriefSource,
     Value<String?>? gisDueDate,
     Value<bool>? gisAnswerNotRequired,
     Value<String?>? gisCollective,
@@ -13117,6 +13258,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
       gisApplicantPhone: gisApplicantPhone ?? this.gisApplicantPhone,
       gisAppealStatus: gisAppealStatus ?? this.gisAppealStatus,
       gisText: gisText ?? this.gisText,
+      gisTopic: gisTopic ?? this.gisTopic,
+      gisSummary: gisSummary ?? this.gisSummary,
+      gisBriefSource: gisBriefSource ?? this.gisBriefSource,
       gisDueDate: gisDueDate ?? this.gisDueDate,
       gisAnswerNotRequired: gisAnswerNotRequired ?? this.gisAnswerNotRequired,
       gisCollective: gisCollective ?? this.gisCollective,
@@ -13313,6 +13457,15 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
     }
     if (gisText.present) {
       map['gis_text'] = Variable<String>(gisText.value);
+    }
+    if (gisTopic.present) {
+      map['gis_topic'] = Variable<String>(gisTopic.value);
+    }
+    if (gisSummary.present) {
+      map['gis_summary'] = Variable<String>(gisSummary.value);
+    }
+    if (gisBriefSource.present) {
+      map['gis_brief_source'] = Variable<String>(gisBriefSource.value);
     }
     if (gisDueDate.present) {
       map['gis_due_date'] = Variable<String>(gisDueDate.value);
@@ -13519,6 +13672,9 @@ class IncidentsCompanion extends UpdateCompanion<IncidentDb> {
           ..write('gisApplicantPhone: $gisApplicantPhone, ')
           ..write('gisAppealStatus: $gisAppealStatus, ')
           ..write('gisText: $gisText, ')
+          ..write('gisTopic: $gisTopic, ')
+          ..write('gisSummary: $gisSummary, ')
+          ..write('gisBriefSource: $gisBriefSource, ')
           ..write('gisDueDate: $gisDueDate, ')
           ..write('gisAnswerNotRequired: $gisAnswerNotRequired, ')
           ..write('gisCollective: $gisCollective, ')
@@ -41276,6 +41432,9 @@ typedef $$IncidentsTableCreateCompanionBuilder =
       Value<String?> gisApplicantPhone,
       Value<String?> gisAppealStatus,
       Value<String?> gisText,
+      Value<String?> gisTopic,
+      Value<String?> gisSummary,
+      Value<String?> gisBriefSource,
       Value<String?> gisDueDate,
       Value<bool> gisAnswerNotRequired,
       Value<String?> gisCollective,
@@ -41358,6 +41517,9 @@ typedef $$IncidentsTableUpdateCompanionBuilder =
       Value<String?> gisApplicantPhone,
       Value<String?> gisAppealStatus,
       Value<String?> gisText,
+      Value<String?> gisTopic,
+      Value<String?> gisSummary,
+      Value<String?> gisBriefSource,
       Value<String?> gisDueDate,
       Value<bool> gisAnswerNotRequired,
       Value<String?> gisCollective,
@@ -41695,6 +41857,21 @@ class $$IncidentsTableFilterComposer
 
   ColumnFilters<String> get gisText => $composableBuilder(
     column: $table.gisText,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisTopic => $composableBuilder(
+    column: $table.gisTopic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisSummary => $composableBuilder(
+    column: $table.gisSummary,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get gisBriefSource => $composableBuilder(
+    column: $table.gisBriefSource,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -42197,6 +42374,21 @@ class $$IncidentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get gisTopic => $composableBuilder(
+    column: $table.gisTopic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisSummary => $composableBuilder(
+    column: $table.gisSummary,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get gisBriefSource => $composableBuilder(
+    column: $table.gisBriefSource,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get gisDueDate => $composableBuilder(
     column: $table.gisDueDate,
     builder: (column) => ColumnOrderings(column),
@@ -42606,6 +42798,19 @@ class $$IncidentsTableAnnotationComposer
   GeneratedColumn<String> get gisText =>
       $composableBuilder(column: $table.gisText, builder: (column) => column);
 
+  GeneratedColumn<String> get gisTopic =>
+      $composableBuilder(column: $table.gisTopic, builder: (column) => column);
+
+  GeneratedColumn<String> get gisSummary => $composableBuilder(
+    column: $table.gisSummary,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get gisBriefSource => $composableBuilder(
+    column: $table.gisBriefSource,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get gisDueDate => $composableBuilder(
     column: $table.gisDueDate,
     builder: (column) => column,
@@ -42976,6 +43181,9 @@ class $$IncidentsTableTableManager
                 Value<String?> gisApplicantPhone = const Value.absent(),
                 Value<String?> gisAppealStatus = const Value.absent(),
                 Value<String?> gisText = const Value.absent(),
+                Value<String?> gisTopic = const Value.absent(),
+                Value<String?> gisSummary = const Value.absent(),
+                Value<String?> gisBriefSource = const Value.absent(),
                 Value<String?> gisDueDate = const Value.absent(),
                 Value<bool> gisAnswerNotRequired = const Value.absent(),
                 Value<String?> gisCollective = const Value.absent(),
@@ -43062,6 +43270,9 @@ class $$IncidentsTableTableManager
                 gisApplicantPhone: gisApplicantPhone,
                 gisAppealStatus: gisAppealStatus,
                 gisText: gisText,
+                gisTopic: gisTopic,
+                gisSummary: gisSummary,
+                gisBriefSource: gisBriefSource,
                 gisDueDate: gisDueDate,
                 gisAnswerNotRequired: gisAnswerNotRequired,
                 gisCollective: gisCollective,
@@ -43145,6 +43356,9 @@ class $$IncidentsTableTableManager
                 Value<String?> gisApplicantPhone = const Value.absent(),
                 Value<String?> gisAppealStatus = const Value.absent(),
                 Value<String?> gisText = const Value.absent(),
+                Value<String?> gisTopic = const Value.absent(),
+                Value<String?> gisSummary = const Value.absent(),
+                Value<String?> gisBriefSource = const Value.absent(),
                 Value<String?> gisDueDate = const Value.absent(),
                 Value<bool> gisAnswerNotRequired = const Value.absent(),
                 Value<String?> gisCollective = const Value.absent(),
@@ -43231,6 +43445,9 @@ class $$IncidentsTableTableManager
                 gisApplicantPhone: gisApplicantPhone,
                 gisAppealStatus: gisAppealStatus,
                 gisText: gisText,
+                gisTopic: gisTopic,
+                gisSummary: gisSummary,
+                gisBriefSource: gisBriefSource,
                 gisDueDate: gisDueDate,
                 gisAnswerNotRequired: gisAnswerNotRequired,
                 gisCollective: gisCollective,

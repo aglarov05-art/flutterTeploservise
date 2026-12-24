@@ -51,6 +51,50 @@ void main() {
         networkNodes: const [],
       );
 
+  test('Связь с домом переживает неполную карту и загрузку адреса позже', () async {
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = SyncRepository(db);
+    await repo.upsertIncidents([
+      IncidentResponse(
+        id: 42,
+        boilerHouseId: boiler.id,
+        affectedHouseIds: [house.id, 88888],
+        status: IncidentStatus.open,
+      ),
+    ]);
+
+    Future<void> check({bool hasAddress = false}) async {
+      final journal = await repo.watchAllIncidents().first;
+      final card = await repo.watchIncidentById(42).first;
+      for (final item in [journal.single, card!]) {
+        expect(item.affectedHouseIds, unorderedEquals([house.id, 88888]));
+        final details = item.affectedHouseDetails!;
+        expect(details.singleWhere((d) => d.savedLocationId == 88888).savedLocation, isNull);
+        final first = details.singleWhere((d) => d.savedLocationId == house.id);
+        expect(first.savedLocation?.name, hasAddress ? house.name : null);
+      }
+    }
+
+    await check();
+    expect(await db.select(db.savedLocations).get(), isEmpty);
+    await repo.upsertSavedLocations([house]);
+    await check(hasAddress: true);
+    await repo.reconcileSavedLocations([], mapOnly: true);
+    await check();
+    await repo.upsertIncidents([IncidentResponse(id: 42, status: IncidentStatus.closed)]);
+    await check();
+    await repo.upsertIncidents([
+      IncidentResponse(
+        id: 42,
+        affectedHouseDetails: [AffectedHouseDetail(savedLocationId: 88888)],
+      ),
+    ]);
+    expect((await repo.watchIncidentById(42).first)!.affectedHouseIds, [88888]);
+    await repo.upsertIncidents([IncidentResponse(id: 42, affectedHouseIds: [])]);
+    expect((await repo.watchIncidentById(42).first)!.affectedHouseIds, isEmpty);
+  });
+
   test(
     '78 отзывов не подсвечивают дом, котельную и сеть, история доступна',
     () {

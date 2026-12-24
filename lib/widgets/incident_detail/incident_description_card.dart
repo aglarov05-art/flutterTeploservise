@@ -3,11 +3,22 @@ import 'package:flutter/services.dart';
 import '../../utils/app_theme.dart';
 import '../base_card.dart';
 import '../ios_ui.dart';
+import 'appeal_topic.dart';
 
 class IncidentDescriptionCard extends StatelessWidget {
   final String? description;
 
-  const IncidentDescriptionCard({super.key, this.description});
+  final String? topic;
+  final String? summary;
+  final String? source;
+
+  const IncidentDescriptionCard({
+    super.key,
+    this.description,
+    this.topic,
+    this.summary,
+    this.source,
+  });
 
   void _copyDescription(BuildContext context, String text) {
     Clipboard.setData(ClipboardData(text: text));
@@ -22,7 +33,13 @@ class IncidentDescriptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final trimmed = description?.trim() ?? '';
+    final note = description?.trim() ?? '';
+    final brief = summary?.trim() ?? '';
+    final hasNote = note.isNotEmpty && note != brief;
+    final trimmed = [
+      if (brief.isNotEmpty) brief,
+      if (hasNote) note,
+    ].join('\n\n');
     final hasText = trimmed.isNotEmpty;
 
     return BaseCard(
@@ -39,7 +56,9 @@ class IncidentDescriptionCard extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Описание',
+                  topic == null && brief.isEmpty
+                      ? 'Описание'
+                      : 'Суть обращения',
                   style: TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
@@ -65,15 +84,54 @@ class IncidentDescriptionCard extends StatelessWidget {
             color: AppTheme.glassBorder(context),
           ),
           const SizedBox(height: 12),
-          SelectableText(
-            hasText ? description! : 'Нет описания',
-            style: TextStyle(
-              fontSize: 14.5,
-              color: hasText ? cs.onSurface : cs.onSurfaceVariant,
-              fontStyle: hasText ? FontStyle.normal : FontStyle.italic,
-              height: 1.5,
+          if (topic != null || brief.isNotEmpty) ...[
+            Wrap(
+              spacing: 10,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (topic case final label? when label.isNotEmpty)
+                  AppealTopic(label),
+                if (brief.isNotEmpty)
+                  Text(
+                    source == 'pulse' ? 'Pulse AI' : 'Из текста обращения',
+                    style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12),
+                  ),
+              ],
             ),
-          ),
+            if (hasText) const SizedBox(height: 10),
+          ],
+          if (brief.isNotEmpty)
+            SelectableText(
+              brief,
+              style: TextStyle(
+                fontSize: 14.5,
+                color: cs.onSurface,
+                height: 1.45,
+              ),
+            ),
+          if (hasNote) ...[
+            if (brief.isNotEmpty || topic != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                'Заметка сотрудника',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+            ],
+            SelectableText(
+              note,
+              style: TextStyle(
+                fontSize: 14.5,
+                color: cs.onSurface,
+                height: 1.5,
+              ),
+            ),
+          ],
         ],
       ),
     );

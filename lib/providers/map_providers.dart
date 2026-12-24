@@ -673,8 +673,8 @@ bool isThermalOrSupplyIncident(IncidentResponse inc) {
       inc.isTemporaryRepair;
 }
 
-/// Инцидент относится исключительно к котельной / теплосети (нет ни одного
-/// привязанного дома) — скрывается в режиме организации «Только УК».
+/// Признак инцидента теплосети без привязанного дома.
+/// Журнал включает такие записи при любой функции организации.
 bool isBoilerOnlyIncident(IncidentResponse inc) {
   final hasHouses = (inc.affectedHouseIds?.isNotEmpty ?? false) ||
       (inc.affectedHouseDetails?.isNotEmpty ?? false);

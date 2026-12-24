@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/incident_models.dart';
 import '../utils/app_theme.dart';
 import 'gis_appeal_deadline.dart';
+import 'incident_detail/appeal_topic.dart';
 import 'ios_ui.dart';
 
 class IncidentCard extends StatefulWidget {
@@ -336,6 +337,8 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
                                 color: AppTheme.systemTeal,
                                 icon: Icons.account_balance_rounded,
                               ),
+                              if (appeal.gisTopic case final topic? when topic.isNotEmpty)
+                                AppealTopic(topic),
                               if (appeal.gisAnswerNotRequired)
                                 const Text('Ответ не требуется', style: TextStyle(fontSize: 13)),
                               if (number.isNotEmpty)
@@ -609,11 +612,13 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     final out = <Widget>[];
 
     // 1. Описание — мягкая iOS-вставка
-    if (_shows('description') &&
-        widget.description != null &&
-        widget.description!.trim().isNotEmpty) {
-      out.add(const SizedBox(height: 10));
-      out.add(_buildDescriptionSection(context));
+    if (_shows('description')) {
+      final summary = widget.gisAppeal?.gisSummary?.trim() ?? '';
+      final note = widget.description?.trim() ?? '';
+      if (summary.isNotEmpty || note.isNotEmpty) {
+        out.add(const SizedBox(height: 10));
+        out.add(_buildDescriptionSection(context, summary, note));
+      }
     }
 
     // 2. Компактные цветные пилюли: остановленные услуги + пострадавшие жильцы + оповещение
@@ -969,7 +974,7 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
     );
   }
 
-  Widget _buildDescriptionSection(BuildContext context) {
+  Widget _buildDescriptionSection(BuildContext context, String summary, String note) {
     final onSurface = Theme.of(context).colorScheme.onSurface;
     return Container(
       width: double.infinity,
@@ -991,15 +996,25 @@ class _IncidentCardState extends State<IncidentCard> with TickerProviderStateMix
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(
-              widget.description!.trim(),
-              style: TextStyle(
-                color: onSurface.withAlpha(215),
-                fontSize: 13.5,
-                height: 1.38,
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  summary.isNotEmpty ? summary : note,
+                  style: TextStyle(color: onSurface.withAlpha(215), fontSize: 13.5, height: 1.38),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (summary.isNotEmpty && note.isNotEmpty && note != summary) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'Заметка · $note',
+                    style: TextStyle(color: onSurface.withAlpha(175), fontSize: 12.5),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
             ),
           ),
         ],

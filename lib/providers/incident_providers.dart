@@ -5,7 +5,6 @@ import '../database/offline_identity.dart';
 import '../models/incident_models.dart';
 import '../models/telemetry_models.dart';
 import '../providers/boiler_digital_twin_provider.dart';
-import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../repositories/sync_repository.dart';
 import '../services/incident_service.dart';
 import '../services/realtime_event_bus.dart';
@@ -15,6 +14,7 @@ import '../services/user_service.dart';
 import '../models/user_role.dart';
 import '../utils/gis_appeal_time.dart';
 import '../utils/incident_service_impact.dart';
+import '../utils/incident_search.dart';
 import '../utils/directory_search.dart';
 
 part 'incident_providers.g.dart';
@@ -28,6 +28,7 @@ class IncidentFilterState {
   final IncidentPeriod period;
   final bool overdueOnly;
   final String searchQuery;
+  final String gisTopic;
   final bool? stoppedHotWater;
   final bool? stoppedHeating;
   final IncidentTelemetryFilter telemetryFilter;
@@ -37,6 +38,7 @@ class IncidentFilterState {
     this.period = IncidentPeriod.allTime,
     this.overdueOnly = false,
     this.searchQuery = '',
+    this.gisTopic = '',
     this.stoppedHotWater,
     this.stoppedHeating,
     this.telemetryFilter = IncidentTelemetryFilter.all,
@@ -47,8 +49,11 @@ class IncidentFilterState {
     IncidentPeriod? period,
     bool? overdueOnly,
     String? searchQuery,
+    String? gisTopic,
     bool? stoppedHotWater,
     bool? stoppedHeating,
+    bool clearHotWater = false,
+    bool clearHeating = false,
     IncidentTelemetryFilter? telemetryFilter,
   }) {
     return IncidentFilterState(
@@ -56,8 +61,9 @@ class IncidentFilterState {
       period: period ?? this.period,
       overdueOnly: overdueOnly ?? this.overdueOnly,
       searchQuery: searchQuery ?? this.searchQuery,
-      stoppedHotWater: stoppedHotWater ?? this.stoppedHotWater,
-      stoppedHeating: stoppedHeating ?? this.stoppedHeating,
+      gisTopic: gisTopic ?? this.gisTopic,
+      stoppedHotWater: clearHotWater ? null : stoppedHotWater ?? this.stoppedHotWater,
+      stoppedHeating: clearHeating ? null : stoppedHeating ?? this.stoppedHeating,
       telemetryFilter: telemetryFilter ?? this.telemetryFilter,
     );
   }
@@ -76,26 +82,16 @@ class IncidentFilter extends _$IncidentFilter {
   void setOverdueOnly(bool value) => state = state.copyWith(overdueOnly: value);
   void setPeriod(IncidentPeriod period) => state = state.copyWith(period: period);
   void updateSearchQuery(String query) => state = state.copyWith(searchQuery: query);
+  void setGisTopic(String? topic) => state = state.copyWith(gisTopic: incidentTopicLabel(topic));
+  void reset({bool showAll = false}) => state = IncidentFilterState(
+        quickFilter: showAll ? IncidentQuickFilter.all : state.quickFilter,
+      );
   void setTelemetryFilter(IncidentTelemetryFilter filter) =>
       state = state.copyWith(telemetryFilter: filter);
-  void setStoppedHotWater(bool? value) => state = IncidentFilterState(
-        overdueOnly: state.overdueOnly,
-        quickFilter: state.quickFilter,
-        period: state.period,
-        searchQuery: state.searchQuery,
-        stoppedHotWater: value,
-        stoppedHeating: state.stoppedHeating,
-        telemetryFilter: state.telemetryFilter,
-      );
-  void setStoppedHeating(bool? value) => state = IncidentFilterState(
-        overdueOnly: state.overdueOnly,
-        quickFilter: state.quickFilter,
-        period: state.period,
-        searchQuery: state.searchQuery,
-        stoppedHotWater: state.stoppedHotWater,
-        stoppedHeating: value,
-        telemetryFilter: state.telemetryFilter,
-      );
+  void setStoppedHotWater(bool? value) =>
+      state = state.copyWith(stoppedHotWater: value, clearHotWater: value == null);
+  void setStoppedHeating(bool? value) =>
+      state = state.copyWith(stoppedHeating: value, clearHeating: value == null);
 }
 
 final allIncidentsProvider = StreamProvider<List<IncidentResponse>>((ref) {
@@ -518,27 +514,11 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
   
   final query = filter.searchQuery.trim().toLowerCase();
   final search = AddressSearchQuery(query);
+  final textSearch = query.isEmpty ? null : IncidentTextSearch(query);
+  final topic = incidentTopicKey(filter.gisTopic);
   return allAsync.whenData((incidents) {
     return incidents.where((inc) {
-      // В режиме «Только УК» скрываем чисто котельные/сетевые инциденты.
-      if (!hasRso && isBoilerOnlyIncident(inc)) return false;
-
-      // 1. Search Query (по типу/заголовку, описанию, котельной, домам и номеру)
-      if (query.isNotEmpty) {
-        final journalAddress = _journalAddress(inc);
-        final matches = (inc.title?.toLowerCase().contains(query) ?? false) ||
-            (inc.description?.toLowerCase().contains(query) ?? false) ||
-            (inc.gisAppealNumber?.toLowerCase().contains(query) ?? false) ||
-            (inc.isGisAppeal && (inc.gisApplicantName?.toLowerCase().contains(query) ?? false)) ||
-            inc.id.toString().contains(query) ||
-            (journalAddress?.toLowerCase().contains(query) ?? false) ||
-            search.matches(inc.gisAddress ?? '', extra: [
-              if (hasRso) inc.boilerHouse?.address,
-              journalAddress,
-            ]);
-        if (!matches) return false;
-      }
-
+      if (topic.isNotEmpty && incidentTopicKey(inc.gisTopic) != topic) return false;
       if (filter.overdueOnly && !inc.isOverdue) return false;
 
       // 2. Quick Filter
@@ -596,7 +576,19 @@ final filteredIncidentsProvider = Provider<AsyncValue<List<IncidentResponse>>>((
         }
       }
 
-      return true;
+      // Полный текст обращения читаем только после проверки быстрых фильтров.
+      if (textSearch == null ||
+          inc.id.toString().contains(query) ||
+          textSearch.matches(inc) ||
+          (inc.isGisAppeal && textSearch.contains(inc.gisApplicantName))) {
+        return true;
+      }
+      final journalAddress = _journalAddress(inc);
+      return textSearch.contains(journalAddress) ||
+          search.matches(inc.gisAddress ?? '', extra: [
+            if (hasRso) inc.boilerHouse?.address,
+            journalAddress,
+          ]);
     }).toList();
   });
 });

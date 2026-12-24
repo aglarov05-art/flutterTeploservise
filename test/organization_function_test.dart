@@ -7,6 +7,7 @@ import 'package:teploservice_flutter/models/boiler_house_models.dart';
 import 'package:teploservice_flutter/models/incident_models.dart';
 import 'package:teploservice_flutter/models/location_models.dart';
 import 'package:teploservice_flutter/models/organization_models.dart';
+import 'package:teploservice_flutter/providers/incident_providers.dart' show allIncidentsProvider;
 import 'package:teploservice_flutter/providers/map_providers.dart';
 import 'package:teploservice_flutter/services/tenant_service.dart';
 import 'package:teploservice_flutter/services/user_service.dart';
@@ -248,6 +249,7 @@ void main() {
         ProviderScope(
           key: const ValueKey('uk_filter_scope'),
           overrides: [
+            allIncidentsProvider.overrideWith((_) => Stream.value(const [])),
             currentOrganizationFunctionProvider
                 .overrideWith(() => _FixedOrgFunction(OrganizationFunction.uk)),
           ],
@@ -267,6 +269,7 @@ void main() {
         ProviderScope(
           key: const ValueKey('both_filter_scope'),
           overrides: [
+            allIncidentsProvider.overrideWith((_) => Stream.value(const [])),
             currentOrganizationFunctionProvider
                 .overrideWith(() => _FixedOrgFunction(OrganizationFunction.both)),
           ],

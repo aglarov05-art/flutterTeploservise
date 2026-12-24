@@ -249,6 +249,9 @@ class IncidentResponse {
   final String? gisApplicantPhone;
   final String? gisAppealStatus;
   final String? gisText;
+  final String? gisTopic;
+  final String? gisSummary;
+  final String? gisBriefSource;
   final String? gisDueDate;
   final bool gisAnswerNotRequired;
   final String? gisCollective;
@@ -456,6 +459,9 @@ class IncidentResponse {
     this.gisApplicantPhone,
     this.gisAppealStatus,
     this.gisText,
+    this.gisTopic,
+    this.gisSummary,
+    this.gisBriefSource,
     this.gisDueDate,
     this.gisAnswerNotRequired = false,
     this.gisCollective,

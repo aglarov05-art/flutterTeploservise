@@ -10,7 +10,6 @@ import '../providers/connectivity_provider.dart';
 import '../providers/incident_card_settings.dart';
 import '../providers/incident_providers.dart';
 import '../providers/incident_writes.dart';
-import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../providers/offline_edit_permission.dart';
 import '../repositories/sync_repository.dart';
 import '../services/chat_read_service.dart';
@@ -153,15 +152,15 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             (list) => list.where((vm) => _matchesScope(vm.raw)).toList(),
           )
         : rawViewModelsAsync;
-    final allUnscopedRaw = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
-    final allUnscoped = hasRso
-        ? allUnscopedRaw
-        : allUnscopedRaw.where((inc) => !isBoilerOnlyIncident(inc)).toList();
+    final allUnscoped = ref.watch(allIncidentsProvider).asData?.value ?? const <IncidentResponse>[];
     final allRaw = hasScope
         ? allUnscoped.where(_matchesScope).toList()
         : allUnscoped;
     final currentUserId = ref.watch(currentUserProvider.select((user) => user.asData?.value.id));
     final filterState = ref.watch(incidentFilterProvider);
+    ref.listen(incidentFilterProvider.select((s) => s.searchQuery), (_, next) {
+      if (_searchController.text != next) _searchController.text = next;
+    });
     final perms = ref.watch(permissionStateProvider);
     final canCreate = perms.hasPermission(PermissionKey.incidentCreate);
     final canImportGis = perms.hasPermission(PermissionKey.dataImport);
@@ -174,6 +173,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         .length;
 
     final activeFiltersCount = (filterState.period != IncidentPeriod.allTime ? 1 : 0) +
+        (filterState.gisTopic.isNotEmpty ? 1 : 0) +
         (filterState.overdueOnly ? 1 : 0) +
         (hasRso && filterState.stoppedHotWater == true ? 1 : 0) +
         (hasRso && filterState.stoppedHeating == true ? 1 : 0) +
@@ -337,7 +337,9 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
                   context: context,
                   isScrollControlled: true,
                   backgroundColor: Colors.transparent,
-                  builder: (_) => const IncidentFilterSheet(),
+                  builder: (_) => IncidentFilterSheet(
+                    matchesScope: hasScope ? _matchesScope : null,
+                  ),
                 );
               },
             ),
@@ -604,6 +606,13 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
               : AppTheme.red(context),
           onRemove: () => notifier.setTelemetryFilter(IncidentTelemetryFilter.all),
         ),
+      if (filterState.gisTopic.isNotEmpty)
+        _removableFilterChip(
+          context,
+          label: 'Тема: ${filterState.gisTopic}',
+          color: AppTheme.accent(context),
+          onRemove: () => notifier.setGisTopic(null),
+        ),
       if (filterState.searchQuery.trim().isNotEmpty)
         _removableFilterChip(
           context,
@@ -638,16 +647,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
         ),
       if (activeFiltersCount > 0 || filterState.searchQuery.trim().isNotEmpty)
         TextButton.icon(
-          onPressed: () {
-            _searchController.clear();
-            notifier.updateSearchQuery('');
-            notifier.setOverdueOnly(false);
-            notifier.setPeriod(IncidentPeriod.allTime);
-            notifier.setStoppedHotWater(null);
-            notifier.setStoppedHeating(null);
-            notifier.setTelemetryFilter(IncidentTelemetryFilter.all);
-            setState(() {});
-          },
+          onPressed: () => notifier.reset(),
           icon: const Icon(Icons.close_rounded, size: 15),
           label: const Text('Сбросить', style: TextStyle(fontSize: 12.5)),
           style: TextButton.styleFrom(
@@ -750,6 +750,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     if (viewModels.isEmpty) {
       final filterState = ref.read(incidentFilterProvider);
       final hasAnyFilter = filterState.quickFilter != IncidentQuickFilter.all ||
+          filterState.gisTopic.isNotEmpty ||
           filterState.overdueOnly ||
           filterState.searchQuery.trim().isNotEmpty ||
           filterState.period != IncidentPeriod.allTime ||
@@ -771,14 +772,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
             action: hasAnyFilter
                 ? FilledButton.tonalIcon(
                     onPressed: () {
-                      final notifier = ref.read(incidentFilterProvider.notifier);
-                      _searchController.clear();
-                      notifier.setQuickFilter(IncidentQuickFilter.all);
-                      notifier.updateSearchQuery('');
-                      notifier.setPeriod(IncidentPeriod.allTime);
-                      notifier.setStoppedHotWater(null);
-                      notifier.setStoppedHeating(null);
-                      notifier.setTelemetryFilter(IncidentTelemetryFilter.all);
+                      ref.read(incidentFilterProvider.notifier).reset(showAll: true);
                       setState(() {
                         _scopeLocationId = null;
                         _scopeLocationName = null;
@@ -828,6 +822,7 @@ class _IncidentListScreenState extends ConsumerState<IncidentListScreen> {
     final showGroups = ref.read(currentOrganizationFunctionProvider).hasRso &&
         permissions.hasPermission(PermissionKey.boilerHouseRead) &&
         filter.quickFilter == IncidentQuickFilter.active &&
+        filter.gisTopic.isEmpty &&
         // A shorter window can hide a second plausible source.
         filter.period == IncidentPeriod.allTime &&
         filter.telemetryFilter == IncidentTelemetryFilter.all &&

@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/incident_models.dart';
 import '../providers/incident_providers.dart';
 import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
+import '../utils/incident_search.dart';
 import 'ios_ui.dart';
 
 class IncidentFilterSheet extends ConsumerWidget {
-  const IncidentFilterSheet({super.key});
+  const IncidentFilterSheet({super.key, this.matchesScope});
+
+  final bool Function(IncidentResponse)? matchesScope;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -31,14 +35,7 @@ class IncidentFilterSheet extends ConsumerWidget {
               iconColor: AppTheme.accent(context),
               actions: [
                 TextButton(
-                  onPressed: () {
-                    filterNotifier.setPeriod(IncidentPeriod.allTime);
-                    filterNotifier.setStoppedHotWater(null);
-                    filterNotifier.setStoppedHeating(null);
-                    filterNotifier.setTelemetryFilter(IncidentTelemetryFilter.all);
-                    filterNotifier.setQuickFilter(IncidentQuickFilter.all);
-                    filterNotifier.updateSearchQuery('');
-                  },
+                  onPressed: () => filterNotifier.reset(showAll: true),
                   child: const Text('Сбросить'),
                 ),
               ],
@@ -60,6 +57,7 @@ class IncidentFilterSheet extends ConsumerWidget {
                       selected: filterState.period,
                       onChanged: filterNotifier.setPeriod,
                     ),
+                    _TopicFilter(matchesScope: matchesScope),
                     const SizedBox(height: 12),
                     SwitchListTile.adaptive(
                       contentPadding: const EdgeInsets.symmetric(horizontal: 6),
@@ -157,6 +155,57 @@ class IncidentFilterSheet extends ConsumerWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopicFilter extends ConsumerWidget {
+  const _TopicFilter({this.matchesScope});
+
+  final bool Function(IncidentResponse)? matchesScope;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final selected = ref.watch(incidentFilterProvider.select((s) => s.gisTopic));
+    final records = ref.watch(allIncidentsProvider).asData?.value ?? const [];
+    final topics = <String, String>{};
+    for (final item in records) {
+      if (matchesScope?.call(item) == false) continue;
+      final key = incidentTopicKey(item.gisTopic);
+      if (key.isNotEmpty) {
+        topics.putIfAbsent(key, () => incidentTopicLabel(item.gisTopic));
+      }
+    }
+    if (selected.isEmpty && topics.length < 2) return const SizedBox.shrink();
+    // Активный фильтр можно снять, даже если его последнее обращение удалено.
+    final selectedKey = incidentTopicKey(selected);
+    if (selectedKey.isNotEmpty) topics[selectedKey] = selected;
+    final keys = topics.keys.toList()..sort();
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: InputDecorator(
+        decoration: const InputDecoration(labelText: 'Тема обращения'),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            key: const Key('incident_topic_filter'),
+            value: selectedKey,
+            isExpanded: true,
+            isDense: true,
+            menuMaxHeight: 360,
+            borderRadius: BorderRadius.circular(14),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('Все темы')),
+              for (final key in keys)
+                DropdownMenuItem(
+                  value: key,
+                  child: Text(topics[key]!, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (key) =>
+                ref.read(incidentFilterProvider.notifier).setGisTopic(topics[key]),
+          ),
         ),
       ),
     );

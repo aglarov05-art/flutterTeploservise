@@ -4087,9 +4087,8 @@ class MapScreenState extends ConsumerState<MapScreen>
                         // а при загрузке/ошибке показываем нейтральную индикацию вместо зелёной.
                         final incidentsAsync = ref.watch(allIncidentsProvider);
                         final unresolved = incidentsAsync.whenOrNull(
-                          data: (incidents) => incidents.where((i) =>
-                              !i.isDoneInJournal &&
-                              (hasRso || !isBoilerOnlyIncident(i))).toList(),
+                          data: (incidents) =>
+                              incidents.where((i) => !i.isDoneInJournal).toList(),
                         );
                         final scheduledCount = unresolved
                                 ?.where((i) => i.isScheduledLocal)

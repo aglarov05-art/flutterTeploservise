@@ -59,7 +59,11 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
   late String _groqModel;
   late bool _mask;
   late bool _override;
+  bool? _autoAppealBrief;
   QueryMode? _queryMode;
+
+  // В режиме «Авто» резервный браузер не даёт разрешения на фоновый запрос.
+  bool get _briefAllowed => _override || _default == IncidentAiEngine.browser;
 
   @override
   bool allowed(PermissionSnapshot rights) => rights.canConfigureIncidentAi;
@@ -71,6 +75,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
     _order = [...value.fallbackOrder];
     _mask = value.maskPii;
     _override = value.allowUserOverride;
+    _autoAppealBrief = value.autoAppealBrief;
     _queryMode = value.queryMode;
     _geminiModel = IncidentAiSettings.geminiModels.contains(value.geminiModel)
         ? value.geminiModel
@@ -122,6 +127,9 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
       groqKeyConfigured: settings!.groqKeyConfigured,
       maskPii: _mask,
       allowUserOverride: _override,
+      autoAppealBrief: _autoAppealBrief == null
+          ? null
+          : _briefAllowed && _autoAppealBrief == true,
       queryMode: _queryMode,
       defaultTone: _tone,
       canConfigure: true,
@@ -234,7 +242,9 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                         _providerRow(config, engine, _order.indexOf(engine)),
                       const SizedBox(height: 8),
                       Text(
-                        incidentAiPulseNotice(_mask),
+                        _mask
+                            ? incidentAiPulseNotice(true)
+                            : 'При подготовке ответа на инцидент данные могут передаваться внешнему сервису без маскировки.',
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: _mask ? null : AppTheme.orange(context),
                         ),
@@ -326,14 +336,17 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                                 'Цифры и записи из базы не передаются. Pulse повторит поиск по короткой формулировке от Google. По умолчанию этот режим выключен.',
                         }, style: theme.textTheme.bodySmall),
                       ]),
+                    if (_autoAppealBrief case final enabled?)
+                      _appealBriefSection(config, enabled),
                     _section('Данные и доступ', [
                       SwitchListTile.adaptive(
                         key: const ValueKey('incident_ai_mask_pii'),
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Маскировать ПДн'),
-                        subtitle: const Text(
-                          'Настройка действует только для инцидентов. '
-                          'В WhatsApp сервер всегда маскирует персональные данные перед передачей в ИИ.',
+                        subtitle: Text(
+                          _autoAppealBrief == null
+                              ? 'Скрывать персональные данные при подготовке ответов на инциденты. В WhatsApp сервер всегда маскирует эти данные.'
+                              : 'Скрывать персональные данные при подготовке ответов на инциденты. Для WhatsApp и автоматического разбора ГИС ЖКХ маскировка обязательна.',
                         ),
                         value: _mask,
                         onChanged: busy
@@ -342,7 +355,7 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
                       ),
                       if (!_mask)
                         Text(
-                          'Данные из обращения могут попасть во внешний сервис без маскировки.',
+                          'При подготовке ответа ФИО, телефоны и номера ЛС могут попасть во внешний сервис.',
                           style: TextStyle(color: AppTheme.orange(context)),
                         ),
                       const Divider(),
@@ -376,6 +389,40 @@ class _SettingsState extends IncidentAiState<IncidentAiSettingsScreen> {
         ),
       ),
     );
+  }
+
+  Widget _appealBriefSection(IncidentAiSettings config, bool enabled) {
+    final available = config.available(IncidentAiEngine.browser);
+    final theme = Theme.of(context);
+    return _section('Новые обращения ГИС ЖКХ', [
+      SwitchListTile.adaptive(
+        key: const ValueKey('incident_ai_auto_appeal_brief'),
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Определять тему и суть с Pulse AI'),
+        value: enabled && _briefAllowed,
+        onChanged: busy || !_briefAllowed || (!available && !enabled)
+            ? null
+            : (value) => setState(() => _autoAppealBrief = value),
+      ),
+      Text(
+        'Локальный разбор работает всегда, архив не отправляется. '
+        'Если включить Pulse AI, сервер автоматически маскирует персональные данные '
+        'и отправляет по каждому новому обращению один запрос в режим ИИ Google через Chromium.',
+        style: theme.textTheme.bodySmall,
+      ),
+      if (!_briefAllowed || !available) ...[
+        const SizedBox(height: 8),
+        Text(
+          !_briefAllowed
+              ? '${enabled ? 'При сохранении разбор через Google отключится. ' : ''}'
+                    'Чтобы включить разбор, выберите Pulse AI сервисом по умолчанию или разрешите сотрудникам менять провайдер.'
+              : config.reason(IncidentAiEngine.browser),
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: AppTheme.orange(context),
+          ),
+        ),
+      ],
+    ]);
   }
 
   Widget _section(String title, List<Widget> children, {Key? key}) => Padding(

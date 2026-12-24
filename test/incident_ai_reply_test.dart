@@ -3425,12 +3425,14 @@ void main() {
   ) async {
     final api = await _open(tester, page: const IncidentAiSettingsScreen());
     expect(find.text('Сохранить настройки'), findsNothing);
+    expect(_key('incident_ai_auto_appeal_brief'), findsNothing);
     expect(api.requests, isEmpty);
   });
 
   testWidgets('Настройки учитывают серверный can_configure', (tester) async {
     final api = _Api()
       ..settings['gigachat_key_configured'] = true
+      ..settings['auto_appeal_brief'] = true
       ..settings['can_configure'] = false;
     await _open(
       tester,
@@ -3441,6 +3443,7 @@ void main() {
     expect(find.text('Сохранить настройки'), findsNothing);
     expect(find.text('Ключ API Groq'), findsNothing);
     expect(find.text('Ключ API GigaChat'), findsNothing);
+    expect(_key('incident_ai_auto_appeal_brief'), findsNothing);
     expect(api.requests.single.method, 'GET');
   });
 
@@ -3755,6 +3758,95 @@ void main() {
     expect((api.requests.last.data as Map)['default_provider'], 'gigachat');
   });
 
+  testWidgets(
+    'Администратор включает и отключает разбор новых обращений ГИС ЖКХ',
+    (tester) async {
+      final api = _Api.google()
+        ..settings['auto_appeal_brief'] = false
+        ..settings['default_provider'] = 'groq'
+        ..settings['mask_pii'] = false;
+      await _open(
+        tester,
+        width: 320,
+        server: api,
+        rights: _permission.copyWith(isAdmin: true),
+        page: const IncidentAiSettingsScreen(),
+      );
+      final toggle = _key('incident_ai_auto_appeal_brief');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(find.textContaining('архив не отправляется'), findsOneWidget);
+      expect(
+        find.textContaining('один запрос в режим ИИ Google через Chromium'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('маскировка обязательна'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Определять тему и суть с Pulse AI');
+      expect(api.requests.single.method, 'GET');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['auto_appeal_brief'], isTrue);
+      expect(api.requests.last.data['mask_pii'], isFalse);
+      expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+      await _tap(tester, 'Определять тему и суть с Pulse AI');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['auto_appeal_brief'], isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'При запрете смены провайдера для авторазбора нужен явный выбор Pulse AI',
+    (tester) async {
+      final api = _Api.google()
+        ..settings['auto_appeal_brief'] = false
+        ..settings['allow_user_override'] = false
+        ..settings['default_provider'] = 'auto'
+        ..settings['fallback_order'] = ['google_chromium'];
+      await _open(
+        tester,
+        server: api,
+        rights: _permission.copyWith(isAdmin: true),
+        page: const IncidentAiSettingsScreen(),
+      );
+      final toggle = _key('incident_ai_auto_appeal_brief');
+      expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+      expect(find.textContaining('выберите Pulse AI сервисом'), findsOneWidget);
+      await _tap(tester, 'Pulse AI');
+      await _tap(tester, 'Определять тему и суть с Pulse AI');
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['auto_appeal_brief'], isTrue);
+      expect(api.requests.last.data['default_provider'], 'google_chromium');
+      await _tap(tester, 'Авто');
+      expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+      expect(
+        find.textContaining('разбор через Google отключится'),
+        findsOneWidget,
+      );
+      await _tap(tester, 'Сохранить настройки');
+      expect(api.requests.last.data['auto_appeal_brief'], isFalse);
+    },
+  );
+
+  testWidgets('Недоступный Pulse AI можно отключить для разбора обращений', (
+    tester,
+  ) async {
+    final api = _Api()..settings['auto_appeal_brief'] = true;
+    await _open(
+      tester,
+      server: api,
+      rights: _permission.copyWith(isAdmin: true),
+      page: const IncidentAiSettingsScreen(),
+    );
+    final toggle = _key('incident_ai_auto_appeal_brief');
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await _tap(tester, 'Определять тему и суть с Pulse AI');
+    expect(tester.widget<SwitchListTile>(toggle).onChanged, isNull);
+    await _tap(tester, 'Сохранить настройки');
+    expect(api.requests.last.data['auto_appeal_brief'], isFalse);
+  });
+
   testWidgets('Администратор выбирает режим разбора сложных вопросов', (
     tester,
   ) async {
@@ -3823,6 +3915,7 @@ void main() {
       );
       expect(find.text('Pulse AI отключён администратором'), findsOneWidget);
       expect(find.text('4. Pulse AI'), findsOneWidget);
+      expect(_key('incident_ai_auto_appeal_brief'), findsNothing);
       expect(find.textContaining(RegExp('Google|Chromium')), findsNothing);
       await _tap(tester, 'GigaChat');
       final up = _key('incident_ai_move_gigachat_-1');

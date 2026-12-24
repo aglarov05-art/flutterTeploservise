@@ -1497,6 +1497,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     keywords: const [
                       'ии', 'обращения', 'инциденты', 'ответы', 'gemini', 'gigachat', 'groq',
                       'pulse ai', 'поиск', 'нейросеть', 'маскировка', 'пдн',
+                      'гис жкх', 'тема обращения', 'суть', 'краткое содержание', 'разбор',
                       'whatsapp', 'ватсап', 'вацап', 'диалоги', 'стиль ответа',
                     ],
                     page: const IncidentAiSettingsScreen(),

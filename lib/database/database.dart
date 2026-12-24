@@ -197,6 +197,9 @@ class Incidents extends Table {
   TextColumn get gisApplicantPhone => text().nullable()();
   TextColumn get gisAppealStatus => text().nullable()();
   TextColumn get gisText => text().nullable()();
+  TextColumn get gisTopic => text().nullable()();
+  TextColumn get gisSummary => text().nullable()();
+  TextColumn get gisBriefSource => text().nullable()();
   TextColumn get gisDueDate => text().nullable()();
   BoolColumn get gisAnswerNotRequired => boolean().withDefault(const Constant(false))();
   TextColumn get gisCollective => text().nullable()();
@@ -1031,7 +1034,8 @@ class AppDatabase extends _$AppDatabase {
   // 37: редактирование комментариев чата (updated_at) и дефолт gis_answer_mark_done=true.
   // 38: отметка ГИС «Ответ не требуется». Остальные данные и очереди сохраняются.
   // 39: номер дома из реестра ГИС, отдельно от кода адреса ФИАС.
-  int get schemaVersion => 39;
+  // 40: тема и краткая суть обращения, полученные при загрузке.
+  int get schemaVersion => 40;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

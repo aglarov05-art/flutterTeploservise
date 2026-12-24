@@ -256,12 +256,17 @@ class SyncRepository {
             !dirty.contains(i.id) && !uuids.contains(i.localUUID)).toList();
         if (incidents.isEmpty) return;
       }
-      final incidentIds = incidents.map((i) => i.id).toList();
-
-      // 1. Clear old relations for these incidents to ensure consistency
-      await (_db.delete(_db.affectedHouses)
-            ..where((t) => t.incidentId.isIn(incidentIds)))
-          .go();
+      // Пустой список снимает привязки. Частичное обновление без сведений
+      // о домах сохраняет ранее полученные связи.
+      final incidentIdsWithHouses = incidents
+          .where((i) => i.affectedHouseIds != null || i.affectedHouseDetails != null)
+          .map((i) => i.id)
+          .toList();
+      if (incidentIdsWithHouses.isNotEmpty) {
+        await (_db.delete(_db.affectedHouses)
+              ..where((t) => t.incidentId.isIn(incidentIdsWithHouses)))
+            .go();
+      }
 
       // КРИТИЧНО: Удаляем фото ТОЛЬКО для тех инцидентов, у которых photos != null.
       // Если photos == null (например, WS incident update без photos), оставляем
@@ -345,8 +350,10 @@ class SyncRepository {
             mode: InsertMode.insertOrReplace,
           );
 
-          if (incident.affectedHouseIds != null) {
-            for (final houseId in incident.affectedHouseIds!) {
+          final houseIds = incident.affectedHouseIds ??
+              incident.affectedHouseDetails?.map((house) => house.savedLocationId);
+          if (houseIds != null) {
+            for (final houseId in houseIds) {
               batch.insert(
                 _db.affectedHouses,
                 AffectedHousesCompanion.insert(
@@ -764,9 +771,10 @@ class SyncRepository {
         final results = await Future.wait([
           // Photos
           (_db.select(_db.incidentPhotos)..where((t) => t.incidentId.isIn(incidentIds))).get(),
-          // Affected houses mapping (join to get SavedLocation details)
+          // На большой карте часть домов может отсутствовать в локальном
+          // справочнике. Сама привязка получена вместе с инцидентом.
           (_db.select(_db.affectedHouses).join([
-            innerJoin(_db.savedLocations, _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
+            leftOuterJoin(_db.savedLocations, _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
           ])..where(_db.affectedHouses.incidentId.isIn(incidentIds))).get(),
           // Latest chat message per incident
           (_db.select(_db.incidentComments)
@@ -884,7 +892,7 @@ class SyncRepository {
               ..where((t) => t.incidentId.equals(inc.backendId)))
             .get();
         final affectedHousesRows = await (_db.select(_db.affectedHouses).join([
-          innerJoin(_db.savedLocations,
+          leftOuterJoin(_db.savedLocations,
               _db.savedLocations.backendId.equalsExp(_db.affectedHouses.savedLocationId)),
         ])
               ..where(_db.affectedHouses.incidentId.equals(inc.backendId)))
@@ -2767,10 +2775,13 @@ class SyncRepository {
       return;
     }
     await _db.transaction(() async {
-      await _db.customUpdate(
-        'DELETE FROM affected_houses WHERE saved_location_id IN ($stale)',
-        variables: args, updates: {_db.affectedHouses},
-      );
+      // Исчезновение с карты не подтверждает удаление дома из реестра.
+      if (!mapOnly) {
+        await _db.customUpdate(
+          'DELETE FROM affected_houses WHERE saved_location_id IN ($stale)',
+          variables: args, updates: {_db.affectedHouses},
+        );
+      }
       await _db.customUpdate(
         'DELETE FROM house_photos WHERE house_id IN ($stale)',
         variables: args, updates: {_db.housePhotos},
@@ -3033,11 +3044,14 @@ class SyncRepository {
       localPendingAck: incident.localPendingAck,
       assignedTo: incident.assignedTo,
       affectedHouseIds: affectedHousesRows.map((r) => r.readTable(_db.affectedHouses).savedLocationId).toList(),
-      affectedHouseDetails: affectedHousesRows.map((r) => AffectedHouseDetail(
-        savedLocationId: r.readTable(_db.affectedHouses).savedLocationId,
-        residentsCount: r.readTable(_db.savedLocations).residentsCount,
-        savedLocation: _mapSavedLocationToInfo(r.readTable(_db.savedLocations)),
-      )).toList(),
+      affectedHouseDetails: affectedHousesRows.map((r) {
+        final house = r.readTableOrNull(_db.savedLocations);
+        return AffectedHouseDetail(
+          savedLocationId: r.readTable(_db.affectedHouses).savedLocationId,
+          residentsCount: house?.residentsCount,
+          savedLocation: house == null ? null : _mapSavedLocationToInfo(house),
+        );
+      }).toList(),
       boilerHouse: boilerHouse != null ? _mapBoilerHouseToSummary(boilerHouse) : null,
       photos: photos.map((p) {
         final url = (p.url != null && p.url!.isNotEmpty) ? p.url! : '';
@@ -3082,6 +3096,9 @@ class SyncRepository {
       gisApplicantPhone: incident.gisApplicantPhone,
       gisAppealStatus: incident.gisAppealStatus,
       gisText: incident.gisText,
+      gisTopic: incident.gisTopic,
+      gisSummary: incident.gisSummary,
+      gisBriefSource: incident.gisBriefSource,
       gisDueDate: incident.gisDueDate,
       gisAnswerNotRequired: incident.gisAnswerNotRequired,
       gisCollective: incident.gisCollective,
@@ -4727,6 +4744,9 @@ extension IncidentsCompanionExtension on $IncidentsTable {
       gisApplicantPhone: Value(incident.gisApplicantPhone),
       gisAppealStatus: Value(incident.gisAppealStatus),
       gisText: Value(incident.gisText),
+      gisTopic: Value(incident.gisTopic),
+      gisSummary: Value(incident.gisSummary),
+      gisBriefSource: Value(incident.gisBriefSource),
       gisDueDate: Value(incident.gisDueDate),
       gisAnswerNotRequired: Value(incident.gisAnswerNotRequired),
       gisCollective: Value(incident.gisCollective),

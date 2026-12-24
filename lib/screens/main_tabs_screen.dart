@@ -3,11 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/permission_key.dart';
 import '../providers/app_update_provider.dart';
 import '../providers/incident_providers.dart';
-import '../providers/map_providers.dart' show isBoilerOnlyIncident;
 import '../providers/resident_registration_providers.dart';
 import '../services/chat_read_service.dart';
 import '../services/permission_service.dart';
-import '../services/tenant_service.dart';
 import '../utils/app_theme.dart';
 import '../widgets/ios_ui.dart';
 import 'incident_list_screen.dart';
@@ -41,12 +39,9 @@ class _MainTabsScreenState extends ConsumerState<MainTabsScreen> {
   @override
   Widget build(BuildContext context) {
     final unreadCounts = ref.watch(unreadCountsProvider);
-    final hasRso = ref.watch(currentOrganizationFunctionProvider).hasRso;
     final activeIds = ref.watch(allIncidentsProvider).whenOrNull(
       data: (incidents) => incidents
-          .where((i) =>
-              !i.isDoneInJournal &&
-              (hasRso || !isBoilerOnlyIncident(i)))
+          .where((i) => !i.isDoneInJournal)
           .map((i) => i.id)
           .toSet(),
     );

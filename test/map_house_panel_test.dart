@@ -206,12 +206,6 @@ void main() {
             gisAppealGuid: 'appeal-$id',
             gisAppealStatus: id <= 78 ? 'Отозвано' : 'В работе',
           ),
-        // Инцидент только на котельной не относится к УК.
-        IncidentResponse(
-          id: 161,
-          boilerHouseId: 7,
-          status: IncidentStatus.open,
-        ),
       ];
       Future<void> publish([IncidentResponse? incident]) async {
         events.add([...history(), ?incident]);
@@ -232,6 +226,20 @@ void main() {
       expect(inside(find.text('78')), findsOneWidget);
       expect(tester.widget<IosMapLiquidGlass>(button).tint, red);
       await publish();
+      expectNoActive();
+      // Привязка только к котельной не исключает заявку из журнала УК.
+      await publish(IncidentResponse(
+        id: 161,
+        boilerHouseId: 7,
+        status: IncidentStatus.open,
+      ));
+      expect(inside(find.text('1')), findsOneWidget);
+      expect(tester.widget<IosMapLiquidGlass>(button).tint, red);
+      await publish(IncidentResponse(
+        id: 161,
+        boilerHouseId: 7,
+        status: IncidentStatus.closed,
+      ));
       expectNoActive();
       IncidentResponse current(IncidentStatus status) =>
           IncidentResponse(id: 162, affectedHouseIds: houseIds, status: status);
