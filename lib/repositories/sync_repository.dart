@@ -1921,6 +1921,27 @@ class SyncRepository {
     logDebug('🗑️ [SyncRepo] Cleared Drift domain cache tables (scopes=${isFull ? 'ALL' : normalized.join(',')})');
   }
 
+  /// Записываем правку и задание на отправку в одной транзакции.
+  Future<void> saveLocationEditOffline({
+    required SavedLocationResponse local,
+    required Map<String, dynamic> payload,
+    required String? baseVersion,
+  }) => transaction(() async {
+    _ensureActive();
+    await enqueueChange(
+      entityType: 'saved_location',
+      entityId: local.id,
+      actionType: 'update',
+      payload: payload,
+      baseVersion: baseVersion,
+    );
+    // Фильтр входящих данных в upsertSavedLocations пропустил бы наш же дом.
+    // Снимок из открытой формы может не содержать последних фотографий.
+    await _upsertLocationPage([local], replacePhotos: false);
+    _ensureActive();
+    invalidateSnapshot('saved_location');
+  });
+
   Future<void> upsertSavedLocations(List<SavedLocationResponse> locations) async {
     if (locations.isEmpty) return;
     await _db.transaction(() async {
@@ -2022,7 +2043,10 @@ class SyncRepository {
     }
   }
 
-  Future<void> _upsertLocationPage(List<SavedLocationResponse> locations) async {
+  Future<void> _upsertLocationPage(
+    List<SavedLocationResponse> locations, {
+    bool replacePhotos = true,
+  }) async {
     final t = _db.savedLocations;
     final rows = await (_db.selectOnly(t)
           ..addColumns([t.id, t.backendId])
@@ -2031,7 +2055,7 @@ class SyncRepository {
     final existingIdByBackend = {
       for (final row in rows) row.read(t.backendId)!: row.read(t.id)!,
     };
-    final resetPhotos = [for (final loc in locations) if (loc.photos != null) loc.id];
+    final resetPhotos = [for (final loc in locations) if (replacePhotos && loc.photos != null) loc.id];
     await _db.batch((batch) {
       if (resetPhotos.isNotEmpty) {
         batch.deleteWhere(_db.housePhotos, (t) =>
@@ -2110,7 +2134,7 @@ class SyncRepository {
           );
         }
 
-        if (loc.photos != null) {
+        if (replacePhotos && loc.photos != null) {
           for (final photo in loc.photos!) {
             batch.insert(
               _db.housePhotos,

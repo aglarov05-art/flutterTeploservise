@@ -74,6 +74,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   late final List<TextEditingController> _allControllers;
   bool _lastHasGisIssues = false;
   late final TextEditingController _nameController;
+  late final TextEditingController _notesController;
+  Map<String, dynamic>? _houseData;
   late final TextEditingController _floorsController;
   late final TextEditingController _residentsController;
   late final TextEditingController _areaController;
@@ -125,8 +127,19 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   bool _isUploadingDoc = false;
 
   // «Копировать из» → запоминаем источник для переноса ЛС после сохранения.
-  int? _copySourceId;
-  String? _copySourceVersion;
+  SavedLocationResponse? _copySource;
+  int? get _copySourceId => _copySource?.id;
+  String? get _copySourceVersion => _copySource?.updatedAt ?? _copySource?.createdAt;
+
+  String get _writePermission =>
+      widget.initialLocation == null && _copySource == null
+          ? PermissionKey.savedLocationCreate
+          : PermissionKey.savedLocationUpdate;
+
+  static String _notesOf(Map<String, dynamic>? data) {
+    final notes = data?['notes'];
+    return notes is String ? notes : '';
+  }
 
   /// Сводка заполненности разделов «Сведения для ГИС ЖКХ».
   ///
@@ -151,6 +164,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     super.initState();
     final initial = widget.initialLocation;
     _nameController = TextEditingController(text: initial?.name ?? '');
+    _houseData = initial?.additionalData ?? widget.initialAdditionalData;
+    _notesController = TextEditingController(text: _notesOf(_houseData));
     _floorsController = TextEditingController(text: (initial?.floors ?? widget.initialFloors)?.toString() ?? '');
     _residentsController = TextEditingController(text: initial?.residentsCount?.toString() ?? '');
     _areaController = TextEditingController(text: initial?.totalArea?.toString() ?? '');
@@ -205,6 +220,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     }
     _allControllers = [
       _nameController,
+      _notesController,
       _floorsController,
       _residentsController,
       _areaController,
@@ -245,7 +261,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       _conflictCtrl = LiveConflictController(
         entityType: 'saved_location',
         entityId: initial.id,
-        initialVersion: initial.updatedAt,
+        initialVersion: initial.updatedAt ?? initial.createdAt,
         readCurrentValues: _readCurrentAndSyncDirty,
         onSilentPatchCleanField: _applySilentPatchField,
         onAcceptServerData: _applyFullServerData,
@@ -282,6 +298,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   Map<String, dynamic> _readCurrentValuesRaw() => {
         'name': _nameController.text,
+        'additional_data': _withNotes(_houseData),
         'floors': int.tryParse(_floorsController.text),
         'residents_count': int.tryParse(_residentsController.text),
         'total_area': parseGisDecimal(_areaController.text),
@@ -332,6 +349,8 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       for (final entry in current.entries) {
         if (!_valsEq(entry.value, _baselineValues[entry.key])) {
           ctrl.markDirty(entry.key);
+        } else if (entry.key == 'additional_data') {
+          ctrl.markClean(entry.key);
         }
       }
     }
@@ -340,6 +359,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
   void _applySilentPatchField(String key, dynamic val) {
     if (!mounted) return;
+    if (key == 'additional_data' && _copySource != null) return;
     final wasCleanForm = !_isDirty;
     void setText(TextEditingController c, dynamic v) {
       c.text = v == null ? '' : v.toString();
@@ -348,6 +368,11 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
       switch (key) {
         case 'name':
           setText(_nameController, val);
+          break;
+        case 'additional_data':
+          _houseData = val is Map ? Map<String, dynamic>.from(val) : null;
+          final notes = _notesOf(_houseData);
+          if (notes != _notesController.text) _notesController.text = notes;
           break;
         case 'floors':
           setText(_floorsController, val);
@@ -768,6 +793,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     }
     _dirtyNotifier.dispose();
     _nameController.dispose();
+    _notesController.dispose();
     _floorsController.dispose();
     _residentsController.dispose();
     _areaController.dispose();
@@ -796,6 +822,12 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   }
 
   Future<void> _save() async {
+    if (!ref.read(permissionStateProvider).hasPermission(_writePermission)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Нет прав на сохранение дома')),
+      );
+      return;
+    }
     if (!_formKey.currentState!.validate()) {
       final hasGisErr = gisGuidError(_fiasHouseController.text) != null ||
           gisGuidError(_fiasAOController.text) != null ||
@@ -1111,27 +1143,23 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   Future<SavedLocationResponse> _saveEditOffline(SavedLocationUpdate update) async {
     final initial = widget.initialLocation!;
     final syncRepo = ref.read(syncRepositoryProvider);
-    await syncRepo.enqueueChange(
-      entityType: 'saved_location',
-      entityId: initial.id,
-      actionType: 'update',
-      payload: update.toJson(),
-      // Версия, поверх которой правим: чужая правка за это время → 409.
-      baseVersion: initial.updatedAt,
+    final payload = update.toJson();
+    final merged = {
+      ...initial.toJson(),
+      ...payload,
+      'photos': initial.photos?.map((photo) => photo.toJson()).toList(),
+      'accounts': initial.accounts?.map((account) => account.toJson()).toList(),
+    };
+    // В ответе сервера id УК — строка, в правке — число.
+    final mc = merged['management_company_id'];
+    if (mc != null && mc is! String) merged['management_company_id'] = '$mc';
+    final local = SavedLocationResponse.fromJson(merged);
+    await syncRepo.saveLocationEditOffline(
+      local: local,
+      payload: payload,
+      baseVersion: _conflictCtrl?.baseVersion ?? initial.updatedAt,
     );
-    try {
-      final merged = {...initial.toJson(), ...update.toJson()};
-      // В ответе сервера id УК — строка, в правке — число.
-      final mc = merged['management_company_id'];
-      if (mc != null && mc is! String) merged['management_company_id'] = '$mc';
-      final local = SavedLocationResponse.fromJson(merged);
-      await syncRepo.upsertSavedLocations([local]);
-      return local;
-    } catch (e) {
-      // Правка уже в очереди; локальная копия обновится после отправки.
-      debugPrint('⚠️ [HouseForm] Local offline apply failed: $e');
-      return initial;
-    }
+    return local;
   }
 
   Future<void> _selectManagementCompany() async {
@@ -1160,8 +1188,9 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
 
     setState(() {
       // Привязываем существующий адрес, сохраняя его ID и лицевые счета.
-      _copySourceId = result.id;
-      _copySourceVersion = result.updatedAt;
+      _copySource = result;
+      _houseData = result.additionalData;
+      _notesController.text = _notesOf(_houseData);
       _registryNumber = result.gisUniqueNumber;
       _storedHouseKind = resolveHouseBuildingKind(result);
       _selectedHouseKind = _storedHouseKind;
@@ -1248,6 +1277,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   /// в проверке пришлось бы дважды — в снимке и в сравнении.
   String _snapshot() => [
         _nameController.text,
+        _notesController.text,
         _floorsController.text,
         _residentsController.text,
         _areaController.text,
@@ -1283,12 +1313,27 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
         '$_selectedManagementCompanyId',
       ].join('\u0001');
 
+  Map<String, dynamic>? _withNotes(Map<String, dynamic>? data) {
+    final text = _notesController.text;
+    final previous = _notesOf(data);
+    if (text == previous || (previous.isEmpty && text.trim().isEmpty)) {
+      return data;
+    }
+    // При отсутствии ключа старый текст сохраняется на сервере.
+    // Явная пустая строка означает, что пользователь очистил поле.
+    return {...?data, 'notes': text.trim()};
+  }
+
   Map<String, dynamic>? _buildMergedAdditionalData() {
-    final initial = widget.initialLocation;
-    final existing = initial?.additionalData;
+    final initial = _copySource ?? widget.initialLocation;
+    // После «Оставить мой ввод» остальные ключи берём из новой версии.
+    final remote = _copySource == null ? _conflictCtrl?.lastServerData : null;
+    final existing = remote != null && remote.containsKey('additional_data')
+        ? remote['additional_data']
+        : _houseData;
     final incoming = widget.initialAdditionalData;
     final merged = <String, dynamic>{
-      if (existing != null) ...existing,
+      if (existing is Map) ...existing.cast<String, dynamic>(),
       if (incoming != null) ...incoming,
       if (_selectedHouseKind != HouseBuildingKind.unknown)
         kHouseBuildingKindKey: _selectedHouseKind.additionalDataKey,
@@ -1345,7 +1390,7 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
     }
 
     // Пустой объект удаляет последний ключ при явном сбросе типа.
-    return merged.isEmpty && !_clearHouseKind ? null : merged;
+    return _withNotes(merged.isEmpty && !_clearHouseKind ? null : merged);
   }
 
   Widget _buildHouseKindRow() => _buildActionRow(
@@ -1520,6 +1565,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                               isEmpty: _copySourceId == null,
                               onTap: _selectFromDatabase,
                             ),
+                          ],
+                          if (perms.hasPermission(_writePermission)) ...[
+                            _buildDivider(),
+                            _buildNotesField(),
                           ],
                         ]),
 
@@ -2126,12 +2175,16 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                                     ),
                                   ),
                                   const SizedBox(width: 5),
-                                  Text(
-                                    'Есть изменения',
-                                    style: TextStyle(
-                                      color: accent,
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
+                                  Flexible(
+                                    child: Text(
+                                      'Есть изменения',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -2176,7 +2229,10 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
                   : ListenableBuilder(
                       listenable: _conflictCtrl!,
                       builder: (context, _) => FilledButton(
-                        onPressed: _conflictCtrl!.canSave ? _save : null,
+                        onPressed: _conflictCtrl!.canSave &&
+                                !_conflictCtrl!.conflictingFields.containsKey('additional_data')
+                            ? _save
+                            : null,
                         style: FilledButton.styleFrom(
                           minimumSize: const Size(96, 36),
                           padding: const EdgeInsets.symmetric(
@@ -2762,6 +2818,61 @@ class _HouseFormDialogState extends ConsumerState<HouseFormDialog>
   Widget _buildSection(List<Widget> children) {
     return IosGlassCard(
       child: Column(children: children),
+    );
+  }
+
+  Widget _buildNotesField() {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          IosSquircleIcon(
+            icon: Icons.notes_rounded,
+            color: AppTheme.orange(context),
+            size: 28,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: TextFormField(
+              key: const ValueKey('house-note'),
+              controller: _notesController,
+              enabled: !_isSaving,
+              minLines: 2,
+              maxLines: 5,
+              keyboardType: TextInputType.multiline,
+              textInputAction: TextInputAction.newline,
+              textCapitalization: TextCapitalization.sentences,
+              style: TextStyle(fontSize: 15, height: 1.35, color: cs.onSurface),
+              decoration: InputDecoration(
+                filled: false,
+                isDense: true,
+                contentPadding: const EdgeInsets.only(top: 8),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                labelText: 'Примечание',
+                labelStyle: TextStyle(fontSize: 19, color: cs.onSurface),
+                floatingLabelBehavior: FloatingLabelBehavior.always,
+                hintText: 'Добавьте примечание к дому',
+                hintStyle: TextStyle(fontSize: 14, color: cs.onSurfaceVariant),
+              ),
+            ),
+          ),
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _notesController,
+            builder: (context, value, _) => value.text.isEmpty
+                ? const SizedBox(width: 40)
+                : IconButton(
+                    tooltip: 'Очистить примечание',
+                    icon: const Icon(Icons.cancel_rounded, size: 19),
+                    color: cs.onSurfaceVariant,
+                    onPressed: _isSaving ? null : _notesController.clear,
+                  ),
+          ),
+        ],
+      ),
     );
   }
 

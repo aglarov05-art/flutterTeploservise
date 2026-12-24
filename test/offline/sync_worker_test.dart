@@ -349,6 +349,42 @@ void main() {
     expect(await all(), isEmpty);
   });
 
+  test('Правка и очистка примечания дома доходят до сервера по порядку', () async {
+    const base = '2026-11-02T10:00:00Z';
+    const first = '2026-11-02T10:01:00Z';
+    const last = '2026-11-02T10:02:00Z';
+    const house = {
+      'id': 42, 'name': 'Мира, 2', 'latitude': 42.98, 'longitude': 47.5,
+      'created_at': base, 'updated_at': base,
+    };
+    for (final text in ['Ключ у диспетчера', '']) {
+      final payload = SavedLocationUpdate(
+        name: 'Мира, 2', latitude: 42.98, longitude: 47.5,
+        additionalData: {'notes': text, 'source': 'ГАР'},
+      ).toJson();
+      await repo.saveLocationEditOffline(
+        local: SavedLocationResponse.fromJson({...house, ...payload}),
+        payload: payload,
+        baseVersion: base,
+      );
+    }
+
+    var sent = 0;
+    server.on('PUT', '/api/v1/locations/42', (req) => FakeReply(200, {
+      ...house, ...req.data as Map, 'updated_at': ++sent == 1 ? first : last,
+    }));
+    expect(await worker.syncPending(), 2);
+    final puts = server.requests.where((r) => r.method == 'PUT');
+    expect(puts.map((req) => req.headers['If-Unmodified-Since']), [base, first]);
+    expect(puts.map((req) => req.data['additional_data']), [
+      {'notes': 'Ключ у диспетчера', 'source': 'ГАР'},
+      {'notes': '', 'source': 'ГАР'},
+    ]);
+    expect(await all(), isEmpty);
+    final cached = await db.select(db.savedLocations).getSingle();
+    expect(cached.updatedAt?.toUtc(), DateTime.parse(last));
+  });
+
   group('фаза 8: заголовки для сервера', () {
     test('создание уходит с постоянным Idempotency-Key, служебные поля — не в теле', () async {
       await repo.saveIncidentOffline(create: IncidentCreate(boilerHouseId: 1, title: 'Порыв'));
