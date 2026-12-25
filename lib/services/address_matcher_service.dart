@@ -9,6 +9,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/address_matcher_models.dart';
 import '../utils/safe_filename.dart';
 import 'base_api_service.dart';
+import 'offline_cache_interceptor.dart';
+import 'retry_interceptor.dart';
 
 final addressMatcherServiceProvider = Provider<AddressMatcherService>((ref) {
   return AddressMatcherService(ref.watch(dioProvider));
@@ -125,6 +127,7 @@ class AddressMatcherService {
     final resp = await _dio.get(
       '/address-matcher/sessions',
       queryParameters: {'limit': limit},
+      options: Options(extra: const {offlineNoStoreExtraKey: true}),
     );
     final data = (resp.data as Map).cast<String, dynamic>();
     return ((data['sessions'] as List?) ?? const [])
@@ -134,7 +137,15 @@ class AddressMatcherService {
   }
 
   Future<MatcherSessionInfo> getSessionStatus(String sessionId) async {
-    final resp = await _dio.get('/address-matcher/sessions/$sessionId/status');
+    // Устаревший running скрывает завершение. Повторами управляет экран,
+    // чтобы не умножать их на общие повторы Dio.
+    final resp = await _dio.get(
+      '/address-matcher/sessions/$sessionId/status',
+      options: Options(
+        receiveTimeout: const Duration(seconds: 12),
+        extra: const {offlineNoStoreExtraKey: true, retrySkipExtraKey: true},
+      ),
+    );
     return MatcherSessionInfo.fromJson(
       (resp.data as Map).cast<String, dynamic>(),
     );

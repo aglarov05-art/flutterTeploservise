@@ -62,14 +62,19 @@ class AddressMatcherLabels {
       };
 
   static String stageLabel(String stage) => switch (stage.toLowerCase()) {
-        'pending' || 'init' || 'loading' || 'parsing' => 'Читаем файлы...',
+        'pending' || 'init' => 'Запускаем сравнение…',
+        'queued' => 'В очереди',
+        'loading' => 'Загружаем данные…',
+        'parsing' => 'Разбираем адреса…',
         'indexing' => 'Подготавливаем справочник...',
+        'snapshot' => 'Сохраняем эталонные адреса…',
         'scoring' || 'matching' => 'Ищем совпадения...',
         'llm' => 'Уточняем спорные адреса через ИИ...',
         'pulse' => 'Pulse AI проверяет адреса…',
         'dadata' => 'Проверяем адреса через DaData...',
         'saving' => 'Сохраняем результаты...',
         'done' => 'Готово!',
+        'failed' => 'Ошибка сравнения',
         'interrupted' || 'cancelled' => 'Остановлено',
         _ => 'Выполняем сравнение...',
       };

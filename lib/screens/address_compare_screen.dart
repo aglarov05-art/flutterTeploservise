@@ -150,6 +150,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   // ── Шаг 2: Активная сессия, фильтры, виды и Split View редактирование ────
   MatcherSessionInfo? _session;
   Timer? _pollTimer;
+  int _pollGeneration = 0;
+  String? _pollError;
+  bool _background = false;
+  late final AppLifecycleListener _lifecycle;
   StreamSubscription<bool>? _wsStateSub;
   VoidCallback? _triggerActiveSessionPoll;
   Timer? _reclassifyDebounce;
@@ -236,9 +240,25 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       c.addListener(_onCredentialFieldChanged);
     }
     _initLoad();
+    _lifecycle = AppLifecycleListener(onStateChange: (state) {
+      if (!mounted) return;
+      if (state == AppLifecycleState.resumed) {
+        _background = false;
+        if (_triggerActiveSessionPoll != null) {
+          _triggerActiveSessionPoll!();
+        } else if (_currentStep == 0 && !_loadingMeta && !ref.read(isOfflineProvider)) {
+          _refreshRecentSessions();
+        }
+      } else if (state != AppLifecycleState.inactive) {
+        _background = true;
+        _pollTimer?.cancel();
+      }
+    });
     subscribeRealtime(
       {'address_matcher_session', 'address_matcher_rule'},
+      window: const Duration(milliseconds: 450),
       onEvents: (events) {
+        if (_background) return;
         final activeId = _session?.sessionId;
         final hasActiveSessionUpdate = activeId != null &&
             events.any((e) =>
@@ -247,7 +267,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                     e.entityData?['session_id']?.toString() == activeId ||
                     e.action == RealtimeAction.reload));
         if (hasActiveSessionUpdate && _triggerActiveSessionPoll != null) {
-          _triggerActiveSessionPoll!();
+          // Во время задержки после ошибки поток событий не должен
+          // вызывать новые запросы быстрее установленного интервала.
+          if (_pollError == null) _triggerActiveSessionPoll!();
         } else if (hasActiveSessionUpdate &&
             !_submittingDecision &&
             !_launchingPulse &&
@@ -261,24 +283,11 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       },
       readsFromServer: true,
     );
-    _wsStateSub = ref.read(realtimeServiceProvider).connectionState.listen((connected) {
-      if (!mounted) return;
-      if (connected) {
-        // WS подключён — HTTP-поллинг больше не нужен, прогресс идёт по WS.
-        _pollTimer?.cancel();
-        _pollTimer = null;
-        if (_session?.isRunning == true) {
-          _triggerActiveSessionPoll?.call();
-        }
-      } else if (_session?.isRunning == true &&
-          _triggerActiveSessionPoll != null &&
-          (_pollTimer == null || !_pollTimer!.isActive)) {
-        // Fallback HTTP-поллинг только при отключённом WS.
-        _pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) {
-          _triggerActiveSessionPoll?.call();
-        });
-      }
-    });
+    _wsStateSub = ref
+        .read(realtimeServiceProvider)
+        .connectionState
+        .distinct()
+        .listen((_) => _triggerActiveSessionPoll?.call());
   }
 
   void _onCredentialFieldChanged() {
@@ -298,8 +307,8 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       c.removeListener(_onCredentialFieldChanged);
     }
     _wsStateSub?.cancel();
-    _pollTimer?.cancel();
-    _triggerActiveSessionPoll = null;
+    _lifecycle.dispose();
+    _stopPolling();
     _reclassifyDebounce?.cancel();
     _refSearchDebounce?.cancel();
     _resultsDebounce?.cancel();
@@ -767,40 +776,66 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         },
       );
       if (!mounted) return;
-      _beginPollingSession(sessionId, jumpToStep2OnDone: true);
+      // Сразу закрепляем id, даже если первый запрос статуса не пройдёт.
+      await _openExistingSession(MatcherSessionInfo.fromJson({
+        'session_id': sessionId,
+        'status': 'pending',
+        'stage': 'init',
+        'config': {'match_mode': _matchMode},
+      }));
     } catch (e) {
       if (mounted) {
-        _showSnack('Ошибка запуска: ${_errText(e)}', isError: true);
+        if (_isTransientNetworkError(e)) {
+          _refreshRecentSessions();
+          _showSnack(
+            'Не удалось подтвердить запуск. Проверьте раздел «Недавние проверки».',
+            isError: true,
+          );
+        } else {
+          _showSnack('Ошибка запуска: ${_errText(e)}', isError: true);
+        }
       }
     } finally {
       if (mounted) setState(() => _starting = false);
     }
   }
 
+  void _stopPolling() {
+    _pollGeneration++;
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _triggerActiveSessionPoll = null;
+    _pollError = null;
+  }
+
   void _beginPollingSession(
     String sessionId, {
     bool jumpToStep2OnDone = false,
   }) {
-    _pollTimer?.cancel();
-    _pollTimer = null;
-    _triggerActiveSessionPoll = null;
+    _stopPolling();
+    final generation = _pollGeneration;
+    bool current() => mounted && generation == _pollGeneration;
     bool inFlight = false;
-    int transientErrors = 0;
-    int backoffTicksToSkip = 0;
+    bool pending = false;
+    int failures = 0;
 
     Future<void> pollOnce() async {
-      if (inFlight) return;
-      if (backoffTicksToSkip > 0) {
-        backoffTicksToSkip--;
+      if (!current() || _background || ref.read(isOfflineProvider)) return;
+      if (inFlight) {
+        // Финальное событие могло прийти, пока сервер отдавал прошлый статус.
+        pending = true;
         return;
       }
+      _pollTimer?.cancel();
       inFlight = true;
+      Duration? next;
       try {
         final info = await ref
             .read(addressMatcherServiceProvider)
             .getSessionStatus(sessionId);
-        if (!mounted) return;
-        transientErrors = 0;
+        if (!current()) return;
+        failures = 0;
+        _pollError = null;
         setState(() {
           if (_session?.sessionId != info.sessionId) _selectedRowIds.clear();
           _session = info;
@@ -816,10 +851,13 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           }
         });
 
-        if (!info.isRunning) {
-          _pollTimer?.cancel();
-          _pollTimer = null;
-          _triggerActiveSessionPoll = null;
+        if (info.isRunning) {
+          // Проверяем состояние и при живом WebSocket. Уведомления ускоряют
+          // переход, но последнее может потеряться при смене сети.
+          final connected = ref.read(realtimeServiceProvider).isConnected;
+          next = Duration(seconds: connected ? 6 : 1);
+        } else {
+          _stopPolling();
           if (info.isCompleted) {
             if (info.hasPartialEnrichment && mounted) {
               setState(() => _dismissedPartialBanner = false);
@@ -841,43 +879,34 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
               _loadModerationQueue(),
               _refreshRecentSessions(),
             ]);
-          } else if (info.status == 'failed') {
-            _showSnack(info.message, isError: true);
+          } else {
+            _refreshRecentSessions();
           }
         }
       } catch (e) {
-        if (!mounted) return;
-        if (_isTransientNetworkError(e) && transientErrors < 30) {
-          transientErrors++;
-          // При мелком сбое сети НЕ отменяем опрос и НЕ сбрасываем сессию:
-          // делаем мягкую паузу (1–3 тика) и продолжаем проверять статус.
-          backoffTicksToSkip = transientErrors.clamp(1, 3);
-        } else {
-          _pollTimer?.cancel();
-          _pollTimer = null;
-          _triggerActiveSessionPoll = null;
-          _showSnack(
-            _isTransientNetworkError(e)
-                ? 'Связь с сервером прервалась — обработка продолжается на сервере, статус обновится при восстановлении сети'
-                : 'Ошибка проверки статуса: ${_errText(e)}',
-            isError: true,
-          );
+        if (!current()) return;
+        final retry = _isTransientNetworkError(e);
+        if (retry) {
+          next = Duration(seconds: 2 << failures.clamp(0, 3));
+          failures++;
         }
+        setState(() {
+          _pollError = retry
+              ? 'Нет свежих данных. Повторим запрос автоматически.'
+              : 'Не удалось получить статус проверки. ${_errText(e)}';
+        });
       } finally {
         inFlight = false;
+        if (current() && !_background && next != null) {
+          final delay = pending && failures == 0 ? Duration.zero : next;
+          pending = false;
+          _pollTimer = Timer(delay, pollOnce);
+        }
       }
     }
 
-    _triggerActiveSessionPoll = () => pollOnce();
+    _triggerActiveSessionPoll = pollOnce;
     pollOnce();
-    final wsConnected = ref.read(realtimeServiceProvider).isConnected;
-    if (!wsConnected) {
-      // Fallback HTTP-поллинг запускается ТОЛЬКО когда WebSocket отключён.
-      // При активном WS прогресс доставляется событиями `address_matcher_session`.
-      _pollTimer = Timer.periodic(const Duration(milliseconds: 1000), (_) {
-        pollOnce();
-      });
-    }
   }
 
   bool _isTransientNetworkError(Object e) {
@@ -891,7 +920,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           return true;
         case DioExceptionType.badResponse:
           final code = e.response?.statusCode ?? 0;
-          return code == 408 || code == 502 || code == 503 || code == 504;
+          return code == 408 || code == 429 || code >= 500;
         case DioExceptionType.badCertificate:
         case DioExceptionType.cancel:
           return false;
@@ -901,7 +930,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
   }
 
   Future<void> _openExistingSession(MatcherSessionInfo info) async {
+    _stopPolling();
     setState(() {
+      _currentStep = 1;
       if (_session?.sessionId != info.sessionId) {
         _exportSchema = null;
         _exportSchemaSessionId = null;
@@ -940,8 +971,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     });
     if (info.isRunning) {
       _beginPollingSession(info.sessionId, jumpToStep2OnDone: true);
-    } else {
-      setState(() => _currentStep = 1);
+    } else if (info.isCompleted) {
       await Future.wait([_loadResultsItems(), _loadModerationQueue()]);
     }
   }
@@ -962,9 +992,9 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       final optimistic = MatcherSessionInfo(
         sessionId: newSid,
         status: 'running',
-        stage: 'loading',
+        stage: 'init',
         progressCurrent: 0,
-        progressTotal: 100,
+        progressTotal: 0,
         message: nextMode == 'apartments'
             ? 'Запуск поквартирного сравнения...'
             : 'Запуск сравнения по домам...',
@@ -3276,14 +3306,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           _initLoad();
         }
         final activeSess = _session;
-        if (activeSess != null &&
-            activeSess.isRunning &&
-            (_pollTimer == null || !_pollTimer!.isActive)) {
-          _beginPollingSession(
-            activeSess.sessionId,
-            jumpToStep2OnDone: _currentStep == 0,
-          );
-        }
+        _triggerActiveSessionPoll?.call();
         if (_currentStep == 2 &&
             activeSess?.isCompleted == true &&
             _exportSchema == null &&
@@ -3379,6 +3402,10 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           Expanded(
             child: switch (_currentStep) {
               0 => _buildStep1Setup(),
+              _ when _session != null && !_session!.isCompleted => ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [_buildSessionStatus(_session!)],
+                ),
               1 => _buildStep2Review(),
               _ => _buildStep3Export(),
             },
@@ -3652,7 +3679,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
 
         // Прогресс запущенной проверки или главная кнопка «Начать сравнение»
         if (_session?.isRunning == true)
-          _buildRunningBanner(_session!)
+          _buildSessionStatus(_session!)
         else
           SizedBox(
             height: 52,
@@ -3774,53 +3801,101 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
     );
   }
 
-  Widget _buildRunningBanner(MatcherSessionInfo sess) {
-    final stageText = AddressMatcherLabels.stageLabel(sess.stage);
+  String _sessionStatusLabel(MatcherSessionInfo session) {
+    if (session.isRunning) {
+      return AddressMatcherLabels.stageLabel(session.stage);
+    }
+    return switch (session.status) {
+      'failed' => 'Ошибка сравнения',
+      'cancelled' => 'Сравнение отменено',
+      _ => 'Сравнение остановлено',
+    };
+  }
+
+  bool _hasStageCount(MatcherSessionInfo session) =>
+      session.progressTotal > 0 &&
+      !const {'init', 'pending', 'queued', 'saving'}.contains(session.stage) &&
+      !(session.stage == 'loading' && session.progressCurrent == 0);
+
+  Widget _buildSessionStatus(MatcherSessionInfo session) {
+    final offline = ref.watch(isOfflineProvider);
+    final waiting = session.isRunning && (offline || _pollError != null);
+    final active = session.isRunning && !waiting;
+    final queued = session.stage == 'queued';
+    final showCount = _hasStageCount(session);
+    final title = _sessionStatusLabel(session);
+    final message = session.message.trim();
+    final detail = queued && (message.isEmpty || message == 'В очереди на сверку')
+        ? 'Сверка начнётся автоматически. Её можно открыть в «Недавних проверках».'
+        : message;
+    final count = '${session.progressCurrent} из ${session.progressTotal}';
+    final color = session.status == 'failed'
+        ? AppTheme.red(context)
+        : waiting ? AppTheme.orange(context) : AppTheme.accent(context);
     return IosGlassCard(
       padding: const EdgeInsets.all(16),
-      tintColor: AppTheme.accent(context),
+      tintColor: color,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2.5),
+              Icon(
+                waiting
+                    ? Icons.cloud_off_outlined
+                    : active
+                        ? queued ? Icons.schedule : Icons.manage_search
+                        : Icons.info_outline,
+                size: 22,
+                color: color,
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  stageText,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 15,
-                  ),
+                  waiting ? 'Статус не обновлён' : title,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                 ),
               ),
-              TextButton.icon(
-                onPressed: _cancelRunningSession,
-                icon: const Icon(Icons.stop_circle_outlined, size: 18),
-                label: const Text('Отменить'),
-              ),
+              if (active)
+                TextButton.icon(
+                  onPressed: _cancelRunningSession,
+                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
+                  label: const Text('Отменить'),
+                ),
             ],
           ),
-          const SizedBox(height: 10),
-          LinearProgressIndicator(
-            value: sess.progressTotal > 0 ? sess.progressFraction : null,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          if (sess.progressTotal > 0) ...[
-            const SizedBox(height: 6),
-            Text(
-              'Обработано ${sess.progressCurrent} из ${sess.progressTotal}',
-              style: TextStyle(
-                fontSize: 12,
-                color: Theme.of(context).colorScheme.onSurface.withAlpha(160),
+          if (waiting) ...[
+            Text(offline
+                ? 'Нет связи. Проверим статус после подключения.'
+                : _pollError!),
+            if (!offline)
+              TextButton(
+                onPressed: _triggerActiveSessionPoll,
+                child: const Text('Обновить статус'),
               ),
+          ] else if (detail.isNotEmpty && detail != title) ...[
+            const SizedBox(height: 4),
+            Text(detail, style: Theme.of(context).textTheme.bodySmall),
+          ],
+          if (active && !queued) ...[
+            const SizedBox(height: 10),
+            LinearProgressIndicator(
+              value: showCount ? session.progressFraction : null,
+              borderRadius: BorderRadius.circular(4),
             ),
           ],
+          if (active && showCount && !detail.contains(count)) ...[
+            const SizedBox(height: 6),
+            Text(
+              'Обработано $count',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if (!session.isRunning)
+            TextButton(
+              onPressed: () => _setCurrentStep(0),
+              child: const Text('Вернуться к спискам'),
+            ),
         ],
       ),
     );
@@ -3931,10 +4006,14 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       };
 
   Widget _buildRecentSessionTile(
-    MatcherSessionInfo s,
+    MatcherSessionInfo recent,
     Color accent,
     Color green,
   ) {
+    final s = recent.sessionId == _session?.sessionId &&
+            (recent.isRunning || _triggerActiveSessionPoll != null)
+        ? _session!
+        : recent;
     final st = s.stats;
     final resolved =
         (st.disputedInitial - st.disputedRemaining).clamp(0, st.disputedInitial);
@@ -3948,7 +4027,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
         : (s.isApartmentsMode
             ? 'Квартиры'
             : (s.isAccountsSession ? 'Лицевые счета' : 'Дома'));
-    final canSwitchMode = !s.isGisReconciliation && !s.isRunning;
+    final canSwitchMode = !s.isGisReconciliation && s.isCompleted;
     final targetMode = isAptsOrAccounts ? 'houses' : 'apartments';
     final isRerunningThis = _rerunningSessionId == s.sessionId;
     final anyRerunning = _rerunningSessionId != null || _starting;
@@ -3990,19 +4069,39 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '${dtStr.isNotEmpty ? '$dtStr · ' : ''}'
-              '${s.isGisReconciliation ? 'Совпало: ${st.auto + st.manual} · Нет в Базе: ${st.notFound} · Нет в ГИС: ${st.unmatchedReference}' : '${st.disputedInitial > 0 ? 'Проверено $resolved из ${st.disputedInitial}' : 'Все адреса разобраны'} · Всего: ${st.total}'}',
-              style: const TextStyle(fontSize: 12),
-            ),
-            const SizedBox(height: 5),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: frac,
-                minHeight: 4,
-                color: st.disputedRemaining == 0 ? green : accent,
+              [
+                if (dtStr.isNotEmpty) dtStr,
+                if (!s.isCompleted) ...[
+                  _sessionStatusLabel(s),
+                  if (s.isRunning && _hasStageCount(s))
+                    '${s.progressCurrent} из ${s.progressTotal}',
+                ] else if (s.isGisReconciliation) ...[
+                  'Совпало: ${st.auto + st.manual}',
+                  'Нет в Базе: ${st.notFound}',
+                  'Нет в ГИС: ${st.unmatchedReference}',
+                ] else ...[
+                  st.disputedInitial > 0
+                      ? 'Проверено $resolved из ${st.disputedInitial}'
+                      : 'Все адреса разобраны',
+                  'Всего: ${st.total}',
+                ],
+              ].join(' · '),
+              style: TextStyle(
+                fontSize: 12,
+                color: s.status == 'failed' ? AppTheme.red(context) : null,
               ),
             ),
+            if (s.isCompleted || (s.isRunning && _hasStageCount(s))) ...[
+              const SizedBox(height: 5),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: s.isRunning ? s.progressFraction : frac,
+                  minHeight: 4,
+                  color: s.isCompleted && st.disputedRemaining == 0 ? green : accent,
+                ),
+              ),
+            ],
             if (canSwitchMode) ...[
               const SizedBox(height: 8),
               OutlinedButton.icon(
@@ -4054,7 +4153,7 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
       ),
       trailing: FilledButton.tonal(
         onPressed: () => _openExistingSession(s),
-        child: const Text('Продолжить'),
+        child: Text(s.isCompleted ? 'Продолжить' : 'Статус'),
       ),
       onTap: () => _openExistingSession(s),
     );
@@ -4218,10 +4317,6 @@ class _AddressCompareScreenState extends ConsumerState<AddressCompareScreen>
                 vertical: 14,
               ),
               children: [
-                if (sess.isRunning) ...[
-                  _buildRunningBanner(sess),
-                  const SizedBox(height: 12),
-                ],
                 if (sess.isCompleted &&
                     sess.enrichmentProvider == 'pulse' &&
                     sess.enrichmentStatus == 'completed' &&

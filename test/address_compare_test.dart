@@ -21,6 +21,10 @@ import 'package:teploservice_flutter/services/address_matcher_service.dart';
 import 'package:teploservice_flutter/services/auth_service.dart';
 import 'package:teploservice_flutter/services/device_id_service.dart';
 import 'package:teploservice_flutter/services/permission_service.dart';
+import 'package:teploservice_flutter/services/offline_cache_interceptor.dart';
+import 'package:teploservice_flutter/services/realtime_event_bus.dart';
+import 'package:teploservice_flutter/services/realtime_service.dart';
+import 'package:teploservice_flutter/services/retry_interceptor.dart';
 import 'package:teploservice_flutter/services/secure_storage_service.dart';
 import 'package:teploservice_flutter/utils/app_theme.dart';
 import 'package:teploservice_flutter/widgets/address_matcher_widgets.dart';
@@ -164,6 +168,14 @@ class _InMemorySecureStorage extends SecureStorageService {
   }
 }
 
+class _ConnectedSocket extends Fake implements RealtimeService {
+  @override
+  bool get isConnected => true;
+
+  @override
+  Stream<bool> get connectionState => const Stream.empty();
+}
+
 class _FakeAddressMatcherService extends AddressMatcherService {
   final List<MatcherSessionInfo> sessions;
   final List<MatcherRowItem> items;
@@ -186,6 +198,8 @@ class _FakeAddressMatcherService extends AddressMatcherService {
   void Function()? onPulseConfirm;
   void Function()? onCancel;
   MatcherSessionInfo? liveStatus;
+  int statusReads = 0;
+  Future<MatcherSessionInfo> Function()? readStatus;
   final List<Map<String, String?>> llmTestCalls = [];
   final List<String> exportSchemaCalls = [];
   final List<String> attachServerDbCalls = [];
@@ -531,6 +545,8 @@ class _FakeAddressMatcherService extends AddressMatcherService {
 
   @override
   Future<MatcherSessionInfo> getSessionStatus(String sessionId) async {
+    statusReads++;
+    if (readStatus != null) return readStatus!();
     if (liveStatus != null) return liveStatus!;
     final mode = sessionId.contains('houses') ? 'houses' : 'apartments';
     return MatcherSessionInfo(
@@ -1907,6 +1923,7 @@ void main() {
     WidgetTester tester,
     _FakeAddressMatcherService service, {
     Size size = const Size(1280, 1260),
+    RealtimeEventBus? bus,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -1915,6 +1932,10 @@ void main() {
       overrides: [
         addressMatcherServiceProvider.overrideWithValue(service),
         secureStorageServiceProvider.overrideWithValue(_InMemorySecureStorage()),
+        if (bus != null) ...[
+          realtimeEventBusProvider.overrideWithValue(bus),
+          realtimeServiceProvider.overrideWithValue(_ConnectedSocket()),
+        ],
       ],
       child: MaterialApp(
         theme: AppTheme.darkTheme,
@@ -1927,6 +1948,158 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
   }
+
+  group('Статус сравнения адресов', () {
+    final queued = MatcherSessionInfo.fromJson({
+      'session_id': 'pulse-check',
+      'status': 'running',
+      'stage': 'queued',
+      'message': 'Ожидаем освобождения сервера',
+      'progress_total': 100,
+    });
+    final scoring = MatcherSessionInfo.fromJson({
+      'session_id': 'pulse-check',
+      'status': 'running',
+      'stage': 'scoring',
+      'progress_current': 402,
+      'progress_total': 854,
+    });
+    final done = MatcherSessionInfo.fromJson({
+      'session_id': 'pulse-check',
+      'status': 'completed',
+      'stage': 'done',
+    });
+    late RealtimeEventBus bus;
+    late _FakeAddressMatcherService service;
+
+    setUp(() {
+      bus = RealtimeEventBus();
+      service = _FakeAddressMatcherService(sessions: [queued])
+        ..liveStatus = queued;
+    });
+    tearDown(() => bus.dispose());
+
+    test('история и статус запрашиваются без подмены данными из кэша', () async {
+      final dio = Dio();
+      final requests = <RequestOptions>[];
+      dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) {
+          requests.add(options);
+          handler.resolve(Response(
+            requestOptions: options,
+            data: <String, dynamic>{'sessions': []},
+          ));
+        },
+      ));
+      final api = AddressMatcherService(dio);
+      await api.listSessions();
+      await api.getSessionStatus('session');
+      expect(requests, hasLength(2));
+      for (final request in requests) {
+        expect(request.extra[offlineNoStoreExtraKey], isTrue);
+      }
+      expect(requests.last.extra[retrySkipExtraKey], isTrue);
+    });
+
+    testWidgets('при потере финального WS-события открывает готовую сверку',
+        (tester) async {
+      await openPulseSession(
+        tester,
+        service,
+        bus: bus,
+        size: const Size(390, 844),
+      );
+      expect(find.text('В очереди'), findsOneWidget);
+      expect(find.text(queued.message), findsOneWidget);
+      expect(find.textContaining('0 из 100'), findsNothing);
+      service.liveStatus = scoring;
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pump();
+      expect(find.text('Обработано 402 из 854'), findsOneWidget);
+      service.liveStatus = done;
+      await tester.pump(const Duration(seconds: 6));
+      await tester.pumpAndSettle();
+      expect(service.itemLoads, isNotEmpty);
+      expect(find.byKey(const ValueKey('step2_match_mode_bar')), findsOneWidget);
+      expect(find.text('Обработано 402 из 854'), findsNothing);
+      await tester.pump(const Duration(seconds: 15));
+      expect(service.statusReads, 3);
+      expect(service.startCalls, isEmpty);
+    });
+
+    testWidgets('события во время запроса вызывают одно повторное чтение',
+        (tester) async {
+      final wait = Completer<MatcherSessionInfo>();
+      service.readStatus = () => wait.future;
+      await openPulseSession(tester, service, bus: bus);
+      for (int i = 0; i < 3; i++) {
+        bus.publish(RealtimeDomainEvent.fromActionMap({
+          'entity_type': 'address_matcher_session',
+          'action_type': 'update',
+          'entity_id': 'pulse-check',
+        }));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(service.statusReads, 1);
+      service.readStatus = null;
+      service.liveStatus = done;
+      wait.complete(scoring);
+      await tester.pump();
+      await tester.pump(Duration.zero);
+      await tester.pumpAndSettle();
+      expect(service.statusReads, 2);
+      expect(service.itemLoads, isNotEmpty);
+    });
+
+    testWidgets('пауза останавливает опрос, возврат обновляет сразу',
+        (tester) async {
+      await openPulseSession(tester, service, bus: bus);
+      final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 20));
+      expect(service.statusReads, 1);
+      service.liveStatus = done;
+      lifecycle(AppLifecycleState.hidden);
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(service.statusReads, 2);
+      expect(service.itemLoads, isNotEmpty);
+    });
+
+    testWidgets('ошибка 500 повторяет только GET, failed прекращает опрос',
+        (tester) async {
+      final options = RequestOptions(path: '/status');
+      service.readStatus = () async => throw DioException.badResponse(
+        statusCode: 500,
+        requestOptions: options,
+        response: Response(requestOptions: options, statusCode: 500),
+      );
+      await openPulseSession(tester, service, bus: bus);
+      expect(find.text('Обновить статус'), findsOneWidget);
+      service.readStatus = null;
+      service.liveStatus = MatcherSessionInfo.fromJson({
+        'session_id': 'pulse-check',
+        'status': 'failed',
+        'stage': 'interrupted',
+        'message': 'Сервер перезапущен',
+      });
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(find.text('Сервер перезапущен'), findsOneWidget);
+      await tester.tap(find.text('Вернуться к спискам'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Ошибка сравнения'), findsOneWidget);
+      expect(find.textContaining('Все адреса разобраны'), findsNothing);
+      await tester.pump(const Duration(seconds: 20));
+      expect(service.statusReads, 2);
+      expect(service.itemLoads, isEmpty);
+      expect(service.startCalls, isEmpty);
+    });
+  });
 
   for (final conflict in [false, true]) {
     testWidgets('Pulse AI подтверждает только выбранную строку и обновляет '
